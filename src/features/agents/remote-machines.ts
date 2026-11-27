@@ -73,6 +73,8 @@ export type RemoteMachineStatus = Readonly<{
 
 export type RemoteMachineProbeResult = Readonly<{
   machineId?: string;
+  /** The host's dedicated discovery signing key (returned to admins in `hello`). */
+  machinePubkey?: string;
   platform?: string;
   host?: string;
   role?: "admin" | "guest";
@@ -1619,6 +1621,11 @@ export async function probeRemoteMachine({
             typeof hello.machineId === "string" && hello.machineId.trim()
               ? hello.machineId.trim()
               : undefined;
+          const machinePubkey =
+            typeof hello.machinePubkey === "string" &&
+            /^[0-9a-f]{64}$/i.test(hello.machinePubkey.trim())
+              ? hello.machinePubkey.trim().toLowerCase()
+              : undefined;
           const platform =
             typeof hello.platform === "string" ? hello.platform : undefined;
           const capabilities =
@@ -1634,6 +1641,7 @@ export async function probeRemoteMachine({
           succeed(
             Object.freeze({
               ...(machineId ? { machineId } : {}),
+              ...(machinePubkey ? { machinePubkey } : {}),
               ...(platform ? { platform } : {}),
               ...(typeof hello.host === "string" ? { host: hello.host } : {}),
               ...(role ? { role } : {}),

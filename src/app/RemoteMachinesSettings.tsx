@@ -18,6 +18,7 @@ import {
   ProviderDialogActions,
   ProviderDialogFooter,
 } from "../features/agents/ProviderDialogActions";
+import { attestRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import {
   addRemoteMachine,
   canAdoptToken,
@@ -348,6 +349,13 @@ export function MachineEditorForm({
     if (!saved) {
       onCancel();
       return;
+    }
+    if (probe?.role === "admin" && probe.machinePubkey) {
+      void attestRemoteMachineDiscovery({
+        machine: saved,
+        machinePubkey: probe.machinePubkey,
+        ...(cleanUrl ? { url: cleanUrl, allowLoopbackTunnel: false } : {}),
+      });
     }
     void refreshRemoteMachine(saved.id);
     onSaved(saved);

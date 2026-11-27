@@ -104,7 +104,8 @@ mod sign_out;
 mod system_clock;
 use identity::{
     identity_create, identity_export, identity_import, identity_import_legacy,
-    identity_legacy_available, identity_prepare_remote_agent_authorization, identity_restore,
+    identity_legacy_available, identity_prepare_machine_discovery_authorization,
+    identity_prepare_remote_agent_authorization, identity_restore,
     identity_sign_builderlab_binding, IdentityHost,
 };
 use relay::{
@@ -778,6 +779,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         nsec_backup_choice,
         nsec_backup_set_choice,
         identity_prepare_remote_agent_authorization,
+        identity_prepare_machine_discovery_authorization,
         remote_machines::remote_machine_decrypt_statuses,
         identity_sign_builderlab_binding,
         federated_identity::federated_identity_snapshot,

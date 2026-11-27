@@ -330,6 +330,73 @@ async fn authorize_agent_signs_for_agent_and_rejects_invalid_requests() {
         .is_err());
 }
 
+#[tokio::test]
+async fn authorize_machine_discovery_signs_kind_30003_and_rejects_invalid_requests() {
+    use secp256k1::{schnorr::Signature, Secp256k1, XOnlyPublicKey};
+    let host = IdentityHost::fixture();
+    let owner = host.viewer().await.unwrap();
+    let machine = Key::new(Zeroizing::new([2; 32])).viewer().unwrap();
+    let tag = host
+        .authorize_machine_discovery(machine.clone())
+        .await
+        .unwrap();
+    assert_eq!(&tag[..3], &["auth", owner.as_str(), "kind=30003"]);
+    let signature: Signature = tag[3].parse().unwrap();
+    let pubkey: XOnlyPublicKey = owner.parse().unwrap();
+    let digest = Sha256::digest(format!("nostr:agent-auth:{machine}:kind=30003"));
+    Secp256k1::verification_only()
+        .verify_schnorr(&signature, &digest, &pubkey)
+        .unwrap();
+    for invalid in ["invalid".into(), "A".repeat(64), owner.clone()] {
+        assert!(host.authorize_machine_discovery(invalid).await.is_err());
+    }
+    assert!(IdentityHost::default()
+        .authorize_machine_discovery(machine)
+        .await
+        .is_err());
+}
+
+#[test]
+fn machine_discovery_authorization_reaches_signer_through_production_ipc() {
+    use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+    let app = mock_builder()
+        .manage(IdentityHost::fixture())
+        .invoke_handler(crate::commands())
+        .build(crate::app_context())
+        .unwrap();
+    let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let owner = fixture().viewer().unwrap();
+    let machine = Key::new(Zeroizing::new([2; 32])).viewer().unwrap();
+    let response = get_ipc_response(
+        &view,
+        tauri::webview::InvokeRequest {
+            cmd: "identity_prepare_machine_discovery_authorization".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: view.url().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                "machinePubkey": machine
+            })),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .unwrap()
+    .deserialize::<Vec<String>>()
+    .unwrap();
+    assert_eq!(&response[..3], &["auth", owner.as_str(), "kind=30003"]);
+    let digest = Sha256::digest(format!("nostr:agent-auth:{machine}:kind=30003"));
+    secp256k1::Secp256k1::verification_only()
+        .verify_schnorr(
+            &response[3].parse().unwrap(),
+            &digest,
+            &owner.parse().unwrap(),
+        )
+        .unwrap();
+}
+
 #[test]
 fn remote_agent_authorization_reaches_signer_through_production_ipc() {
     use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
