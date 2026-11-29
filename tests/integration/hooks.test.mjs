@@ -113,7 +113,7 @@ test("every pre-push job receives the complete Git input without sharing a read 
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  for (const lane of ["unit", "--design", "--clippy"])
+  for (const lane of ["unit", "--design"])
     assert.equal(
       f.read(`${lane}-input`),
       refs,
@@ -437,8 +437,7 @@ function pushFixture(t, changes) {
   rmSync(path.join(f.dir, "node_modules"));
   mkdirSync(path.join(f.dir, "node_modules"));
   // Replace the borrowed bin/ with a fake cargo plus the real pinned hook
-  // tools: push fixtures exercise the Clippy lane's contract without paying
-  // a real cargo build, exactly like the fake Vitest below.
+  // tools: push fixtures prove that no pre-push lane runs a Rust build.
   rmSync(path.join(f.dir, "bin"));
   mkdirSync(path.join(f.dir, "bin"));
   for (const tool of ["node", "pnpm", "lefthook"]) {
@@ -488,6 +487,7 @@ exit 2
     "node_modules/vitest/vitest.mjs",
     `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 writeFileSync("push-args.json", JSON.stringify(process.argv.slice(2)));
+writeFileSync("push-workers", process.env.BUZZ_TEST_WORKERS ?? "unset");
 process.exit(existsSync("push-exit") ? Number(readFileSync("push-exit", "utf8")) : 0);
 `,
   );
@@ -520,7 +520,7 @@ for (const name of [
   "scripts/developer-settings.ts",
   "scripts/live-setup-probe.mjs",
 ]) {
-  test(`${name} selects related tests and deletion selects the full suite`, (t) => {
+  test(`${name} selects related tests and deletion leaves the full suite to CI`, (t) => {
     const f = pushFixture(t, { [name]: "export const value = 1;\n" });
     const result = f.push();
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -533,9 +533,14 @@ for (const name of [
     f.git("update-ref", "refs/remotes/origin/main", "HEAD");
     f.git("rm", name);
     f.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "delete source");
-    const deleted = f.push();
+    rmSync(path.join(f.dir, "push-args.json"));
+    const deleted = f.push("HEAD:refs/heads/deleted");
     assert.equal(deleted.status, 0, deleted.stdout + deleted.stderr);
-    assert.deepEqual(f.args(), ["run"]);
+    assert.match(
+      deleted.stdout + deleted.stderr,
+      /full JS unit suite runs in CI/,
+    );
+    assert.throws(() => f.args(), /ENOENT/);
   });
 }
 
@@ -556,7 +561,6 @@ for (const [file, content] of [
       result.stdout + result.stderr,
       /No design-system inputs changed/,
     );
-    assert.match(result.stdout + result.stderr, /No Rust inputs changed/);
     assert.throws(() => f.args(), /ENOENT/);
   });
 }
@@ -565,13 +569,13 @@ for (const path of [
   "crates/probe/src/lib.rs",
   "src/bundled/mesh-compute/compute/src/lib.rs",
 ]) {
-  test(`${path}-only push runs Clippy and blocks the push on a lint failure`, (t) => {
+  test(`${path}-only push leaves Clippy to CI`, (t) => {
     const f = pushFixture(t, {
       [path]: "pub fn value() -> usize {\n    2\n}\n",
     });
     const result = f.push();
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout + result.stderr, /Pre-push: Clippy/);
+    assert.doesNotMatch(result.stdout + result.stderr, /Clippy/);
     if (path.startsWith("crates/"))
       assert.match(
         result.stdout + result.stderr,
@@ -583,61 +587,107 @@ for (const path of [
           .args()
           .some((arg) => arg.endsWith("src/app/pages.integration.test.mjs")),
       );
-    assert.deepEqual(f.read("cargo-args").trim().split("\n"), [
-      "clippy",
-      "--workspace",
-      "--locked",
-      "--all-targets",
-      "--",
-      "-D",
-      "warnings",
-    ]);
-    const failed = f.run(
-      "git",
-      ["push", "./remote.git", "HEAD:refs/heads/fail"],
-      {
-        BUZZ_FAKE_CARGO_STATUS: "1",
-      },
-    );
-    assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
-    assert.match(failed.stdout + failed.stderr, /Pre-push: Clippy/);
-    assert.notEqual(
-      f.run("git", ["--git-dir=remote.git", "rev-parse", "refs/heads/fail"])
-        .status,
-      0,
-      "push reached the remote despite the Clippy failure",
-    );
+    assert.throws(() => f.read("cargo-args"), /ENOENT/);
   });
 }
 
-test("JS-only pushes skip Clippy; the lane stays independent of unit-test skip", (t) => {
+test("pre-push related tests default to one Vitest worker and honor an override", (t) => {
   const f = pushFixture(t, { "src/value.ts": "export const value = 1;\n" });
   const result = f.push();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout + result.stderr, /No Rust inputs changed/);
+  assert.equal(f.args()[0], "related");
+  assert.equal(f.read("push-workers"), "1");
+  const override = f.run(
+    "git",
+    ["push", "./remote.git", "HEAD:refs/heads/override"],
+    { BUZZ_TEST_WORKERS: "3" },
+  );
+  assert.equal(override.status, 0, override.stdout + override.stderr);
+  assert.equal(f.read("push-workers"), "3");
   assert.throws(() => f.read("cargo-args"), /ENOENT/);
 });
 
-test("shared config and unknown base conservatively run all JS unit tests", (t) => {
+// Two commits: `first` is the fork base, `second` is the branch's own work.
+function baseFixture(t) {
+  const f = pushFixture(t, { "src/first.ts": "export const first = 1;\n" });
+  const first = f.git("rev-parse", "HEAD").trim();
+  f.write("src/second.ts", "export const second = 2;\n");
+  f.git("add", "src/second.ts");
+  f.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "second");
+  const top = f.git("rev-parse", "--show-toplevel").trim();
+  const related = () =>
+    f
+      .args()
+      .filter(
+        (arg) =>
+          arg.startsWith(path.join(top, "src/")) && !arg.endsWith(".test.mjs"),
+      );
+  return { ...f, first, related, top };
+}
+
+test("origin/patched is preferred over origin/main as the push base", (t) => {
+  const f = baseFixture(t);
+  // origin/main still points at the design baseline, before both commits.
+  f.git("update-ref", "refs/remotes/origin/patched", f.first);
+  const result = f.push();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(f.related(), [path.join(f.top, "src/second.ts")]);
+});
+
+test("origin/HEAD names the push base ahead of origin/patched", (t) => {
+  const f = baseFixture(t);
+  f.git("update-ref", "refs/remotes/origin/patched", "HEAD~2");
+  f.git("update-ref", "refs/remotes/origin/trunk", f.first);
+  f.git(
+    "symbolic-ref",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/trunk",
+  );
+  const result = f.push();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(f.related(), [path.join(f.top, "src/second.ts")]);
+});
+
+test("shared config and unknown base typecheck and leave the full JS suite to CI", (t) => {
   const f = pushFixture(t, { "vitest.config.ts": "export default {};\n" });
   const shared = f.push();
   assert.equal(shared.status, 0, shared.stdout + shared.stderr);
   assert.match(shared.stdout + shared.stderr, /App foundations: no private/);
-  assert.deepEqual(f.args(), ["run"]);
+  assert.match(shared.stdout + shared.stderr, /Pre-push: TypeScript/);
+  assert.match(shared.stdout + shared.stderr, /full JS unit suite runs in CI/);
+  assert.throws(() => f.args(), /ENOENT/);
   f.git("update-ref", "-d", "refs/remotes/origin/main");
   const missing = f.push("HEAD:refs/heads/without-base");
   assert.equal(missing.status, 0, missing.stdout + missing.stderr);
   assert.match(missing.stdout + missing.stderr, /App foundations: no private/);
-  assert.deepEqual(f.args(), ["run"]);
+  assert.match(missing.stdout + missing.stderr, /No merge base with origin/);
+  assert.throws(() => f.args(), /ENOENT/);
+  // Type errors still block when the base is unknown.
+  f.write("untouched.ts", 'export const value: number = "wrong";\n');
+  const blocked = f.push("HEAD:refs/heads/without-base-again");
+  assert.notEqual(blocked.status, 0, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stdout + blocked.stderr, /TS2322/);
 });
 
-test("source deletion runs all JS tests instead of losing dependency coverage", (t) => {
-  const f = pushFixture(t, { "src/deleted.ts": "export const value = 1;\n" });
+test("source deletion tests remaining related sources, never the full suite", (t) => {
+  const f = pushFixture(t, {
+    "src/deleted.ts": "export const value = 1;\n",
+    "src/kept.ts": "export const kept = 1;\n",
+  });
   f.git("update-ref", "refs/remotes/origin/main", "HEAD");
   f.git("rm", "src/deleted.ts");
+  f.write("src/kept.ts", "export const kept = 2;\n");
+  f.git("add", "src/kept.ts");
   f.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "delete source");
   assert.equal(f.push().status, 0);
-  assert.deepEqual(f.args(), ["run"]);
+  const top = f.git("rev-parse", "--show-toplevel").trim();
+  assert.deepEqual(f.args(), [
+    "related",
+    "--run",
+    "--passWithNoTests",
+    path.join(top, "src/kept.ts"),
+    path.join(top, "src/app/pages.integration.test.mjs"),
+  ]);
 });
 
 test("a type error blocks the actual Git push before unit tests", (t) => {
@@ -942,7 +992,7 @@ test("real lhm composes isolated system commands with the repository jobs", {
     isolated,
   );
   assert.equal(push.status, 0, push.stdout + push.stderr);
-  for (const lane of ["unit", "--design", "--clippy"])
+  for (const lane of ["unit", "--design"])
     assert.equal(f.read(`${lane}-input`), f.read("real-lhm-input"));
   assert.match(f.read("real-lhm-input"), /refs\/heads\/probe/);
 });

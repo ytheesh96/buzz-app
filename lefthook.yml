@@ -28,6 +28,7 @@ pre-commit:
       stage_fixed: true
       run: bin/rustfmt --edition 2021 -- {staged_files}
 pre-push:
+  # Clippy is CI-only: a full-workspace build exceeds small hosts' memory.
   # Lefthook shares one cached stdin reader between jobs; serialize so every
   # lane receives the complete ref list.
   parallel: false
@@ -38,6 +39,3 @@ pre-push:
     - name: design-system
       use_stdin: true
       run: bin/node scripts/check-push.mjs --design
-    - name: rust-clippy
-      use_stdin: true
-      run: bin/node scripts/check-push.mjs --clippy
