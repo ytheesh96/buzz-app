@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import { ProviderDialogActions } from "../features/agents/ProviderDialogActions";
+import { attestRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import {
   addRemoteMachine,
   isValidSshTarget,
@@ -174,7 +175,14 @@ export function SshMachineForm({
         result,
       );
       if (!saved) throw new Error("This machine was removed.");
-      void refreshRemoteMachine(saved.id);
+      void refreshRemoteMachine(saved.id).then((probe) => {
+        if (probe?.role === "admin" && probe.machinePubkey) {
+          void attestRemoteMachineDiscovery({
+            machine: saved,
+            machinePubkey: probe.machinePubkey,
+          });
+        }
+      });
       if (alive.current) setDone({ machine: saved, result });
     } catch (reason) {
       if (alive.current)

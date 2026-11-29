@@ -113,6 +113,7 @@ fn native_command_permissions_isolate_webviews() {
         "nsec_backup_set_choice",
         "relay_sign",
         "identity_prepare_remote_agent_authorization",
+        "identity_prepare_machine_discovery_authorization",
         "identity_sign_builderlab_binding",
         "relay_decode_read_state",
         "relay_sign_read_state",

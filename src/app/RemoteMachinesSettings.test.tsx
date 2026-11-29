@@ -24,6 +24,12 @@ import { ProviderDialog } from "../bundled/agents/ProviderDialog";
 import { selfHostedProvider } from "../bundled/self-hosted-provider";
 import type { RegisteredAgentType } from "../features/agents/service";
 import { CloudIcon } from "../shared/design-system/icons";
+import { createRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
+import {
+  offerMachinePairing,
+  parseMachinePairingLink,
+  peekMachinePairing,
+} from "../features/agents/machine-pairing";
 import {
   addRemoteMachine,
   remoteMachinesSnapshot,
@@ -34,6 +40,9 @@ import {
 class StubWebSocket {
   static mode: "ok" | "fail" = "ok";
   static helloExtra: Record<string, unknown> = {};
+  static attestMode: "ok" | "unsupported" = "ok";
+  static calls: Array<{ method: string; params?: Record<string, unknown> }> =
+    [];
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
@@ -46,7 +55,15 @@ class StubWebSocket {
   }
 
   send(raw: string) {
-    const msg = JSON.parse(raw) as { id: number; method: string };
+    const msg = JSON.parse(raw) as {
+      id: number;
+      method: string;
+      params?: Record<string, unknown>;
+    };
+    StubWebSocket.calls.push({
+      method: msg.method,
+      ...(msg.params ? { params: msg.params } : {}),
+    });
     if (StubWebSocket.mode === "fail") {
       this.onmessage?.({
         data: JSON.stringify({ id: msg.id, error: "connection refused" }),
@@ -77,6 +94,14 @@ class StubWebSocket {
           result: { agents: [{ pubkey: "abc123", name: "MacBot" }] },
         }),
       });
+    } else if (msg.method === "machine.attest") {
+      this.onmessage?.({
+        data: JSON.stringify(
+          StubWebSocket.attestMode === "unsupported"
+            ? { id: msg.id, error: "Unknown method: machine.attest" }
+            : { id: msg.id, result: { attested: true } },
+        ),
+      });
     }
   }
 
@@ -87,22 +112,50 @@ class StubWebSocket {
   }
 }
 
+let discoveryController:
+  | ReturnType<typeof createRemoteMachineDiscovery>
+  | undefined;
+
 beforeEach(() => {
+  discoveryController?.stop();
+  discoveryController = undefined;
   localStorage.clear();
   resetRemoteMachinesCache();
   StubWebSocket.mode = "ok";
   StubWebSocket.helloExtra = {};
+  StubWebSocket.attestMode = "ok";
+  StubWebSocket.calls = [];
   vi.stubGlobal("WebSocket", StubWebSocket);
   tauri.isTauri.mockReturnValue(false);
   tauri.invoke.mockReset();
 });
 
 afterEach(() => {
+  discoveryController?.stop();
+  discoveryController = undefined;
   cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
   resetRemoteMachinesCache();
 });
+
+function connectDiscoveryRelay() {
+  const session = { read: vi.fn().mockResolvedValue([]) };
+  discoveryController = createRemoteMachineDiscovery({
+    relay: {
+      snapshot: () => ({
+        status: "ready",
+        origin: "https://relay.example.org",
+        viewer: "11".repeat(32),
+        cached: false,
+        session,
+      }),
+      subscribe: () => () => {},
+    } as never,
+    isTauri: () => true,
+    decryptStatuses: vi.fn().mockResolvedValue([]),
+  });
+}
 
 const selfHosted = {
   key: SELF_HOSTED_TYPE_KEY,
@@ -490,4 +543,151 @@ it("sets up a machine over SSH, shows progress and the sign-in hint, and saves i
   await user.click(screen.getByRole("button", { name: "Done" }));
   expect(await screen.findByText("SSH")).toBeVisible();
   expect(screen.getByText(/^mini · /)).toBeVisible();
+});
+
+it("opens Add machine prefilled from a buzz://pair link and saves only after the user confirms", async () => {
+  const user = userEvent.setup();
+  const pairing = parseMachinePairingLink(
+    "buzz://pair?url=ws%3A%2F%2F127.0.0.1%3A8467&name=Studio#token=bha_0123456789abcdef",
+  );
+  if (!pairing) throw new Error("expected a pairing");
+  offerMachinePairing(pairing);
+  renderManager();
+
+  const urlInput = await screen.findByLabelText(
+    "Pairing link or server address",
+  );
+  expect(urlInput).toHaveValue("ws://127.0.0.1:8467");
+  expect(screen.getByLabelText(/Machine name/)).toHaveValue("Studio");
+  expect(screen.getByText("Access token detected")).toBeVisible();
+  expect(screen.getByText(/Opened from a pairing link/)).toBeVisible();
+  expect(peekMachinePairing()).toBeUndefined();
+  // Nothing is saved until Connect and save.
+  expect(remoteMachinesSnapshot()).toHaveLength(0);
+
+  await user.click(screen.getByRole("button", { name: "Connect and save" }));
+  expect(await screen.findByText("Studio")).toBeVisible();
+  expect(remoteMachinesSnapshot()).toMatchObject([
+    {
+      name: "Studio",
+      url: "ws://127.0.0.1:8467",
+      token: "bha_0123456789abcdef",
+    },
+  ]);
+});
+
+it("cancelling a pairing link's Add machine saves nothing", async () => {
+  const user = userEvent.setup();
+  const pairing = parseMachinePairingLink(
+    "buzz://pair?url=wss%3A%2F%2Fbox.example.org#token=bha_0123456789abcdef",
+  );
+  if (!pairing) throw new Error("expected a pairing");
+  renderManager();
+  expect(screen.getByText("No remote machines connected")).toBeVisible();
+  // A link that arrives while the dialog is open shows too.
+  offerMachinePairing(pairing);
+  expect(
+    await screen.findByLabelText("Pairing link or server address"),
+  ).toHaveValue("wss://box.example.org");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByText("No remote machines connected")).toBeVisible();
+  expect(remoteMachinesSnapshot()).toHaveLength(0);
+});
+
+it("refuses to switch a wss:// machine to plaintext ws:// when editing", async () => {
+  const user = userEvent.setup();
+  addRemoteMachine({
+    name: "Box",
+    url: "wss://box.example.org/_buzz-host",
+    token: "bha_secret",
+  });
+  renderManager();
+  await user.click(screen.getByRole("button", { name: "Edit Box" }));
+  const urlInput = screen.getByLabelText("Pairing link or server address");
+  await user.clear(urlInput);
+  await user.type(urlInput, "ws://127.0.0.1:8467");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/paired over wss:\/\//)).toBeVisible();
+  expect(remoteMachinesSnapshot()[0]?.url).toBe(
+    "wss://box.example.org/_buzz-host",
+  );
+});
+
+it("auto-attests machine.attest with a kind=30003 proof on explicit admin add/save and ignores older hosts", async () => {
+  connectDiscoveryRelay();
+  const user = userEvent.setup();
+  const machinePubkey = "ab".repeat(32);
+  const ownerPubkey = "11".repeat(32);
+  const sig = "cd".repeat(64);
+  const proof = ["auth", ownerPubkey, "kind=30003", sig];
+  StubWebSocket.helloExtra = { machinePubkey };
+  tauri.isTauri.mockReturnValue(true);
+  tauri.invoke.mockImplementation(async (cmd) => {
+    if (cmd === "identity_prepare_machine_discovery_authorization")
+      return proof;
+    return null;
+  });
+
+  renderManager();
+  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
+  await user.click(screen.getByRole("button", { name: "Connect and save" }));
+
+  expect(await screen.findByText("Mac Mini")).toBeVisible();
+  await waitFor(() => {
+    expect(tauri.invoke).toHaveBeenCalledWith(
+      "identity_prepare_machine_discovery_authorization",
+      { machinePubkey },
+    );
+    expect(StubWebSocket.calls).toContainEqual({
+      method: "machine.attest",
+      params: { auth: proof, relay: "wss://relay.example.org" },
+    });
+  });
+
+  // Older buzz-host lacking machine.attest still saves cleanly without error.
+  StubWebSocket.calls = [];
+  StubWebSocket.attestMode = "unsupported";
+  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  await user.paste("wss://old-box.example.org/_buzz-host#token=bha_old123");
+  await user.click(screen.getByRole("button", { name: "Connect and save" }));
+  expect(await screen.findByText("Old Box")).toBeVisible();
+  expect(remoteMachinesSnapshot()).toHaveLength(2);
+});
+
+it("does not auto-attest guest machines or passive refreshes", async () => {
+  connectDiscoveryRelay();
+  const user = userEvent.setup();
+  const machinePubkey = "ab".repeat(32);
+  StubWebSocket.helloExtra = { role: "guest", machinePubkey };
+  tauri.isTauri.mockReturnValue(true);
+  tauri.invoke.mockResolvedValue([
+    "auth",
+    "11".repeat(32),
+    "kind=30003",
+    "cd".repeat(64),
+  ]);
+
+  renderManager();
+  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  await user.paste("wss://guest-box.example.org/_buzz-host#token=bhg_guest");
+  await user.click(screen.getByRole("button", { name: "Connect and save" }));
+  expect(await screen.findByText("Guest Box")).toBeVisible();
+  expect(tauri.invoke).not.toHaveBeenCalledWith(
+    "identity_prepare_machine_discovery_authorization",
+    expect.anything(),
+  );
+
+  // Passive refresh on an admin machine never calls machine.attest either.
+  StubWebSocket.helloExtra = { role: "admin", machinePubkey };
+  StubWebSocket.calls = [];
+  await user.click(screen.getByRole("button", { name: "Check Guest Box" }));
+  expect(await screen.findByText("Online")).toBeVisible();
+  expect(tauri.invoke).not.toHaveBeenCalledWith(
+    "identity_prepare_machine_discovery_authorization",
+    expect.anything(),
+  );
+  expect(
+    StubWebSocket.calls.some((call) => call.method === "machine.attest"),
+  ).toBe(false);
 });

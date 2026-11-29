@@ -690,18 +690,10 @@ async fn supervise(
 }
 
 /// Tauri state: one tunnel per SSH machine.
+#[derive(Default)]
 pub struct SshTunnels {
     tunnels: Mutex<HashMap<String, Tunnel>>,
     notify: Mutex<Option<Notify>>,
-}
-
-impl Default for SshTunnels {
-    fn default() -> Self {
-        Self {
-            tunnels: Mutex::default(),
-            notify: Mutex::default(),
-        }
-    }
 }
 
 impl SshTunnels {

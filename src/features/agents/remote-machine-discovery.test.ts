@@ -12,11 +12,14 @@ import {
   resetRemoteMachinesCache,
 } from "./remote-machines";
 import {
+  DISCOVERY_AUTH_CONDITION,
   DISCOVERY_REFRESH_INTERVAL_MS,
   DISCOVERY_STATUS_KIND,
   DISCOVERY_STATUS_TOPIC,
   type VerifiedRemoteMachineStatus,
   type WireStatusEvent,
+  activeDiscoveryRelayUrls,
+  attestRemoteMachineDiscovery,
   createRemoteMachineDiscovery,
   selectLatestMachineStatuses,
   startRemoteMachineDiscovery,
@@ -520,5 +523,113 @@ describe("remote-machine-discovery", () => {
       agentCount: 0,
     });
     controller.stop();
+  });
+
+  it("tracks active discovery relay URLs and submits kind=30003 machine.attest RPCs", async () => {
+    const read = vi.fn().mockResolvedValue([]);
+    const { relay } = createFakeRelay({
+      status: "ready",
+      viewer: VIEWER,
+      origin: "https://relay.example.org",
+      session: { read } as never,
+    });
+
+    const controller = createRemoteMachineDiscovery({
+      relay,
+      isTauri: () => true,
+      decryptStatuses: vi.fn().mockResolvedValue([]),
+    });
+    expect(activeDiscoveryRelayUrls()).toEqual(["wss://relay.example.org"]);
+
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    class FakeWs {
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(_url: string) {
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw) as {
+          id: number;
+          method: string;
+          params: Record<string, unknown>;
+        };
+        sent.push({ method: msg.method, params: msg.params });
+        this.onmessage?.({ data: JSON.stringify({ id: msg.id, result: {} }) });
+      }
+      close() {
+        this.onclose?.();
+      }
+    }
+
+    const proof = ["auth", VIEWER, DISCOVERY_AUTH_CONDITION, "3".repeat(128)];
+    const prepareAuth = vi.fn().mockResolvedValue(proof);
+    const machine = {
+      id: "m-1",
+      url: "wss://box.example.org/_buzz-host",
+      token: "bha_admin",
+      routes: [
+        { type: "wss" as const, url: "wss://box.example.org/_buzz-host" },
+      ],
+    };
+
+    const ok = await attestRemoteMachineDiscovery({
+      machine,
+      machinePubkey: MACHINE_KEY,
+      isTauri: () => true,
+      prepareAuth,
+      WebSocketImpl: FakeWs as unknown as typeof WebSocket,
+    });
+    expect(ok).toBe(true);
+    expect(prepareAuth).toHaveBeenCalledWith(MACHINE_KEY);
+    expect(sent).toEqual([
+      { method: "auth", params: { token: "bha_admin" } },
+      {
+        method: "machine.attest",
+        params: { auth: proof, relay: "wss://relay.example.org" },
+      },
+    ]);
+
+    // Refuses non-kind=30003 proofs and non-desktop environments.
+    expect(
+      await attestRemoteMachineDiscovery({
+        machine,
+        machinePubkey: MACHINE_KEY,
+        isTauri: () => true,
+        prepareAuth: vi
+          .fn()
+          .mockResolvedValue(["auth", VIEWER, "", "3".repeat(128)]),
+        WebSocketImpl: FakeWs as unknown as typeof WebSocket,
+      }),
+    ).toBe(false);
+    expect(
+      await attestRemoteMachineDiscovery({
+        machine,
+        machinePubkey: MACHINE_KEY,
+        isTauri: () => false,
+        prepareAuth,
+        WebSocketImpl: FakeWs as unknown as typeof WebSocket,
+      }),
+    ).toBe(false);
+
+    // machine.attest requires a relay; do not sign or send an incomplete RPC.
+    const prepareWithoutRelay = vi.fn().mockResolvedValue(proof);
+    const callsBeforeNoRelay = sent.length;
+    expect(
+      await attestRemoteMachineDiscovery({
+        machine,
+        machinePubkey: MACHINE_KEY,
+        isTauri: () => true,
+        relayUrls: [],
+        prepareAuth: prepareWithoutRelay,
+        WebSocketImpl: FakeWs as unknown as typeof WebSocket,
+      }),
+    ).toBe(false);
+    expect(prepareWithoutRelay).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(callsBeforeNoRelay);
+
+    controller.stop();
+    expect(activeDiscoveryRelayUrls()).toEqual([]);
   });
 });

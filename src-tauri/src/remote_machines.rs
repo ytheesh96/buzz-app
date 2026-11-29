@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 const STATUS_KIND: u16 = 30003;
+const STATUS_AUTH_CONDITION: &str = "kind=30003";
 const STATUS_TOPIC: &str = "buzz-host-status";
 const COORDINATE_PREFIX: &str = "buzz-host:";
 const MAX_EVENTS: usize = 64;
@@ -137,15 +138,15 @@ fn machine_id_ok(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// NIP-OA: `owner` signed sha256("nostr:agent-auth:<agent>:") with BIP-340.
-fn owner_attests(owner: &str, signature: &str, agent: &str) -> bool {
+/// NIP-OA: `owner` signed sha256("nostr:agent-auth:<agent>:<condition>") with BIP-340.
+fn owner_attests(owner: &str, condition: &str, signature: &str, agent: &str) -> bool {
     let (Ok(owner), Ok(signature)) = (
         owner.parse::<XOnlyPublicKey>(),
         signature.parse::<Signature>(),
     ) else {
         return false;
     };
-    let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:"));
+    let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:{condition}"));
     Secp256k1::verification_only()
         .verify_schnorr(&signature, &digest, &owner)
         .is_ok()
@@ -181,7 +182,8 @@ fn authenticate(raw: &serde_json::Value, viewer: &str) -> Option<Candidate> {
     let [_, owner, condition, signature] = &auth[..] else {
         return None;
     };
-    if owner != viewer || !condition.is_empty() || !owner_attests(owner, signature, &pubkey) {
+    let condition_ok = condition.is_empty() || condition == STATUS_AUTH_CONDITION;
+    if owner != viewer || !condition_ok || !owner_attests(owner, condition, signature, &pubkey) {
         return None;
     }
     Some(Candidate {
@@ -300,14 +302,22 @@ mod tests {
             .sign_schnorr_no_aux_rand(digest, &pair(secret))
             .to_string()
     }
-    fn auth(signer: [u8; 32], owner: &str, agent: &str) -> Vec<String> {
-        let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:"));
+    fn auth_with_condition(
+        signer: [u8; 32],
+        owner: &str,
+        agent: &str,
+        condition: &str,
+    ) -> Vec<String> {
+        let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:{condition}"));
         vec![
             "auth".into(),
             owner.into(),
-            String::new(),
+            condition.into(),
             schnorr(signer, &digest),
         ]
+    }
+    fn auth(signer: [u8; 32], owner: &str, agent: &str) -> Vec<String> {
+        auth_with_condition(signer, owner, agent, "")
     }
     fn encrypt(from: [u8; 32], to: &str, plaintext: &str) -> String {
         nip44::encrypt(
@@ -403,6 +413,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepts_a_kind_30003_scoped_attestation() {
+        let viewer = hex_of(VIEWER);
+        let machine = hex_of(MACHINE);
+        let mut scoped_tags = tags("m-1");
+        scoped_tags.pop();
+        scoped_tags.push(auth_with_condition(
+            VIEWER,
+            &viewer,
+            &machine,
+            STATUS_AUTH_CONDITION,
+        ));
+        let event = status_event(&scoped_tags, &payload("m-1", "online"));
+        let statuses = verify(vec![event]).await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].pubkey, machine);
+        assert_eq!(statuses[0].payload.machine_id, "m-1");
+    }
+
+    #[tokio::test]
     async fn rejects_tampered_events_without_aborting_the_batch() {
         let valid = status_event(&tags("m-1"), &payload("m-1", "online"));
         let mut content = valid.clone();
@@ -432,9 +461,13 @@ mod tests {
         let forged = with_auth(Some(auth(STRANGER, &viewer, &machine)));
         // The viewer's real proof, but for a different agent key.
         let other_agent = with_auth(Some(auth(VIEWER, &viewer, &hex_of(STRANGER))));
-        let mut conditioned = auth(VIEWER, &viewer, &machine);
-        conditioned[2] = "kind=1".into();
-        let conditioned = with_auth(Some(conditioned));
+        let conditioned = with_auth(Some(auth_with_condition(
+            VIEWER, &viewer, &machine, "kind=1",
+        )));
+        // Valid unconditional signature replayed with kind=30003 condition must fail.
+        let mut swapped_condition = auth(VIEWER, &viewer, &machine);
+        swapped_condition[2] = STATUS_AUTH_CONDITION.into();
+        let swapped_condition = with_auth(Some(swapped_condition));
         let mut twice = tags("m-1");
         twice.push(auth(VIEWER, &viewer, &machine));
         let twice = status_event(&twice, &payload("m-1", "online"));
@@ -444,6 +477,7 @@ mod tests {
             forged,
             other_agent,
             conditioned,
+            swapped_condition,
             twice,
         ];
         assert!(verify(events).await.is_empty());

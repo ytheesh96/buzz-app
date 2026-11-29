@@ -1,24 +1,31 @@
 import { invoke, isTauri as defaultIsTauri } from "@tauri-apps/api/core";
-import { communityDestination } from "../communities/destination";
+import { communityDestination, relayAddress } from "../communities/destination";
 import type { CommunityReader } from "../communities/service";
 import type { ReadFilter } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
+import { resolveMachineWebSocketCandidates } from "./iroh-tunnel";
 import {
   DISCOVERY_FRESHNESS_MS,
   mergeDiscoveredMachine,
+  parseMachineInput,
   remoteMachinesSnapshot,
   remoteMachineStatusesSnapshot,
   sweepStaleDiscoveredMachines,
   updateDiscoveredMachineStatus,
+  type RemoteMachine,
   type RemoteMachineCapabilities,
   type RemoteMachineRoute,
 } from "./remote-machines";
 
 export const DISCOVERY_STATUS_KIND = 30003;
+export const DISCOVERY_AUTH_CONDITION = `kind=${DISCOVERY_STATUS_KIND}`;
 export const DISCOVERY_STATUS_TOPIC = "buzz-host-status";
 export const DISCOVERY_REFRESH_INTERVAL_MS = 45_000;
 const MAX_CANDIDATE_EVENTS = 64;
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX128 = /^[0-9a-f]{128}$/;
+const LOOPBACK_TUNNEL_URL = /^ws:\/\/127\.0\.0\.1:\d{1,5}(?:\/t\/|\/?$)/;
 
 export type WireStatusEvent = Readonly<{
   id: string;
@@ -196,6 +203,258 @@ function collectReadySessions(
   }
 
   return { viewer, sessions };
+}
+
+type DiscoveryRelaySource = Readonly<{
+  relay?: RelayData | undefined;
+  communityReader?: CommunityReader | undefined;
+}>;
+
+const activeDiscoverySources = new Set<DiscoveryRelaySource>();
+
+function collectReadyRelayUrls(
+  relay: RelayData | undefined,
+  communityReader: CommunityReader | undefined,
+): readonly string[] {
+  const account = communityReader?.snapshot();
+  const active = relay?.snapshot();
+  const viewer = account?.viewer ?? active?.viewer;
+  if (!viewer) return [];
+  const urls = new Set<string>();
+  const add = (origin: string | undefined) => {
+    if (!origin) return;
+    try {
+      urls.add(relayAddress(origin));
+    } catch {
+      // Ignore malformed origins.
+    }
+  };
+  if (
+    active?.status === "ready" &&
+    !active.cached &&
+    active.viewer === viewer
+  ) {
+    add(active.origin);
+  }
+  if (communityReader && account?.viewer === viewer) {
+    for (const membership of account.memberships) {
+      let communityOrigin: string;
+      try {
+        communityOrigin = communityDestination(membership.id).url;
+      } catch {
+        continue;
+      }
+      const retained = communityReader.retained({ viewer, communityOrigin });
+      if (
+        retained?.status === "ready" &&
+        !retained.cached &&
+        retained.viewer === viewer
+      ) {
+        add(communityOrigin);
+      }
+    }
+  }
+  return [...urls];
+}
+
+/** Connected community relay `wss://` URLs currently monitored for machine discovery. */
+export function activeDiscoveryRelayUrls(): readonly string[] {
+  const urls = new Set<string>();
+  for (const source of activeDiscoverySources) {
+    for (const url of collectReadyRelayUrls(
+      source.relay,
+      source.communityReader,
+    )) {
+      urls.add(url);
+    }
+  }
+  return [...urls];
+}
+
+function sendMachineAttestRpc({
+  url,
+  token,
+  auth,
+  relays,
+  allowLoopbackTunnel,
+  timeoutMs,
+  WebSocketImpl,
+}: {
+  url: string;
+  token: string;
+  auth: readonly string[];
+  relays: readonly string[];
+  allowLoopbackTunnel: boolean;
+  timeoutMs: number;
+  WebSocketImpl: new (url: string) => WebSocket;
+}): Promise<boolean> {
+  const tunnelled = allowLoopbackTunnel && LOOPBACK_TUNNEL_URL.test(url);
+  const parsed = tunnelled ? { url, token: undefined } : parseMachineInput(url);
+  if ("error" in parsed && parsed.error) return Promise.resolve(false);
+  const cleanUrl = parsed.url;
+  const cleanToken = (parsed.token ?? token).trim();
+
+  return new Promise<boolean>((resolve) => {
+    let ws: WebSocket;
+    let settled = false;
+    let nextId = 1;
+    const pending = new Map<
+      number,
+      { resolve(value: unknown): void; reject(reason: Error): void }
+    >();
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const entry of pending.values()) entry.reject(new Error("closed"));
+      pending.clear();
+      try {
+        ws?.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
+      resolve(ok);
+    };
+
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    try {
+      ws = new WebSocketImpl(cleanUrl);
+    } catch {
+      finish(false);
+      return;
+    }
+
+    const rpc = (method: string, params: Record<string, unknown> = {}) =>
+      new Promise<unknown>((res, rej) => {
+        const id = nextId++;
+        pending.set(id, { resolve: res, reject: rej });
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          pending.delete(id);
+          rej(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+
+    ws.onmessage = (event) => {
+      let msg: { id?: number; result?: unknown; error?: string };
+      try {
+        msg = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (typeof msg.id !== "number") return;
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(new Error(msg.error));
+      else entry.resolve(msg.result);
+    };
+
+    ws.onopen = () => {
+      void (async () => {
+        try {
+          if (cleanToken) {
+            await rpc("auth", { token: cleanToken });
+          }
+          let anyOk = false;
+          for (const relay of relays) {
+            try {
+              await rpc("machine.attest", { auth, relay });
+              anyOk = true;
+            } catch {
+              // Keep trying remaining relays; older hosts or restricted allowCommunities fail cleanly.
+            }
+          }
+          finish(anyOk);
+        } catch {
+          finish(false);
+        }
+      })();
+    };
+
+    ws.onclose = () => finish(false);
+  });
+}
+
+/**
+ * Best-effort zero-agent discovery attestation for an explicitly added/saved
+ * admin machine. Signs a `kind=30003`-scoped NIP-OA proof via the native
+ * signer and calls `machine.attest { auth, relay }` on the host. Never call
+ * from passive/background probes; never throws and silently ignores older
+ * hosts that do not support `machine.attest`.
+ */
+export async function attestRemoteMachineDiscovery({
+  machine,
+  machinePubkey,
+  url,
+  allowLoopbackTunnel = false,
+  relayUrls,
+  timeoutMs = 10_000,
+  isTauri = defaultIsTauri,
+  prepareAuth,
+  WebSocketImpl = WebSocket,
+}: {
+  machine: Pick<RemoteMachine, "id" | "url" | "routes" | "token">;
+  machinePubkey: string;
+  url?: string;
+  allowLoopbackTunnel?: boolean;
+  relayUrls?: readonly string[];
+  timeoutMs?: number;
+  isTauri?: () => boolean;
+  prepareAuth?: (pubkey: string) => Promise<readonly string[]>;
+  WebSocketImpl?: new (url: string) => WebSocket;
+}): Promise<boolean> {
+  try {
+    if (!isTauri()) return false;
+    const cleanPubkey = machinePubkey.trim().toLowerCase();
+    if (!HEX64.test(cleanPubkey)) return false;
+    const relays = [...new Set(relayUrls ?? activeDiscoveryRelayUrls())].filter(
+      (r) => /^wss?:\/\/[^\s#]+$/.test(r),
+    );
+    if (relays.length === 0) return false;
+    const auth = prepareAuth
+      ? await prepareAuth(cleanPubkey)
+      : await invoke<string[]>(
+          "identity_prepare_machine_discovery_authorization",
+          { machinePubkey: cleanPubkey },
+        );
+    if (
+      !Array.isArray(auth) ||
+      auth.length !== 4 ||
+      auth[0] !== "auth" ||
+      typeof auth[1] !== "string" ||
+      !HEX64.test(auth[1]) ||
+      auth[2] !== DISCOVERY_AUTH_CONDITION ||
+      typeof auth[3] !== "string" ||
+      !HEX128.test(auth[3])
+    ) {
+      return false;
+    }
+    const candidates = url
+      ? [{ url, allowLoopbackTunnel }]
+      : (await resolveMachineWebSocketCandidates(machine)).map((candidate) => ({
+          url: candidate.url,
+          allowLoopbackTunnel: candidate.routeType !== "wss",
+        }));
+    for (const candidate of candidates) {
+      const ok = await sendMachineAttestRpc({
+        url: candidate.url,
+        token: machine.token,
+        auth,
+        relays,
+        allowLoopbackTunnel: candidate.allowLoopbackTunnel,
+        timeoutMs,
+        WebSocketImpl,
+      });
+      if (ok) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function defaultDecryptStatuses(
@@ -425,6 +684,12 @@ export function createRemoteMachineDiscovery(
     });
   };
 
+  const source: DiscoveryRelaySource = {
+    relay: options.relay,
+    communityReader: options.communityReader,
+  };
+  activeDiscoverySources.add(source);
+
   const unsubRelay = options.relay?.subscribe(scheduleRefresh);
   const unsubCommunities = options.communityReader?.subscribe(scheduleRefresh);
   const refreshTimer = setInterval(() => {
@@ -438,6 +703,7 @@ export function createRemoteMachineDiscovery(
     stop() {
       if (disposed) return;
       disposed = true;
+      activeDiscoverySources.delete(source);
       pendingRefresh = false;
       clearInterval(refreshTimer);
       if (stalenessTimer !== undefined) {
