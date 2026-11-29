@@ -9,7 +9,8 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("bundles Remote Agents and Viewport after the rest", () => {
+it("bundles Self-hosted Agents and Viewport after the rest", () => {
+  expect(orgPlugins[0]?.manifest.name).toBe("Self-hosted Agents");
   expect(orgPlugins.map(({ manifest }) => manifest.id)).toEqual([
     "local.buzz-host",
     "local.buzz-host.viewport",

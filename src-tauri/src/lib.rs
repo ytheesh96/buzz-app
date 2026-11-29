@@ -11,6 +11,7 @@ mod oauth_callback;
 use oauth_callback::OAuthCallbackHost;
 #[cfg(test)]
 mod browser_permissions_tests;
+mod local_buzz_host;
 mod pairing;
 mod qr;
 #[cfg(unix)]
@@ -769,6 +770,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         ssh_machines::ssh_tunnel_open,
         ssh_machines::ssh_tunnel_close,
         ssh_machines::ssh_tunnel_states,
+        local_buzz_host::local_buzz_host_status,
+        local_buzz_host::local_buzz_host_up,
+        local_buzz_host::local_buzz_host_down,
+        local_buzz_host::local_buzz_host_restart,
+        local_buzz_host::local_buzz_host_set_tailscale_serve,
+        local_buzz_host::local_buzz_host_pair,
         sharing::share_image,
         identity_restore,
         identity_import,
@@ -1294,6 +1301,7 @@ pub fn run() {
         .manage(MeshHost::default())
         .manage(iroh_tunnel::IrohTunnelManager::default())
         .manage(ssh_machines::SshTunnels::default())
+        .manage(local_buzz_host::LocalBuzzHost::default())
         .manage(keep_awake::KeepAwake::default())
         .manage(identity)
         .manage(archive::ArchiveHost::default())
