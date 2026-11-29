@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -14,7 +14,6 @@ const childEnv = (extra = {}) => {
 };
 const head = git("rev-parse", "HEAD");
 const design = process.argv.includes("--design");
-const clippy = process.argv.includes("--clippy");
 const refs = readFileSync(0, "utf8")
   .trim()
   .split("\n")
@@ -27,16 +26,20 @@ if (!updates.some(([, sha]) => sha === head)) process.exit(0);
 
 // Use the local merge base, never fetch or install during a push. Every PR gets
 // the full suites in CI; this is fast feedback, not proof for arbitrary refs or
-// uncommitted work. A missing base conservatively runs the full JS unit suite.
-const base = spawnSync(
-  "git",
-  ["merge-base", "HEAD", "refs/remotes/origin/main"],
-  {
-    encoding: "utf8",
-  },
-);
-let args = ["run"];
-if (base.status === 0) {
+// uncommitted work. The base is the remote's default branch (`origin/HEAD`),
+// then `origin/patched` (the fork's integration branch), then `origin/main`.
+// The full Vitest suite never runs here: it needs more memory than small hosts
+// have, and CI runs it on every PR.
+const base = ["HEAD", "patched", "main"]
+  .map((name) =>
+    spawnSync("git", ["merge-base", "HEAD", `refs/remotes/origin/${name}`], {
+      encoding: "utf8",
+    }),
+  )
+  .find((result) => result.status === 0);
+let args;
+let skipped = "No merge base with origin; full JS unit suite runs in CI.";
+if (base) {
   const changed = (filter = "") =>
     execFileSync(
       "git",
@@ -58,16 +61,6 @@ if (base.status === 0) {
     /^(?:vite\.config\.ts|(?:src|browser-host)\/.*\.(?:[cm]?[jt]sx?)|scripts\/(?:developer-settings(?:\.test)?\.(?:ts|mjs)|live-setup-probe(?:\.test)?\.mjs))$/s;
   const shared =
     /^(?:package\.json|pnpm-lock\.yaml|vitest\.config\.[cm]?[jt]s|tsconfig[^/]*\.json|tests\/relay-config\.ts|bin\/)/;
-  const rust =
-    /^(?:crates\/|src-tauri\/|src\/bundled\/mesh-compute\/compute\/|bin\/|rust-toolchain[^/]*|Cargo\.(?:toml|lock)|clippy\.toml)/;
-  if (clippy) {
-    if (!files.some((file) => rust.test(file))) {
-      console.log(
-        "No Rust inputs changed; Clippy runs in CI; remaining checks run in CI.",
-      );
-      process.exit(0);
-    }
-  }
   if (design) {
     const input =
       /^(?:src\/.*\.(?:css|tsx?|jsx?)$|tests\/fixtures\/design-system(?:\/|\.html$)|scripts\/design-system\/|(?:vite|vitest)\.design\.config\.|scripts\/check-push\.mjs$|lefthook\.yml$)/s;
@@ -78,10 +71,13 @@ if (base.status === 0) {
       process.exit(0);
     }
   }
-  const full =
+  const broad =
     files.some((file) => shared.test(file)) ||
     changed("D").some((file) => source.test(file));
-  const related = new Set(files.filter((file) => source.test(file)));
+  // Deleted files have no import graph left to walk.
+  const related = new Set(
+    files.filter((file) => source.test(file) && existsSync(file)),
+  );
   // These tests read files or load app composition outside Vitest's import graph.
   if (files.includes("src/shared/styles/tokens.css"))
     related.add("src/shared/theme/tokens.test.ts");
@@ -91,37 +87,20 @@ if (base.status === 0) {
     related.add("browser-host/vite-config.test.mjs");
   if (files.some((file) => file.startsWith("src/")))
     related.add("src/app/pages.integration.test.mjs");
-  if (!design && !clippy && !full && !related.size) {
+  if (!design && !broad && !related.size) {
     console.log("No JS unit-test inputs changed; remaining checks run in CI.");
     process.exit(0);
   }
-  if (!full)
+  if (related.size)
     args = [
       "related",
       "--run",
       "--passWithNoTests",
       ...Array.from(related, (file) => resolve(file)),
     ];
-}
-if (clippy) {
-  console.log("Pre-push: Clippy; no installs, tests or browsers.");
-  const result = spawnSync(
-    resolve("bin/cargo"),
-    [
-      // Same invocation as the `native` CI lane and `just scan`; the excluded
-      // vendored patch is still compiled through its workspace dependents.
-      "clippy",
-      "--workspace",
-      "--locked",
-      "--all-targets",
-      "--",
-      "-D",
-      "warnings",
-    ],
-    { stdio: "inherit", env: childEnv() },
-  );
-  if (result.error) console.error(result.error.message);
-  process.exit(result.status ?? 1);
+  else
+    skipped =
+      "Shared JS config or deleted sources only; full JS unit suite runs in CI.";
 }
 if (design) {
   console.log("Pre-push: design types and guards; no installs or builds.");
@@ -156,10 +135,18 @@ const types = spawnSync(
 );
 if (types.error) console.error(types.error.message);
 if (types.status !== 0) process.exit(types.status ?? 1);
+if (!args) {
+  console.log(skipped);
+  process.exit(0);
+}
 const result = spawnSync(
   process.execPath,
   [resolve("node_modules/vitest/vitest.mjs"), ...args],
-  { stdio: "inherit", env: childEnv() },
+  {
+    stdio: "inherit",
+    // One worker by default keeps the hook within small hosts' memory.
+    env: childEnv({ BUZZ_TEST_WORKERS: process.env.BUZZ_TEST_WORKERS ?? "1" }),
+  },
 );
 if (result.error) console.error(result.error.message);
 process.exit(result.status ?? 1);
