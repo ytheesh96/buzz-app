@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { attestRemoteMachineDiscovery } from "./remote-machine-discovery";
 import {
   addRemoteMachine,
+  removeRemoteMachine,
   remoteMachinesSnapshot,
   resetRemoteMachinesCache,
 } from "./remote-machines";
@@ -95,6 +97,7 @@ describe("adoptLocalBuzzHost", () => {
       probeMachine,
       attestMachine,
       refreshMachine,
+      activeRelays: () => ["wss://relay.example.org"],
     });
 
     expect(result.machine).not.toBeNull();
@@ -104,13 +107,14 @@ describe("adoptLocalBuzzHost", () => {
       { type: "wss", url: "ws://127.0.0.1:8467" },
       { type: "iroh", nodeId: "irohnode1234567890" },
     ]);
-    expect(result.attested).toBe(true);
-    expect(result.pendingAttestation).toBeNull();
+    expect(result.attestedRelays).toEqual(["wss://relay.example.org"]);
+    expect(result.attestation?.machinePubkey).toBe(MACHINE_PUBKEY);
     expect(attestMachine).toHaveBeenCalledWith(
       expect.objectContaining({
         machinePubkey: MACHINE_PUBKEY,
         url: "ws://127.0.0.1:8467",
         allowLoopbackTunnel: false,
+        relayUrls: ["wss://relay.example.org"],
       }),
     );
     expect(refreshMachine).toHaveBeenCalledWith(result.machine?.id);
@@ -187,10 +191,7 @@ describe("createLocalBuzzHostController", () => {
     let relays: readonly string[] = [];
     const seenPhases: string[] = [];
 
-    const attestMachine = vi
-      .fn()
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+    const attestMachine = vi.fn().mockResolvedValue(true);
 
     const controller = createLocalBuzzHostController({
       isTauri: () => true,
@@ -237,12 +238,143 @@ describe("createLocalBuzzHostController", () => {
     expect(controller.snapshot().phase).toBe("running");
     expect(controller.snapshot().logs).toContain("checksum ok");
     expect(controller.snapshot().attested).toBe(false);
+    expect(attestMachine).not.toHaveBeenCalled();
 
-    // Relay becomes ready -> pending attestation runs once.
+    // Relay becomes ready -> the proof is sent to it once.
     relays = ["wss://relay.example.org"];
     await controller.tryPendingAttestation();
-    expect(attestMachine).toHaveBeenCalledTimes(2);
+    expect(attestMachine).toHaveBeenCalledTimes(1);
     expect(controller.snapshot().attested).toBe(true);
+    await controller.tryPendingAttestation();
+    expect(attestMachine).toHaveBeenCalledTimes(1);
+  });
+
+  describe("discovery proof", () => {
+    const RELAY_A = "wss://a.example.org";
+    const RELAY_B = "wss://b.example.org";
+
+    function setup(options: {
+      relays: () => readonly string[];
+      attestMachine: Mock<typeof attestRemoteMachineDiscovery>;
+      installKind?: "portable" | "external";
+    }) {
+      const installKind = options.installKind ?? "portable";
+      const down = vi.fn().mockResolvedValue({
+        installKind,
+        stopped: installKind === "portable",
+      });
+      const controller = createLocalBuzzHostController({
+        isTauri: () => true,
+        activeRelays: options.relays,
+        status: vi.fn().mockResolvedValue(
+          makeStatus({
+            installKind,
+            discovery: { enabled: true, relays: [], attested: false },
+          }),
+        ),
+        up: vi.fn().mockResolvedValue(makeUp({ installKind })),
+        down,
+        probeMachine: vi.fn().mockResolvedValue({
+          machineId: "machine-local-1",
+          machinePubkey: MACHINE_PUBKEY,
+          platform: "linux",
+          host: "m1",
+          role: "admin",
+          agents: [],
+        }),
+        attestMachine: options.attestMachine,
+        refreshMachine: vi.fn().mockResolvedValue(undefined),
+      });
+      return { controller, down };
+    }
+
+    it("attests a relay connected after another relay already succeeded", async () => {
+      let relays: readonly string[] = [RELAY_A];
+      const attestMachine = vi
+        .fn<typeof attestRemoteMachineDiscovery>()
+        .mockResolvedValue(true);
+      const { controller } = setup({ relays: () => relays, attestMachine });
+
+      await controller.setEnabled(true);
+      expect(attestMachine).toHaveBeenCalledTimes(1);
+      expect(attestMachine).toHaveBeenLastCalledWith(
+        expect.objectContaining({ relayUrls: [RELAY_A] }),
+      );
+      expect(controller.snapshot().attested).toBe(true);
+
+      relays = [RELAY_A, RELAY_B];
+      await controller.tryPendingAttestation();
+      expect(attestMachine).toHaveBeenCalledTimes(2);
+      expect(attestMachine).toHaveBeenLastCalledWith(
+        expect.objectContaining({ relayUrls: [RELAY_B] }),
+      );
+      expect(controller.snapshot().attested).toBe(true);
+    });
+
+    it("is not attested while a connected relay lacks the proof, and retries only that relay", async () => {
+      const attestMachine = vi
+        .fn<typeof attestRemoteMachineDiscovery>()
+        .mockImplementation(
+          async ({ relayUrls }) => relayUrls?.[0] === RELAY_A,
+        );
+      const { controller } = setup({
+        relays: () => [RELAY_A, RELAY_B],
+        attestMachine,
+      });
+
+      await controller.setEnabled(true);
+      expect(attestMachine).toHaveBeenCalledTimes(2);
+      expect(controller.snapshot().attested).toBe(false);
+
+      attestMachine.mockResolvedValue(true);
+      await controller.tryPendingAttestation();
+      expect(attestMachine).toHaveBeenCalledTimes(3);
+      expect(attestMachine).toHaveBeenLastCalledWith(
+        expect.objectContaining({ relayUrls: [RELAY_B] }),
+      );
+      expect(controller.snapshot().attested).toBe(true);
+    });
+
+    it("sends no proof after an external host is turned off and a relay later connects", async () => {
+      let relays: readonly string[] = [];
+      const attestMachine = vi
+        .fn<typeof attestRemoteMachineDiscovery>()
+        .mockResolvedValue(true);
+      const { controller, down } = setup({
+        relays: () => relays,
+        attestMachine,
+        installKind: "external",
+      });
+
+      await controller.setEnabled(true);
+      expect(attestMachine).not.toHaveBeenCalled();
+
+      await controller.setEnabled(false);
+      expect(down).toHaveBeenCalledOnce();
+      expect(controller.snapshot().status?.running).toBe(true);
+
+      relays = [RELAY_A];
+      await controller.tryPendingAttestation();
+      expect(attestMachine).not.toHaveBeenCalled();
+      expect(controller.snapshot().attested).toBe(false);
+    });
+
+    it("sends no proof once the adopted machine is removed", async () => {
+      let relays: readonly string[] = [];
+      const attestMachine = vi
+        .fn<typeof attestRemoteMachineDiscovery>()
+        .mockResolvedValue(true);
+      const { controller } = setup({ relays: () => relays, attestMachine });
+
+      await controller.setEnabled(true);
+      const machine = remoteMachinesSnapshot()[0];
+      expect(machine).toBeDefined();
+      removeRemoteMachine(machine?.id ?? "");
+
+      relays = [RELAY_A];
+      await controller.tryPendingAttestation();
+      expect(attestMachine).not.toHaveBeenCalled();
+    });
   });
 
   it("updates publicGuestUrl while preserving the local loopback route when toggling Tailscale Serve on and off", async () => {
@@ -292,6 +424,30 @@ describe("createLocalBuzzHostController", () => {
     expect(remoteMachinesSnapshot()[0]?.url).toBe("ws://127.0.0.1:8467");
     expect(remoteMachinesSnapshot()[0]?.publicGuestUrl).toBeNull();
     expect(controller.snapshot().status?.tailscaleServeActive).toBe(false);
+  });
+
+  it("refreshes the status when toggling Tailscale Serve fails, since Serve may be live", async () => {
+    const status = vi.fn().mockResolvedValue(
+      makeStatus({
+        tailscaleServeActive: true,
+        publicGuestUrl: "wss://m1.example.ts.net/_buzz-host",
+      }),
+    );
+    const controller = createLocalBuzzHostController({
+      isTauri: () => true,
+      status,
+      setTailscaleServe: vi
+        .fn()
+        .mockRejectedValue(new Error("Could not turn off Tailscale Serve")),
+    });
+
+    await controller.setTailscaleServe(false);
+    expect(status).toHaveBeenCalledOnce();
+    expect(controller.snapshot()).toMatchObject({
+      tailscalePending: false,
+      error: "Could not turn off Tailscale Serve",
+    });
+    expect(controller.snapshot().status?.tailscaleServeActive).toBe(true);
   });
 
   it("is off by default and starts nothing on app start until turned on", async () => {

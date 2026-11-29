@@ -7,8 +7,11 @@
 //!   - `~/.local/bin/buzz-host -> ~/.local/share/buzz-host/runtime/current/bin/buzz-host`
 //!
 //! Externally deployed installs (`deploy.sh` from a source checkout into
-//! `~/.local/lib/buzz-host`, which leaves no `.bundle-id` stamp) are detected
-//! read-only and never overwritten, restarted, or stopped.
+//! `~/.local/lib/buzz-host`) are detected read-only and never overwritten,
+//! restarted, or stopped. `deploy.sh` never removes a `.bundle-id` stamp left by
+//! an earlier portable install, so the stamp alone proves nothing: an install is
+//! Buzz-managed only while its server file is byte-identical to the one in the
+//! installed bundle that the stamp names.
 //!
 //! Quitting Buzz Desktop intentionally leaves `buzz-host` running as an OS service
 //! (`systemd --user` / `launchd`). Only turning "Host on this computer" off runs
@@ -339,13 +342,41 @@ fn resolve_portable_cli(paths: &HostPaths, effective_path: &OsStr) -> Option<Pat
     find_on_path("buzz-host", effective_path)
 }
 
-/// `buzz-host up` installs a bundle into `~/.local/lib/buzz-host` and stamps it
+/// True when `~/.local/lib/buzz-host` is what `buzz-host up` deployed from a
+/// bundle in `runtime_dir`: the `.bundle-id` stamp names an installed bundle and
+/// the deployed server file is byte-identical to that bundle's own. A source
+/// `deploy.sh` run replaces the server file and leaves any older stamp behind, so
+/// it fails the byte comparison. The previous bundle is kept on upgrade, so an
+/// upgrade whose `up` failed still matches.
+fn lib_matches_installed_bundle(paths: &HostPaths) -> bool {
+    let Some(stamp) = read_trimmed_file(&paths.bundle_stamp) else {
+        return false;
+    };
+    let Ok(deployed) = std::fs::read(&paths.lib_server) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(&paths.runtime_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let dir = entry.path();
+        std::fs::symlink_metadata(&dir)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+            && read_trimmed_file(&dir.join("BUNDLE_ID")).as_deref() == Some(stamp.as_str())
+            && std::fs::read(dir.join("server/buzz-host.mjs"))
+                .is_ok_and(|bundled| bundled == deployed)
+    })
+}
+
+/// `buzz-host up` deploys a bundle into `~/.local/lib/buzz-host` and stamps it
 /// with `.bundle-id`; `deploy.sh` from a source checkout installs the same
-/// directory without the stamp. Such an install is external even when some
-/// `buzz-host` CLI is on PATH: running that CLI's `up` would redeploy over it.
+/// directory. Anything that is not provably a Buzz-managed bundle deploy is
+/// external, even when some `buzz-host` CLI is on PATH: running that CLI's `up`
+/// would redeploy over it.
 fn detect_install(paths: &HostPaths, effective_path: &OsStr) -> (InstallKind, Option<PathBuf>) {
     let lib_installed = paths.lib_server.is_file();
-    if lib_installed && !paths.bundle_stamp.is_file() {
+    if lib_installed && !lib_matches_installed_bundle(paths) {
         return (InstallKind::External, None);
     }
     match resolve_portable_cli(paths, effective_path) {
@@ -643,15 +674,16 @@ async fn download_bundle(
             sums_resp.status().as_u16()
         ));
     }
-    let sums_bytes = sums_resp
-        .bytes()
-        .await
-        .map_err(|error| format!("Could not read SHA256SUMS: {error}"))?;
-    if sums_bytes.len() > MAX_SHA256SUMS_BYTES {
-        return Err("SHA256SUMS is unexpectedly large.".into());
+    let mut sums_bytes: Vec<u8> = Vec::new();
+    let mut sums_stream = sums_resp.bytes_stream();
+    while let Some(chunk) = sums_stream.next().await {
+        let chunk = chunk.map_err(|error| format!("Could not read SHA256SUMS: {error}"))?;
+        if sums_bytes.len() + chunk.len() > MAX_SHA256SUMS_BYTES {
+            return Err("SHA256SUMS is unexpectedly large.".into());
+        }
+        sums_bytes.extend_from_slice(&chunk);
     }
-    let sums_text =
-        String::from_utf8(sums_bytes.to_vec()).map_err(|_| "SHA256SUMS is not UTF-8.")?;
+    let sums_text = String::from_utf8(sums_bytes).map_err(|_| "SHA256SUMS is not UTF-8.")?;
     let expected_sha = parse_sha256sums(&sums_text, &asset)?;
 
     let asset_url = format!("{base_url}/{asset}");
@@ -717,12 +749,15 @@ async fn download_bundle(
 }
 
 fn validate_bundle_version(version: &str) -> Result<(), String> {
+    // `current` is the runtime directory's active-version symlink.
     if version.is_empty()
         || version.len() > 128
+        || version == "current"
         || version.starts_with('.')
         || version.contains('/')
         || version.contains('\\')
         || version.contains("..")
+        || version.chars().any(char::is_control)
     {
         return Err(format!("Invalid bundle version '{version}'."));
     }
@@ -759,6 +794,85 @@ fn replace_symlink(_target: &Path, _link: &Path) -> Result<(), String> {
     Err("Local Buzz Host is only supported on Linux and macOS.".into())
 }
 
+/// Rejects archive member names that are absolute or climb out with `..`. GNU
+/// tar and bsdtar each strip or refuse these by default, but not identically, so
+/// the bundle is checked before anything is extracted.
+fn validate_archive_member_names(listing: &str) -> Result<(), String> {
+    for name in listing.lines() {
+        let path = Path::new(name);
+        if path.is_absolute()
+            || name.starts_with('/')
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(format!(
+                "Unsafe path in buzz-host bundle: {}",
+                name.chars().take(200).collect::<String>()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// True when the symlink at `link` (inside `root`) points outside `root`. The
+/// check is lexical: an absolute target, or enough `..` to leave `root`.
+fn symlink_escapes(root: &Path, link: &Path) -> Result<bool, String> {
+    let target = std::fs::read_link(link)
+        .map_err(|error| format!("Could not read link {}: {error}", link.display()))?;
+    if target.is_absolute() {
+        return Ok(true);
+    }
+    let parent = link.parent().unwrap_or(root);
+    let mut depth = parent
+        .strip_prefix(root)
+        .map(|rel| rel.components().count() as i64)
+        .unwrap_or(0);
+    for part in target.components() {
+        match part {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return Ok(true);
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// Rejects an extracted bundle containing a symlink that leaves `root`
+/// (legitimate bundles only link inside themselves, e.g. Node's `bin/npm`).
+fn validate_extracted_tree(root: &Path) -> Result<(), String> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|error| format!("Could not inspect {}: {error}", dir.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("Could not inspect bundle entry: {error}"))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("Could not inspect {}: {error}", path.display()))?;
+            if file_type.is_symlink() {
+                if symlink_escapes(root, &path)? {
+                    return Err(format!(
+                        "Unsafe symlink in buzz-host bundle: {}",
+                        path.strip_prefix(root).unwrap_or(&path).display()
+                    ));
+                }
+            } else if file_type.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Verifies `tarball` against `expected_sha`, unpacks it into
 /// `runtime_dir/<version>`, atomically updates `runtime_dir/current` and
 /// `bin_dir/buzz-host`, and prunes versions older than current & previous.
@@ -792,6 +906,17 @@ async fn install_verified_bundle(
     std::fs::create_dir(&extract_dir)
         .map_err(|error| format!("Could not create extract directory: {error}"))?;
 
+    let mut list_cmd = base_command(Path::new("tar"));
+    list_cmd.arg("-tzf").arg(tarball).stdin(Stdio::null());
+    let listing = list_cmd
+        .output()
+        .await
+        .map_err(|error| format!("Could not list buzz-host bundle: {error}"))?;
+    if !listing.status.success() {
+        return Err("Could not read the buzz-host bundle.".into());
+    }
+    validate_archive_member_names(&String::from_utf8_lossy(&listing.stdout))?;
+
     let mut tar_cmd = Command::new("tar");
     tar_cmd
         .arg("-xzf")
@@ -811,6 +936,8 @@ async fn install_verified_bundle(
         });
     }
 
+    validate_extracted_tree(&extract_dir)?;
+
     let mut top_dirs = Vec::new();
     for entry in std::fs::read_dir(&extract_dir)
         .map_err(|error| format!("Could not read extracted bundle: {error}"))?
@@ -826,6 +953,7 @@ async fn install_verified_bundle(
         );
     }
     let src = top_dirs.remove(0);
+    validate_extracted_tree(&src)?;
 
     let bundle_target = read_trimmed_file(&src.join("TARGET")).unwrap_or_default();
     if bundle_target != target {
@@ -1149,6 +1277,53 @@ fn clear_public_guest_url(config_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs `tailscale serve … off`. Spawn failure, a nonzero exit and a timeout are
+/// all errors: Serve may still be proxying. An "already off" answer is success.
+async fn disable_tailscale_serve(tailscale_bin: &Path, timeout: Duration) -> Result<(), String> {
+    let mut cmd = base_command(tailscale_bin);
+    cmd.args([
+        "serve",
+        "--https=443",
+        "--set-path",
+        DEFAULT_TAILSCALE_PATH,
+        "off",
+    ]);
+    let noop = |_: String| {};
+    let out = tokio::time::timeout(timeout, run_command_streamed(cmd, &noop))
+        .await
+        .map_err(|_| "Turning off Tailscale Serve timed out; it may still be active.".to_owned())?
+        .map_err(|error| format!("Could not turn off Tailscale Serve: {error}"))?;
+    if out.code == Some(0)
+        || out
+            .last_stderr
+            .to_lowercase()
+            .contains("handler does not exist")
+    {
+        return Ok(());
+    }
+    Err(if out.last_stderr.is_empty() {
+        format!(
+            "Could not turn off Tailscale Serve (exit status {:?}).",
+            out.code
+        )
+    } else {
+        format!("Could not turn off Tailscale Serve: {}", out.last_stderr)
+    })
+}
+
+/// Turns Serve off, then clears `publicGuestUrl`. With no `tailscale` CLI there
+/// is nothing this computer can turn off. On failure the config is untouched.
+async fn turn_off_tailscale_serve(
+    config_path: &Path,
+    tailscale_bin: Option<&Path>,
+    timeout: Duration,
+) -> Result<(), String> {
+    if let Some(bin) = tailscale_bin {
+        disable_tailscale_serve(bin, timeout).await?;
+    }
+    clear_public_guest_url(config_path)
+}
+
 #[tauri::command]
 pub async fn local_buzz_host_status() -> Result<LocalHostStatus, String> {
     collect_status().await
@@ -1348,18 +1523,14 @@ pub async fn local_buzz_host_set_tailscale_serve(
             .await
             .map_err(|_| "Configuring Tailscale Serve timed out.".to_owned())??;
     } else {
-        if let Some(tailscale_bin) = find_on_path("tailscale", &effective_path) {
-            let mut ts_cmd = base_command(&tailscale_bin);
-            ts_cmd.args([
-                "serve",
-                "--https=443",
-                "--set-path",
-                DEFAULT_TAILSCALE_PATH,
-                "off",
-            ]);
-            let _ = tokio::time::timeout(QUICK_TIMEOUT, run_command_streamed(ts_cmd, &noop)).await;
-        }
-        clear_public_guest_url(&paths.config_file)?;
+        // Clears `publicGuestUrl` only once Serve is confirmed off, so status
+        // never reports Serve inactive while the tailnet proxy may still be live.
+        turn_off_tailscale_serve(
+            &paths.config_file,
+            find_on_path("tailscale", &effective_path).as_deref(),
+            QUICK_TIMEOUT,
+        )
+        .await?;
         let mut restart_cmd = base_command(&cli_path);
         restart_cmd.args(["restart", "--json"]);
         let out = tokio::time::timeout(DOWN_TIMEOUT, run_command_streamed(restart_cmd, &noop))
@@ -1432,6 +1603,23 @@ mod tests {
         assert!(host_target_for("windows", "x86_64").is_err());
     }
 
+    /// What `buzz-host up` leaves behind: the installed bundle (`BUNDLE_ID` and
+    /// its server file) plus the deployed copy of that server file and the stamp.
+    #[cfg(unix)]
+    fn install_portable_fixture(paths: &HostPaths, bundle_id: &str, server: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bundle = paths.runtime_dir.join("0.1.0");
+        std::fs::create_dir_all(bundle.join("server")).unwrap();
+        std::fs::write(bundle.join("BUNDLE_ID"), format!("{bundle_id}\n")).unwrap();
+        std::fs::write(bundle.join("server/buzz-host.mjs"), server).unwrap();
+        std::fs::create_dir_all(&paths.bin_dir).unwrap();
+        std::fs::write(&paths.cli_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&paths.cli_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(paths.lib_server.parent().unwrap()).unwrap();
+        std::fs::write(&paths.lib_server, server).unwrap();
+        std::fs::write(&paths.bundle_stamp, format!("{bundle_id}\n")).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn detect_install_never_treats_a_deploy_sh_install_as_portable() {
@@ -1450,19 +1638,48 @@ mod tests {
 
         // deploy.sh from a source checkout: the server without a bundle stamp.
         std::fs::create_dir_all(paths.lib_server.parent().unwrap()).unwrap();
-        std::fs::write(&paths.lib_server, "").unwrap();
+        std::fs::write(&paths.lib_server, "source").unwrap();
         assert_eq!(
             detect_install(&paths, OsStr::new("")),
             (InstallKind::External, None)
         );
 
-        // `buzz-host up` stamps the bundle it installed.
+        // A stamp that names no installed bundle proves nothing.
         std::fs::write(&paths.bundle_stamp, "id-1\n").unwrap();
+        assert_eq!(
+            detect_install(&paths, OsStr::new("")),
+            (InstallKind::External, None)
+        );
+
+        // `buzz-host up` deployed an installed bundle and stamped it.
+        install_portable_fixture(&paths, "id-1", "bundled");
         assert_eq!(
             detect_install(&paths, OsStr::new("")).0,
             InstallKind::Portable
         );
         std::fs::remove_file(&paths.cli_bin).unwrap();
+        assert_eq!(
+            detect_install(&paths, OsStr::new("")),
+            (InstallKind::External, None)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_install_treats_deploy_sh_over_a_portable_install_as_external() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = local_paths(home.path());
+        install_portable_fixture(&paths, "id-1", "bundled server");
+        assert_eq!(
+            detect_install(&paths, OsStr::new("")).0,
+            InstallKind::Portable
+        );
+
+        // Portable -> `deploy.sh`: the source deploy replaces the server file but
+        // never removes the stale `.bundle-id`, and the runtime bundle stays.
+        std::fs::write(&paths.lib_server, "source checkout server").unwrap();
+        assert!(paths.bundle_stamp.is_file());
+        assert!(paths.runtime_dir.join("0.1.0/BUNDLE_ID").is_file());
         assert_eq!(
             detect_install(&paths, OsStr::new("")),
             (InstallKind::External, None)
@@ -1666,6 +1883,13 @@ mod tests {
                                                 "f".repeat(64)
                                             ))))
                                         }
+                                        "/big/SHA256SUMS" => {
+                                            Response::new(Full::new(Bytes::from(vec![
+                                                b'#';
+                                                MAX_SHA256SUMS_BYTES
+                                                    + 1
+                                            ])))
+                                        }
                                         "/bad/buzz-host-linux-x64.tar.gz" => {
                                             Response::new(Full::new(Bytes::from(payload)))
                                         }
@@ -1713,6 +1937,16 @@ mod tests {
         .await;
         assert!(bad.unwrap_err().contains("Checksum mismatch"));
 
+        // An oversized checksum list is refused.
+        let big = download_bundle(
+            &format!("http://{addr}/big"),
+            "linux-x64",
+            work.path(),
+            &on_progress,
+        )
+        .await;
+        assert!(big.unwrap_err().contains("unexpectedly large"));
+
         // 404 gives clear release-missing guidance.
         let missing = download_bundle(
             &format!("http://{addr}/missing"),
@@ -1726,5 +1960,198 @@ mod tests {
             .contains("No published buzz-host release"));
 
         server.abort();
+    }
+
+    #[test]
+    fn validate_bundle_version_rejects_reserved_and_unsafe_names() {
+        assert!(validate_bundle_version("0.1.0").is_ok());
+        for bad in [
+            "",
+            "current",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "a..b",
+            "1.0\n",
+            "1.0\u{7}",
+            "1.0\u{1b}[0m",
+        ] {
+            assert!(validate_bundle_version(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_bundle_version(&"1".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn validate_archive_member_names_rejects_traversal_and_absolute_paths() {
+        assert!(validate_archive_member_names(
+            "buzz-host-0.1.0/\nbuzz-host-0.1.0/bin/buzz-host\nbuzz-host-0.1.0/a..b\n"
+        )
+        .is_ok());
+        for bad in [
+            "../evil\n",
+            "buzz-host-0.1.0/../../evil\n",
+            "/etc/passwd\n",
+            "ok/file\n../evil\n",
+        ] {
+            assert!(validate_archive_member_names(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_extracted_tree_rejects_symlinks_that_leave_the_bundle() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("x");
+        std::fs::create_dir_all(root.join("node/bin")).unwrap();
+        std::fs::create_dir_all(root.join("node/lib")).unwrap();
+        // Node's own `bin/npm -> ../lib/...` and a link up to the bundle root stay inside.
+        symlink("../lib/npm-cli.js", root.join("node/bin/npm")).unwrap();
+        symlink("../../VERSION", root.join("node/bin/version")).unwrap();
+        assert!(validate_extracted_tree(&root).is_ok());
+
+        for (name, target) in [
+            ("up", "../../../outside"),
+            ("deep", "../../../../outside"),
+            ("abs", "/etc"),
+        ] {
+            let link = root.join("node/bin").join(name);
+            symlink(target, &link).unwrap();
+            assert!(validate_extracted_tree(&root).is_err(), "{target}");
+            std::fs::remove_file(&link).unwrap();
+        }
+        assert!(validate_extracted_tree(&root).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_verified_bundle_rejects_a_symlink_escaping_archive() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let dist = tmp.path().join("dist");
+        let runtime = tmp.path().join("runtime");
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&dist).unwrap();
+        let noop = |_: String| {};
+
+        let (tarball, _) = make_test_bundle(&dist, "0.1.0", "linux-x64", "id-1");
+        // Rebuild the archive with a symlink that escapes the bundle root itself.
+        let staging = tempfile::tempdir().unwrap();
+        let root = staging.path().join("buzz-host-0.1.0");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("VERSION"), "0.1.0\n").unwrap();
+        std::fs::write(root.join("TARGET"), "linux-x64\n").unwrap();
+        std::fs::write(root.join("bin/buzz-host"), "#!/bin/sh\n").unwrap();
+        symlink("../../escape", root.join("bin/escape")).unwrap();
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(staging.path())
+            .arg("buzz-host-0.1.0")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let sha = sha256_file(&tarball).unwrap();
+
+        let error = install_verified_bundle(&tarball, &sha, "linux-x64", &runtime, &bin_dir, &noop)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Unsafe symlink"), "{error}");
+        assert!(!runtime.join("0.1.0").exists());
+        assert!(!runtime.join("current").exists());
+    }
+
+    #[cfg(unix)]
+    fn fake_tailscale(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = dir.join("tailscale");
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[cfg(unix)]
+    fn write_serve_config(dir: &Path) -> PathBuf {
+        let config = dir.join("config.json");
+        std::fs::write(
+            &config,
+            r#"{"guestPort":8467,"publicGuestUrl":"wss://box.ts.net/_buzz-host"}"#,
+        )
+        .unwrap();
+        config
+    }
+
+    #[cfg(unix)]
+    fn saved_public_guest_url(config: &Path) -> String {
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
+        saved["publicGuestUrl"].as_str().unwrap().to_owned()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turning_off_serve_keeps_the_public_url_when_tailscale_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = write_serve_config(tmp.path());
+        let url = "wss://box.ts.net/_buzz-host";
+
+        // Nonzero exit.
+        let failing = fake_tailscale(tmp.path(), "echo 'serve: permission denied' >&2\nexit 1");
+        let error = turn_off_tailscale_serve(&config, Some(&failing), Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(error.contains("permission denied"), "{error}");
+        assert_eq!(saved_public_guest_url(&config), url);
+
+        // Timeout: the child is killed and Serve may still be live.
+        let hanging = fake_tailscale(tmp.path(), "sleep 30");
+        let error = turn_off_tailscale_serve(&config, Some(&hanging), Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert_eq!(saved_public_guest_url(&config), url);
+
+        // Spawn failure.
+        let missing = tmp.path().join("no-such-tailscale");
+        assert!(
+            turn_off_tailscale_serve(&config, Some(&missing), Duration::from_secs(10))
+                .await
+                .is_err()
+        );
+        assert_eq!(saved_public_guest_url(&config), url);
+
+        // The status derived from the preserved config still reports Serve active.
+        assert!(is_tailscale_serve_url(&saved_public_guest_url(&config)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turning_off_serve_clears_the_public_url_once_tailscale_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = write_serve_config(tmp.path());
+        let ok = fake_tailscale(tmp.path(), "exit 0");
+        turn_off_tailscale_serve(&config, Some(&ok), Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(saved_public_guest_url(&config), "");
+
+        // Serve that is already off is not an error.
+        let config = write_serve_config(tmp.path());
+        let already_off = fake_tailscale(
+            tmp.path(),
+            "echo 'error: failed to remove web serve: handler does not exist' >&2\nexit 1",
+        );
+        turn_off_tailscale_serve(&config, Some(&already_off), Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(saved_public_guest_url(&config), "");
+
+        // Without a tailscale CLI there is nothing to turn off.
+        let config = write_serve_config(tmp.path());
+        turn_off_tailscale_serve(&config, None, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(saved_public_guest_url(&config), "");
     }
 }

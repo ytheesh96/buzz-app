@@ -136,7 +136,9 @@ export type LocalBuzzHostSnapshot = Readonly<{
   tailscalePending: boolean;
 }>;
 
-type PendingAttestation = Readonly<{
+/** What it takes to prove the owner's discovery authorization to the adopted
+ * machine, once per relay. */
+type AttestationContext = Readonly<{
   machine: RemoteMachine;
   machinePubkey: string;
   url: string;
@@ -256,19 +258,22 @@ export async function adoptLocalBuzzHost(
   up: LocalHostUpResult,
   deps: Pick<
     LocalBuzzHostDeps,
-    "probeMachine" | "attestMachine" | "refreshMachine"
+    "probeMachine" | "attestMachine" | "refreshMachine" | "activeRelays"
   > = {},
 ): Promise<
   Readonly<{
     machine: RemoteMachine | null;
-    attested: boolean;
-    pendingAttestation: PendingAttestation | null;
+    /** Set when the machine can be attested (admin token with a machine key). */
+    attestation: AttestationContext | null;
+    /** Relays the owner's proof reached while adopting. */
+    attestedRelays: readonly string[];
     note: string | null;
   }>
 > {
   const probeFn = deps.probeMachine ?? probeRemoteMachine;
   const attestFn = deps.attestMachine ?? attestRemoteMachineDiscovery;
   const refreshFn = deps.refreshMachine ?? refreshRemoteMachine;
+  const activeRelays = deps.activeRelays ?? activeDiscoveryRelayUrls;
 
   const existing = findLocalAdoptedMachine({
     machineId: up.machineId,
@@ -281,8 +286,8 @@ export async function adoptLocalBuzzHost(
       void refreshFn(existing.id);
       return {
         machine: existing,
-        attested: false,
-        pendingAttestation: null,
+        attestation: null,
+        attestedRelays: [],
         note:
           up.installKind === "external"
             ? "Detected externally deployed buzz-host (deploy.sh). Managed outside Buzz."
@@ -291,8 +296,8 @@ export async function adoptLocalBuzzHost(
     }
     return {
       machine: null,
-      attested: false,
-      pendingAttestation: null,
+      attestation: null,
+      attestedRelays: [],
       note:
         up.installKind === "external"
           ? "Detected externally deployed buzz-host (deploy.sh) without an up-token. Pair it in Agent setup → Self-hosted or wait for relay discovery."
@@ -374,32 +379,48 @@ export async function adoptLocalBuzzHost(
   if (!saved) {
     return {
       machine: null,
-      attested: false,
-      pendingAttestation: null,
+      attestation: null,
+      attestedRelays: [],
       note: null,
     };
   }
 
-  let attested = false;
-  let pendingAttestation: PendingAttestation | null = null;
-  if (probe.role === "admin" && probe.machinePubkey) {
-    attested = await attestFn({
-      machine: saved,
-      machinePubkey: probe.machinePubkey,
-      url: activeProbeUrl,
-      allowLoopbackTunnel: false,
-    });
-    if (!attested) {
-      pendingAttestation = {
-        machine: saved,
-        machinePubkey: probe.machinePubkey,
-        url: activeProbeUrl,
-      };
-    }
-  }
+  const attestation: AttestationContext | null =
+    probe.role === "admin" && probe.machinePubkey
+      ? {
+          machine: saved,
+          machinePubkey: probe.machinePubkey,
+          url: activeProbeUrl,
+        }
+      : null;
+  const attestedRelays = attestation
+    ? await attestRelays(attestation, activeRelays(), attestFn)
+    : [];
 
   void refreshFn(saved.id);
-  return { machine: saved, attested, pendingAttestation, note: null };
+  return { machine: saved, attestation, attestedRelays, note: null };
+}
+
+/** Sends the owner's proof to `relays` one at a time (a host reports success if
+ * any relay took it, so only a single-relay call says which one did). Returns
+ * the relays that succeeded. */
+async function attestRelays(
+  attestation: AttestationContext,
+  relays: readonly string[],
+  attestFn: typeof attestRemoteMachineDiscovery,
+): Promise<readonly string[]> {
+  const attested: string[] = [];
+  for (const relay of relays) {
+    const ok = await attestFn({
+      machine: attestation.machine,
+      machinePubkey: attestation.machinePubkey,
+      url: attestation.url,
+      allowLoopbackTunnel: false,
+      relayUrls: [relay],
+    });
+    if (ok) attested.push(relay);
+  }
+  return attested;
 }
 
 export type LocalBuzzHostController = Readonly<{
@@ -481,8 +502,11 @@ export function createLocalBuzzHostController(
 
   let disposed = false;
   let inFlight: Promise<void> | null = null;
-  let pendingAttestation: PendingAttestation | null = null;
-  let attestingPending = false;
+  // The adopted machine's proof context and the relays its proof reached. Both
+  // reset when the machine changes or the feature is turned off.
+  let attestation: AttestationContext | null = null;
+  let attestedRelays = new Set<string>();
+  let attesting = false;
   const listeners = new Set<() => void>();
 
   let state: LocalBuzzHostSnapshot = Object.freeze({
@@ -512,6 +536,21 @@ export function createLocalBuzzHostController(
     emit({ logs: Object.freeze(next) });
   };
 
+  const clearAttestation = () => {
+    attestation = null;
+    attestedRelays = new Set();
+  };
+
+  /** Attested means every active relay has the proof; without a proof context
+   * (or any relay) the host's own report decides. */
+  const deriveAttested = (status: LocalHostStatus | null) => {
+    const relays = activeRelays();
+    if (attestation && relays.length > 0) {
+      return relays.every((relay) => attestedRelays.has(relay));
+    }
+    return Boolean(status?.discovery?.attested);
+  };
+
   const applyStatus = (status: LocalHostStatus) => {
     const adopted = findLocalAdoptedMachine({
       machineId: status.machineId,
@@ -519,6 +558,15 @@ export function createLocalBuzzHostController(
       loopbackUrl: status.loopbackUrl,
       publicGuestUrl: status.publicGuestUrl,
     });
+    if (
+      attestation &&
+      ((status.machineId &&
+        attestation.machine.machineId &&
+        status.machineId !== attestation.machine.machineId) ||
+        (adopted && adopted.id !== attestation.machine.id))
+    ) {
+      clearAttestation();
+    }
     const phase: LocalBuzzHostPhase = !status.supported
       ? "unsupported"
       : status.running
@@ -528,7 +576,7 @@ export function createLocalBuzzHostController(
       status,
       phase,
       adoptedMachineId: adopted?.id ?? state.adoptedMachineId,
-      attested: Boolean(status.discovery?.attested || state.attested),
+      attested: deriveAttested(status),
       download: null,
       error: null,
       note: !status.supported
@@ -593,10 +641,16 @@ export function createLocalBuzzHostController(
         emit({ phase: "adopting", download: null });
         const adopted = await adoptLocalBuzzHost(up, deps);
         if (disposed) return;
-        pendingAttestation = adopted.pendingAttestation;
+        // Turned off while adopting: its proof must not outlive the toggle.
+        if (state.enabled) {
+          attestation = adopted.attestation;
+          attestedRelays = new Set(adopted.attestedRelays);
+        } else {
+          clearAttestation();
+        }
         emit({
           adoptedMachineId: adopted.machine?.id ?? state.adoptedMachineId,
-          attested: adopted.attested || state.attested,
+          attested: deriveAttested(state.status),
           note: adopted.note,
         });
         const status = await callStatus();
@@ -681,6 +735,7 @@ export function createLocalBuzzHostController(
     if (inFlight) return inFlight;
     const task = (async () => {
       emit({ phase: "stopping", error: null });
+      clearAttestation();
       try {
         const res = await callDown();
         if (disposed) return;
@@ -722,7 +777,16 @@ export function createLocalBuzzHostController(
       applyStatus(status);
       emit({ tailscalePending: false });
     } catch (error) {
-      emit({ tailscalePending: false, error: errorMessage(error) });
+      const message = errorMessage(error);
+      // A failed enable can still have turned Serve on, and a failed disable
+      // leaves it on: show what is true, then the error.
+      try {
+        const status = await callStatus();
+        if (!disposed) applyStatus(status);
+      } catch {
+        // Keep the primary error.
+      }
+      emit({ tailscalePending: false, error: message });
     }
   };
 
@@ -736,6 +800,7 @@ export function createLocalBuzzHostController(
   ) => {
     if (!desktop || disposed) return;
     writeEnabled(enabled);
+    if (!enabled) clearAttestation();
     emit({ enabled, error: null });
     // A download or `buzz-host up` cannot be cancelled midway; act once it ends.
     await settle();
@@ -751,25 +816,60 @@ export function createLocalBuzzHostController(
     return callPair();
   };
 
+  /** The adopted machine, while "Host on this computer" is on and Buzz still
+   * has it saved. */
+  const attestableMachine = (context: AttestationContext | null) => {
+    if (disposed || !state.enabled || !context) return undefined;
+    return remoteMachinesSnapshot().find(
+      (machine) => machine.id === context.machine.id,
+    );
+  };
+
+  /** Sends the proof to every active relay that does not have it yet: relays
+   * connected after adoption, and relays that failed earlier. */
   const tryPendingAttestation = async () => {
-    if (disposed || !pendingAttestation || attestingPending) return;
-    if (activeRelays().length === 0) return;
-    attestingPending = true;
-    const pending = pendingAttestation;
+    if (attesting) return;
+    attesting = true;
     try {
-      const ok = await attestFn({
-        machine: pending.machine,
-        machinePubkey: pending.machinePubkey,
-        url: pending.url,
-        allowLoopbackTunnel: false,
-      });
-      if (ok && !disposed) {
-        pendingAttestation = null;
-        emit({ attested: true });
-        void refresh();
+      let tried = new Set<string>();
+      let triedFor: AttestationContext | null = null;
+      for (;;) {
+        const context = attestation;
+        if (context !== triedFor) {
+          tried = new Set();
+          triedFor = context;
+        }
+        const machine = attestableMachine(context);
+        if (!context || !machine) {
+          if (context && !disposed && state.enabled) clearAttestation();
+          return;
+        }
+        const missing = activeRelays().filter(
+          (relay) => !attestedRelays.has(relay) && !tried.has(relay),
+        );
+        if (missing.length === 0) return;
+        for (const relay of missing) {
+          tried.add(relay);
+          const ok = await attestFn({
+            machine,
+            machinePubkey: context.machinePubkey,
+            url: context.url,
+            allowLoopbackTunnel: false,
+            relayUrls: [relay],
+          });
+          // Turned off or re-adopted meanwhile: this result is for a stale proof.
+          if (attestation !== context || !attestableMachine(context)) break;
+          if (ok) {
+            attestedRelays.add(relay);
+            void refresh();
+          }
+        }
+        if (attestation === context) {
+          emit({ attested: deriveAttested(state.status) });
+        }
       }
     } finally {
-      attestingPending = false;
+      attesting = false;
     }
   };
 

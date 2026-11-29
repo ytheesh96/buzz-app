@@ -21,7 +21,10 @@ import { FieldButton } from "../shared/design-system/ui/FieldButton";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import { Input } from "../shared/design-system/ui/Input";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
-import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
+import {
+  SettingsGroup,
+  SettingsGroupExpand,
+} from "../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 
 const BUSY_LABELS: Partial<Record<LocalBuzzHostPhase, string>> = {
@@ -71,7 +74,7 @@ function hostSubtitle(snapshot: LocalBuzzHostSnapshot): string {
     "Running",
     status.version && `v${status.version}`,
     status.url,
-    (snapshot.attested || status.discovery?.attested) && "attested",
+    snapshot.attested && "attested",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -154,82 +157,90 @@ export function LocalBuzzHostSection({
           disabled={busy || unsupported}
           onCheckedChange={(next) => void controller.setEnabled(next)}
         />
-        {(enabled || external) && status && status.installKind !== "none" && (
-          <>
-            {portable && running && (
-              <PreferenceRow
-                icon={<ArrowsClockwiseIcon size={20} aria-hidden="true" />}
-                title="Restart service"
-                subtitle="Restart buzz-host on this computer."
-                trailing={
-                  <Button
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void controller.restart()}
-                  >
-                    Restart
-                  </Button>
+        <SettingsGroupExpand
+          open={
+            (enabled || external) &&
+            Boolean(status) &&
+            status?.installKind !== "none"
+          }
+        >
+          {status && (
+            <>
+              {portable && running && (
+                <PreferenceRow
+                  icon={<ArrowsClockwiseIcon size={20} aria-hidden="true" />}
+                  title="Restart service"
+                  subtitle="Restart buzz-host on this computer."
+                  trailing={
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void controller.restart()}
+                    >
+                      Restart
+                    </Button>
+                  }
+                />
+              )}
+              <SwitchPreferenceRow
+                icon={<GlobeIcon size={20} aria-hidden="true" />}
+                label="Reachable from other devices"
+                description={[
+                  external
+                    ? "Tailscale Serve is managed outside Buzz"
+                    : !status.tailscaleAvailable && !status.tailscaleServeActive
+                      ? "Install Tailscale to publish this host on your tailnet"
+                      : status.tailscaleServeActive && status.publicGuestUrl
+                        ? `Tailscale Serve at ${status.publicGuestUrl}`
+                        : "Tailscale Serve publishes this host on your tailnet over HTTPS",
+                  status.irohNodeId
+                    ? "Iroh direct connection ready"
+                    : running
+                      ? "Iroh starting…"
+                      : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                checked={status.tailscaleServeActive}
+                disabled={
+                  busy ||
+                  snapshot.tailscalePending ||
+                  !portable ||
+                  (!status.tailscaleAvailable && !status.tailscaleServeActive)
+                }
+                onCheckedChange={(next) =>
+                  void controller.setTailscaleServe(next)
                 }
               />
-            )}
-            <SwitchPreferenceRow
-              icon={<GlobeIcon size={20} aria-hidden="true" />}
-              label="Reachable from other devices"
-              description={[
-                external
-                  ? "Tailscale Serve is managed outside Buzz"
-                  : !status.tailscaleAvailable && !status.tailscaleServeActive
-                    ? "Install Tailscale to publish this host on your tailnet"
-                    : status.tailscaleServeActive && status.publicGuestUrl
-                      ? `Tailscale Serve at ${status.publicGuestUrl}`
-                      : "Tailscale Serve publishes this host on your tailnet over HTTPS",
-                status.irohNodeId
-                  ? "Iroh direct connection ready"
-                  : running
-                    ? "Iroh starting…"
-                    : undefined,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              checked={status.tailscaleServeActive}
-              disabled={
-                busy ||
-                snapshot.tailscalePending ||
-                !portable ||
-                (!status.tailscaleAvailable && !status.tailscaleServeActive)
-              }
-              onCheckedChange={(next) =>
-                void controller.setTailscaleServe(next)
-              }
-            />
-            {portable && (
-              <PreferenceRow
-                icon={<CopyIcon size={20} aria-hidden="true" />}
-                title="Pairing link"
-                subtitle={
-                  copyError ??
-                  "Connect another computer or phone to this host with one paste."
-                }
-                trailing={
-                  <Button
-                    size="sm"
-                    disabled={busy || pairPending || !running}
-                    onClick={() => void copyPairingLink()}
-                  >
-                    {copied ? (
-                      <>
-                        <CheckIcon size={16} aria-hidden="true" />
-                        Copied
-                      </>
-                    ) : (
-                      "Copy pairing link"
-                    )}
-                  </Button>
-                }
-              />
-            )}
-          </>
-        )}
+              {portable && (
+                <PreferenceRow
+                  icon={<CopyIcon size={20} aria-hidden="true" />}
+                  title="Pairing link"
+                  subtitle={
+                    copyError ??
+                    "Connect another computer or phone to this host with one paste."
+                  }
+                  trailing={
+                    <Button
+                      size="sm"
+                      disabled={busy || pairPending || !running}
+                      onClick={() => void copyPairingLink()}
+                    >
+                      {copied ? (
+                        <>
+                          <CheckIcon size={16} aria-hidden="true" />
+                          Copied
+                        </>
+                      ) : (
+                        "Copy pairing link"
+                      )}
+                    </Button>
+                  }
+                />
+              )}
+            </>
+          )}
+        </SettingsGroupExpand>
         {enabled && !external && (
           <Accordion
             variant="settings"
@@ -254,6 +265,7 @@ export function LocalBuzzHostSection({
                           }
                         />
                         <FieldButton
+                          dropdown={false}
                           disabled={busy}
                           onClick={() => void pickReleaseFolder()}
                         >
