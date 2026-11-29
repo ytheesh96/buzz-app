@@ -89,18 +89,22 @@ impl Key {
             "tags": event.tags, "content": event.content, "sig": signature
         }))
     }
-    /// Unconditional NIP-OA owner attestation for exactly this agent key.
-    fn authorize(&self, agent: &str) -> Result<Vec<String>> {
-        let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:"));
+    /// NIP-OA owner attestation for `agent` with a fixed `condition` (`""` or `"kind=30003"`).
+    fn authorize_with_condition(&self, agent: &str, condition: &str) -> Result<Vec<String>> {
+        let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:{condition}"));
         let signature = self
             .schnorr(&digest)
             .ok_or("Could not authorize the agent")?;
         Ok(vec![
             "auth".into(),
             self.viewer()?,
-            String::new(),
+            condition.into(),
             signature,
         ])
+    }
+    /// Unconditional NIP-OA owner attestation for exactly this agent key.
+    fn authorize(&self, agent: &str) -> Result<Vec<String>> {
+        self.authorize_with_condition(agent, "")
     }
     fn schnorr(&self, digest: &[u8]) -> Option<String> {
         let secp = Secp256k1::signing_only();
@@ -1553,6 +1557,34 @@ impl IdentityHost {
         })
         .await
     }
+    /// Prepares a `kind=30003`-scoped NIP-OA proof for a remote machine's discovery key.
+    /// Conditions are fixed to `kind=30003` so the machine key can only publish discovery
+    /// statuses, never chat or agent events.
+    pub(crate) async fn authorize_machine_discovery(
+        &self,
+        machine_pubkey: String,
+    ) -> Result<Vec<String>> {
+        with_identity(self.clone(), move |identity| {
+            if machine_pubkey.len() != 64
+                || !machine_pubkey
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err("Machine pubkey must be 64 lowercase hex characters".into());
+            }
+            let Some(viewer) = identity.restore()? else {
+                return Err("Set up your identity first".into());
+            };
+            if machine_pubkey == viewer {
+                return Err("Owner and machine pubkeys must differ".into());
+            }
+            match &identity.state {
+                State::Ready(key) => key.authorize_with_condition(&machine_pubkey, "kind=30003"),
+                _ => Err("Set up your identity first".into()),
+            }
+        })
+        .await
+    }
 }
 impl IdentityHost {
     /// Close signing for the rest of this process. Taken under the same lock
@@ -1592,6 +1624,16 @@ pub async fn identity_prepare_remote_agent_authorization(
     agent_pubkey: String,
 ) -> Result<Vec<String>> {
     host.authorize_agent(owner, agent_pubkey).await
+}
+
+/// Prepares a `kind=30003`-scoped NIP-OA proof for a remote machine's discovery key.
+/// Conditions are fixed to `kind=30003`, never caller-supplied.
+#[tauri::command]
+pub async fn identity_prepare_machine_discovery_authorization(
+    host: tauri::State<'_, IdentityHost>,
+    machine_pubkey: String,
+) -> Result<Vec<String>> {
+    host.authorize_machine_discovery(machine_pubkey).await
 }
 
 /// Builderlab's production identity-binding origin.
