@@ -1384,6 +1384,7 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
                 | "buzz.changesets"
                 | "buzz.charts"
                 | "buzz.performance-diagnostics"
+                | "local.buzz-host.sharing"
         );
         assert_eq!(plugin.enabled, default, "{id}");
         if id == "buzz.channels" {
@@ -1448,6 +1449,7 @@ fn bundled_defaults_are_pinned_for_fresh_and_untouched_existing_profiles() {
                 ("buzz.reminders", existing),
                 ("buzz.workflows", existing),
                 ("buzz.bestie", !existing),
+                ("local.buzz-host.sharing", existing),
             ] {
                 assert_eq!(
                     catalog

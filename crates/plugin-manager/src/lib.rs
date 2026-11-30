@@ -732,6 +732,11 @@ impl Default for Registry {
 }
 // Freeze known defaults so later releases cannot silently change a feature's state.
 fn pin_bundled_defaults(registry: &mut Registry, existing_profile: bool) -> bool {
+    let legacy_self_hosted_enabled = registry
+        .bundled_overrides
+        .get("local.buzz-host")
+        .copied()
+        .unwrap_or_else(|| enabled_by_default("local.buzz-host"));
     let mut changed = false;
     for manifest in bundled_manifests() {
         registry
@@ -744,7 +749,11 @@ fn pin_bundled_defaults(registry: &mut Registry, existing_profile: bool) -> bool
                 } else {
                     enabled_by_default(&manifest.id)
                         || (existing_profile
-                            && matches!(manifest.id.as_str(), "buzz.reminders" | "buzz.workflows"))
+                            && (matches!(
+                                manifest.id.as_str(),
+                                "buzz.reminders" | "buzz.workflows"
+                            ) || (manifest.id == "local.buzz-host.sharing"
+                                && legacy_self_hosted_enabled)))
                 }
             });
     }
@@ -1994,16 +2003,18 @@ mod tests {
         assert_eq!(native, expected);
 
         let storage = fs::read_to_string(format!("{root}/../plugins/storage.ts")).unwrap();
-        let mut browser_legacy_on: Vec<_> = storage
-            .split("(existing && (")
+        let defaults = storage
+            .split("flags[id] ??=")
             .nth(1)
-            .expect("browser legacy-On condition")
-            .split("))")
+            .expect("browser default expression")
+            .split("plugin.enabled = flags[id];")
             .next()
-            .unwrap()
-            .split('"')
+            .unwrap();
+        let mut browser_legacy_on: Vec<_> = defaults
+            .split("id === \"")
             .skip(1)
-            .step_by(2)
+            .map(|rest| rest.split('"').next().unwrap())
+            .filter(|id| *id != "buzz.bestie")
             .collect();
         browser_legacy_on.sort_unstable();
         let mut upgraded = super::Registry::default();
@@ -3241,6 +3252,109 @@ mod tests {
         assert!(enabled(&reopened), "{id} retains enable after reopening");
         reopened.change("disable", id).unwrap();
         assert!(!enabled(&manager), "{id} exposes persisted disable");
+    }
+
+    #[test]
+    fn host_sharing_defaults_survive_reopen_reset_and_recovery() {
+        const CORE: &str = "local.buzz-host";
+        const SHARING: &str = "local.buzz-host.sharing";
+        let enabled = |manager: &Manager, id: &str| {
+            manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .into_iter()
+                .find(|plugin| plugin.manifest.id == id)
+                .unwrap_or_else(|| panic!("missing bundled plugin {id}"))
+                .enabled
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Manager::open(Some(temp.path().into()), "host-sharing", false).unwrap();
+        let manager = open();
+        assert!(enabled(&manager, CORE));
+        assert!(!enabled(&manager, SHARING), "fresh profiles start off");
+        assert!(
+            !enabled(&open(), SHARING),
+            "reopen retains the fresh default"
+        );
+        manager.change("enable", SHARING).unwrap();
+        assert!(enabled(&open(), SHARING));
+        manager.recover().unwrap();
+        assert!(!enabled(&manager, SHARING), "reset uses current defaults");
+        assert!(!enabled(&open(), SHARING), "reset is durable");
+
+        let corrupt = tempfile::tempdir().unwrap();
+        let profile = corrupt.path().join("profiles").join("host-sharing");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("registry.json"), "broken").unwrap();
+        let recovered = Manager::open(Some(corrupt.path().into()), "host-sharing", false).unwrap();
+        assert!(recovered.catalog().is_err());
+        recovered.recover().unwrap();
+        assert!(!enabled(&recovered, SHARING));
+    }
+
+    #[test]
+    fn host_sharing_existing_profiles_inherit_core_once() {
+        const CORE: &str = "local.buzz-host";
+        const SHARING: &str = "local.buzz-host.sharing";
+        for (name, overrides, expected) in [
+            ("untouched", vec![], true),
+            ("core on", vec![(CORE, true)], true),
+            ("core off", vec![(CORE, false)], false),
+            (
+                "saved sharing on",
+                vec![(CORE, false), (SHARING, true)],
+                true,
+            ),
+            (
+                "saved sharing off",
+                vec![(CORE, true), (SHARING, false)],
+                false,
+            ),
+            ("partial unrelated", vec![("buzz.github", false)], true),
+        ] {
+            let mut registry = super::Registry {
+                bundled_overrides: overrides
+                    .iter()
+                    .map(|(id, enabled)| (id.to_string(), *enabled))
+                    .collect(),
+                ..super::Registry::default()
+            };
+            super::pin_bundled_defaults(&mut registry, true);
+            assert_eq!(
+                registry.bundled_overrides.get(SHARING),
+                Some(&expected),
+                "{name}"
+            );
+            assert_eq!(
+                registry.bundled_overrides.get("buzz.github"),
+                overrides
+                    .iter()
+                    .find(|(id, _)| *id == "buzz.github")
+                    .map(|(_, enabled)| enabled)
+                    .or(Some(&true)),
+                "unrelated defaults survive: {name}"
+            );
+            // Once pinned, later core changes do not rewrite the sharing choice.
+            registry.bundled_overrides.insert(CORE.into(), false);
+            assert!(!super::pin_bundled_defaults(&mut registry, true));
+            assert_eq!(registry.bundled_overrides.get(SHARING), Some(&expected));
+        }
+
+        // The native existing-profile heuristic covers a profile whose older
+        // catalog read created its directory without saving a registry.
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("profiles").join("upgrade")).unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+        let catalog = manager.catalog().unwrap();
+        assert!(
+            catalog
+                .plugins
+                .iter()
+                .find(|plugin| plugin.manifest.id == SHARING)
+                .unwrap()
+                .enabled
+        );
     }
 
     #[test]

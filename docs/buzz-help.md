@@ -1661,6 +1661,20 @@ If an agent reports incompatible synced settings, choose the **Previous Versions
   Quitting Buzz leaves the service running. **Run on** in Create agent
   picks one of these machines or this computer; **Harness** then picks from
   the harnesses that run there.
+  The former **Remote Agents** plugin is **Self-hosted Agents**. Manage machines
+  in **Settings → Agent setup → Self-hosted**; its **Settings → Plugins** card
+  only links there and does not duplicate machine status or management.
+  **Host Sharing** owns the admin-only **Shared access** card for creating,
+  listing and revoking guest invites and sending them in 1:1 Buzz DMs. It is
+  off for fresh profiles. On upgrade, an existing profile with no saved Host
+  Sharing choice inherits its previous effective Self-hosted Agents state;
+  explicit Host Sharing choices always win. Turning it off hides the controls
+  without revoking existing invites. A recipient can still use **Accept &
+  Connect** in a 1:1 DM with Self-hosted Agents enabled while Host Sharing is
+  disabled. The **Orchestrator** plugin adds an **Orchestrator** tab to each
+  self-hosted agent's settings. Orchestration stays off for that agent until
+  its switch is turned on, which restarts it; the tab also lists worker tasks
+  and offers cancel/stop controls.
   A conversation with workspace folders gets a **Files** tab beside its
   threads; it browses those folders on the machine and previews Markdown,
   images and text. Text files open in an editor: **Edit** switches to a
