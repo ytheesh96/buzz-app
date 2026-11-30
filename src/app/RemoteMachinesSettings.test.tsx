@@ -19,11 +19,32 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+// The dialog's "Host on this computer" section reads one shared controller;
+// each test picks it (by default, outside the desktop app: no section).
+const localHost = vi.hoisted(() => ({
+  controller: undefined as
+    | import("../features/agents/local-buzz-host").LocalBuzzHostController
+    | undefined,
+}));
+
+vi.mock("../features/agents/local-buzz-host", async (importActual) => {
+  const actual =
+    await importActual<typeof import("../features/agents/local-buzz-host")>();
+  return {
+    ...actual,
+    localBuzzHost: () =>
+      (localHost.controller ??= actual.createLocalBuzzHostController({
+        isTauri: () => false,
+      })),
+  };
+});
+
 import { MachineEditorDialog } from "./RemoteMachinesSettings";
 import { ProviderDialog } from "../bundled/agents/ProviderDialog";
 import { selfHostedProvider } from "../bundled/self-hosted-provider";
 import type { RegisteredAgentType } from "../features/agents/service";
 import { CloudIcon } from "../shared/design-system/icons";
+import { createLocalBuzzHostController } from "../features/agents/local-buzz-host";
 import { createRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import {
   offerMachinePairing,
@@ -128,6 +149,7 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", StubWebSocket);
   tauri.isTauri.mockReturnValue(false);
   tauri.invoke.mockReset();
+  localHost.controller = undefined;
 });
 
 afterEach(() => {
@@ -217,6 +239,40 @@ it("adds a machine from a 1-paste pairing link, shows platform/online status, an
   await user.click(screen.getByRole("button", { name: "Remove" }));
   expect(screen.getByText("No remote machines connected")).toBeVisible();
   expect(remoteMachinesSnapshot()).toHaveLength(0);
+});
+
+it("shows Host on this computer above Machines in the desktop app, off by default", async () => {
+  const status = vi.fn().mockResolvedValue({
+    supported: true,
+    installKind: "none",
+    running: false,
+    healthy: false,
+    guestPort: 8467,
+    loopbackUrl: "ws://127.0.0.1:8467",
+    tailscaleAvailable: false,
+    tailscaleServeActive: false,
+    hasUpToken: false,
+    agents: [],
+  });
+  const up = vi.fn();
+  localHost.controller = createLocalBuzzHostController({
+    isTauri: () => true,
+    status,
+    up,
+  });
+  renderManager();
+
+  const host = screen.getByRole("switch", { name: "Host on this computer" });
+  expect(host).not.toBeChecked();
+  expect(
+    host.compareDocumentPosition(
+      screen.getByRole("heading", { name: "Machines" }),
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.getByText("No remote machines connected")).toBeVisible();
+  // Opening the dialog only reads the state; nothing is installed or started.
+  await waitFor(() => expect(status).toHaveBeenCalled());
+  expect(up).not.toHaveBeenCalled();
 });
 
 it("returns to the list when editing is cancelled, focusing the row's Edit button", async () => {

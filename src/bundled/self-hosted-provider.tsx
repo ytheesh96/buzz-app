@@ -15,6 +15,7 @@ import {
   subscribeRemoteMachines,
   subscribeRemoteMachineStatuses,
 } from "../features/agents/remote-machines";
+import { startLocalBuzzHost } from "../features/agents/local-buzz-host";
 import { startRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import { startSshTunnelSupervision } from "../features/agents/ssh-machines";
 import type { PluginModule } from "../plugins/api";
@@ -111,13 +112,14 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
   return {
     ...module,
     apply(ctx) {
+      const sources = {
+        relay: ctx.reflect.get("relay"),
+        communityReader: ctx.reflect.get("communityReader"),
+      };
       ctx.effect(startSshTunnelSupervision);
-      ctx.effect(() =>
-        startRemoteMachineDiscovery({
-          relay: ctx.reflect.get("relay"),
-          communityReader: ctx.reflect.get("communityReader"),
-        }),
-      );
+      ctx.effect(() => startRemoteMachineDiscovery(sources));
+      // "Host on this computer": starts in the background only while it is on.
+      ctx.effect(() => startLocalBuzzHost(sources));
       return module.apply(withProvider(ctx));
     },
   };

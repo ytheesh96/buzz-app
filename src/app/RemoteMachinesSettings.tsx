@@ -61,6 +61,7 @@ import { Input } from "../shared/design-system/ui/Input";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Tabs } from "../shared/design-system/ui/Tabs";
+import { LocalBuzzHostSection } from "./LocalBuzzHostSection";
 import { SshMachineForm } from "./SshMachineForm";
 
 function hasIrohRoute(machine: RemoteMachine | undefined): boolean {
@@ -672,6 +673,7 @@ export function RemoteMachinesManager() {
   return (
     <div className="grid gap-3">
       <div ref={listRef} hidden={view.kind !== "list"} className="grid gap-3">
+        <LocalBuzzHostSection />
         <InlineHeader
           title="Machines"
           subtitle="Linux or macOS computers running buzz-host. Choose one in Run on when you create an agent."
