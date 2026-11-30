@@ -2,7 +2,7 @@
   {
     "manifest": {
       "id": "local.buzz-host",
-      "name": "Remote Agents",
+      "name": "Self-hosted Agents",
       "apiVersion": 1,
       "description": "Remote agents hosted on a self-hosted buzz-host server. They keep answering while this computer is off.",
       "discovery": { "category": "agents", "tags": ["self-hosted", "remote"] }

@@ -1621,7 +1621,7 @@ If an agent reports incompatible synced settings, choose the **Previous Versions
   Builderlab permissions are re-read at most once a minute while the app uses
   them, so a newly granted or removed permission applies without signing in
   again; a failed check keeps the previous permissions.
-  With the Remote Agents plugin enabled, **Self-hosted** is listed beside
+  With the Self-hosted Agents plugin enabled, **Self-hosted** is listed beside
   Builderlab. Its dialog adds, checks, edits and removes the Linux or macOS
   machines running buzz-host that this app connects to; a pairing link
   (`wss://…#token=…`) fills in the access token. Other computers need a
@@ -1644,7 +1644,21 @@ If an agent reports incompatible synced settings, choose the **Previous Versions
   runs, reconnects it when it drops, and shows **SSH** and its connection state
   on the machine's row. Agents keep running there while the tunnel is down.
   They use that computer's own Claude Code or Codex sign-in, so sign in there
-  first. **Run on** in Create agent
+  first. In the desktop app (Linux x64/arm64 and Apple Silicon macOS),
+  **Host on this computer** at the top of the same dialog runs buzz-host on
+  this computer instead. It is off by default, and Buzz installs or starts
+  nothing until you turn it on. Turning it on starts an existing portable
+  install, or downloads the portable bundle, checks it against `SHA256SUMS`
+  and installs it. Buzz then adds this computer under **Machines** and sends
+  it the discovery proof. While it is on, Buzz starts the service each time
+  the app opens. The row shows download progress and the service state. Once
+  it is running, it offers **Restart**, **Reachable from other devices** (a
+  Tailscale Serve switch, plus the Iroh status), **Copy pairing link**, and
+  **Install from local folder** for offline or pre-release bundles. Turning
+  it off runs `buzz-host down`, which also stops its agents. A buzz-host
+  deployed with `deploy.sh` from a source checkout is shown read-only: Buzz
+  connects to it but never reinstalls, restarts or stops it.
+  Quitting Buzz leaves the service running. **Run on** in Create agent
   picks one of these machines or this computer; **Harness** then picks from
   the harnesses that run there.
   A conversation with workspace folders gets a **Files** tab beside its

@@ -108,12 +108,17 @@ it("gives only the Self-hosted type the provider and icon, through a real plugin
   expect(cleanup).toHaveBeenCalledOnce();
 });
 
-it("starts remote machine discovery on apply and stops it on fiber dispose", async () => {
+it("starts remote machine discovery and Host on this computer on apply and stops both on fiber dispose", async () => {
   const discovery = await import("../features/agents/remote-machine-discovery");
+  const localHost = await import("../features/agents/local-buzz-host");
   const stop = vi.fn();
   const startSpy = vi
     .spyOn(discovery, "startRemoteMachineDiscovery")
     .mockReturnValue(stop);
+  const stopLocalHost = vi.fn();
+  const startLocalHostSpy = vi
+    .spyOn(localHost, "startLocalBuzzHost")
+    .mockReturnValue(stopLocalHost);
   try {
     const relay = {
       snapshot: () => ({ status: "disconnected", generation: 0 }),
@@ -136,11 +141,16 @@ it("starts remote machine discovery on apply and stops it on fiber dispose", asy
     await fiber;
     expect(startSpy).toHaveBeenCalledOnce();
     expect(startSpy).toHaveBeenCalledWith({ relay, communityReader });
+    expect(startLocalHostSpy).toHaveBeenCalledWith({ relay, communityReader });
     expect(stop).not.toHaveBeenCalled();
+    expect(stopLocalHost).not.toHaveBeenCalled();
 
+    // Disposing only unsubscribes; it never runs buzz-host down.
     await fiber.dispose();
     expect(stop).toHaveBeenCalledOnce();
+    expect(stopLocalHost).toHaveBeenCalledOnce();
   } finally {
     startSpy.mockRestore();
+    startLocalHostSpy.mockRestore();
   }
 });
