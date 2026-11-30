@@ -375,6 +375,52 @@ describe("createLocalBuzzHostController", () => {
       await controller.tryPendingAttestation();
       expect(attestMachine).not.toHaveBeenCalled();
     });
+
+    it("sends no proof when turned off while the probe is still in flight", async () => {
+      let releaseProbe!: () => void;
+      const probeMachine = vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseProbe = () =>
+              resolve({
+                machineId: "machine-local-1",
+                machinePubkey: MACHINE_PUBKEY,
+                platform: "linux",
+                host: "m1",
+                role: "admin",
+                agents: [],
+              });
+          }),
+      );
+      const attestMachine = vi
+        .fn<typeof attestRemoteMachineDiscovery>()
+        .mockResolvedValue(true);
+      const controller = createLocalBuzzHostController({
+        isTauri: () => true,
+        activeRelays: () => [RELAY_A, RELAY_B],
+        status: vi.fn().mockResolvedValue(
+          makeStatus({
+            discovery: { enabled: true, relays: [], attested: false },
+          }),
+        ),
+        up: vi.fn().mockResolvedValue(makeUp()),
+        down: vi
+          .fn()
+          .mockResolvedValue({ installKind: "portable", stopped: true }),
+        probeMachine,
+        attestMachine,
+        refreshMachine: vi.fn().mockResolvedValue(undefined),
+      });
+
+      const turningOn = controller.setEnabled(true);
+      await vi.waitFor(() => expect(probeMachine).toHaveBeenCalledOnce());
+      const turningOff = controller.setEnabled(false);
+      releaseProbe();
+      await Promise.all([turningOn, turningOff]);
+
+      expect(attestMachine).not.toHaveBeenCalled();
+      expect(controller.snapshot().attested).toBe(false);
+    });
   });
 
   it("updates publicGuestUrl while preserving the local loopback route when toggling Tailscale Serve on and off", async () => {

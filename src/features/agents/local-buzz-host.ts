@@ -260,6 +260,9 @@ export async function adoptLocalBuzzHost(
     LocalBuzzHostDeps,
     "probeMachine" | "attestMachine" | "refreshMachine" | "activeRelays"
   > = {},
+  /** Asked before every proof is sent, so a toggle-off or removed machine
+   * stops the fan-out mid-flight. */
+  canAttest: (machine: RemoteMachine) => boolean = () => true,
 ): Promise<
   Readonly<{
     machine: RemoteMachine | null;
@@ -394,7 +397,7 @@ export async function adoptLocalBuzzHost(
         }
       : null;
   const attestedRelays = attestation
-    ? await attestRelays(attestation, activeRelays(), attestFn)
+    ? await attestRelays(attestation, activeRelays(), attestFn, canAttest)
     : [];
 
   void refreshFn(saved.id);
@@ -408,9 +411,11 @@ async function attestRelays(
   attestation: AttestationContext,
   relays: readonly string[],
   attestFn: typeof attestRemoteMachineDiscovery,
+  canAttest: (machine: RemoteMachine) => boolean,
 ): Promise<readonly string[]> {
   const attested: string[] = [];
   for (const relay of relays) {
+    if (!canAttest(attestation.machine)) break;
     const ok = await attestFn({
       machine: attestation.machine,
       machinePubkey: attestation.machinePubkey,
@@ -639,7 +644,14 @@ export function createLocalBuzzHostController(
         });
         if (disposed) return;
         emit({ phase: "adopting", download: null });
-        const adopted = await adoptLocalBuzzHost(up, deps);
+        const adopted = await adoptLocalBuzzHost(
+          up,
+          deps,
+          (machine) =>
+            !disposed &&
+            state.enabled &&
+            remoteMachinesSnapshot().some((saved) => saved.id === machine.id),
+        );
         if (disposed) return;
         // Turned off while adopting: its proof must not outlive the toggle.
         if (state.enabled) {

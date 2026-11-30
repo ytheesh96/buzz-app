@@ -342,17 +342,50 @@ fn resolve_portable_cli(paths: &HostPaths, effective_path: &OsStr) -> Option<Pat
     find_on_path("buzz-host", effective_path)
 }
 
+/// True when every server file `deploy.sh` copies into `lib_dir` (the top-level
+/// `*.mjs` modules and `agent-run`, tests excluded) is byte-identical to the
+/// bundle's own. A source `deploy.sh` run can replace any of them while leaving
+/// `buzz-host.mjs` untouched, so the whole payload is compared.
+fn lib_payload_matches_bundle(lib_dir: &Path, bundle_server: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(bundle_server) else {
+        return false;
+    };
+    let mut compared_server = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_payload =
+            name == "agent-run" || (name.ends_with(".mjs") && !name.ends_with(".test.mjs"));
+        if !is_payload || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let deployed = lib_dir.join(name);
+        if name == "buzz-host.mjs" {
+            compared_server = true;
+        } else if !deployed.exists() {
+            continue;
+        }
+        match (std::fs::read(&deployed), std::fs::read(entry.path())) {
+            (Ok(deployed), Ok(bundled)) if deployed == bundled => {}
+            _ => return false,
+        }
+    }
+    compared_server
+}
+
 /// True when `~/.local/lib/buzz-host` is what `buzz-host up` deployed from a
 /// bundle in `runtime_dir`: the `.bundle-id` stamp names an installed bundle and
-/// the deployed server file is byte-identical to that bundle's own. A source
-/// `deploy.sh` run replaces the server file and leaves any older stamp behind, so
+/// the deployed server files are byte-identical to that bundle's own. A source
+/// `deploy.sh` run replaces server files and leaves any older stamp behind, so
 /// it fails the byte comparison. The previous bundle is kept on upgrade, so an
 /// upgrade whose `up` failed still matches.
 fn lib_matches_installed_bundle(paths: &HostPaths) -> bool {
     let Some(stamp) = read_trimmed_file(&paths.bundle_stamp) else {
         return false;
     };
-    let Ok(deployed) = std::fs::read(&paths.lib_server) else {
+    let Some(lib_dir) = paths.lib_server.parent() else {
         return false;
     };
     let Ok(entries) = std::fs::read_dir(&paths.runtime_dir) else {
@@ -364,8 +397,7 @@ fn lib_matches_installed_bundle(paths: &HostPaths) -> bool {
             .map(|meta| meta.is_dir())
             .unwrap_or(false)
             && read_trimmed_file(&dir.join("BUNDLE_ID")).as_deref() == Some(stamp.as_str())
-            && std::fs::read(dir.join("server/buzz-host.mjs"))
-                .is_ok_and(|bundled| bundled == deployed)
+            && lib_payload_matches_bundle(lib_dir, &dir.join("server"))
     })
 }
 
@@ -1311,15 +1343,28 @@ async fn disable_tailscale_serve(tailscale_bin: &Path, timeout: Duration) -> Res
     })
 }
 
-/// Turns Serve off, then clears `publicGuestUrl`. With no `tailscale` CLI there
-/// is nothing this computer can turn off. On failure the config is untouched.
+/// Turns Serve off, then clears `publicGuestUrl`. Without a `tailscale` CLI a
+/// recorded Serve URL cannot be confirmed off, so it is an error; with no Serve
+/// recorded there is nothing to turn off. On failure the config is untouched.
 async fn turn_off_tailscale_serve(
     config_path: &Path,
     tailscale_bin: Option<&Path>,
     timeout: Duration,
 ) -> Result<(), String> {
-    if let Some(bin) = tailscale_bin {
-        disable_tailscale_serve(bin, timeout).await?;
+    match tailscale_bin {
+        Some(bin) => disable_tailscale_serve(bin, timeout).await?,
+        None => {
+            let serve_recorded = read_config(config_path)
+                .public_guest_url
+                .as_deref()
+                .is_some_and(|url| is_tailscale_serve_url(url.trim()));
+            if serve_recorded {
+                return Err(
+                    "Tailscale CLI not found, so Tailscale Serve cannot be turned off; it may still be active."
+                        .into(),
+                );
+            }
+        }
     }
     clear_public_guest_url(config_path)
 }
@@ -1680,6 +1725,34 @@ mod tests {
         std::fs::write(&paths.lib_server, "source checkout server").unwrap();
         assert!(paths.bundle_stamp.is_file());
         assert!(paths.runtime_dir.join("0.1.0/BUNDLE_ID").is_file());
+        assert_eq!(
+            detect_install(&paths, OsStr::new("")),
+            (InstallKind::External, None)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_install_treats_a_changed_secondary_payload_file_as_external() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = local_paths(home.path());
+        install_portable_fixture(&paths, "id-1", "bundled server");
+        let lib_dir = paths.lib_server.parent().unwrap();
+        let bundle_server = paths.runtime_dir.join("0.1.0/server");
+        std::fs::write(bundle_server.join("discovery.mjs"), "bundled discovery").unwrap();
+        std::fs::write(lib_dir.join("discovery.mjs"), "bundled discovery").unwrap();
+        assert_eq!(
+            detect_install(&paths, OsStr::new("")).0,
+            InstallKind::Portable
+        );
+
+        // `deploy.sh` from a source checkout whose `buzz-host.mjs` happens to be
+        // byte-identical, but whose other payload files differ.
+        std::fs::write(lib_dir.join("discovery.mjs"), "source discovery").unwrap();
+        assert_eq!(
+            std::fs::read(&paths.lib_server).unwrap(),
+            std::fs::read(bundle_server.join("buzz-host.mjs")).unwrap()
+        );
         assert_eq!(
             detect_install(&paths, OsStr::new("")),
             (InstallKind::External, None)
@@ -2147,11 +2220,16 @@ mod tests {
             .unwrap();
         assert_eq!(saved_public_guest_url(&config), "");
 
-        // Without a tailscale CLI there is nothing to turn off.
+        // Without a tailscale CLI a recorded Serve cannot be confirmed off: the
+        // URL is preserved and the toggle reports an error.
         let config = write_serve_config(tmp.path());
-        turn_off_tailscale_serve(&config, None, Duration::from_secs(10))
+        let error = turn_off_tailscale_serve(&config, None, Duration::from_secs(10))
             .await
-            .unwrap();
-        assert_eq!(saved_public_guest_url(&config), "");
+            .unwrap_err();
+        assert!(error.contains("Tailscale CLI not found"), "{error}");
+        assert_eq!(
+            saved_public_guest_url(&config),
+            "wss://box.ts.net/_buzz-host"
+        );
     }
 }
