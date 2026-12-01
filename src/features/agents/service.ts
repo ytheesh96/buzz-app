@@ -424,6 +424,9 @@ export type AgentCreateProps<Config = unknown> = {
   onChange(config: Config, options?: { suggested?: boolean }): void;
   disabled: boolean;
 };
+export type AgentShareAccessProps<Config = unknown> = Readonly<{
+  agent: Agent<Config>;
+}>;
 export type AgentTab<Config = unknown> = Readonly<{
   id: string;
   title: string;
@@ -1136,6 +1139,11 @@ export type AgentType<Config = unknown> = {
   provider?: AgentProvider;
   /** The type's settings tabs, in order. */
   tabs?: readonly AgentTab<Config>[];
+  /** Who in the community may talk to one of the owner's running agents,
+   * with its own load and save. Shown for the agent on the Agents page's
+   * Shared tab. Without it, the type's agents are not listed there. Not the
+   * Marketplace share, which publishes a definition for others to copy. */
+  ShareAccess?: ComponentType<AgentShareAccessProps<Config>>;
   /** Each agent's sessions, for views across agents. */
   sessions?: AgentSessions;
   /** Models and effort levels the owner can pick for the next run while
