@@ -102,6 +102,7 @@ export function AgentDetails({
   memoryLinks,
   onRemoved,
   messageAction,
+  shareAction,
   conversation,
   initialActivity,
   initialTranscript,
@@ -123,6 +124,8 @@ export function AgentDetails({
   memoryLinks?: MemoryLinks | undefined;
   onRemoved(): void;
   messageAction: (variant: "glass" | "subtle") => ReactNode;
+  /** Share access, right of the profile actions, when the type offers it. */
+  shareAction?: ((variant: "glass" | "subtle") => ReactNode) | undefined;
   conversation?: AgentConversation | undefined;
   initialActivity?: boolean;
   initialTranscript?: TranscriptRequest | undefined;
@@ -482,6 +485,7 @@ export function AgentDetails({
                   </MenuRoot>
                 )}
               </ProfileActions>
+              {!editingName && shareAction?.(backdrop ? "glass" : "subtle")}
             </div>
             {editingName && nameMessage && (
               <p

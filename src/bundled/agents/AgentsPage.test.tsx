@@ -597,7 +597,6 @@ it("opens the side panel with the type's tabs and the app's Settings and Memory 
     "Your agents",
     "Your teams",
     "Marketplace",
-    "Shared",
     "AAda",
     "Reply",
     "Memory",
@@ -7637,7 +7636,7 @@ it("shows Automatic as a read-only detail on a recommended agent card", async ()
   }
 });
 
-it("lists agents other members share with you on the Shared tab, each with Start chat only", async () => {
+it("lists agents other members share with you under Your agents, each with Start chat only", async () => {
   const user = userEvent.setup();
   const ada = agent("Ada", 1);
   const view = setup([ada]);
@@ -7690,14 +7689,8 @@ it("lists agents other members share with you on the Shared tab, each with Start
   view.rerender(
     <AgentsPage agents={view.agents} relay={relay} navigator={navigator} />,
   );
-  // Your agents lists only your own.
+  // Nothing shows while there are none, including before the read.
   expect(screen.queryByRole("heading", { name: "Shared with you" })).toBeNull();
-  await user.click(screen.getByRole("tab", { name: "Shared" }));
-  expect(
-    within(screen.getByRole("region", { name: "Shared with you" })).getByText(
-      "No one has shared an agent with you yet.",
-    ),
-  ).toBeVisible();
   choices = ready(true);
   act(() => {
     for (const listener of listeners) listener();
@@ -7715,39 +7708,4 @@ it("lists agents other members share with you on the Shared tab, each with Start
   expect(navigator.open).toHaveBeenCalledExactlyOnceWith(
     soloDraftTarget(scope, { agent: po.pubkey }),
   );
-});
-
-it("lists your agents whose type shares access on the Shared tab and opens the type's view for one", async () => {
-  const user = userEvent.setup();
-  const ada = { ...agent("Ada", 1), type: "test/hosted" };
-  const bea = agent("Bea", 2);
-  const ShareAccess = vi.fn(({ agent }: { agent: Agent }) => (
-    <p>Access for {agent.name}</p>
-  ));
-  setup([ada, bea], {
-    more: [
-      {
-        key: "test/hosted",
-        pluginId: "test",
-        revision: "1",
-        id: "hosted",
-        title: "Self-hosted",
-        icon: RobotIcon,
-        defaults: () => ({ config: {} }),
-        ShareAccess,
-      } as RegisteredAgentType,
-    ],
-  });
-  await user.click(screen.getByRole("tab", { name: "Shared" }));
-  const section = screen.getByRole("region", { name: "Share your agents" });
-  // Only agents whose type supplies ShareAccess are listed.
-  expect(within(section).queryByLabelText("Bea")).toBeNull();
-  const card = within(section).getByLabelText("Ada");
-  expect(within(card).getByText("Self-hosted")).toBeVisible();
-  // No New agent action on this tab.
-  expect(screen.queryByRole("button", { name: /new agent/i })).toBeNull();
-  expect(ShareAccess).not.toHaveBeenCalled();
-  await user.click(within(card).getByRole("button", { name: "Manage access" }));
-  const dialog = await screen.findByRole("dialog", { name: "Share Ada" });
-  expect(within(dialog).getByText("Access for Ada")).toBeVisible();
 });
