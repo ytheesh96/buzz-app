@@ -618,3 +618,41 @@ it("leaves an agent whose Delete started out of template lineups and defaults", 
     agent.pubkey,
   ]);
 });
+
+it("offers agents shared with the viewer after their own, never as templates", async () => {
+  const native = localAgentsFixture([agent]);
+  const owner = "ee".repeat(32);
+  const po = { pubkey: "cd".repeat(32), name: "Po", owner };
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [],
+  }));
+  const shared = createAgentLibrary(async () => ({
+    definitions: [],
+    // The viewer's own agent wins over another member's record of it.
+    identities: [po, { pubkey: agent.pubkey, name: "Claimed", owner }],
+  }));
+  const lifetime = new AbortController();
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    shared: shared.queries,
+    native,
+    archives: archiveFixture(),
+    signal: lifetime.signal,
+  });
+  await choices.refresh();
+  const state = choices.snapshot();
+  expect(
+    state.selectable.map(({ pubkey, sharedBy }) => [pubkey, sharedBy]),
+  ).toEqual([
+    [agent.pubkey, undefined],
+    [po.pubkey, owner],
+  ]);
+  expect(state.selectable[1]).toMatchObject({ managed: false, name: "Po" });
+  expect(state.templates.identities.map(({ pubkey }) => pubkey)).toEqual([
+    agent.pubkey,
+  ]);
+  library.dispose();
+  shared.dispose();
+});

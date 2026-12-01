@@ -267,19 +267,24 @@ function buildCandidates(
     if (!rostered.has(person.pubkey)) rostered.set(person.pubkey, person.name);
   const agentNames = new Map<string, string[]>();
   const managed = new Set<string>();
+  // Agents other members share with the viewer are listed, never the viewer's.
+  const sharedWithViewer = new Set<string>();
   for (const agent of agents) {
     agentNames.set(agent.pubkey, [
       ...(agentNames.get(agent.pubkey) ?? []),
       agent.name,
     ]);
     if (agent.managed) managed.add(agent.pubkey);
+    if (agent.sharedBy) sharedWithViewer.add(agent.pubkey);
   }
   // The viewer's saved and hosted agents, here and in their other
   // communities. An unverified owner claim never makes an agent the viewer's;
   // the menu adds agents whose verified owner is the viewer (README, Scope and
   // authority).
   const mine = (pubkey: string) =>
-    !!session.viewer && (agentNames.has(pubkey) || hosts.has(pubkey));
+    !!session.viewer &&
+    ((agentNames.has(pubkey) && !sharedWithViewer.has(pubkey)) ||
+      hosts.has(pubkey));
   return [...choices.values()]
     .filter((p) => admits(p.pubkey))
     .map((recipient) => {

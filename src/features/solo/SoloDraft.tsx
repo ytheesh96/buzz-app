@@ -436,9 +436,9 @@ export function SoloDraft({
           }),
           canvas,
         });
-      // Only your agents join; anyone else tagged is a reference, which
-      // notifies nobody. Only a complete agent read can tell a name is not
-      // yours.
+      // Only your agents, and agents other members share with you, join;
+      // anyone else tagged is a reference, which notifies nobody. Only a
+      // complete agent read can tell a name is not yours.
       const outside = () =>
         tagged.filter((key) =>
           outsideMentionReferences(
@@ -472,7 +472,7 @@ export function SoloDraft({
         if (!mounted.current) return;
         if (!selectable())
           throw new Error(
-            "Solo chats can only use your available agents. Check mentions and workspace defaults.",
+            "Solo chats can only use your available agents and agents shared with you. Check mentions and workspace defaults.",
           );
       }
       const admins = [

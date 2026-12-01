@@ -5811,3 +5811,57 @@ it("asks again for a member's name after the cache evicted it, but not for a kno
     h.dispose();
   }
 });
+
+it("lists agents other members share with you after your own in a New chat's agent menu", async () => {
+  const t = setup(null);
+  const po = { pubkey: "e".repeat(64), name: "Po" };
+  const shared = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [{ ...po, owner: "d".repeat(64) }],
+  }));
+  const agentChoices = createAgentChoices({
+    scope: "test",
+    library: t.library.queries,
+    shared: shared.queries,
+    signal: new AbortController().signal,
+  });
+  await agentChoices.refresh();
+  const session = { ...t.session, agentChoices } as unknown as RelaySession;
+  const own = { pubkey: t.key, name: "Outside agent" };
+  render(
+    <DraftMentionRoster.Provider value={{ recipients: [po, own] }}>
+      <MentionPicker
+        scope="scope"
+        session={session}
+        channelId="parent"
+        disabled={false}
+        inviteAgents
+        audience={{
+          recipients: [],
+          named: false,
+          only: vi.fn(),
+          toggle: vi.fn(),
+        }}
+        select={vi.fn(() => true)}
+      />
+    </DraftMentionRoster.Provider>,
+  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Choose agent" }));
+  await screen.findByRole("button", { name: rowName("Po") });
+  expect(rowsInOrder(["Outside agent", "Po"])).toEqual(["Outside agent", "Po"]);
+  const heading = screen.getByRole("heading", { name: "Shared with you" });
+  expect(
+    heading.compareDocumentPosition(
+      screen.getByRole("button", { name: rowName("Po") }),
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    heading.compareDocumentPosition(
+      screen.getByRole("button", { name: rowName("Outside agent") }),
+    ) & Node.DOCUMENT_POSITION_PRECEDING,
+  ).toBeTruthy();
+  shared.dispose();
+  t.library.dispose();
+});
