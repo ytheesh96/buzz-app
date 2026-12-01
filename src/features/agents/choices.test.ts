@@ -656,3 +656,36 @@ it("offers agents shared with the viewer after their own, never as templates", a
   library.dispose();
   shared.dispose();
 });
+
+it("reads shared agents on demand when the viewer's library is already ready", async () => {
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [],
+  }));
+  let reads = 0;
+  const po = { pubkey: "cd".repeat(32), name: "Po", owner: "ee".repeat(32) };
+  const shared = createAgentLibrary(async () => {
+    reads++;
+    return { definitions: [], identities: [po] };
+  });
+  const lifetime = new AbortController();
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    shared: shared.queries,
+    signal: lifetime.signal,
+  });
+  // Another reader (names) loaded the library, so nothing is pending.
+  await library.queries.refresh();
+  expect(choices.snapshot().pending).toBe(false);
+  const release = choices.retain();
+  await expect
+    .poll(() => choices.snapshot().selectable.map(({ pubkey }) => pubkey))
+    .toEqual([po.pubkey]);
+  // A later demand keeps ready evidence instead of reading again.
+  choices.retain()();
+  expect(reads).toBe(1);
+  release();
+  library.dispose();
+  shared.dispose();
+});

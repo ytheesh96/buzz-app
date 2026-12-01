@@ -494,7 +494,9 @@ Quitting Buzz also turns it off.
   New chat also lists, under **Shared with you**, agents other members let you
   use: their owner's agent record answers anyone, or an allowlist that names
   you. They join as ordinary members, and their owner's host still decides
-  whether they reply.
+  whether they reply. The Agents page shows them too, under **Your agents**,
+  with their owner's name and **Start chat**, which opens New chat with that
+  agent; their settings stay with their owner.
   If admin setup is interrupted, **Retry** on the opening message attempts to
   finish it without restoring later demotions or removals. If setup is blocked,
   choose **Abandon admin setup** in Outbox as soon as the chat exists. This keeps
