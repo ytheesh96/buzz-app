@@ -494,12 +494,14 @@ Quitting Buzz also turns it off.
   New chat also lists, under **Shared with you**, agents other members let you
   use: their owner's agent record answers anyone, or an allowlist that names
   you. They join as ordinary members, and their owner's host still decides
-  whether they reply. The Agents page's **Shared** tab shows them too, under
-  **Shared with you**, with their owner's name and **Start chat**, which opens
-  New chat with that agent; their settings stay with their owner. The same tab's
-  **Share your agents** lists your agents whose type can be shared (such as
-  Self-hosted agents); **Manage access** opens that type's choice of who in the
-  community can talk to the agent.
+  whether they reply. The Agents page shows them too, under **Your agents**,
+  with their owner's name and **Start chat**, which opens New chat with that
+  agent; their settings stay with their owner.
+  To share one of your own agents, open it on the Agents page and choose
+  **Share access** (the share icon right of its **⋯** menu), when its type
+  supports it (such as Self-hosted agents). As in a chat's Share access, search
+  to add people, or set **General access** to **Community** so anyone in the
+  community can talk to it. **Save** applies the change.
   If admin setup is interrupted, **Retry** on the opening message attempts to
   finish it without restoring later demotions or removals. If setup is blocked,
   choose **Abandon admin setup** in Outbox as soon as the chat exists. This keeps

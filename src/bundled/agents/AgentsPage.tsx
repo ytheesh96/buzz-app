@@ -56,7 +56,7 @@ import { useAgentOrder } from "./agent-order";
 import { AgentCreateDialog, TypeIcon } from "./AgentCreateDialog";
 import { NewAgentTile } from "./NewAgentTile";
 import { SharedWithYou } from "./SharedWithYou";
-import { ShareYourAgents } from "./ShareYourAgents";
+import { AgentShareButton } from "./AgentShareAccess";
 import type { ChannelChoice } from "../../features/agents/attention";
 import {
   AgentDelete,
@@ -183,12 +183,11 @@ const MARKETPLACE_ART = [
   "fuzzies-15",
 ];
 
-type Tab = "yours" | "teams" | "marketplace" | "shared";
+type Tab = "yours" | "teams" | "marketplace";
 const TABS = [
   { value: "yours", label: "Your agents", panelId: "agents-yours" },
   { value: "teams", label: "Your teams", panelId: "agents-teams" },
   { value: "marketplace", label: "Marketplace", panelId: "agents-marketplace" },
-  { value: "shared", label: "Shared", panelId: "agents-shared" },
 ] as const;
 
 export function AgentsPage({
@@ -762,6 +761,21 @@ export function AgentsPage({
             navigation={navigation}
           />
         )}
+        shareAction={(() => {
+          const share = typeOf(selected)?.shareAccess;
+          if (!share || connection.status !== "ready" || !connection.viewer)
+            return undefined;
+          const { session, viewer } = connection;
+          return (variant: "glass" | "subtle") => (
+            <AgentShareButton
+              agent={selected}
+              share={share}
+              session={session}
+              viewer={viewer}
+              variant={variant}
+            />
+          );
+        })()}
         key={selected.pubkey}
         agents={agents}
         agent={selected}
@@ -827,7 +841,6 @@ export function AgentsPage({
             items={TABS}
           />
           {tab !== "marketplace" &&
-            tab !== "shared" &&
             toolbarAction &&
             !(tab === "teams" && editing) &&
             (tab === "teams" ? newTeamMenu : newAgentMenu)}
@@ -838,15 +851,9 @@ export function AgentsPage({
           aria-labelledby={`agents-${tab}-tab`}
         >
           {tab === "yours" ? (
-            yours
-          ) : tab === "shared" ? (
-            <div className="grid gap-8">
-              <ShareYourAgents
-                agents={snapshot.agents}
-                typeOf={typeOf}
-                community={connection.origin}
-              />
-              {connection.status === "ready" && connection.scope ? (
+            <>
+              {yours}
+              {connection.status === "ready" && connection.scope && (
                 <SharedWithYou
                   key={connection.scope}
                   session={connection.session}
@@ -854,12 +861,8 @@ export function AgentsPage({
                   community={connection.origin}
                   navigator={navigator}
                 />
-              ) : (
-                <p className="m-0 text-body-sm text-secondary">
-                  Connect to a community to see agents shared with you.
-                </p>
               )}
-            </div>
+            </>
           ) : tab === "marketplace" ? (
             <AgentBrowse
               relay={relay}
