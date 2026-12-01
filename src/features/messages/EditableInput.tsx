@@ -1,4 +1,9 @@
 import {
+  controlCharacterText,
+  isPlainCommandArrow,
+  keyboardKey,
+} from "../../shared/keyboard-key";
+import {
   memo,
   useLayoutEffect,
   useRef,
@@ -85,6 +90,7 @@ import {
 import {
   composerMarkdown,
   type ComposerMarkdownMode,
+  plainChatLength,
 } from "./composer-markdown";
 import {
   documentEditorDraft,
@@ -137,6 +143,7 @@ import {
 import { isApplePlatform } from "../shortcuts/format";
 import { macWebKit, webKit } from "./mac-webkit";
 import { useMessageAutocorrectPreference } from "./autocorrect-preference";
+import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { composerLinkUrl } from "./composer-link";
 import { messageLinkParts } from "./message-link-parts";
 import { updatePlainLinks, type PlainLink } from "./composer-link-edit";
@@ -150,55 +157,9 @@ export type EditorDecoration = {
   content: ReactNode;
   editAsText?: boolean;
 };
-/** Characters a caret or function key leaves in the document when the host's
- * native text-input path commits the key as if typed. In the desktop build a
- * Right Arrow press can reach WebKit as a key event whose text is the key's raw
- * keyboard-layout translation, U+001D, rather than AppKit's function-key
- * character U+F703: the arrows translate to U+001C through U+001F, Home and End
- * to U+0001 and U+0004, Page Up and Page Down to U+000B and U+000C. WebKit
- * blanks a key event's text only for the private-use block U+F700 through
- * U+F7FF, so such an event types the control character and never moves the
- * caret. The private-use block is refused as well (NSUpArrowFunctionKey U+F700
- * through NSModeSwitchFunctionKey U+F747). No font has a glyph for any of these
- * and no layout types them as prose; the whole Unicode Control category (C0,
- * DEL and C1) is covered, except the tab, newline and carriage return that
- * typed text legitimately holds. */
-const CONTROL_CHARACTERS = /[\p{Cc}\uF700-\uF747]/gu;
-/** The control characters typed text holds: tab, newline and carriage return. */
-const TYPED_CONTROLS = /[\t\n\r]/u;
 /** Pastes from this length paint as text before their chips render. */
 const deferredPasteLength = 1000;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-/** True when a native text insertion holds only control characters. Text that
- * mixes them with real characters is not control text and passes untouched. */
-function controlCharacterText(text: string | null | undefined) {
-  return (
-    !!text &&
-    !TYPED_CONTROLS.test(text) &&
-    !text.replace(CONTROL_CHARACTERS, "")
-  );
-}
-/** Caret keys by physical code and by legacy key code, the two identities WebKit
- * still derives from the hardware key when it reports a layout translation as
- * `key`. Pressing such a key must move the caret, not type the character. */
-const CARET_KEYS = new Map<string | number, string>([
-  ["ArrowLeft", "ArrowLeft"],
-  ["ArrowRight", "ArrowRight"],
-  ["ArrowUp", "ArrowUp"],
-  ["ArrowDown", "ArrowDown"],
-  ["Home", "Home"],
-  ["End", "End"],
-  ["PageUp", "PageUp"],
-  ["PageDown", "PageDown"],
-  [33, "PageUp"],
-  [34, "PageDown"],
-  [35, "End"],
-  [36, "Home"],
-  [37, "ArrowLeft"],
-  [38, "ArrowUp"],
-  [39, "ArrowRight"],
-  [40, "ArrowDown"],
-]);
 /** The visual direction each arrow key moves the caret. */
 const arrowDirections: Partial<
   Record<string, "left" | "right" | "up" | "down">
@@ -208,16 +169,6 @@ const arrowDirections: Partial<
   ArrowUp: "up",
   ArrowDown: "down",
 };
-/** The key a keydown names, restoring a caret key the host reported as a control
- * character (Right Arrow arrives as U+001D) from its code. */
-function keyboardKey(
-  event: Pick<globalThis.KeyboardEvent, "key" | "code" | "keyCode">,
-) {
-  if (!controlCharacterText(event.key)) return event.key;
-  return (
-    CARET_KEYS.get(event.code) ?? CARET_KEYS.get(event.keyCode) ?? event.key
-  );
-}
 /** The source offsets of the line edges, between line breaks, around `offset`. */
 function lineBounds(text: string, offset: number) {
   const end = text.indexOf("\n", offset);
@@ -439,9 +390,12 @@ export type EditableInputProps = Omit<
   maxLength: number;
   /** One policy for wire output, editing budgets and both clipboard flavors. */
   markdownMode?: ComposerMarkdownMode;
+  preservePlainTextLineBreaks?: boolean;
   onDraftChange(draft: MentionDraft): void;
   onFormatsChange(active: readonly ComposerFormat[]): void;
   onScrollCaret?(bottom: number): void;
+  /** The composer owns draft content and lifecycle eligibility for empty-input shortcuts. */
+  isEmptyForShortcuts?(): boolean;
   onEditLink?(edit: ComposerLinkEdit): void;
   /** A paste would exceed the serialized message budget; nothing was inserted. */
   onPasteTooLong?(): void;
@@ -506,9 +460,11 @@ export function EditableInput({
   placeholder,
   maxLength,
   markdownMode = "chat",
+  preservePlainTextLineBreaks = false,
   onDraftChange,
   onFormatsChange,
   onScrollCaret,
+  isEmptyForShortcuts,
   onEditLink,
   onPasteTooLong,
   onSemanticPaste,
@@ -524,15 +480,18 @@ export function EditableInput({
   const mount = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const { enabled: autocorrect } = useMessageAutocorrectPreference();
+  const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
   const current = useRef({
     draft,
     decorationsFor,
     maxLength,
     markdownMode,
+    preservePlainTextLineBreaks,
     serializeDraft,
     onDraftChange,
     onFormatsChange,
     onScrollCaret,
+    isEmptyForShortcuts,
     onEditLink,
     onPasteTooLong,
     onSemanticPaste,
@@ -541,16 +500,19 @@ export function EditableInput({
     disabled,
     placeholder,
     autocorrect,
+    markdownAsTyped,
   });
   current.current = {
     draft,
     decorationsFor,
     maxLength,
     markdownMode,
+    preservePlainTextLineBreaks,
     serializeDraft,
     onDraftChange,
     onFormatsChange,
     onScrollCaret,
+    isEmptyForShortcuts,
     onEditLink,
     onPasteTooLong,
     onSemanticPaste,
@@ -559,6 +521,7 @@ export function EditableInput({
     disabled,
     placeholder,
     autocorrect,
+    markdownAsTyped,
   };
   const tokenClassName = styles.token ?? "";
   const tokenClass = useRef(tokenClassName);
@@ -652,9 +615,16 @@ export function EditableInput({
     // `buzz:paste-plain` sent just before its command, marks it as raw.
     let plainPaste = false;
     const editable = () => !current.current.disabled && !locked.current;
+    // A chat composer whose device keeps Markdown as typed is plain source: no
+    // typed conversion and no formatting commands, as the toolbar is hidden.
+    const markdownAsTyped = () =>
+      current.current.markdownAsTyped &&
+      current.current.markdownMode === "chat";
     // Selection events and completion read value/selection several times per
     // keystroke; projectComposerDocument memoizes per immutable document.
     const projection = () => projectComposerDocument(editor.state.doc);
+    const isEmptyForShortcuts = () =>
+      current.current.isEmptyForShortcuts?.() ?? false;
     const tokenViews = () => refresh((revision) => revision + 1);
     const { markdown_table: table, paragraph } = composerSchema.nodes;
     const endsWithTable = (doc: EditorNode) => doc.lastChild?.type === table;
@@ -774,10 +744,14 @@ export function EditableInput({
     };
     const normalize = new Plugin({
       filterTransaction(tr) {
+        if (!tr.docChanged) return true;
+        const { markdownMode, maxLength, serializeDraft } = current.current;
+        const length =
+          markdownMode === "chat" ? plainChatLength(tr.doc) : undefined;
         return (
-          !tr.docChanged ||
-          current.current.serializeDraft(projectComposerDocument(tr.doc).draft)
-            .length <= current.current.maxLength
+          (length ??
+            serializeDraft(projectComposerDocument(tr.doc).draft).length) <=
+          maxLength
         );
       },
       appendTransaction(transactions, old, state) {
@@ -1206,7 +1180,8 @@ export function EditableInput({
           .length > current.current.maxLength
       ) {
         onTooLong?.();
-        return !!terminator; // The typed colon landed even if conversion cannot.
+        // The typed colon landed even if conversion cannot.
+        return terminator ? "typed" : false;
       }
       // Only pastes report overlong text. Pasted identity links become
       // recipients at once, so they need their chips in this transaction.
@@ -1222,22 +1197,20 @@ export function EditableInput({
       if (focus) editor.focus();
       return true;
     };
-    const insertPastedText = (text: string) =>
-      insert(
-        text,
-        undefined,
-        undefined,
-        undefined,
-        true,
-        current.current.onPasteTooLong,
-      );
+    const insertPastedText = (
+      text: string,
+      onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
+    ) => insert(text, undefined, undefined, undefined, true, onTooLong);
     /** Paste this app's own copied blocks and marks as the nodes they are. One
      * paragraph joins the caret's line; anything else lands as sibling blocks,
      * splitting the caret's paragraph rather than merging into its text. The
      * caret then ends inside the last pasted block, as ProseMirror leaves it,
      * so Enter continues a pasted list or quote; that is deliberate. Returns
      * the range the paste occupies, which can start after the caret's text. */
-    const insertDocument = (doc: EditorNode) => {
+    const insertDocument = (
+      doc: EditorNode,
+      onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
+    ) => {
       if (!editable() || composing.current || editor.composing) return null;
       const { nodes } = composerSchema;
       const single = doc.childCount === 1 ? doc.firstChild : null;
@@ -1296,7 +1269,7 @@ export function EditableInput({
       const projected = projectComposerDocument(tr.doc);
       const markdown = current.current.serializeDraft(projected.draft);
       if (markdown.length > current.current.maxLength) {
-        current.current.onPasteTooLong?.();
+        onTooLong?.();
         return null;
       }
       if (projected.tables.length && !fitsDocumentRenderBudget(markdown))
@@ -2333,7 +2306,7 @@ export function EditableInput({
             return;
           }
           editor.updateState(next);
-          if (tr.docChanged) {
+          if (tr.docChanged && !next.doc.eq(previous.doc)) {
             scrollAfterTokens.current ||=
               tr.scrolledIntoView && hosts.current.size > 0;
             emitted.current = projection().draft;
@@ -2456,6 +2429,7 @@ export function EditableInput({
           // never reaches this rule; a marker line has no completion trigger.
           if (
             from === to &&
+            !markdownAsTyped() &&
             (composerFenceDelimiters.has(text) ||
               composerPrefixDelimiters.has(text) ||
               composerInlineDelimiters.has(text)) &&
@@ -2514,14 +2488,22 @@ export function EditableInput({
             (current.current.markdownMode !== "document" ||
               format.mark !== "spoiler")
           ) {
-            if (!event.repeat) toggleFormat(format.mark);
+            if (!event.repeat && !markdownAsTyped()) toggleFormat(format.mark);
             return true;
           }
-          if (primary && linkBindings.some(pressed)) {
+          if (primary && !markdownAsTyped() && linkBindings.some(pressed)) {
             const edit = editLink();
+            // Only selected text or an existing link makes the chord a link
+            // edit. Select All in an empty draft is a non-empty ProseMirror
+            // selection over the empty paragraph, and blank text links nothing,
+            // so both leave ⌘K to Search.
+            const { from, to } = editor.state.selection;
+            const selected = /\S/.test(
+              editor.state.doc.textBetween(from, to, "\n", "\ufffc"),
+            );
             if (
               edit &&
-              (edit.existing || !editor.state.selection.empty) &&
+              (edit.existing || selected) &&
               current.current.onEditLink
             ) {
               if (!event.repeat) current.current.onEditLink(edit);
@@ -2635,6 +2617,33 @@ export function EditableInput({
           // default capture otherwise prevents Escape before React can cancel edits.
           keydown(_view, event) {
             flushTokens();
+            // Let the shortcut dispatcher see Command arrows before ProseMirror
+            // captures them for caret movement in an empty message input.
+            if (
+              isApplePlatform(navigator.platform) &&
+              isPlainCommandArrow(event) &&
+              !event.isComposing &&
+              !composing.current &&
+              event.keyCode !== 229 &&
+              isEmptyForShortcuts()
+            ) {
+              // History can decline the key: nothing that way, or Back or
+              // Forward rebound. Then a caret key that WebKit reported as a
+              // control character still moves the caret instead of typing it.
+              const named = keyboardKey(event);
+              if (named !== event.key)
+                editor.dom.ownerDocument.defaultView?.addEventListener(
+                  "keydown",
+                  (late) => {
+                    if (late !== event || event.defaultPrevented) return;
+                    event.preventDefault();
+                    syncNativeSelection();
+                    moveCaret(named, event);
+                  },
+                  { once: true },
+                );
+              return true;
+            }
             return (
               (event.key === "Enter" || event.key === "Escape") &&
               !event.isComposing &&
@@ -2703,7 +2712,7 @@ export function EditableInput({
             );
             if (format) {
               event.preventDefault();
-              toggleFormat(format.mark);
+              if (!markdownAsTyped()) toggleFormat(format.mark);
               return true;
             }
             if (event.inputType.startsWith("history")) {
@@ -2750,6 +2759,14 @@ export function EditableInput({
               return true;
             // Code takes visible text verbatim; prose preserves copied web links.
             const html = event.clipboardData?.getData("text/html") ?? "";
+            if (
+              current.current.preservePlainTextLineBreaks &&
+              !html &&
+              /[\r\n]/.test(plain)
+            ) {
+              insertPastedText(plain);
+              return true;
+            }
             const hasPlain =
               !!plain || event.clipboardData?.types?.includes("text/plain");
             const copy = code
@@ -2796,13 +2813,16 @@ export function EditableInput({
             const source = projection(),
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
-            let text =
-              (!code &&
-                (prose ??
-                  externalLinkMarkdown(html, hasPlain ? plain : undefined))) ||
-              plain ||
-              "";
+            const externalLinks =
+              !code && prose === undefined
+                ? externalLinkMarkdown(html, hasPlain ? plain : undefined)
+                : undefined;
+            const text = (!code && (prose ?? externalLinks)) || plain || "";
             if (!text) return true;
+            const fallbackPlain =
+              externalLinks && hasPlain && plain && externalLinks !== plain
+                ? plain
+                : undefined;
             // A bare URL pasted over selected text links the selection, as other
             // editors do. editLink() owns the guards (code, resources, unsafe
             // URLs, limits); when it declines, the paste replaces as before.
@@ -2828,56 +2848,74 @@ export function EditableInput({
               )
                 return true;
             }
-            let link = false;
-            if (!code)
-              messageLinkParts(text, undefined, (start, end) => {
-                if (start === 0 && end === text.length) link = true;
-              });
-            const reuse = link && source.draft.text[end] === " ";
-            if (
-              link &&
-              !reuse &&
-              source.draft.text.length - (end - start) + text.length <
-                current.current.maxLength
-            )
-              text += " ";
-            if (
-              !code &&
-              current.current.markdownMode === "document" &&
-              text.trim()
-            ) {
-              const draft = documentEditorDraft(text);
-              if (draft.document) {
-                const parsed = readComposerDocument(draft, [], "document");
-                const paragraph =
-                  parsed.childCount === 1 ? parsed.firstChild : null;
-                // Fallback blocks keep embedded source newlines; supported prose
-                // has already folded them and still inherits the caret's marks.
-                if (
-                  paragraph?.type === composerSchema.nodes.paragraph &&
-                  paragraph.childCount <= 1 &&
-                  !paragraph.firstChild?.marks.length
-                )
-                  insertPastedText(
-                    /[\r\n]/.test(paragraph.textContent)
-                      ? text
-                      : text.replace(/\r\n?|\n/g, " "),
-                  );
-                else insertDocument(parsed);
-                return true;
+            const pasteText = (
+              candidate: string,
+              onTooLong: (() => void) | undefined,
+            ) => {
+              let value = candidate;
+              let link = false;
+              if (!code)
+                messageLinkParts(value, undefined, (start, end) => {
+                  if (start === 0 && end === value.length) link = true;
+                });
+              const reuse = link && source.draft.text[end] === " ";
+              if (
+                link &&
+                !reuse &&
+                source.draft.text.length - (end - start) + value.length <
+                  current.current.maxLength
+              )
+                value += " ";
+              if (
+                !code &&
+                current.current.markdownMode === "document" &&
+                value.trim()
+              ) {
+                const draft = documentEditorDraft(value);
+                if (draft.document) {
+                  const parsed = readComposerDocument(draft, [], "document");
+                  const paragraph =
+                    parsed.childCount === 1 ? parsed.firstChild : null;
+                  // Fallback blocks keep embedded source newlines; supported prose
+                  // has already folded them and still inherits the caret's marks.
+                  if (
+                    paragraph?.type === composerSchema.nodes.paragraph &&
+                    paragraph.childCount <= 1 &&
+                    !paragraph.firstChild?.marks.length
+                  )
+                    return !!insertPastedText(
+                      /[\r\n]/.test(paragraph.textContent)
+                        ? value
+                        : value.replace(/\r\n?|\n/g, " "),
+                      onTooLong,
+                    );
+                  return !!insertDocument(parsed, onTooLong);
+                }
               }
-            }
-            if (!insertPastedText(text)) return true;
-            const inserted = projection().source(editor.state.selection.to);
-            if (reuse) {
-              const pos = editor.state.selection.to + 1;
-              editor.dispatch(
-                editor.state.tr.setSelection(
-                  TextSelection.create(editor.state.doc, pos),
-                ),
-              );
-            }
-            promoteRecipients(start, inserted);
+              if (!insertPastedText(value, onTooLong)) return false;
+              const inserted = projection().source(editor.state.selection.to);
+              if (reuse) {
+                const pos = editor.state.selection.to + 1;
+                editor.dispatch(
+                  editor.state.tr.setSelection(
+                    TextSelection.create(editor.state.doc, pos),
+                  ),
+                );
+              }
+              promoteRecipients(start, inserted);
+              return true;
+            };
+            const silentTooLong = current.current.onPasteTooLong
+              ? () => {}
+              : undefined;
+            if (
+              !pasteText(
+                text,
+                fallbackPlain ? silentTooLong : current.current.onPasteTooLong,
+              ) &&
+              fallbackPlain
+            )
+              pasteText(fallbackPlain, current.current.onPasteTooLong);
             return true;
           },
           drop(_view, event) {
@@ -2921,6 +2959,7 @@ export function EditableInput({
     view.current = editor;
     const root = editor.dom as ComposerInputElement;
     Object.defineProperties(root, {
+      isEmptyForShortcuts: { configurable: true, value: isEmptyForShortcuts },
       value: {
         configurable: true,
         get: () => projection().draft.text,
@@ -3205,11 +3244,17 @@ export function EditableInput({
         )(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       },
       sync(next, reset = false) {
-        if (
-          !reset &&
-          JSON.stringify(next) === JSON.stringify(projection().draft)
-        )
-          return;
+        if (!reset) {
+          const current = projection().draft;
+          if (
+            (next.document === current.document &&
+              next.text === current.text &&
+              next.recipients === current.recipients &&
+              next.pending === current.pending) ||
+            JSON.stringify(next) === JSON.stringify(current)
+          )
+            return;
+        }
         plain.current = [];
         pendingTokens = [];
         const doc = readComposerDocument(
@@ -3312,6 +3357,7 @@ export function EditableInput({
         {...events}
         ref={mount}
         role="textbox"
+        data-composer-input=""
         aria-multiline="true"
         aria-label={events["aria-label"] ?? placeholder}
         aria-disabled={disabled || undefined}

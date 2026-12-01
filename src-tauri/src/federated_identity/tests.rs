@@ -6,9 +6,20 @@ pub(super) struct Memory {
     pub(super) raw: Mutex<Option<Zeroizing<Vec<u8>>>>,
     pub(super) compare_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
     /// Holds the next read after it reads the item. `load` reads too.
-    read_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
-    refusal: Mutex<Option<String>>,
+    pub(super) read_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
+    pub(super) refusal: Mutex<Option<String>>,
     pub(super) denied: AtomicBool,
+    /// `remove` marks the refusal, then finds secure storage busy.
+    pub(super) busy: AtomicBool,
+    /// `load` finds secure storage busy.
+    pub(super) load_busy: AtomicBool,
+    /// Holds the next load before it checks `load_busy`.
+    pub(super) load_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
+    /// Holds the next remove before it starts.
+    pub(super) remove_gate: Mutex<Option<super::agent::grant::tests::Gate>>,
+    /// `remove` finds the item's lock held before it compares the item, as
+    /// `SecureStore` reports `storage-busy` once it has marked the refusal.
+    pub(super) contended: AtomicBool,
     reads: AtomicUsize,
 }
 impl Store for Memory {
@@ -42,9 +53,25 @@ impl Store for Memory {
         Ok(())
     }
     fn load(&self) -> Result<store::LoadedRecord, &'static str> {
+        if let Some((held, release)) = self.load_gate.lock().unwrap().take() {
+            held.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        if self.load_busy.load(Ordering::SeqCst) {
+            return Err("storage-busy");
+        }
         Ok((self.read()?, self.refusal.lock().unwrap().clone()))
     }
     fn remove(&self, expected: &[u8], revision: &str) -> Result<(), &'static str> {
+        // Taken first: a remove held here mustn't lock out the next one.
+        let gate = self.remove_gate.lock().unwrap().take();
+        if let Some((held, release)) = gate {
+            held.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        if self.contended.load(Ordering::SeqCst) {
+            return Err("storage-busy");
+        }
         let mut raw = self.raw.lock().unwrap();
         if raw.as_ref().map(|value| value.as_slice()) != Some(expected) {
             return Err("session-changed");
@@ -52,6 +79,9 @@ impl Store for Memory {
         *self.refusal.lock().unwrap() = Some(revision.into());
         if self.denied.load(Ordering::SeqCst) {
             return Err("storage-denied");
+        }
+        if self.busy.load(Ordering::SeqCst) {
+            return Err("storage-busy");
         }
         *raw = None;
         *self.refusal.lock().unwrap() = None;
@@ -1937,4 +1967,28 @@ async fn a_renewal_ended_after_saving_puts_back_the_session_it_replaced() {
     assert!(host.state().session.is_none());
     // The other copy's record is back, not this copy's old one.
     assert_eq!(store.raw.lock().unwrap().as_deref(), Some(&*other.raw));
+}
+
+#[test]
+fn speech_signs_in_at_the_server_of_the_community_it_bills() {
+    // The built-in server, as a build with no descriptor has.
+    let first = config::compiled(None, None, None)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    assert!(first.is_built_in());
+    let build = with_customers(first, Vec::new(), true);
+    let server = |community: &str| crate::speech::community_server(&build, community);
+    // A Builderlab customer's community transcribes at its own server.
+    let block = server("wss://buzz.block.builderlab.xyz").unwrap();
+    let config = block.config().unwrap();
+    assert_eq!(config.id, "bb-block");
+    assert_eq!(config.identity_origin, "https://block.builderlab.xyz");
+    assert_eq!(config.api_base_path, "/api/goose/");
+    // Any other community stays with the build's server.
+    let other = server("wss://relay.example").unwrap();
+    assert!(other.is(&build));
+    // Not a relay URL: no server.
+    assert!(server("not a relay").is_none());
 }

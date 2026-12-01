@@ -44,17 +44,57 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* Focus moving into an inline sheet's popup must not scroll the pane. */
+  overflow: clip;
   display: flex;
   flex-direction: column;
 }
 .soloConversation {
   container: solo-conversation / inline-size;
 }
+/* A workspace's main reader and the page's aside (WorkspaceRow). Isolated, a
+   floating aside stacks over the reader, never over a narrow dock. */
+.workspaceRow {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
 .workspaceReader {
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+/* The page's aside, from the history's top over its end edge, beside its
+   scrollbar, and at most to the reader's bottom. Docked, it runs beside the
+   composer; floating, it paints over the composer's end. It draws nothing
+   itself: its content draws its card, sizes to it, and scrolls itself when
+   taller. Only that content takes pointer input, so the wheel beside or below
+   it scrolls the history. */
+.workspaceAside {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  inset-block-start: var(--aside-top, 0px);
+  inset-inline-end: var(--aside-scrollbar, 0px);
+  max-block-size: calc(100% - var(--aside-top, 0px));
+  max-inline-size: 100%;
+  pointer-events: none;
+}
+/* Above the reader's composer dock (z-index 2). */
+.workspaceAside[data-workspace-aside="floating"] {
+  z-index: 3;
+}
+.workspaceAside > * {
+  min-block-size: 0;
+  pointer-events: auto;
+}
+.workspaceAside[hidden] {
+  display: none;
 }
 .conversation
   :is(
@@ -429,10 +469,20 @@ details:not([open]) > summary .sectionChevron {
 .timelinePlaceholder {
   flex: 1;
 }
+/* The loading mark fills the timeline's slot, so it sits centered in it. */
+.timelineLoading {
+  display: flex;
+  flex-direction: column;
+}
 .panelStack {
+  /* A saved width is in pixels; the conversation's minimum follows the interface size. */
   width: max(
     var(--split-floor, 19.75rem),
-    var(--secondary-panel-width, var(--split-default, calc(100cqw / 2.1)))
+    min(
+      var(--secondary-panel-width, var(--split-default, calc(100cqw / 2.1))),
+      100cqw -
+      20rem
+    )
   );
   position: relative;
   border-inline-start: 1px solid var(--border-standard);
@@ -531,7 +581,7 @@ details:not([open]) > summary .sectionChevron {
   .board,
   .board:has(> [data-panel-dock]:not([hidden], [data-closing])) {
     grid-template-columns: minmax(0, 1fr);
-    overflow: hidden;
+    overflow: clip;
   }
   .panelStack > [data-panel-resize] {
     display: none;
@@ -554,7 +604,7 @@ details:not([open]) > summary .sectionChevron {
   .board,
   .board:has(> [data-panel-dock]:not([hidden], [data-closing])) {
     grid-template-columns: minmax(0, 1fr);
-    overflow: hidden;
+    overflow: clip;
   }
   .panelStack > [data-panel-resize] {
     display: none;
@@ -577,7 +627,7 @@ details:not([open]) > summary .sectionChevron {
   .board,
   .board:has(> [data-panel-dock]:not([hidden], [data-closing])) {
     grid-template-columns: minmax(0, 1fr);
-    overflow: hidden;
+    overflow: clip;
   }
   .panelStack {
     grid-column: 1 / -1;
@@ -598,19 +648,19 @@ details:not([open]) > summary .sectionChevron {
 }
 .settingsContent {
   overflow: auto;
-  padding: var(--space-5);
+  padding: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-4);
   font-size: var(--text-body-sm);
   line-height: var(--text-body-sm--line-height);
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
 .settingsIdentity {
   display: flex;
-  align-items: center;
   flex-direction: column;
-  gap: var(--space-4);
+  align-items: center;
+  gap: var(--space-1);
   padding-block: var(--space-5);
   text-align: center;
   overflow-wrap: anywhere;
@@ -621,7 +671,7 @@ details:not([open]) > summary .sectionChevron {
 .settingsTitleAction {
   display: inline-block;
   max-width: 100%;
-  /* Reserve both sides equally; only the trailing space contains artwork. */
+  /* Reserve equal space so the name stays centered beside its pencil. */
   padding: 0 calc(var(--space-4) + var(--space-2));
   border: 0;
   background: transparent;
@@ -638,6 +688,7 @@ details:not([open]) > summary .sectionChevron {
   width: 0;
   height: 1em;
   vertical-align: middle;
+  color: var(--text-subtle);
 }
 .settingsTitlePencil > svg {
   position: absolute;
@@ -645,117 +696,142 @@ details:not([open]) > summary .sectionChevron {
   top: 50%;
   transform: translateY(-50%);
 }
+.settingsHeroMeta {
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+}
 .settingsIcon {
   display: grid;
   place-items: center;
+  flex-shrink: 0;
   width: 4.5rem;
   height: 4.5rem;
+  margin-block-end: var(--space-3);
   border-radius: var(--radius-pill);
   background: var(--affordance-prominent);
   color: var(--text-on-prominent);
 }
-.settingsDetails {
-  border: 1px solid var(--border-standard);
-  border-radius: var(--radius-card);
-}
-.settingsDetails > div {
-  position: relative;
-  padding: var(--space-4);
-}
-.settingsDetails > div:first-child {
-  border-start-start-radius: inherit;
-  border-start-end-radius: inherit;
-}
-.settingsDetails > div:last-child {
-  border-end-start-radius: inherit;
-  border-end-end-radius: inherit;
-}
-.settingsDetails
-  > div:has(.settingsDetailAction:not(.settingsLabelAction):hover) {
-  background: var(--affordance-panel-hover);
-}
-.settingsDetails
-  > div:has(.settingsDetailAction:not(.settingsLabelAction):active) {
-  background: var(--affordance-subtle-pressed);
-}
-.settingsDetailAction {
-  display: flex;
+.settingsHeroDescription {
+  display: grid;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+  justify-content: center;
   width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
+  color: var(--text-subtle);
+}
+.settingsDescription {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.settingsDescription[data-editable] {
   cursor: pointer;
 }
-.settingsDetailLabel {
+.settingsDescription > :first-child {
+  margin-top: 0;
+  line-height: inherit;
+}
+.settingsHeroDescription[data-editable] {
+  /* Mirror the edit button's width so short and wrapped text stay centered. */
+  grid-template-columns:
+    var(--size-control-sm) minmax(0, max-content)
+    var(--size-control-sm);
+}
+.settingsHeroDescription[data-editable] > .settingsDescription {
+  grid-column: 2;
+}
+.settingsEmptyDescription {
+  color: var(--text-metadata);
+}
+.settingsRowValue {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+  color: var(--text-subtle);
+  flex-shrink: 0;
+}
+.settingsRowChevron {
+  display: inline-flex;
+  color: var(--text-subtle);
 }
 .settingsDetailIcon {
   display: inline-flex;
   color: var(--text-subtle);
 }
-html[data-keyboard-navigation] .settingsTitleAction:focus-visible,
-html[data-keyboard-navigation] .settingsLabelAction:focus-visible {
+html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   border-radius: var(--radius-control);
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
-.settingsDetailAction:not(.settingsLabelAction):focus-visible {
-  outline: none;
-}
-html[data-keyboard-navigation]
-  .settingsDetails
-  > div:has(.settingsDetailAction:not(.settingsLabelAction):focus-visible) {
-  outline: 2px solid var(--border-focus);
-  outline-offset: -2px;
-}
-.settingsDetailAction:not(.settingsLabelAction)::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-}
-/* The value holds its own links, so only the label opens the editor. Its
-   24px target overhangs the label's line box without moving the row. */
-.settingsLabelAction {
-  width: fit-content;
-  min-height: var(--space-6);
-  margin-block: calc((1lh - var(--space-6)) / 2);
-}
-.settingsDetails > div + div {
-  border-top: 1px solid var(--border-standard);
-}
-.settingsDetails dd {
-  margin: var(--space-1) 0 0;
+.settingsUnavailable {
   color: var(--text-subtle);
 }
-.settingsAccess {
-  display: inline-flex;
-  align-items: center;
+.settingsLifecycleActions {
+  display: grid;
   gap: var(--space-2);
 }
-/* The switch trails its description; an error spans the row below both. */
-.settingsSwitch > dd {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+.settingsFooter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border-standard);
+}
+.settingsFooterContent {
+  display: flex;
   align-items: center;
-  gap: var(--space-1) var(--space-3);
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  color: var(--text-metadata);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-weight: var(--type-weight-normal);
 }
-.settingsSwitch > dd > [role="alert"] {
-  grid-column: 1 / -1;
+.settingsFooter button:hover .settingsFooterContent,
+.settingsFooter button:focus-visible .settingsFooterContent {
+  color: var(--text-subtle);
 }
-.settingsSwitch[data-disabled] > dt {
-  color: var(--text-unavailable);
+.settingsFooterCopy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
 }
-.settingsId {
+.settingsFooterCopy > span:first-child {
+  flex-shrink: 0;
+}
+.settingsFooterValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.settingsFooterError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline: var(--space-4);
+}
+.settingsFooterError > p {
+  margin: 0;
+}
+.settingsFooterFallback {
+  display: block;
+  min-width: 0;
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .settingsDiagnostics > summary {
   cursor: pointer;
@@ -968,15 +1044,6 @@ html[data-keyboard-navigation]
   margin-block: calc(-1 * var(--space-1));
 }
 
-.settingsDescription {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-/* The dd spaces the value from its label and sets the values' line height. */
-.settingsDescription > :first-child {
-  margin-top: 0;
-  line-height: inherit;
-}
 .detailsEditor {
   display: grid;
   gap: var(--space-4);

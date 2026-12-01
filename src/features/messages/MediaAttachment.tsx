@@ -10,6 +10,7 @@ import {
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -24,15 +25,25 @@ import {
 import { createPortal } from "react-dom";
 import type { Attachment } from "../relay/contracts";
 import {
+  decodedImageCapture,
   openingFrame,
   openingFrameCapture,
   rememberOpeningFrame,
+  retainDecodedImage,
+  takeDecodedImage,
 } from "../relay/media";
 import styles from "./Messages.module.css";
 import { useModalBoundary } from "./useModalBoundary";
 import { useMediaElementSource } from "./use-media-element-source";
+import { isNativeMediaSource } from "./attachment-source";
 import { MediaContextMenu } from "./MediaContextMenu";
 import { MediaActionAnnouncements } from "./MediaActionAnnouncements";
+import {
+  liveKey,
+  type PlaybackHandoff,
+  useBorrowedMedia,
+  useLiveMediaOwner,
+} from "./live-media";
 
 export type MediaPlayback = Readonly<{
   attachmentUrl: string;
@@ -52,6 +63,12 @@ type MediaAttachmentProps = {
   compact?: boolean;
   overlayCount?: number;
   label?: string;
+  /** A details message's video: its brief's player is the one live player,
+   * and its reader borrows it rather than load the video again. */
+  handoff?: PlaybackHandoff | undefined;
+  /** Whether a reader has borrowed this brief's player, and will give it
+   * back. Must be stable. */
+  onLent?: ((lent: boolean) => void) | undefined;
 };
 
 function useVideoPosition(
@@ -97,6 +114,8 @@ export function MediaAttachment({
   compact = false,
   overlayCount = 0,
   label = "Open video fullscreen",
+  handoff,
+  onLent,
 }: MediaAttachmentProps) {
   const active = useConversationPresentation();
   const corners = useMediaCorners();
@@ -111,6 +130,9 @@ export function MediaAttachment({
   const [currentTime, setCurrentTime] = useState(seekTo ?? 0);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
+  const still = useRef<HTMLSpanElement>(null);
+  const home = useRef<HTMLSpanElement>(null);
+  const slot = useRef<HTMLSpanElement>(null);
   const [failed, setFailed] = useState(false);
   const captured = source ? openingFrame(source) : undefined;
   const openingSeek = useRef<{ time: number; capture: number }>(undefined);
@@ -136,8 +158,67 @@ export function MediaAttachment({
     active ? videoSource : undefined,
     () => setFailed(true),
   );
+  const live =
+    handoff &&
+    attachment.kind === "video" &&
+    !compact &&
+    source &&
+    !failed &&
+    !element.unavailable
+      ? liveKey(handoff, attachment.url)
+      : undefined;
+  const brief = !!handoff && !handoff.reader;
+  const { host, lent } = useLiveMediaOwner(brief ? live : undefined, video, {
+    active,
+    ...(brief && { home, still }),
+    onLent,
+  });
+  const borrowed = useBorrowedMedia(brief ? undefined : live, slot);
+  // React sends the events of the brief's video to the brief, which drew it,
+  // so a right-click on it here would open no menu. It opens the reader's.
+  useLayoutEffect(() => {
+    const target = slot.current;
+    if (!borrowed || !target) return;
+    const retarget = (event: MouseEvent) => {
+      if (event.target === target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      target.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          screenX: event.screenX,
+          screenY: event.screenY,
+        }),
+      );
+    };
+    target.addEventListener("contextmenu", retarget);
+    return () => target.removeEventListener("contextmenu", retarget);
+  }, [borrowed]);
+  // A reader shows the brief's player as its own.
+  useLayoutEffect(() => {
+    if (!borrowed) return;
+    const sync = () => {
+      setPlaying(!borrowed.paused && !borrowed.ended);
+      if (!borrowed.paused || borrowed.currentTime > 0) setStarted(true);
+      setCurrentTime(borrowed.currentTime);
+    };
+    sync();
+    const events = ["play", "pause", "ended", "timeupdate", "seeked"];
+    for (const name of events) borrowed.addEventListener(name, sync);
+    return () => {
+      for (const name of events) borrowed.removeEventListener(name, sync);
+    };
+  }, [borrowed]);
+  const controlled = useMemo(
+    () =>
+      borrowed instanceof HTMLVideoElement ? { current: borrowed } : video,
+    [borrowed],
+  );
   const viewMedia = (seconds: number) => {
-    video.current?.pause();
+    (borrowed ?? video.current)?.pause();
     if (onOpenReview) onOpenReview(attachment, seconds);
     else setViewerOpen(true);
   };
@@ -258,6 +339,12 @@ export function MediaAttachment({
     <video
       ref={video}
       className={styles.mediaVideo}
+      // The native listener is another origin; without CORS its frames taint
+      // the canvas, so no opening frame is captured and every remount starts
+      // blank until the video loads again.
+      crossOrigin={
+        source && isNativeMediaSource(source) ? "anonymous" : undefined
+      }
       src={videoSource}
       poster={visiblePreview}
       preload={compact ? "metadata" : preload}
@@ -433,16 +520,32 @@ export function MediaAttachment({
             className={`${styles.mediaPreviewPixels} dark`}
             data-color-mode="dark"
           >
-            {visiblePreview && !started && (
-              <img
-                className={styles.mediaPoster}
-                src={visiblePreview}
-                alt=""
-                aria-hidden="true"
-              />
+            {!started &&
+              !borrowed &&
+              (preview ? (
+                <img
+                  className={styles.mediaPoster}
+                  src={preview}
+                  alt=""
+                  aria-hidden="true"
+                />
+              ) : (
+                capturedPreview && <CapturedPoster frame={capturedPreview} />
+              ))}
+            {borrowed ? (
+              <span ref={slot} style={{ display: "contents" }} />
+            ) : host && live ? (
+              <>
+                <span ref={home} style={{ display: "contents" }} />
+                {createPortal(videoElement, host)}
+              </>
+            ) : (
+              videoElement
             )}
-            {videoElement}
-            {active && <VideoControls videoRef={video} inline />}
+            {brief && (
+              <span ref={still} className={styles.mediaStill} aria-hidden />
+            )}
+            {active && !lent && <VideoControls videoRef={controlled} inline />}
             <span className={styles.mediaExpand}>
               <IconButton
                 size="compact"
@@ -495,6 +598,30 @@ export function MediaAttachment({
   );
 }
 
+// Opening frames are shared by every session already, so their painted
+// elements are too.
+const capturedPosters = {};
+
+/** A remount re-adopts the painted element: WebKit shows a new image element
+ * empty for a frame, even a loaded, synchronously decoded one. */
+function CapturedPoster({ frame }: { frame: string }) {
+  const host = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const capture = decodedImageCapture();
+    const image =
+      takeDecodedImage(capturedPosters, frame) ??
+      Object.assign(new Image(), { src: frame, alt: "", decoding: "sync" });
+    image.className = styles.mediaPoster ?? "";
+    image.setAttribute("aria-hidden", "true");
+    host.current?.append(image);
+    return () => {
+      image.remove();
+      retainDecodedImage(capturedPosters, frame, image, capture);
+    };
+  }, [frame]);
+  return <span ref={host} />;
+}
+
 /** The plain fullscreen fallback for surfaces that host no media review. */
 export function MediaViewer({
   title,
@@ -513,9 +640,18 @@ export function MediaViewer({
     <div
       ref={backdrop}
       className={styles.mediaViewerBackdrop}
+      data-dialog-layer=""
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
+      }}
+      // A dialog this opened from is its React ancestor, and takes an Escape
+      // that reaches it: pressed in the viewer, the key closes the viewer.
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
       }}
     >
       <section

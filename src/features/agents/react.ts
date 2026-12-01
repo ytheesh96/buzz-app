@@ -1,3 +1,4 @@
+import { routesGeneration, subscribeRoutes } from "./model-routes";
 import { onAutomatic } from "./recommended";
 import {
   createContext,
@@ -145,6 +146,13 @@ export function useMentionModels(
     agents ? agents.types : none,
     none,
   );
+  // A plugin that adds, changes or removes a model route lists again, so
+  // only routes that run are offered. The previous list stays meanwhile.
+  const routes = useSyncExternalStore(
+    subscribeRoutes,
+    routesGeneration,
+    routesGeneration,
+  );
   const key = [...new Set(pubkeys)].join(":");
   const channelId = place?.channelId;
   const root = place?.root;
@@ -166,6 +174,7 @@ export function useMentionModels(
     choices: readonly MentionModelChoice[];
   }>();
   useEffect(() => {
+    void routes;
     let current = true;
     const resolvedPlace: SessionPlace | undefined = channelId
       ? { channelId, ...(root ? { root } : {}) }
@@ -263,6 +272,7 @@ export function useMentionModels(
     key,
     remote,
     retry,
+    routes,
     channelId,
     root,
     placeKey,

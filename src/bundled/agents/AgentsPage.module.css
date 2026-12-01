@@ -156,6 +156,17 @@
     --profile-content-inset: var(--space-2);
   }
 }
+/* Inline profiles extend their artwork beneath the sheet's fixed header. */
+[data-details-sheet-surface][data-reader-only] .detailsScroll {
+  padding-block-start: 0;
+  scroll-padding-block-start: var(--sheet-header-height);
+}
+[data-details-sheet-surface][data-reader-only] .detailsScroll > .identityCard {
+  margin: 0 calc(-1 * var(--profile-content-inset));
+  padding-top: calc(var(--sheet-header-height) + var(--space-8));
+  border-radius: 0;
+  background: transparent;
+}
 .panelFooter {
   display: grid;
   box-sizing: border-box;

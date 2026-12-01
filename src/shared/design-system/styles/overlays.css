@@ -72,6 +72,10 @@
     translate: 0 -50%;
     width: min(25rem, calc(100% - 2rem));
   }
+  /* The width of the first-run cards (IdentitySetup.module.css .step .content). */
+  .buzz-dialog[data-size="compact"][data-width="onboarding"] {
+    width: min(490px, calc(100% - 2rem));
+  }
   .buzz-dialog[data-size="wide"] {
     width: min(55rem, calc(100% - 2rem));
   }
@@ -143,6 +147,13 @@
   .buzz-dialog-backdrop[data-placement="right"],
   .buzz-dialog-backdrop[data-outside-dismissal],
   .buzz-dialog-backdrop[data-alert-dialog] {
+    z-index: var(--layer-dialog);
+  }
+  /* A feature's own modal on the dialog layer, such as fullscreen media, marks
+     itself with data-dialog-layer. A dialog opened from it comes later in the
+     page, so on the same layer its backdrop covers that modal. A dialog the
+     modal opened over comes earlier and keeps its backdrop below. */
+  [data-dialog-layer] ~ * .buzz-dialog-backdrop {
     z-index: var(--layer-dialog);
   }
   .buzz-dialog[data-placement="right"] {
@@ -597,9 +608,50 @@
 }
 .buzz-toast-viewport
   [data-sonner-toast][data-removed="true"][data-swipe-out="false"] {
-  /* Sonner removes the DOM node after 200ms. Finish the exit before then. */
   transition-duration: 180ms;
   transition-timing-function: ease-out;
+}
+@media (hover: hover) and (pointer: fine) and (
+    prefers-reduced-motion: no-preference
+  ) {
+  .buzz-toast-no-blur {
+    --toast-motion-filter: none;
+  }
+
+  .buzz-toast-viewport
+    [data-sonner-toast][data-front="true"][data-swiping="false"][data-swipe-out="false"] {
+    transition-property: transform, opacity;
+    transition-duration: var(--toast-motion-duration, 350ms);
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buzz-toast-viewport [data-sonner-toast][data-front="true"] .buzz-toast {
+    transform-origin: top center;
+    transition:
+      transform var(--toast-motion-duration, 350ms)
+      cubic-bezier(0.22, 1, 0.36, 1),
+      filter var(--toast-motion-duration, 350ms) cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buzz-toast-viewport
+    [data-sonner-toast][data-front="true"]:is(
+      [data-mounted="false"],
+      [data-removed="true"][data-swipe-out="false"]
+    ) {
+    transform: translateY(-16px);
+    opacity: 0;
+    --toast-motion-duration: 175ms;
+  }
+
+  .buzz-toast-viewport
+    [data-sonner-toast][data-front="true"]:is(
+      [data-mounted="false"],
+      [data-removed="true"][data-swipe-out="false"]
+    )
+    .buzz-toast {
+    transform: scale(0.97);
+    filter: var(--toast-motion-filter, blur(2px));
+  }
 }
 /* Keep every recovery reachable when expanded, including short windows. */
 @media (hover: hover) and (pointer: fine) {
@@ -661,6 +713,15 @@
 }
 .buzz-toast-viewport [data-sonner-toast][data-removed="true"] {
   pointer-events: none;
+}
+/* Pressing inside a notice, for example on an action's label, starts a Sonner
+   swipe whose ::before hit area is three notices wide. It overflows the
+   expanded, scrolling stack and shows a horizontal scrollbar while held.
+   Pointer capture already keeps a swipe on its notice. data-y-position
+   outranks every Sonner ::before rule. */
+.buzz-toast-viewport[data-sonner-toaster]
+[data-sonner-toast][data-y-position]::before {
+  content: none;
 }
 .buzz-toast-viewport [data-sonner-toast]:focus-visible {
   box-shadow: none;

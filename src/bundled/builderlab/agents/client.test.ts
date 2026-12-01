@@ -38,6 +38,7 @@ async function fixture(subject = "user", canUseRemoteAgents = true) {
         email: "a@example.com",
         canUseRemoteAgents,
         canUseBuilderlabDecisions: false,
+        canUseHostedTranscription: false,
       },
     }),
     undefined,
@@ -949,7 +950,7 @@ it.each([
   [
     "another key is bound to the account",
     [bound("ab".repeat(32))],
-    "linked to a different Buzz identity",
+    "already has a different Buzz identity",
   ],
   [
     "the key is bound to another account",
@@ -958,7 +959,7 @@ it.each([
       response(challenge),
       response({ error: { code: "pubkey_already_bound" } }, 409),
     ],
-    "linked to a different Builderlab account",
+    "already connected to a different Builderlab account",
   ],
   [
     "the origin is refused",
