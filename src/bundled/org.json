@@ -17,7 +17,7 @@
       "description": "Let friends run sandboxed agents on a buzz-host machine you administer: guest invites, quotas, permissions, and invites sent as Buzz DMs.",
       "discovery": {
         "category": "agent-tools",
-        "tags": ["sharing", "guests", "self-hosted"]
+        "tags": ["self-hosted", "remote"]
       }
     },
     "enabledByDefault": false
@@ -30,7 +30,7 @@
       "description": "Let a self-hosted agent hand self-contained tasks to Solo-chat workers on any of your self-hosted agents. Off for each agent until you turn it on.",
       "discovery": {
         "category": "agent-tools",
-        "tags": ["orchestration", "workers", "self-hosted"]
+        "tags": ["self-hosted", "remote"]
       }
     },
     "enabledByDefault": true
@@ -43,7 +43,7 @@
       "description": "In-app Viewport page, live remote desktop preview, and takeover controls for self-hosted agents.",
       "discovery": {
         "category": "agent-tools",
-        "tags": ["desktop", "vnc", "self-hosted"]
+        "tags": ["self-hosted", "remote"]
       }
     },
     "enabledByDefault": true

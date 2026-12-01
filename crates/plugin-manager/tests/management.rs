@@ -1489,6 +1489,7 @@ fn bundled_defaults_are_pinned_for_fresh_and_untouched_existing_profiles() {
             ("buzz.reminders", false),
             ("buzz.workflows", false),
             ("buzz.bestie", true),
+            ("local.buzz-host.sharing", false),
         ] {
             assert_eq!(
                 reopened

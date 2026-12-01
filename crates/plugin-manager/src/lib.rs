@@ -637,6 +637,8 @@ const FORMERLY_INSTALLED: &[&str] = &[
     "buzz.claude-code",
     "buzz.codex",
     "local.buzz-host",
+    "local.buzz-host.sharing",
+    "local.buzz-host.orchestrator",
     "local.buzz-host.viewport",
 ];
 /// Host-owned features stay reserved even though they have no catalog entries.
@@ -1165,12 +1167,12 @@ impl Manager {
             );
         }
         // These shipped as installable plugins before being bundled. The bundled copy
-        // replaces the installed one; a disabled install keeps the bundled copy off.
+        // replaces the installed one and keeps its on/off state.
         for id in FORMERLY_INSTALLED {
             if let Some(old) = r.installed.remove(*id) {
-                if !old.enabled {
-                    r.bundled_overrides.entry((*id).into()).or_insert(false);
-                }
+                r.bundled_overrides
+                    .entry((*id).into())
+                    .or_insert(old.enabled);
             }
         }
         for (id, p) in &r.installed {
@@ -3464,6 +3466,64 @@ mod tests {
             manager.catalog().err().as_deref(),
             Some("Invalid installed plugin identity")
         );
+    }
+
+    #[test]
+    fn host_sharing_upgrades_saved_profiles_through_registry_json() {
+        const CORE: &str = "local.buzz-host";
+        const SHARING: &str = "local.buzz-host.sharing";
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../plugins/sharing/manifest.json")).unwrap();
+        let external = |enabled: bool| {
+            serde_json::json!({ SHARING: {
+                "manifest": manifest,
+                "current": "0".repeat(64),
+                "previous": null,
+                "enabled": enabled,
+            }})
+        };
+        for (name, core, installed, expected) in [
+            ("core off", false, serde_json::json!({}), false),
+            ("external on, core off", false, external(true), true),
+            ("external off, core on", true, external(false), false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let profile = temp.path().join("profiles").join("upgrade");
+            fs::create_dir_all(&profile).unwrap();
+            let registry = serde_json::json!({
+                "version": 2,
+                "bundledEnabled": true,
+                "bundledOverrides": { CORE: core },
+                "installed": installed,
+            });
+            fs::write(profile.join("registry.json"), registry.to_string()).unwrap();
+            let state = |manager: &Manager| {
+                let catalog = manager.catalog().unwrap();
+                let plugins: Vec<_> = catalog
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.manifest.id == SHARING)
+                    .collect();
+                assert_eq!(plugins.len(), 1, "{name}: listed once");
+                assert_eq!(plugins[0].source, "bundled", "{name}");
+                plugins[0].enabled
+            };
+            let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+            assert_eq!(state(&manager), expected, "{name}");
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(profile.join("registry.json")).unwrap()).unwrap();
+            assert_eq!(saved["bundledOverrides"][SHARING], expected, "{name}");
+            assert!(saved["installed"].get(SHARING).is_none(), "{name}");
+            let reopened = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+            reopened
+                .change(if core { "disable" } else { "enable" }, CORE)
+                .unwrap();
+            assert_eq!(
+                state(&Manager::open(Some(temp.path().into()), "upgrade", false).unwrap()),
+                expected,
+                "{name}: later core changes keep the pinned choice"
+            );
+        }
     }
 
     #[test]
