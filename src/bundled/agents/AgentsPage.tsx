@@ -1586,8 +1586,17 @@ function InventoryCard({
             )
           }
           menu={
-            // Share access sits right of the actions, as on the profile.
+            // Share access sits left of the actions, as on the profile.
             <div className="flex items-center gap-1">
+              {type?.shareAccess && session && viewer && (
+                <AgentShareButton
+                  agent={agent}
+                  share={type.shareAccess}
+                  session={session}
+                  viewer={viewer}
+                  variant="glass-ghost"
+                />
+              )}
               <MenuRoot>
                 <MenuTrigger
                   render={
@@ -1601,15 +1610,6 @@ function InventoryCard({
                 />
                 <MenuPopup align="end">{actions(remove, leave)}</MenuPopup>
               </MenuRoot>
-              {type?.shareAccess && session && viewer && (
-                <AgentShareButton
-                  agent={agent}
-                  share={type.shareAccess}
-                  session={session}
-                  viewer={viewer}
-                  variant="glass-ghost"
-                />
-              )}
             </div>
           }
         >
