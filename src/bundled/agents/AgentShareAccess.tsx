@@ -97,7 +97,7 @@ export function AgentShareButton({
   share: AgentShareAccess;
   session: RelaySession;
   viewer: string;
-  variant: "glass" | "subtle";
+  variant: "glass" | "subtle" | "glass-ghost";
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);

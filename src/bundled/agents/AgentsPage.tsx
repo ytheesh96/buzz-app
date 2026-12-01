@@ -692,6 +692,7 @@ export function AgentsPage({
     return connection.status === "ready" ? (
       <DefaultAgentInventory
         session={connection.session}
+        viewer={connection.viewer}
         scope={connection.scope ?? ""}
         {...inventory}
       />
@@ -1132,6 +1133,8 @@ type InventoryProps = {
   defaultChoices?: ReadonlySet<string>;
   /** The community connection Share publishes through, while it is ready. */
   session?: RelaySession;
+  /** The signed-in account, which Share access lists as the owner. */
+  viewer?: string | undefined;
   onViewListing?: ((agent: SharedAgent) => void) | undefined;
 };
 
@@ -1311,6 +1314,7 @@ function InventoryGrid({
   onMakeBestie,
   onRemoveBestie,
   session,
+  viewer,
   onViewListing,
   dragging,
 }: InventoryProps & {
@@ -1403,6 +1407,7 @@ function InventoryGrid({
                   }
                   service={service}
                   session={session}
+                  viewer={viewer}
                   type={type}
                   onViewListing={onViewListing}
                   onBuild={() => onBuild(agent.pubkey)}
@@ -1456,6 +1461,7 @@ function InventoryGrid({
 function InventoryCard({
   service,
   session,
+  viewer,
   type,
   onBuild,
   onRemoved,
@@ -1466,6 +1472,7 @@ function InventoryCard({
   agent: Agent;
   service: Agents;
   session: RelaySession | undefined;
+  viewer?: string | undefined;
   type: RegisteredAgentType | undefined;
   onBuild(): void;
   onRemoved(): void;
@@ -1579,19 +1586,31 @@ function InventoryCard({
             )
           }
           menu={
-            <MenuRoot>
-              <MenuTrigger
-                render={
-                  <IconButton
-                    aria-label={`Actions for ${agent.name}`}
-                    variant="glass-ghost"
-                    size="sm"
-                    icon={<DotsThreeIcon size={16} />}
-                  />
-                }
-              />
-              <MenuPopup align="end">{actions(remove, leave)}</MenuPopup>
-            </MenuRoot>
+            // Share access sits right of the actions, as on the profile.
+            <div className="flex items-center gap-1">
+              <MenuRoot>
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      aria-label={`Actions for ${agent.name}`}
+                      variant="glass-ghost"
+                      size="sm"
+                      icon={<DotsThreeIcon size={16} />}
+                    />
+                  }
+                />
+                <MenuPopup align="end">{actions(remove, leave)}</MenuPopup>
+              </MenuRoot>
+              {type?.shareAccess && session && viewer && (
+                <AgentShareButton
+                  agent={agent}
+                  share={type.shareAccess}
+                  session={session}
+                  viewer={viewer}
+                  variant="glass-ghost"
+                />
+              )}
+            </div>
           }
         >
           {((Model && !automatic) || error) && (
