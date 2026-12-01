@@ -3,7 +3,7 @@ import { bundledPlugins } from ".";
 import { orgPlugins } from "./org";
 import { bundledReadmes } from "./readmes";
 
-it("opens every bundled plugin's README with the same short Getting started guide", () => {
+it("opens every built-in bundled plugin's README with the same short Getting started guide", () => {
   // An organization's build may bundle plugins without one (org.ts).
   for (const { manifest } of bundledPlugins.filter(
     (plugin) => !orgPlugins.includes(plugin),
@@ -16,5 +16,18 @@ it("opens every bundled plugin's README with the same short Getting started guid
     expect(guide.match(/^## .*/gm), manifest.id).toEqual([
       "## Getting started",
     ]);
+  }
+});
+
+it("ships a Getting started guide and public install instructions for all four org plugins", () => {
+  expect(orgPlugins).toHaveLength(4);
+  for (const { manifest } of orgPlugins) {
+    const readme = bundledReadmes.get(manifest.id) ?? "";
+    const [guide = "", install = ""] = readme.split("\n---\n");
+    expect(guide.split("\n")[0], manifest.id).toBe(`# ${manifest.name}`);
+    expect(guide, `${manifest.id} guide`).toContain("\n## Getting started\n");
+    expect(install, `${manifest.id} install guide`).toContain(
+      "## Install from Git (other Buzz builds)",
+    );
   }
 });

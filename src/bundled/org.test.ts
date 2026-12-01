@@ -1,4 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as orchestrator from "../../plugins/orchestrator/plugin.js";
+import * as remoteAgents from "../../plugins/remote-agents/plugin.js";
+import * as sharing from "../../plugins/sharing/plugin.js";
+import * as viewport from "../../plugins/viewport/plugin.js";
 import { bundledPlugins } from ".";
 import { bundledIcons } from "./icons";
 import { orgPlugins } from "./org";
@@ -9,32 +13,52 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("bundles Self-hosted Agents and Viewport after the rest", () => {
-  expect(orgPlugins[0]?.manifest.name).toBe("Self-hosted Agents");
-  expect(orgPlugins.map(({ manifest }) => manifest.id)).toEqual([
-    "local.buzz-host",
-    "local.buzz-host.viewport",
+it("bundles all four self-hosted plugins after the rest with exact defaults", () => {
+  expect(
+    orgPlugins.map(({ manifest, enabledByDefault }) => [
+      manifest.id,
+      manifest.name,
+      enabledByDefault,
+    ]),
+  ).toEqual([
+    ["local.buzz-host", "Self-hosted Agents", true],
+    ["local.buzz-host.sharing", "Host Sharing", false],
+    ["local.buzz-host.orchestrator", "Orchestrator", true],
+    ["local.buzz-host.viewport", "Viewport", true],
   ]);
-  expect(orgPlugins.every(({ enabledByDefault }) => enabledByDefault)).toBe(
-    true,
-  );
+  expect(
+    orgPlugins.some(
+      ({ manifest }) => manifest.id === "local.buzz-host.hive-watch",
+    ),
+  ).toBe(false);
   expect(
     bundledPlugins.slice(bundledPlugins.length - orgPlugins.length),
   ).toEqual(orgPlugins);
 });
 
-it("categorizes Viewport under Agent tools and ships icons and READMEs for org plugins", () => {
+it("maps only Self-hosted Agents through its provider and ships categorized icons and READMEs", () => {
   const byId = new Map(
     orgPlugins.map((plugin) => [plugin.manifest.id, plugin]),
   );
-  expect(byId.get("local.buzz-host")?.manifest.discovery?.category).toBe(
-    "agents",
-  );
-  expect(
-    byId.get("local.buzz-host.viewport")?.manifest.discovery?.category,
-  ).toBe("agent-tools");
+  expect(byId.get("local.buzz-host")?.module).not.toBe(remoteAgents);
+  expect(byId.get("local.buzz-host.sharing")?.module).toBe(sharing);
+  expect(byId.get("local.buzz-host.orchestrator")?.module).toBe(orchestrator);
+  expect(byId.get("local.buzz-host.viewport")?.module).toBe(viewport);
 
+  const expectedHeadings: Record<string, string[]> = {
+    "local.buzz-host": [
+      "## Getting started",
+      "## What it adds",
+      "## Companion plugins",
+    ],
+    "local.buzz-host.sharing": ["## Getting started", "## What it adds"],
+    "local.buzz-host.orchestrator": ["## Getting started", "## What it adds"],
+    "local.buzz-host.viewport": ["## Getting started", "## What it adds"],
+  };
   for (const { manifest } of orgPlugins) {
+    expect(manifest.discovery?.category, `${manifest.id} category`).toBe(
+      manifest.id === "local.buzz-host" ? "agents" : "agent-tools",
+    );
     expect(bundledIcons.get(manifest.id), `${manifest.id} icon`).toBeTruthy();
     const [guide = ""] = (bundledReadmes.get(manifest.id) ?? "").split(
       "\n---\n",
@@ -42,9 +66,9 @@ it("categorizes Viewport under Agent tools and ships icons and READMEs for org p
     expect(guide.split("\n")[0], `${manifest.id} readme title`).toBe(
       `# ${manifest.name}`,
     );
-    expect(guide.match(/^## .*/gm), `${manifest.id} readme headings`).toEqual([
-      "## Getting started",
-    ]);
+    expect(guide.match(/^## .*/gm), `${manifest.id} readme headings`).toEqual(
+      expectedHeadings[manifest.id],
+    );
   }
 });
 
