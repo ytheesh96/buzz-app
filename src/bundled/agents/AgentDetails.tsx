@@ -102,6 +102,7 @@ export function AgentDetails({
   memoryLinks,
   onRemoved,
   messageAction,
+  shareAction,
   conversation,
   initialActivity,
   initialTranscript,
@@ -123,6 +124,8 @@ export function AgentDetails({
   memoryLinks?: MemoryLinks | undefined;
   onRemoved(): void;
   messageAction: (variant: "glass" | "subtle") => ReactNode;
+  /** Share access, left of the profile actions, when the type offers it. */
+  shareAction?: ((variant: "glass" | "subtle") => ReactNode) | undefined;
   conversation?: AgentConversation | undefined;
   initialActivity?: boolean;
   initialTranscript?: TranscriptRequest | undefined;
@@ -415,6 +418,7 @@ export function AgentDetails({
             </motion.div>
             <div className={hero.actions}>
               {!editingName && messageAction(backdrop ? "glass" : "subtle")}
+              {!editingName && shareAction?.(backdrop ? "glass" : "subtle")}
               <ProfileActions
                 {...(type?.ProfileActions
                   ? { onUnavailable: closeIdentityEditors }
