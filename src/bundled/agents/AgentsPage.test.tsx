@@ -70,6 +70,7 @@ import { AgentSettings } from "../../app/AgentSettings";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { ShortcutsService } from "../../features/shortcuts/service";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
+import { soloDraftTarget } from "../../features/channel-navigation/routes";
 import { AgentsPage } from "./AgentsPage";
 
 vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
@@ -7633,4 +7634,78 @@ it("shows Automatic as a read-only detail on a recommended agent card", async ()
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("lists agents other members share with you under Your agents, each with Start chat only", async () => {
+  const user = userEvent.setup();
+  const ada = agent("Ada", 1);
+  const view = setup([ada]);
+  const owner = "e".repeat(64);
+  const po = { pubkey: "c".repeat(64), name: "Po", managed: false };
+  const ensure = vi.fn(async () => {});
+  const ready = (shared: boolean) => ({
+    status: "ready",
+    complete: true,
+    pending: false,
+    identities: [],
+    selectable: [
+      { pubkey: ada.pubkey, name: ada.name, managed: true },
+      ...(shared ? [{ ...po, sharedBy: owner }] : []),
+    ],
+    archives: { status: "unavailable", archived: [] },
+  });
+  let choices = ready(false);
+  const listeners = new Set<() => void>();
+  const scope = `https://relay.example:${"a".repeat(64)}`;
+  const connection = {
+    status: "ready",
+    scope,
+    origin: "https://relay.example",
+    session: {
+      agentChoices: {
+        snapshot: () => choices,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        retain: () => () => {},
+      },
+      profiles: { ensure },
+      names: {
+        resolve: (pubkey: string, fallback?: string) =>
+          pubkey === owner ? "Vee" : fallback,
+        snapshot: () => 0,
+        subscribe: () => () => {},
+      },
+    },
+  };
+  const relay = {
+    snapshot: () => connection,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  const navigator = {
+    open: vi.fn(async () => ({ status: "opened" as const })),
+  } as unknown as Navigation;
+  view.rerender(
+    <AgentsPage agents={view.agents} relay={relay} navigator={navigator} />,
+  );
+  // Nothing shows while there are none, including before the read.
+  expect(screen.queryByRole("heading", { name: "Shared with you" })).toBeNull();
+  choices = ready(true);
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  const section = await screen.findByRole("region", {
+    name: "Shared with you",
+  });
+  const card = within(section).getByLabelText("Po");
+  expect(within(card).getByText("from Vee")).toBeVisible();
+  expect(ensure).toHaveBeenCalledWith([owner], "background");
+  // Settings, memory and activity stay with the owner: no menu or panel.
+  expect(within(card).getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByRole("gridcell", { name: "Po" })).toBeNull();
+  await user.click(within(card).getByRole("button", { name: "Start chat" }));
+  expect(navigator.open).toHaveBeenCalledExactlyOnceWith(
+    soloDraftTarget(scope, { agent: po.pubkey }),
+  );
 });

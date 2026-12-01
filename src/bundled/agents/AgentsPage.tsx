@@ -55,6 +55,7 @@ import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
 import { useAgentOrder } from "./agent-order";
 import { AgentCreateDialog, TypeIcon } from "./AgentCreateDialog";
 import { NewAgentTile } from "./NewAgentTile";
+import { SharedWithYou } from "./SharedWithYou";
 import type { ChannelChoice } from "../../features/agents/attention";
 import {
   AgentDelete,
@@ -834,7 +835,18 @@ export function AgentsPage({
           aria-labelledby={`agents-${tab}-tab`}
         >
           {tab === "yours" ? (
-            yours
+            <>
+              {yours}
+              {connection.status === "ready" && connection.scope && (
+                <SharedWithYou
+                  key={connection.scope}
+                  session={connection.session}
+                  scope={connection.scope}
+                  community={connection.origin}
+                  navigator={navigator}
+                />
+              )}
+            </>
           ) : tab === "marketplace" ? (
             <AgentBrowse
               relay={relay}

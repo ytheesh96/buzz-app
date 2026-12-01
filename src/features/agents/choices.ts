@@ -346,8 +346,13 @@ export function createAgentChoices({
       if (signal.aborted) return () => {};
       // Demand survives reconnect; ensure/explicit Refresh owns reads. A fresh
       // completion mount must not replace ready evidence with loading state.
+      // The viewer's library can be ready from another reader (names), so
+      // `pending` never asks for shared agents: a demand starts their first
+      // read here.
       const releaseLibrary = library.retain({ refresh: false }),
-        releaseShared = shared?.retain({ refresh: false });
+        releaseShared = shared?.retain({
+          refresh: shared.snapshot().status === "idle",
+        });
       return () => {
         releaseLibrary();
         releaseShared?.();
