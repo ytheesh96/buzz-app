@@ -41,6 +41,9 @@ type Choice = AgentLibrarySnapshot["identities"][number] & {
   messageable?: true;
   /** Its Delete started here: kept for existing content, never offered. */
   deleting?: true;
+  /** Another member's agent that its owner shares with the viewer: the
+   * owner's pubkey. Never set on the viewer's own agents. */
+  sharedBy?: string;
 };
 
 /** Whether a forward-looking choice (a mention, invite or recipient) must
@@ -111,12 +114,16 @@ export type AgentChoicesSnapshot = Omit<AgentLibrarySnapshot, "identities"> & {
 export function createAgentChoices({
   scope,
   library,
+  shared,
   native,
   archives,
   signal,
 }: {
   scope: string;
   library: ReturnType<typeof createAgentLibrary>["queries"];
+  /** Agents other members share with the viewer (readSharedAgents). Their
+   * identities carry their owner; read only on demand. */
+  shared?: ReturnType<typeof createAgentLibrary>["queries"] | undefined;
   native?: LocalAgents | undefined;
   /** Absent only on hosts without archive evidence; nothing is then hidden. */
   archives?:
@@ -150,6 +157,7 @@ export function createAgentChoices({
   let cached:
     | {
         legacy: AgentLibrarySnapshot;
+        others: AgentLibrarySnapshot | undefined;
         local: ReturnType<LocalAgents["snapshot"]> | undefined;
         archive: IdentityArchiveSnapshot;
         value: AgentChoicesSnapshot;
@@ -158,10 +166,12 @@ export function createAgentChoices({
   const snapshot = (): AgentChoicesSnapshot => {
     if (signal.aborted) return empty;
     const legacy = library.snapshot(),
+      others = shared?.snapshot(),
       local = native?.snapshot(),
       archive = archives?.snapshot() ?? noArchives;
     if (
       cached?.legacy === legacy &&
+      cached.others === others &&
       cached.local === local &&
       cached.archive === archive
     )
@@ -224,6 +234,28 @@ export function createAgentChoices({
           : local?.status === "loading",
       ...(templateSource.error ? { error: templateSource.error } : {}),
     };
+    // After templates, which never offer another member's agent. The
+    // viewer's own sources win for any agent both list.
+    const sharedRows: Choice[] =
+      others?.status === "ready"
+        ? others.identities.flatMap((row) => {
+            const owner = (row as { owner?: unknown }).owner;
+            return typeof owner === "string" &&
+              owner !== viewer &&
+              !choices.has(row.pubkey)
+              ? [
+                  {
+                    pubkey: row.pubkey,
+                    name: row.name,
+                    ...(row.avatar ? { avatar: row.avatar } : {}),
+                    managed: false,
+                    sharedBy: owner,
+                  },
+                ]
+              : [];
+          })
+        : [];
+    const all = [...choices.values(), ...sharedRows];
     const value: AgentChoicesSnapshot = {
       templates,
       status: ready
@@ -244,15 +276,15 @@ export function createAgentChoices({
         !legacy.error &&
         (!local || local.status === "ready" || local.status === "unavailable"),
       definitions: legacy.status === "ready" ? legacy.definitions : [],
-      identities: [...choices.values()],
-      selectable: [...choices.values()].filter(
+      identities: all,
+      selectable: all.filter(
         (agent) =>
           !agent.deleting && !archiveHides(archives, agent.pubkey, viewer),
       ),
       archives: archive,
       ...(errors.length ? { error: errors.join(" ") } : {}),
     };
-    cached = { legacy, local, archive, value };
+    cached = { legacy, others, local, archive, value };
     return value;
   };
   const usesLegacy = (source: SelectionSource) =>
@@ -267,10 +299,12 @@ export function createAgentChoices({
     subscribe(listener: () => void) {
       if (signal.aborted) return () => {};
       const stopLibrary = library.subscribe(listener),
+        stopShared = shared?.subscribe(listener),
         stopNative = native?.subscribe(listener),
         stopArchives = archives?.subscribe(listener);
       const stop = () => {
         stopLibrary();
+        stopShared?.();
         stopNative?.();
         stopArchives?.();
         signal.removeEventListener("abort", retired);
@@ -287,6 +321,8 @@ export function createAgentChoices({
       if (signal.aborted) return;
       if (includeLegacy && library.snapshot().status === "idle")
         void library.refresh();
+      if (includeLegacy && shared?.snapshot().status === "idle")
+        void shared.refresh();
       if (archive && archives?.snapshot().status === "idle")
         void archives.ensure();
     },
@@ -296,6 +332,9 @@ export function createAgentChoices({
       if (signal.aborted) return;
       await Promise.all([
         usesLegacy(source) ? library.refresh({ fresh }) : undefined,
+        // Shared agents are offered beside the viewer's; a failed read only
+        // leaves them out, so it never fails this refresh.
+        source === true ? shared?.refresh({ fresh }) : undefined,
         usesLocal(source) ? native?.refresh() : undefined,
         // Archive reads stay lazy; templates always need fresh evidence.
         source === "templates" || archives?.snapshot().status !== "idle"
@@ -307,7 +346,12 @@ export function createAgentChoices({
       if (signal.aborted) return () => {};
       // Demand survives reconnect; ensure/explicit Refresh owns reads. A fresh
       // completion mount must not replace ready evidence with loading state.
-      return library.retain({ refresh: false });
+      const releaseLibrary = library.retain({ refresh: false }),
+        releaseShared = shared?.retain({ refresh: false });
+      return () => {
+        releaseLibrary();
+        releaseShared?.();
+      };
     },
   });
 }
