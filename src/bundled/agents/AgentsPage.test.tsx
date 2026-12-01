@@ -7709,3 +7709,61 @@ it("lists agents other members share with you under Your agents, each with Start
     soloDraftTarget(scope, { agent: po.pubkey }),
   );
 });
+
+it("opens Share access from an agent's card without selecting it", async () => {
+  const user = userEvent.setup();
+  const viewer = "f".repeat(64);
+  const read = vi.fn(async () => ({ access: "people" as const, people: [] }));
+  const bo: Agent = { ...agent("Bo", 2), type: "test/hosted", config: {} };
+  const view = setup([agent("Ada", 1), bo], {
+    more: [
+      {
+        key: "test/hosted",
+        id: "hosted",
+        title: "Hosted",
+        defaults: () => ({ config: {} }),
+        shareAccess: { read, write: vi.fn(async () => {}) },
+      } as unknown as RegisteredAgentType,
+    ],
+  });
+  const owner = createRelaySession({
+    viewer,
+    relayAuthor: "e".repeat(64),
+    query: async () => [],
+    media: () => undefined,
+  });
+  const connection = {
+    status: "ready",
+    generation: 1,
+    viewer,
+    origin: "https://relay.example",
+    scope: `https://relay.example:${viewer}`,
+    session: owner.session,
+  };
+  const relay = {
+    snapshot: () => connection,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  try {
+    view.rerender(<AgentsPage agents={view.agents} relay={relay} />);
+    const card = screen.getByRole("gridcell", { name: "Bo" });
+    // Only types that offer Share access get the button.
+    expect(
+      within(screen.getByRole("gridcell", { name: "Ada" })).queryByRole(
+        "button",
+        { name: "Share access" },
+      ),
+    ).not.toBeInTheDocument();
+    await user.click(
+      within(card).getByRole("button", { name: "Share access" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: /Share access/ }),
+    ).toBeVisible();
+    expect(read).toHaveBeenCalledWith(bo, expect.any(AbortSignal));
+    expect(card).toHaveAttribute("aria-selected", "false");
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});

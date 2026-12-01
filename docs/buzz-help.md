@@ -497,8 +497,8 @@ Quitting Buzz also turns it off.
   whether they reply. The Agents page shows them too, under **Your agents**,
   with their owner's name and **Start chat**, which opens New chat with that
   agent; their settings stay with their owner.
-  To share one of your own agents, open it on the Agents page and choose
-  **Share access** (the share icon right of its **⋯** menu), when its type
+  To share one of your own agents, choose **Share access** (the share icon
+  right of the **⋯** menu) on its card on the Agents page or on its profile, when its type
   supports it (such as Self-hosted agents). As in a chat's Share access, search
   to add people, or set **General access** to **Community** so anyone in the
   community can talk to it. **Save** applies the change.
