@@ -11,7 +11,7 @@ import cardStyles from "./AgentCard.module.css";
 
 /** Agents other members share with the viewer, each with a way to start a
  * New chat with it. Their settings, memory and activity stay with their
- * owners, so a card offers nothing else. Shows nothing until some are read. */
+ * owners, so a card offers nothing else. Says so when none are shared. */
 export function SharedWithYou({
   session,
   scope,
@@ -43,13 +43,23 @@ export function SharedWithYou({
         .catch(() => {});
   }, [session, owners]);
   const resolveName = useIdentityNames(session.names);
-  if (!shared.length) return null;
   return (
-    <section aria-labelledby={heading} className="mt-6 grid gap-3">
+    <section aria-labelledby={heading} className="grid gap-3">
       <h2 id={heading} className="m-0 text-label">
         Shared with you
       </h2>
-      <ul className={cardStyles.grid} aria-labelledby={heading}>
+      {!shared.length && (
+        <p className="m-0 text-body-sm text-secondary">
+          {choices.status === "loading" || choices.status === "idle"
+            ? "Looking for agents shared with you…"
+            : "No one has shared an agent with you yet."}
+        </p>
+      )}
+      <ul
+        hidden={!shared.length}
+        className={cardStyles.grid}
+        aria-labelledby={heading}
+      >
         {shared.map((agent) => {
           const owner = resolveName(
             agent.owner,
