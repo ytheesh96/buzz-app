@@ -618,3 +618,74 @@ it("leaves an agent whose Delete started out of template lineups and defaults", 
     agent.pubkey,
   ]);
 });
+
+it("offers agents shared with the viewer after their own, never as templates", async () => {
+  const native = localAgentsFixture([agent]);
+  const owner = "ee".repeat(32);
+  const po = { pubkey: "cd".repeat(32), name: "Po", owner };
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [],
+  }));
+  const shared = createAgentLibrary(async () => ({
+    definitions: [],
+    // The viewer's own agent wins over another member's record of it.
+    identities: [po, { pubkey: agent.pubkey, name: "Claimed", owner }],
+  }));
+  const lifetime = new AbortController();
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    shared: shared.queries,
+    native,
+    archives: archiveFixture(),
+    signal: lifetime.signal,
+  });
+  await choices.refresh();
+  const state = choices.snapshot();
+  expect(
+    state.selectable.map(({ pubkey, sharedBy }) => [pubkey, sharedBy]),
+  ).toEqual([
+    [agent.pubkey, undefined],
+    [po.pubkey, owner],
+  ]);
+  expect(state.selectable[1]).toMatchObject({ managed: false, name: "Po" });
+  expect(state.templates.identities.map(({ pubkey }) => pubkey)).toEqual([
+    agent.pubkey,
+  ]);
+  library.dispose();
+  shared.dispose();
+});
+
+it("reads shared agents on demand when the viewer's library is already ready", async () => {
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [],
+  }));
+  let reads = 0;
+  const po = { pubkey: "cd".repeat(32), name: "Po", owner: "ee".repeat(32) };
+  const shared = createAgentLibrary(async () => {
+    reads++;
+    return { definitions: [], identities: [po] };
+  });
+  const lifetime = new AbortController();
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    shared: shared.queries,
+    signal: lifetime.signal,
+  });
+  // Another reader (names) loaded the library, so nothing is pending.
+  await library.queries.refresh();
+  expect(choices.snapshot().pending).toBe(false);
+  const release = choices.retain();
+  await expect
+    .poll(() => choices.snapshot().selectable.map(({ pubkey }) => pubkey))
+    .toEqual([po.pubkey]);
+  // A later demand keeps ready evidence instead of reading again.
+  choices.retain()();
+  expect(reads).toBe(1);
+  release();
+  library.dispose();
+  shared.dispose();
+});

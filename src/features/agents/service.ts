@@ -424,6 +424,27 @@ export type AgentCreateProps<Config = unknown> = {
   onChange(config: Config, options?: { suggested?: boolean }): void;
   disabled: boolean;
 };
+/** Whom an agent answers: only its owner and `people`, or anyone in the
+ * community. An empty `people` under "people" means only the owner. */
+export type AgentShareAccessState = Readonly<{
+  access: "people" | "anyone";
+  people: readonly string[];
+  /** One line the dialog shows under the list, such as a risk to know. */
+  notice?: string;
+}>;
+export type AgentShareAccess<Config = unknown> = Readonly<{
+  read(
+    agent: Agent<Config>,
+    signal: AbortSignal,
+  ): Promise<AgentShareAccessState>;
+  /** Rejects with a message the dialog shows; resolves once saved. */
+  write(
+    agent: Agent<Config>,
+    next: Pick<AgentShareAccessState, "access" | "people">,
+  ): Promise<void>;
+  /** Shown beside Save when a change would interrupt the agent. */
+  saveNote?: string;
+}>;
 export type AgentTab<Config = unknown> = Readonly<{
   id: string;
   title: string;
@@ -1136,6 +1157,11 @@ export type AgentType<Config = unknown> = {
   provider?: AgentProvider;
   /** The type's settings tabs, in order. */
   tabs?: readonly AgentTab<Config>[];
+  /** Who in the community may talk to one of the owner's running agents.
+   * With it, the agent's profile offers Share, a Share access dialog the
+   * host draws; the type only reads and writes the choice. Not the
+   * Marketplace share, which publishes a definition for others to copy. */
+  shareAccess?: AgentShareAccess<Config>;
   /** Each agent's sessions, for views across agents. */
   sessions?: AgentSessions;
   /** Models and effort levels the owner can pick for the next run while

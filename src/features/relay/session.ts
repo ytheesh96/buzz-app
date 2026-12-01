@@ -64,6 +64,7 @@ import {
   readRelayLibrary,
 } from "../agents/relay-library";
 import { createAgentLibrary } from "../agents/library";
+import { readSharedAgents } from "../agents/shared-library";
 import { createIdentityArchives } from "./identity-archives";
 import {
   createReadState,
@@ -1114,10 +1115,25 @@ export function createRelaySession(
       : undefined,
     notify,
   );
+  // Other members' agents shared with the viewer, offered in New chat.
+  const sharedAgents = createAgentLibrary(
+    transport
+      ? async (signal) => ({
+          definitions: [],
+          identities: await readSharedAgents(
+            requests.reader,
+            transport.viewer,
+            signal,
+          ),
+        })
+      : undefined,
+    notify,
+  );
   const agentChoices = createAgentChoices({
     // Offline sessions keep their historical, never-matching agent scope.
     scope: transport ? transportPartition(transport) : "undefined:undefined",
     library: agentLibrary.queries,
+    shared: sharedAgents.queries,
     native: options.agentChoices,
     archives: archives.queries,
     signal: lifetime.signal,
@@ -4132,6 +4148,7 @@ export function createRelaySession(
         requests.invalidate();
         repositories.clearHomes();
         agentLibrary.clear();
+        sharedAgents.clear();
         archives.stale();
         workflows.interrupt();
         streamDropped = true;
@@ -4213,6 +4230,7 @@ export function createRelaySession(
             timers.delete(timer);
             if (!closed) {
               agentLibrary.reconnect();
+              sharedAgents.reconnect();
               activityRosterKey = undefined;
               refreshChannelActivity();
               inboxFeed.reconnect();
@@ -4347,6 +4365,7 @@ export function createRelaySession(
         emoji.clear();
         statuses.clear();
         agentLibrary.clear();
+        sharedAgents.clear();
         archives.clear();
         workflows.clear();
         const results = await Promise.allSettled([channels.clearCache()]);
@@ -4403,6 +4422,7 @@ export function createRelaySession(
       workflows.dispose();
       identityNames.dispose();
       agentLibrary.dispose();
+      sharedAgents.dispose();
       archives.dispose();
     },
     retainedChannels: channels.retainedChannels,

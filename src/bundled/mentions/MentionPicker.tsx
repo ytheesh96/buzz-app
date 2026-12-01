@@ -6,6 +6,7 @@ import {
   PopoverPopup,
 } from "../../shared/design-system/ui/Popover";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -17,7 +18,7 @@ import {
   CheckIcon,
   RobotIcon,
 } from "../../shared/design-system/icons/index";
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
 import type { ComposerSession } from "../../features/messages/composer-session";
@@ -89,8 +90,33 @@ export function MentionPicker({
     list,
     channel,
     roster: draftRoster,
-    choices: candidates,
+    choices: ranked,
   } = model;
+  // A new chat lists agents other members share with you after your own,
+  // under their own heading.
+  const sharedKeys = useMemo(
+    () =>
+      new Set(
+        draftRoster
+          ? agents.selectable.flatMap((agent) =>
+              agent.sharedBy ? [agent.pubkey] : [],
+            )
+          : [],
+      ),
+    [draftRoster, agents.selectable],
+  );
+  const candidates = useMemo(
+    () =>
+      sharedKeys.size
+        ? [
+            ...ranked.filter((c) => !sharedKeys.has(c.recipient.pubkey)),
+            ...ranked.filter((c) => sharedKeys.has(c.recipient.pubkey)),
+          ]
+        : ranked,
+    [ranked, sharedKeys],
+  );
+  const firstShared = candidates.find((c) => sharedKeys.has(c.recipient.pubkey))
+    ?.recipient.pubkey;
   const teams = useTeamMentions(
     session,
     channelId,
@@ -417,7 +443,7 @@ export function MentionPicker({
                   );
                   const focused =
                     highlight.active === personKey(recipient.pubkey);
-                  return (
+                  const row = (
                     <NavigationItem
                       variant="option"
                       // The exact key the row picks; its label may not show it.
@@ -499,6 +525,18 @@ export function MentionPicker({
                         />
                       }
                     />
+                  );
+                  return recipient.pubkey === firstShared ? (
+                    <Fragment key={recipient.pubkey}>
+                      <NavigationSectionHeading>
+                        <h2 className="navigation-section-label">
+                          Shared with you
+                        </h2>
+                      </NavigationSectionHeading>
+                      {row}
+                    </Fragment>
+                  ) : (
+                    row
                   );
                 },
               )}

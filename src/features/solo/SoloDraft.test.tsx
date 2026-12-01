@@ -376,6 +376,37 @@ it("sends to a shared opening agent without requesting Admin", async () => {
   expect(startOptions(test)).toMatchObject({ admins: [] });
   expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["b".repeat(64)]);
 });
+
+it("starts a chat with an agent another member shares, read when Send needs it", async () => {
+  const test = setup();
+  const po = "c".repeat(64);
+  const lifetime = new AbortController();
+  const shared = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [{ pubkey: po, name: "Po", owner: "e".repeat(64) }],
+  }));
+  // The viewer has no agents of their own.
+  const choices = createAgentChoices({
+    scope: `https://relay.example.test:${test.session.viewer}`,
+    library: createAgentLibrary(async () => ({
+      definitions: [],
+      identities: [],
+    })).queries,
+    shared: shared.queries,
+    signal: lifetime.signal,
+  });
+  Object.assign(test.session, { agentChoices: choices });
+  vi.mocked(ownedSoloAgents).mockResolvedValueOnce(new Set());
+  writeView("test", "solo:new-draft", taggedDraft("Help with this", po, "Po"));
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
+  // Po joins in the create as an ordinary member and gets the message.
+  expect(test.channelWrites.start.mock.calls[0]?.[2]).toEqual([po]);
+  expect(startOptions(test)).toMatchObject({ admins: [] });
+  expect(test.messages.send.mock.calls[0]?.[2]).toEqual([po]);
+  lifetime.abort();
+});
 type User = ReturnType<typeof userEvent.setup>;
 it.each([
   {
