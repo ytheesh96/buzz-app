@@ -124,7 +124,7 @@ export function AgentDetails({
   memoryLinks?: MemoryLinks | undefined;
   onRemoved(): void;
   messageAction: (variant: "glass" | "subtle") => ReactNode;
-  /** Share access, right of the profile actions, when the type offers it. */
+  /** Share access, left of the profile actions, when the type offers it. */
   shareAction?: ((variant: "glass" | "subtle") => ReactNode) | undefined;
   conversation?: AgentConversation | undefined;
   initialActivity?: boolean;
@@ -418,6 +418,7 @@ export function AgentDetails({
             </motion.div>
             <div className={hero.actions}>
               {!editingName && messageAction(backdrop ? "glass" : "subtle")}
+              {!editingName && shareAction?.(backdrop ? "glass" : "subtle")}
               <ProfileActions
                 {...(type?.ProfileActions
                   ? { onUnavailable: closeIdentityEditors }
@@ -485,7 +486,6 @@ export function AgentDetails({
                   </MenuRoot>
                 )}
               </ProfileActions>
-              {!editingName && shareAction?.(backdrop ? "glass" : "subtle")}
             </div>
             {editingName && nameMessage && (
               <p
