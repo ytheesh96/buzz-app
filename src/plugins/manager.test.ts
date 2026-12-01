@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Context } from "@deepseek-ai/cordis";
+import { Context, Service } from "@deepseek-ai/cordis";
 import * as React from "react";
+import * as orchestrator from "../../plugins/orchestrator/plugin.js";
+import orchestratorManifest from "../../plugins/orchestrator/manifest.json";
+import * as sharing from "../../plugins/sharing/plugin.js";
+import sharingManifest from "../../plugins/sharing/manifest.json";
 import {
   createPluginManager,
   type PluginManager,
   type BundledPlugin,
 } from "./manager";
 import { PagesService } from "../features/pages/service";
+import { SettingsCardsService } from "../features/settings/service";
+import { createContributions } from "./contributions";
 import type { PluginStorage } from "./storage";
 import type { StorageResult } from "./types";
 
@@ -425,6 +431,84 @@ it("defaults to platform storage using the bundled manifests", async () => {
   await plugins.change("disable", "example");
   expect(plugins.snapshot().activation.example).toBeUndefined();
   expect(values.get("buzzodz.plugins.v1")).toContain('"example":false');
+});
+
+it("activates deferred companions without the client and scopes their contributions to its provider", async () => {
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  const root = new Context();
+  roots.push(root);
+  // Scopes tabs to the registering plugin, as AgentsService does.
+  class Tabs extends Service {
+    readonly added = createContributions<{ id: string; title: string }>(
+      this.ctx,
+    );
+    constructor(ctx: Context) {
+      super(ctx, "agents");
+    }
+    registerTab(tab: { id: string; title: string }) {
+      this.added.register(this.ctx, tab);
+    }
+  }
+  root.provide("navigation", { open: vi.fn() } as never);
+  const plugins = createPluginManager(root, {
+    bundled: [
+      {
+        manifest: { ...sharingManifest, apiVersion: 1 },
+        module: sharing,
+        enabledByDefault: true,
+      },
+      {
+        manifest: { ...orchestratorManifest, apiVersion: 1 },
+        module: orchestrator,
+        enabledByDefault: true,
+      },
+    ],
+  });
+  managers.push(plugins);
+  const cards = new SettingsCardsService(root);
+  const tabs = new Tabs(root);
+  const tabKeys = () => tabs.added.snapshot().map(({ key }) => key);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(plugins.snapshot().activation).toMatchObject({
+    "local.buzz-host.sharing": { status: "active" },
+    "local.buzz-host.orchestrator": { status: "active" },
+  });
+  expect(cards.snapshot()).toEqual([]);
+  expect(tabKeys()).toEqual([]);
+
+  const provideClient = () =>
+    root.plugin((ctx) => {
+      ctx.provide("buzzHostClient" as never, {});
+    });
+  const provider = provideClient();
+  await provider.await();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cards.snapshot().map(({ key }) => key)).toEqual([
+    "local.buzz-host.sharing/sharing",
+  ]);
+  expect(tabs.added.snapshot()).toMatchObject([
+    { key: "local.buzz-host.orchestrator/orchestrator", title: "Orchestrator" },
+  ]);
+
+  await provider.dispose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cards.snapshot()).toEqual([]);
+  expect(tabKeys()).toEqual([]);
+
+  const restored = provideClient();
+  await restored.await();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cards.snapshot().map(({ key }) => key)).toEqual([
+    "local.buzz-host.sharing/sharing",
+  ]);
+  expect(tabKeys()).toEqual(["local.buzz-host.orchestrator/orchestrator"]);
+  await restored.dispose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tabKeys()).toEqual([]);
 });
 
 it.each(["resolve", "reject"] as const)(

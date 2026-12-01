@@ -1,7 +1,8 @@
 # Viewport
 
 See and control the desktop of a self-hosted agent directly inside Buzz. Needs
-**Remote Agents**.
+**Self-hosted Agents**, and uses its connection to your machines. While
+Self-hosted Agents is off, Viewport adds nothing.
 
 ## Getting started
 
@@ -11,14 +12,23 @@ See and control the desktop of a self-hosted agent directly inside Buzz. Needs
 3. Open **Viewport** from the app dock (or choose **Open desktop**) to watch
    and control it inside Buzz.
 
+## What it adds
+
+- **In-app Viewport page:** view and control self-hosted agent desktops without
+  leaving Buzz, with a collapsible agent Activity sidebar.
+- **Desktop** tab on self-hosted agents: turn the desktop on or off and open it.
+- **In-chat preview:** while the agent works on its desktop, a live still
+  appears under its reply, with **Take over** and **Stop**.
+- **Interactive takeover:** take over the mouse and keyboard, then hand control
+  back to the agent.
+
 ---
 
 ## Install from Git (other Buzz builds)
 
-1. Install and connect **Remote Agents** (`plugins/remote-agents`) first.
-2. Open **Settings → Plugins → Add from Git**.
-3. Enter repository `https://github.com/ytheesh96/buzz-app.git` and folder
+1. Open **Settings → Plugins → Add from Git**.
+2. Enter repository `https://github.com/ytheesh96/buzz-app.git` and folder
    `plugins/viewport`.
-4. Enable **Viewport** — it reuses the server connection saved by **Remote Agents**.
+3. Enable **Viewport**.
 
 > This folder is synced from `buzz-host` via `tools/sync-public-plugin.sh` with private host defaults scrubbed. Do not edit `plugin.js` directly here.

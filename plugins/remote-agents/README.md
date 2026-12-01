@@ -10,13 +10,34 @@ answering while this computer is off.
    Iroh (with `wss://` fallback).
 2. Open **Settings → Agent setup → Harness defaults → Self-hosted** to manage
    connected machines or paste an invite/pairing link (`wss://...#token=...`).
-   In the Buzz desktop app, turn on **Host on this computer** there to run
-   `buzz-host` on this computer instead.
-3. **Settings → Plugins → Self-hosted Agents** shows your machine's status
-   and, on machines you administer, **Shared access**: use **+ Invite** to let
-   a friend run sandboxed agents on your machine.
-4. In **Agents**, choose **New agent**, pick your machine under **Run on**,
+   **Settings → Plugins → Self-hosted Agents** links there.
+3. In **Agents**, choose **New agent**, pick your machine under **Run on**,
    and select its **Harness** (Claude Code, Codex, Hermes, or Antigravity).
+
+## What it adds
+
+- **Multi-machine hosting:** connect one or more self-hosted Linux/macOS
+  machines and pick where each agent runs.
+- **Composer:** pick the runtime (Claude Code, Codex, Hermes, Antigravity),
+  model, effort, and Hermes profile for each chat, and switch them mid-chat.
+- **Activity** tab: live and recent work on the server.
+- **Settings** tab: default runtime and model, parallel conversations, and
+  instructions.
+- **Invites you receive:** when someone shares their machine with you in a
+  1:1 DM, accept it with **Accept & Connect**. This works without Host
+  Sharing.
+
+## Companion plugins
+
+These use this plugin's connection to your machines and add nothing while it
+is off:
+
+- **Host Sharing:** invite friends to run sandboxed agents on a machine you
+  administer.
+- **Orchestrator:** an **Orchestrator** tab on each self-hosted agent, so it
+  can hand tasks to Solo-chat workers.
+- **Viewport:** agent desktops inside Buzz.
+- **Hive Watch:** Attention (Interests, watches, timers).
 
 ---
 
@@ -25,6 +46,6 @@ answering while this computer is off.
 1. Open **Settings → Plugins → Add from Git**.
 2. Enter repository `https://github.com/ytheesh96/buzz-app.git` and folder
    `plugins/remote-agents`.
-3. Enable **Self-hosted Agents** and connect your `buzz-host` server.
+3. Enable **Self-hosted Agents**.
 
 > This folder is synced from `buzz-host` via `tools/sync-public-plugin.sh` with private host defaults scrubbed. Do not edit `plugin.js` directly here.
