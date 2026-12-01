@@ -28,7 +28,7 @@ const RUNTIMES = [
 ];
 const RUNNERS = [{
 	id: "host",
-	title: "Host (owner-only)"
+	title: "Host"
 }, {
 	id: "docker",
 	title: "Docker sandbox"
@@ -36,17 +36,19 @@ const RUNNERS = [{
 const RESPOND_TO_OPTIONS = [
 	{
 		value: "owner-only",
-		label: "Owner only"
+		label: "Only me"
 	},
 	{
 		value: "allowlist",
-		label: "Allowlist (specific pubkeys)"
+		label: "Specific people"
 	},
 	{
 		value: "anyone",
-		label: "Anyone in shared channels"
+		label: "Everyone in this community"
 	}
 ];
+/** Shown wherever a host agent is shared: informational, it blocks nothing. */
+const HOST_SHARED_NOTE = "This agent runs on the host: people you share it with can run commands on this computer as you.";
 const DEFAULT_CONCURRENCY = 4;
 const CONCURRENCY_VALUES = [
 	1,
@@ -61,6 +63,24 @@ const CONCURRENCY_OPTIONS = CONCURRENCY_VALUES.map((n) => ({
 	value: String(n),
 	label: n === 1 ? "1 (sequential)" : n === 4 ? `${n} (default)` : `${n} parallel`
 }));
+const EMPTY_RECOVERY = {
+	autoResume: false,
+	backupRuntime: "",
+	backupModel: "",
+	backupProfile: ""
+};
+/** A draft's quota-recovery settings: off by default; a backup equal to the primary is cleared. */
+function normalizeRecoveryDraft(raw, primaryRuntime = "") {
+	const value = raw && typeof raw === "object" ? raw : {};
+	let backupRuntime = typeof value.backupRuntime === "string" ? value.backupRuntime : "";
+	if (backupRuntime && backupRuntime === primaryRuntime) backupRuntime = "";
+	return {
+		autoResume: value.autoResume === true,
+		backupRuntime,
+		backupModel: backupRuntime && typeof value.backupModel === "string" ? value.backupModel : "",
+		backupProfile: backupRuntime === "hermes" && typeof value.backupProfile === "string" ? value.backupProfile : ""
+	};
+}
 const EMPTY = {
 	runtime: "claude",
 	model: "",
@@ -69,7 +89,8 @@ const EMPTY = {
 	concurrency: 4,
 	runner: "host",
 	respondTo: "owner-only",
-	respondToAllowlist: []
+	respondToAllowlist: [],
+	quotaRecovery: EMPTY_RECOVERY
 };
 const PROFILE_HINT = "Which Hermes home runs this agent: its config, memory, skills and provider.";
 const AGENT_TYPE_ID = "omarchy";
@@ -94,30 +115,22 @@ function parseAllowlistText(value) {
 function formatAllowlistText(list) {
 	return Array.isArray(list) ? list.join("\n") : String(list ?? "");
 }
-/** Update respondTo while enforcing the sandbox invariant in the UI draft. */
+/** Update respondTo in the UI draft; the runner is chosen separately. */
 function applyRespondToChange(draft, respondTo) {
 	const next = {
 		...draft,
 		respondTo
 	};
-	if (respondTo !== "owner-only" && next.runner === "host") {
-		next.runner = "docker";
-		next.profile = "";
-	}
 	if (respondTo !== "allowlist") next.respondToAllowlist = [];
 	return next;
 }
-/** Update runner while keeping respondTo/profile consistent in the UI draft. */
+/** Update runner in the UI draft (host Hermes profiles apply on the host only). */
 function applyRunnerChange(draft, runner) {
 	const next = {
 		...draft,
 		runner
 	};
 	if (runner !== "host") next.profile = "";
-	else if (next.respondTo !== "owner-only") {
-		next.respondTo = "owner-only";
-		next.respondToAllowlist = [];
-	}
 	return next;
 }
 /** Enforce guest-mode constraints on an agent draft (runner, allowed runtimes, concurrency cap). */
@@ -128,8 +141,7 @@ function applyGuestConstraints(draft, serverInfo) {
 	const maxConcurrency = Number(limits.maxConcurrency) > 0 ? Number(limits.maxConcurrency) : 2;
 	const allowHostDesktop = limits.allowHostDesktop === true;
 	const next = { ...draft };
-	const respondTo = next.respondTo || "owner-only";
-	if (allowHostDesktop && respondTo === "owner-only") next.runner = next.runner === "docker" ? "docker" : "host";
+	if (allowHostDesktop) next.runner = next.runner === "docker" ? "docker" : "host";
 	else next.runner = "docker";
 	next.profile = "";
 	if (!allowedRuntimes.includes(next.runtime)) {
@@ -138,6 +150,18 @@ function applyGuestConstraints(draft, serverInfo) {
 	}
 	const currentConc = Number(next.concurrency) || maxConcurrency;
 	next.concurrency = Math.min(currentConc, maxConcurrency);
+	if (next.quotaRecovery) {
+		const qr = normalizeRecoveryDraft(next.quotaRecovery, next.runtime);
+		next.quotaRecovery = allowedRuntimes.includes(qr.backupRuntime) ? {
+			...qr,
+			backupProfile: ""
+		} : {
+			...qr,
+			backupRuntime: "",
+			backupModel: "",
+			backupProfile: ""
+		};
+	}
 	return next;
 }
 const asConfig = (value) => {
@@ -145,9 +169,10 @@ const asConfig = (value) => {
 		...EMPTY,
 		...value && typeof value === "object" ? value : {}
 	};
-	merged.runner = merged.runner || (merged.respondTo && merged.respondTo !== "owner-only" ? "docker" : "host");
+	merged.runner = merged.runner || "host";
 	merged.respondTo = merged.respondTo || "owner-only";
 	merged.respondToAllowlist = parseAllowlistText(merged.respondToAllowlist);
+	merged.quotaRecovery = normalizeRecoveryDraft(merged.quotaRecovery, merged.runtime);
 	return merged;
 };
 function storedUrl() {
@@ -1862,8 +1887,442 @@ function createAttention({ React, client, ctx, Icon }) {
 }
 
 //#endregion
+//#region plugin/src/recovery.js
+/** Runtimes the native runner drives (a backup must be one of these under the native harness). */
+const NATIVE_RUNTIMES = Object.freeze([
+	"claude",
+	"hermes",
+	"antigravity"
+]);
+const POLL_MS = 15e3;
+const runtimeTitle = (id) => RUNTIMES.find((r) => r.id === id)?.title ?? id;
+function recoveryChanged(a, b) {
+	const x = normalizeRecoveryDraft(a);
+	const y = normalizeRecoveryDraft(b);
+	return x.autoResume !== y.autoResume || x.backupRuntime !== y.backupRuntime || x.backupModel.trim() !== y.backupModel.trim() || x.backupProfile !== y.backupProfile;
+}
+/** Backup choices: "None" plus the allowed runtimes other than the primary (native ones under the native harness). */
+function backupOptions({ primary, harness = "acp", serverInfo } = {}) {
+	const allowed = serverInfo?.role === "guest" && Array.isArray(serverInfo.limits?.allowedRuntimes) && serverInfo.limits.allowedRuntimes.length ? new Set(serverInfo.limits.allowedRuntimes) : null;
+	return [{
+		value: "",
+		label: "None (wait for reset)"
+	}, ...RUNTIMES.filter((r) => r.id !== primary && (!allowed || allowed.has(r.id)) && (harness !== "native" || NATIVE_RUNTIMES.includes(r.id))).map((r) => ({
+		value: r.id,
+		label: r.title
+	}))];
+}
+/** "8:00 PM" today, else "Dec 2, 8:00 PM" (local time). */
+function formatResetClock(ms, now = Date.now(), timeZone) {
+	if (!Number.isFinite(ms)) return "";
+	const date = new Date(ms);
+	const sameDay = date.toDateString() === new Date(now).toDateString();
+	try {
+		return date.toLocaleString("en-US", {
+			...timeZone ? { timeZone } : {},
+			...sameDay ? {} : {
+				month: "short",
+				day: "numeric"
+			},
+			hour: "numeric",
+			minute: "2-digit"
+		});
+	} catch {
+		return date.toISOString();
+	}
+}
+/** "in 2h 15m", "in 45s", "now". */
+function formatResetRelative(ms, now = Date.now()) {
+	if (!Number.isFinite(ms)) return "";
+	let left = Math.round((ms - now) / 1e3);
+	if (left <= 0) return "now";
+	const d = Math.floor(left / 86400);
+	left -= d * 86400;
+	const hr = Math.floor(left / 3600);
+	left -= hr * 3600;
+	const m = Math.floor(left / 60);
+	const s = left - m * 60;
+	return `in ${(d ? [`${d}d`, hr && `${hr}h`] : hr ? [`${hr}h`, m && `${m}m`] : m ? [`${m}m`] : [`${s}s`]).filter(Boolean).join(" ")}`;
+}
+const holdName = (hold) => {
+	const [runtime, kind, rest] = String(hold?.holdKey ?? "").split(":");
+	const title = runtimeTitle(hold?.runtime || runtime);
+	if (kind === "family" && rest) return `${title} (${rest === "shared" ? "Claude/GPT models" : rest})`;
+	if (kind === "model" && rest) return `${title} (${rest.replace(/^seven_day_/, "")} weekly)`;
+	if (runtime === "hermes" && rest && rest !== "engine") return `${title} (${rest})`;
+	return title;
+};
+/**
+* The live badge and detail lines: `{ tone: "ok"|"warning"|"info"|"muted",
+* label, lines, active, holds, pending, failovers }`.
+*/
+function summarizeRecoveryStatus(status, now = Date.now()) {
+	if (!status) return {
+		tone: "muted",
+		label: "…",
+		lines: [],
+		active: false,
+		holds: [],
+		pending: [],
+		failovers: []
+	};
+	const settings = normalizeRecoveryDraft(status.settings);
+	const holds = (status.holds ?? []).filter((hold) => hold.active !== false && (hold.nextProbeAtMs ?? 0) > now);
+	const pending = status.pendingResumes ?? [];
+	const failovers = status.failovers ?? [];
+	const active = holds.length > 0 || pending.length > 0 || failovers.length > 0;
+	const lines = [];
+	for (const hold of holds) {
+		const when = hold.resetsAtMs ? `resets ${formatResetClock(hold.resetsAtMs, now)} (${formatResetRelative(hold.resetsAtMs, now)})` : hold.exhausted ? "auto-resume paused after retries" : "no reset time given";
+		lines.push(`${holdName(hold)} at its usage limit · ${when}`);
+	}
+	for (const failover of failovers) lines.push(`${failover.channelId ? "A chat" : "Chat"} on ${runtimeTitle(failover.backup?.runtime)} until ${runtimeTitle(failover.primary?.runtime)} resets`);
+	if (pending.length) {
+		const next = Math.min(...pending.map((entry) => entry.resumeAtMs));
+		lines.push(`${pending.length} conversation${pending.length === 1 ? "" : "s"} will resume ${formatResetRelative(next, now)} (${formatResetClock(next, now)})`);
+	}
+	let tone = "ok";
+	let label = "Ready";
+	if (failovers.length) {
+		const first = failovers[0];
+		const hold = holds.find((h) => h.runtime === first.primary?.runtime);
+		tone = "warning";
+		label = `Failed over → ${runtimeTitle(first.backup?.runtime)}${hold?.resetsAtMs ? ` · back ~${formatResetClock(hold.resetsAtMs, now)}` : ""}`;
+	} else if (holds.length) {
+		tone = "warning";
+		label = `On hold${holds[0].resetsAtMs ? ` · resets ${formatResetClock(holds[0].resetsAtMs, now)}` : ""}`;
+	} else if (pending.length) {
+		tone = "info";
+		label = `Auto-resume queued (${pending.length})`;
+	} else if (!settings.autoResume && !settings.backupRuntime) {
+		tone = "muted";
+		label = "Off";
+	}
+	return {
+		tone,
+		label,
+		lines,
+		active,
+		holds,
+		pending,
+		failovers
+	};
+}
+/** `recovery.status` for an agent: loaded once; refreshed every 15s only while something is held, queued or failed over. */
+function useRecoveryStatus(React, client, pubkey, enabled = true) {
+	const [state, setState] = React.useState({
+		status: void 0,
+		error: ""
+	});
+	const [revision, setRevision] = React.useState(0);
+	React.useEffect(() => {
+		if (!enabled || !pubkey) return void 0;
+		const controller = new AbortController();
+		client.call("recovery.status", { pubkey }, { signal: controller.signal }).then((status) => !controller.signal.aborted && setState({
+			status,
+			error: ""
+		}), (e) => !controller.signal.aborted && setState((prev) => ({
+			status: prev.status,
+			error: String(e.message ?? e)
+		})));
+		return () => controller.abort();
+	}, [
+		client,
+		pubkey,
+		enabled,
+		revision
+	]);
+	const active = summarizeRecoveryStatus(state.status).active;
+	React.useEffect(() => {
+		if (!enabled || !active) return void 0;
+		const timer = setInterval(() => setRevision((r) => r + 1), POLL_MS);
+		return () => clearInterval(timer);
+	}, [enabled, active]);
+	return {
+		...state,
+		refresh: () => setRevision((r) => r + 1),
+		setStatus: (status) => setState({
+			status,
+			error: ""
+		})
+	};
+}
+function Switch({ h, on, label, disabled, onToggle }) {
+	return h("button", {
+		type: "button",
+		role: "switch",
+		"aria-checked": on,
+		"aria-label": label,
+		"data-buzz-ui": "",
+		className: "buzz-switch-control",
+		"data-checked": on ? "" : void 0,
+		"data-unchecked": on ? void 0 : "",
+		"data-disabled": disabled ? "" : void 0,
+		disabled,
+		onClick: () => onToggle(!on)
+	}, h("span", {
+		className: "buzz-switch-thumb",
+		"data-checked": on ? "" : void 0
+	}));
+}
+const HARNESS_HINT = "Quota recovery runs on the native harness (buzz-host harness set <agent> native). These settings are saved now and apply once the agent runs on it.";
+const AUTO_SUBTITLE = "Automatically continue interrupted turns once the provider's usage window resets. Cancels if you send a message, run /stop, or switch models.";
+const BACKUP_SUBTITLE = "Temporarily route turns to another runtime while the primary is rate-limited, then switch back automatically after reset.";
+/**
+* The "Quota recovery" rows for Buzz's agentUi: the auto-resume switch, the
+* backup runtime, and (with a backup) its Hermes profile and model.
+* `draft` is the whole agent draft; `onChange(quotaRecovery)`.
+*/
+function QuotaRecoveryRows({ React, ui, client, draft, onChange, disabled, serverInfo, harness = "acp", machineId = "" }) {
+	const h = React.createElement;
+	const value = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
+	const isGuest = serverInfo?.role === "guest";
+	const hostRunner = (draft.runner || "host") === "host";
+	const hermesBackup = value.backupRuntime === "hermes" && hostRunner && !isGuest;
+	const { profiles, error: profileError } = useProfiles(React, client, hermesBackup, machineId);
+	const one = (options) => [{
+		label: "",
+		options
+	}];
+	const set = (patch) => onChange(normalizeRecoveryDraft({
+		...value,
+		...patch
+	}, draft.runtime));
+	return h(React.Fragment, null, h(ui.PreferenceRow, {
+		title: "Auto-resume after quota reset",
+		subtitle: AUTO_SUBTITLE,
+		trailing: h(Switch, {
+			h,
+			on: value.autoResume,
+			label: "Auto-resume after quota reset",
+			disabled,
+			onToggle: (autoResume) => set({ autoResume })
+		})
+	}), h(ui.Select, {
+		label: "Backup runtime on quota hold",
+		variant: "preference",
+		value: value.backupRuntime,
+		disabled,
+		description: BACKUP_SUBTITLE,
+		groups: one(backupOptions({
+			primary: draft.runtime,
+			harness,
+			serverInfo
+		})),
+		onValueChange: (backupRuntime) => set({
+			backupRuntime,
+			backupModel: "",
+			backupProfile: ""
+		})
+	}), hermesBackup && h(ui.Select, {
+		label: "Backup Hermes profile",
+		variant: "preference",
+		value: value.backupProfile,
+		disabled: disabled || profiles === void 0,
+		...profileError ? { description: `Profile list unavailable: ${profileError}` } : {},
+		groups: one(profileOptions(profiles, value.backupProfile)),
+		onValueChange: (backupProfile) => set({
+			backupProfile,
+			backupModel: ""
+		})
+	}), value.backupRuntime && h(BackupModelPicker, {
+		key: `${value.backupRuntime}:${value.backupProfile}`,
+		React,
+		ui,
+		client,
+		runtime: value.backupRuntime,
+		profile: hermesBackup ? value.backupProfile : "",
+		machineId,
+		value: value.backupModel,
+		disabled,
+		onChange: (backupModel) => set({ backupModel })
+	}), harness !== "native" && h(ui.PreferenceRow, {
+		title: "Native harness",
+		subtitle: HARNESS_HINT
+	}));
+}
+/** The backup runtime's model list (loaded only once a backup is chosen). */
+function BackupModelPicker({ React, ui, client, runtime, profile, machineId, value, disabled, onChange }) {
+	const { models, error } = useModels(React, client, runtime, profile, machineId);
+	const choice = modelChoices(models);
+	return React.createElement(ui.ModelPicker, {
+		label: "Backup model",
+		models: choice.models,
+		groupByFamily: choice.byFamily,
+		value,
+		allowCustomModel: true,
+		defaultLabel: "Harness default",
+		defaultDescription: `The model ${runtimeTitle(runtime)} uses on the server`,
+		loading: models === void 0,
+		disabled,
+		...error ? { description: `Model list unavailable: ${error}` } : {},
+		onChange
+	});
+}
+/** SettingsGroup / PreferenceRow / Button stand-ins on this plugin's own kit (a Buzz without agentUi). */
+function plainUi(React, uiKit) {
+	const h = React.createElement;
+	return {
+		SettingsGroup: ({ children }) => h("div", { style: {
+			display: "grid",
+			gap: "var(--space-2)"
+		} }, children),
+		PreferenceRow: ({ title, subtitle, trailing }) => h("div", { style: {
+			display: "flex",
+			gap: "var(--space-3)",
+			alignItems: "center",
+			justifyContent: "space-between"
+		} }, h("div", { style: {
+			display: "grid",
+			gap: "var(--space-1)"
+		} }, h("span", { style: { fontWeight: 600 } }, title), subtitle && h(uiKit.Note, null, subtitle)), trailing),
+		Button: ({ size: _size, children, ...props }) => h("button", {
+			type: "button",
+			...props
+		}, children)
+	};
+}
+/** The same fields with this plugin's own controls (a Buzz without agentUi). */
+function OwnQuotaRecoveryRows({ React, uiKit, client, draft, onChange, disabled, serverInfo, harness = "acp" }) {
+	const { h, Row, Select, Note } = uiKit;
+	const value = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
+	const isGuest = serverInfo?.role === "guest";
+	const hermesBackup = value.backupRuntime === "hermes" && (draft.runner || "host") === "host" && !isGuest;
+	const set = (patch) => onChange(normalizeRecoveryDraft({
+		...value,
+		...patch
+	}, draft.runtime));
+	return h(React.Fragment, null, h(Row, {
+		label: "Auto-resume after quota reset",
+		hint: AUTO_SUBTITLE
+	}, h("input", {
+		type: "checkbox",
+		checked: value.autoResume,
+		disabled,
+		"aria-label": "Auto-resume after quota reset",
+		onChange: (e) => set({ autoResume: e.target.checked })
+	})), h(Row, {
+		label: "Backup runtime on quota hold",
+		hint: BACKUP_SUBTITLE
+	}, h(Select, {
+		value: value.backupRuntime,
+		disabled,
+		options: backupOptions({
+			primary: draft.runtime,
+			harness,
+			serverInfo
+		}),
+		onChange: (backupRuntime) => set({
+			backupRuntime,
+			backupModel: "",
+			backupProfile: ""
+		})
+	})), hermesBackup && h(Row, { label: "Backup Hermes profile" }, h(ProfileField, {
+		React,
+		client,
+		value: value.backupProfile,
+		disabled,
+		onChange: (backupProfile) => set({
+			backupProfile,
+			backupModel: ""
+		})
+	})), value.backupRuntime && h(Row, { label: "Backup model" }, h(ModelField, {
+		React,
+		client,
+		runtime: value.backupRuntime,
+		profile: hermesBackup ? value.backupProfile : "",
+		value: value.backupModel,
+		disabled,
+		onChange: (backupModel) => set({ backupModel })
+	})), harness !== "native" && h(Note, null, HARNESS_HINT));
+}
+const TONE_STYLE = {
+	ok: { color: "var(--text-success, var(--text-secondary))" },
+	warning: { color: "var(--text-warning, #b45309)" },
+	info: { color: "var(--text-accent, #2563eb)" },
+	muted: { color: "var(--text-secondary)" }
+};
+/** Live status: a badge, what is held / failed over / queued, and the two actions. `compact` for the Identity banner. */
+function RecoveryStatusCard({ React, ui, status, error = "", busy = "", onReleaseHold, onCancelResumes, onRefresh, compact = false, now = Date.now() }) {
+	const h = React.createElement;
+	const summary = summarizeRecoveryStatus(status, now);
+	if (compact && !summary.active) return null;
+	const Button = ui?.Button ?? "button";
+	const badge = h("span", {
+		className: "text-body-sm",
+		"data-recovery-tone": summary.tone,
+		style: TONE_STYLE[summary.tone]
+	}, summary.label);
+	const rows = [];
+	rows.push(h(ui.PreferenceRow, {
+		key: "badge",
+		title: "Quota recovery",
+		subtitle: error || (summary.lines.length ? summary.lines.join(" · ") : status?.live === false ? "The agent isn't running; showing its saved state." : "No usage limits right now."),
+		trailing: compact ? badge : h("span", { style: {
+			display: "inline-flex",
+			gap: "var(--space-2)",
+			alignItems: "center"
+		} }, badge, onRefresh && h(Button, {
+			size: "sm",
+			type: "button",
+			disabled: Boolean(busy),
+			onClick: onRefresh
+		}, "Refresh"))
+	}));
+	if (summary.holds.length || summary.failovers.length) rows.push(h(ui.PreferenceRow, {
+		key: "primary",
+		title: "Try primary now",
+		subtitle: "Clear the usage-limit hold so the next turn (and any queued resume) tries the primary runtime right away.",
+		trailing: h(Button, {
+			size: "sm",
+			type: "button",
+			disabled: Boolean(busy),
+			onClick: () => onReleaseHold?.()
+		}, busy === "release" ? "Trying…" : "Try primary now")
+	}));
+	if (summary.pending.length) rows.push(h(ui.PreferenceRow, {
+		key: "cancel",
+		title: "Cancel auto-resume",
+		subtitle: `${summary.pending.length} conversation${summary.pending.length === 1 ? "" : "s"} waiting to resume.`,
+		trailing: h(Button, {
+			size: "sm",
+			type: "button",
+			disabled: Boolean(busy),
+			onClick: () => onCancelResumes?.()
+		}, busy === "cancel" ? "Cancelling…" : "Cancel auto-resume")
+	}));
+	return h(ui.SettingsGroup, null, ...rows);
+}
+/** Actions for the card: release every hold / cancel every resume, then re-read. */
+function recoveryActions({ client, pubkey, recovery, setBusy, setError }) {
+	const run = (label, task) => async () => {
+		setBusy(label);
+		setError?.("");
+		try {
+			await task();
+		} catch (e) {
+			setError?.(String(e.message ?? e));
+		} finally {
+			setBusy("");
+			recovery.refresh();
+		}
+	};
+	return {
+		onReleaseHold: run("release", () => client.call("recovery.releaseHold", {
+			pubkey,
+			all: true
+		})),
+		onCancelResumes: run("cancel", () => client.call("recovery.cancel", {
+			pubkey,
+			all: true
+		})),
+		onRefresh: () => recovery.refresh()
+	};
+}
+
+//#endregion
 //#region plugin/src/type.js
-function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab, hostedModels, hostedSessions }) {
+function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab, ShareAccessTab, hostedModels, hostedSessions }) {
 	const { h, Row, Select, Area, Note, control } = uiKit;
 	const runtimeOptions = RUNTIMES.map((r) => ({
 		value: r.id,
@@ -1927,7 +2386,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		const choice = modelChoices(models);
 		const respondTo = effective.respondTo || "owner-only";
 		const showMore = !collapsible || expanded;
-		const runnerChoices = canUseHost && respondTo === "owner-only" ? RUNNERS.map((r) => ({
+		const runnerChoices = canUseHost ? RUNNERS.map((r) => ({
 			value: r.id,
 			label: r.title
 		})) : RUNNERS.filter((r) => r.id !== "host").map((r) => ({
@@ -2014,7 +2473,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			variant: "preference",
 			value: effective.runner || (canUseHost ? "host" : "docker"),
 			disabled: disabled || !canUseHost,
-			...!canUseHost ? { description: "Guest accounts always run agents in an isolated Docker sandbox." } : respondTo !== "owner-only" ? { description: "Shared agents always run in an isolated sandbox container." } : {},
+			...!canUseHost ? { description: "Guest accounts always run agents in an isolated Docker sandbox." } : respondTo !== "owner-only" && (effective.runner || "host") === "host" ? { description: "This agent runs on the host: people you share it with can run commands on this computer as you." } : {},
 			groups: one(runnerChoices),
 			onValueChange: (nextRunner) => onChange(applyRunnerChange(effective, nextRunner))
 		}));
@@ -2047,7 +2506,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				const text = [
 					RUNTIMES.find((r) => r.id === s.runtime)?.title ?? s.runtime,
 					s.runner && s.runner !== "host" && s.runner,
-					s.respondTo && s.respondTo !== "owner-only" && s.respondTo,
+					s.respondTo === "anyone" ? "shared with everyone" : s.respondTo === "allowlist" && `shared with ${(s.respondToAllowlist ?? []).length} ${(s.respondToAllowlist ?? []).length === 1 ? "person" : "people"}`,
 					s.profile && `profile ${s.profile}`,
 					s.model || "harness default"
 				].filter(Boolean).join(" · ");
@@ -2221,7 +2680,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			onChange: (v) => change({ concurrency: Number(v) || 4 })
 		})), h(Row, {
 			label: "Who can talk to this agent",
-			hint: "Shared agents automatically run inside a Docker sandbox."
+			hint: "Also on this agent's Share access tab."
 		}, h(Select, {
 			value: draft.respondTo || "owner-only",
 			disabled,
@@ -2240,11 +2699,11 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			disabled
 		}), h(Row, {
 			label: "Sandbox runner",
-			hint: !canUseHost ? "Guest accounts always run agents in an isolated Docker sandbox." : (draft.respondTo || "owner-only") !== "owner-only" ? "Shared agents always run in an isolated sandbox container." : "Choose Docker sandbox to isolate this agent from host files and keys."
+			hint: !canUseHost ? "Guest accounts always run agents in an isolated Docker sandbox." : (draft.respondTo || "owner-only") !== "owner-only" && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
 		}, h(Select, {
 			value: draft.runner || (canUseHost ? "host" : "docker"),
 			disabled: disabled || !canUseHost,
-			options: canUseHost && (draft.respondTo || "owner-only") === "owner-only" ? RUNNERS.map((r) => ({
+			options: canUseHost ? RUNNERS.map((r) => ({
 				value: r.id,
 				label: r.title
 			})) : RUNNERS.filter((r) => r.id !== "host").map((r) => ({
@@ -2279,6 +2738,8 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				respondTo: s.respondTo || "owner-only",
 				respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
 				allowlistText: formatAllowlistText(s.respondToAllowlist),
+				harness: s.harness || "acp",
+				quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
 				instructions: i.instructions,
 				status: s.status
 			}), (e) => !signal.aborted && setError(String(e.message ?? e)));
@@ -2301,8 +2762,26 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		const [error, setError] = React.useState("");
 		const [notice, setNotice] = React.useState("");
 		const [logs, setLogs] = React.useState();
+		const recovery = useRecoveryStatus(React, client, pubkey, true);
+		const [recoveryBusy, setRecoveryBusy] = React.useState("");
+		const [recoveryError, setRecoveryError] = React.useState("");
 		React.useEffect(() => setDraft(loaded), [loaded]);
 		const runtimeSide = settingsSection === "runtime";
+		const recoveryCard = (compact) => h(RecoveryStatusCard, {
+			React,
+			ui,
+			status: recovery.status,
+			error: recoveryError || recovery.error,
+			busy: recoveryBusy,
+			compact,
+			...recoveryActions({
+				client,
+				pubkey,
+				recovery,
+				setBusy: setRecoveryBusy,
+				setError: setRecoveryError
+			})
+		});
 		const act = async (label, task) => {
 			setBusy(label);
 			setError("");
@@ -2364,7 +2843,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 						lines: 120
 					})).text))
 				}, logs !== void 0 ? "Hide logs" : busy === "logs" ? "Loading…" : "Show logs")
-			})), logs !== void 0 && h("pre", {
+			})), recoveryCard(false), logs !== void 0 && h("pre", {
 				className: "m-0 text-caption",
 				style: {
 					maxHeight: 360,
@@ -2380,9 +2859,21 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		}
 		const draftAllowlist = parseAllowlistText(draft.allowlistText ?? draft.respondToAllowlist);
 		const loadedAllowlist = parseAllowlistText(loaded.respondToAllowlist);
-		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || draft.profile !== loaded.profile || (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || (draft.respondTo || "owner-only") !== (loaded.respondTo || "owner-only") || draftAllowlist.join(",") !== loadedAllowlist.join(",");
+		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || draft.profile !== loaded.profile || (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || (draft.respondTo || "owner-only") !== (loaded.respondTo || "owner-only") || draftAllowlist.join(",") !== loadedAllowlist.join(",") || recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery);
 		const instructionsChanged = draft.instructions !== loaded.instructions;
 		const dirty = runtimeChanged || instructionsChanged;
+		const savedRecovery = (() => {
+			const qr = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
+			return {
+				...qr,
+				backupModel: qr.backupModel.trim(),
+				backupProfile: (draft.runner || "host") === "host" ? qr.backupProfile : ""
+			};
+		})();
+		const withRecovery = (next) => ({
+			...next,
+			quotaRecovery: normalizeRecoveryDraft(next.quotaRecovery, next.runtime)
+		});
 		const save = () => act("save", async () => {
 			if (instructionsChanged) await client.call("instructions.set", {
 				pubkey,
@@ -2399,7 +2890,8 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 					concurrency: draft.concurrency ?? 4,
 					runner: draft.runner || "host",
 					respondTo: draft.respondTo || "owner-only",
-					respondToAllowlist: draftAllowlist
+					respondToAllowlist: draftAllowlist,
+					quotaRecovery: savedRecovery
 				})).status;
 				invalidateCatalog(pubkey);
 			}
@@ -2408,8 +2900,10 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				model: draft.model.trim(),
 				respondToAllowlist: draftAllowlist,
 				allowlistText: formatAllowlistText(draftAllowlist),
+				quotaRecovery: savedRecovery,
 				status
 			});
+			recovery.refresh();
 			setNotice("Saved. The agent restarted with the new settings.");
 		});
 		return h("form", {
@@ -2419,12 +2913,24 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				event.preventDefault();
 				if (dirty && !busy) save();
 			}
-		}, messages, h(ui.SettingsGroup, null, settingsHost?.typeControl?.(dirty), h(RuntimeRows, {
+		}, messages, recoveryCard(true), h(ui.SettingsGroup, null, settingsHost?.typeControl?.(dirty), h(RuntimeRows, {
 			ui,
 			draft,
 			disabled: !!busy,
-			onChange: setDraft,
+			onChange: (next) => setDraft(withRecovery(next)),
 			serverInfo
+		})), h(ui.SettingsGroup, null, h(QuotaRecoveryRows, {
+			React,
+			ui,
+			client,
+			draft,
+			disabled: !!busy,
+			serverInfo,
+			harness: loaded.harness,
+			onChange: (quotaRecovery) => setDraft({
+				...draft,
+				quotaRecovery
+			})
 		})), h(AllowlistField, {
 			draft,
 			disabled: !!busy,
@@ -2443,6 +2949,26 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			dirty,
 			disabled: !dirty || !!busy
 		}));
+	}
+	/** Quota recovery status on this plugin's own controls (a Buzz without agentUi). */
+	function OwnRecoveryCard({ pubkey }) {
+		const recovery = useRecoveryStatus(React, client, pubkey, true);
+		const [busy, setBusy] = React.useState("");
+		const [error, setError] = React.useState("");
+		return h(RecoveryStatusCard, {
+			React,
+			ui: plainUi(React, uiKit),
+			status: recovery.status,
+			error: error || recovery.error,
+			busy,
+			...recoveryActions({
+				client,
+				pubkey,
+				recovery,
+				setBusy,
+				setError
+			})
+		});
 	}
 	/** This plugin's own settings form, for a Buzz without agentUi. */
 	function OwnSettings({ agent, settingsSection, settingsContent }) {
@@ -2472,6 +2998,8 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 					respondTo: s.respondTo || "owner-only",
 					respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
 					allowlistText: formatAllowlistText(s.respondToAllowlist),
+					harness: s.harness || "acp",
+					quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
 					instructions: i.instructions,
 					status: s.status
 				};
@@ -2501,9 +3029,21 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		}, "Retry"), !settingsSection && settingsContent);
 		const draftAllowlist = parseAllowlistText(draft.allowlistText ?? draft.respondToAllowlist);
 		const loadedAllowlist = parseAllowlistText(loaded.respondToAllowlist);
-		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || draft.profile !== loaded.profile || (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || (draft.respondTo || "owner-only") !== (loaded.respondTo || "owner-only") || draftAllowlist.join(",") !== loadedAllowlist.join(",");
+		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || draft.profile !== loaded.profile || (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || (draft.respondTo || "owner-only") !== (loaded.respondTo || "owner-only") || draftAllowlist.join(",") !== loadedAllowlist.join(",") || recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery);
 		const instructionsChanged = draft.instructions !== loaded.instructions;
 		const dirty = runtimeChanged || instructionsChanged;
+		const savedRecovery = (() => {
+			const qr = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
+			return {
+				...qr,
+				backupModel: qr.backupModel.trim(),
+				backupProfile: (draft.runner || "host") === "host" ? qr.backupProfile : ""
+			};
+		})();
+		const withRecovery = (next) => ({
+			...next,
+			quotaRecovery: normalizeRecoveryDraft(next.quotaRecovery, next.runtime)
+		});
 		const save = () => act("save", async () => {
 			if (instructionsChanged) await client.call("instructions.set", {
 				pubkey,
@@ -2520,7 +3060,8 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 					concurrency: draft.concurrency ?? 4,
 					runner: draft.runner || "host",
 					respondTo: draft.respondTo || "owner-only",
-					respondToAllowlist: draftAllowlist
+					respondToAllowlist: draftAllowlist,
+					quotaRecovery: savedRecovery
 				})).status;
 				invalidateCatalog(pubkey);
 			}
@@ -2529,6 +3070,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				model: draft.model.trim(),
 				respondToAllowlist: draftAllowlist,
 				allowlistText: formatAllowlistText(draftAllowlist),
+				quotaRecovery: savedRecovery,
 				status
 			};
 			setLoaded(value);
@@ -2546,12 +3088,12 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			value: draft.runtime,
 			disabled: !!busy,
 			options: runtimeOptionsFor(serverInfo),
-			onChange: (runtime) => setDraft({
+			onChange: (runtime) => setDraft(withRecovery({
 				...draft,
 				runtime,
 				model: "",
 				profile: ""
-			})
+			}))
 		})), !isGuest && draft.runtime === "hermes" && (draft.runner || "host") === "host" && h(Row, {
 			label: "Hermes profile",
 			hint: `${"Which Hermes home runs this agent: its config, memory, skills and provider."} Changing it restarts the agent with that profile's memory.`
@@ -2588,7 +3130,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			})
 		})), h(Row, {
 			label: "Who can talk to this agent",
-			hint: "Shared agents automatically run inside a Docker sandbox."
+			hint: "Also on this agent's Share access tab."
 		}, h(Select, {
 			value: draft.respondTo || "owner-only",
 			disabled: !!busy,
@@ -2605,13 +3147,25 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			draft,
 			disabled: !!busy,
 			onChange: setDraft
-		}), h(Row, {
+		}), h(OwnQuotaRecoveryRows, {
+			React,
+			uiKit,
+			client,
+			draft,
+			disabled: !!busy,
+			serverInfo,
+			harness: loaded.harness,
+			onChange: (quotaRecovery) => setDraft({
+				...draft,
+				quotaRecovery
+			})
+		}), h(OwnRecoveryCard, { pubkey }), h(Row, {
 			label: "Sandbox runner",
-			hint: isGuest ? "Guest accounts always run agents in an isolated Docker sandbox." : (draft.respondTo || "owner-only") !== "owner-only" ? "Shared agents always run in an isolated sandbox container." : "Choose Docker sandbox to isolate this agent from host files and keys."
+			hint: isGuest ? "Guest accounts always run agents in an isolated Docker sandbox." : (draft.respondTo || "owner-only") !== "owner-only" && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
 		}, h(Select, {
 			value: draft.runner || (isGuest ? "docker" : "host"),
 			disabled: !!busy || isGuest,
-			options: !isGuest && (draft.respondTo || "owner-only") === "owner-only" ? RUNNERS.map((r) => ({
+			options: !isGuest ? RUNNERS.map((r) => ({
 				value: r.id,
 				label: r.title
 			})) : RUNNERS.filter((r) => r.id !== "host").map((r) => ({
@@ -2683,18 +3237,26 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		summary: () => "Runs on your server",
 		Create,
 		CreateConfiguration,
-		tabs: [{
-			id: "activity",
-			title: "Activity",
-			role: "activity",
-			component: ActivityTab
-		}, {
-			id: "settings",
-			title: "Settings",
-			role: "settings",
-			splitSettings: true,
-			component: SettingsTab
-		}],
+		tabs: [
+			{
+				id: "activity",
+				title: "Activity",
+				role: "activity",
+				component: ActivityTab
+			},
+			{
+				id: "settings",
+				title: "Settings",
+				role: "settings",
+				splitSettings: true,
+				component: SettingsTab
+			},
+			...ShareAccessTab ? [{
+				id: "share-access",
+				title: "Share access",
+				component: ShareAccessTab
+			}] : []
+		],
 		remote: {
 			async provision({ name, picture, community, config, signal }) {
 				const machineId = typeof config?.machineId === "string" ? config.machineId : "";
@@ -2830,7 +3392,7 @@ function createSelfHostedCard({ React, uiKit, Btn, navigation }) {
 const INVITE_FENCE = "buzz-host-invite";
 const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
 const INVITE_MAX_AGE_SECS = 604800;
-const HEX64 = /^[0-9a-f]{64}$/i;
+const HEX64$2 = /^[0-9a-f]{64}$/i;
 const TOKEN_RE = /^bhg_[0-9a-fA-F]{16,}$/;
 const FENCE_RE = /```buzz-host-invite[ \t]*\r?\n([\s\S]*?)\r?\n```/;
 const MAX_STORED_DECISIONS = 100;
@@ -2913,7 +3475,7 @@ function parseInviteMessage(content) {
 	if (!TOKEN_RE.test(token)) return null;
 	let ownerPubkey;
 	if (data.ownerPubkey !== void 0 && data.ownerPubkey !== null && data.ownerPubkey !== "") {
-		if (typeof data.ownerPubkey !== "string" || !HEX64.test(data.ownerPubkey.trim())) return null;
+		if (typeof data.ownerPubkey !== "string" || !HEX64$2.test(data.ownerPubkey.trim())) return null;
 		ownerPubkey = data.ownerPubkey.trim().toLowerCase();
 	}
 	const label = typeof data.label === "string" ? data.label.trim().slice(0, 80) : "";
@@ -3410,6 +3972,602 @@ function createClientService(client) {
 }
 
 //#endregion
+//#region plugin/src/agent-records.js
+const HEX64$1 = /^[0-9a-f]{64}$/;
+const KIND_AGENT = 30177;
+const RECORD_INTERVAL_MS = 18e4;
+const SAVE_DELAY_MS = 2e3;
+const LIST_TIMEOUT_MS = 3e4;
+const DELIVERY_TIMEOUT_MS = 6e4;
+/** buzz-host calls after which an agent's respondTo may have changed. */
+const RECORD_METHODS = /* @__PURE__ */ new Set(["settings.set", "activate"]);
+/** A relay URL's comparable origin (`wss://host[:port]`), or "". */
+function communityOrigin(url) {
+	try {
+		const u = new URL(String(url ?? "").trim());
+		const scheme = u.protocol === "https:" || u.protocol === "wss:" ? "wss:" : u.protocol === "http:" || u.protocol === "ws:" ? "ws:" : "";
+		return scheme && u.host ? `${scheme}//${u.host.toLowerCase()}` : "";
+	} catch {
+		return "";
+	}
+}
+/** The newest event per `d` tag (NIP-01: later created_at, then lower id). */
+function newestByD(events) {
+	const heads = /* @__PURE__ */ new Map();
+	for (const event of events ?? []) {
+		const d = event?.tags?.find?.((tag) => tag[0] === "d")?.[1];
+		if (!d) continue;
+		const prior = heads.get(d);
+		if (!prior || event.created_at > prior.created_at || event.created_at === prior.created_at && event.id < prior.id) heads.set(d, event);
+	}
+	return heads;
+}
+const sameKeys = (a, b) => {
+	const x = Array.isArray(a) ? [...a].map(String).sort() : [];
+	const y = Array.isArray(b) ? [...b].map(String).sort() : [];
+	return x.length === y.length && x.every((key, i) => key === y[i]);
+};
+/**
+* The record to publish so `head` (the owner's newest kind:30177 event of an
+* agent) carries `record` (`{ respond_to, respond_to_allowlist? }`), or null
+* when it already does or cannot be read. Every other content field and tag
+* is kept; the outbox adds a new client-id.
+*/
+function nextAgentRecord(head, record) {
+	if (!head || !record?.respond_to) return null;
+	let content;
+	try {
+		content = JSON.parse(head.content);
+	} catch {
+		return null;
+	}
+	if (!content || typeof content !== "object" || Array.isArray(content)) return null;
+	const allowlist = record.respond_to === "allowlist";
+	if (content.respond_to === record.respond_to && (allowlist ? sameKeys(content.respond_to_allowlist, record.respond_to_allowlist) : !("respond_to_allowlist" in content))) return null;
+	const { respond_to_allowlist: _dropped, ...rest } = content;
+	const next = {
+		...rest,
+		respond_to: record.respond_to,
+		...allowlist ? { respond_to_allowlist: [...record.respond_to_allowlist] } : {}
+	};
+	return {
+		kind: KIND_AGENT,
+		content: JSON.stringify(next),
+		tags: (head.tags ?? []).filter((tag) => tag[0] !== "client-id").map((tag) => [...tag]),
+		supersedes: head.created_at
+	};
+}
+/** Resolves once the outbox has the relay's answer for `id` (or gives up). */
+function settled(outbox, id) {
+	return new Promise((resolve) => {
+		let stop = () => {};
+		const timer = setTimeout(() => finish(false), DELIVERY_TIMEOUT_MS);
+		const finish = (ok) => {
+			clearTimeout(timer);
+			stop();
+			resolve(ok);
+		};
+		const inspect = () => {
+			const item = outbox.snapshot?.().find?.((entry) => entry.event?.id === id);
+			if (!item || item.delivery === "accepted" || item.delivery === "seen") finish(true);
+			else if (item.delivery !== "sending") finish(false);
+		};
+		stop = outbox.subscribe?.(inspect) ?? (() => {});
+		inspect();
+	});
+}
+/**
+* Keeps the owner's kind:30177 records in step with buzz-host. `client` is
+* this plugin's buzz-host client, `relay` Buzz's relay service
+* (`ctx.reflect.get("relay")`).
+*/
+function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTERVAL_MS, log = console }) {
+	let stopped = false;
+	let running = null;
+	let again = false;
+	let timer = null;
+	let interval = null;
+	let unsubscribe = () => {};
+	let lastReady = "";
+	async function pass() {
+		const snap = relay?.snapshot?.();
+		const session = snap?.session;
+		const outbox = session?.outbox;
+		const viewer = String(snap?.viewer ?? "").toLowerCase();
+		const origin = communityOrigin(snap?.origin);
+		if (snap?.status !== "ready" || snap.cached || !HEX64$1.test(viewer) || !origin) return;
+		if (!outbox?.supports?.(KIND_AGENT) || typeof session.read !== "function") return;
+		if (!client.listMachines?.().length) return;
+		const { agents = [] } = await client.call("list", {}, {
+			allMachines: true,
+			timeoutMs: LIST_TIMEOUT_MS
+		});
+		const wanted = /* @__PURE__ */ new Map();
+		for (const agent of agents) {
+			const pubkey = String(agent?.pubkey ?? "").toLowerCase();
+			if (!HEX64$1.test(pubkey) || !agent.record) continue;
+			if (String(agent.owner ?? "").toLowerCase() !== viewer) continue;
+			if (communityOrigin(agent.community) !== origin) continue;
+			wanted.set(pubkey, agent.record);
+		}
+		if (!wanted.size || stopped) return;
+		const events = await session.read([{
+			kinds: [KIND_AGENT],
+			authors: [viewer],
+			"#d": [...wanted.keys()],
+			limit: wanted.size * 4
+		}], {
+			priority: "background",
+			fresh: true
+		});
+		if (stopped || relay.snapshot?.()?.session !== session) return;
+		const heads = newestByD((events ?? []).filter((e) => e?.kind === KIND_AGENT && e.pubkey === viewer));
+		await outbox.ready?.();
+		for (const [pubkey, record] of wanted) {
+			const next = nextAgentRecord(heads.get(pubkey), record);
+			if (!next || stopped) continue;
+			const id = outbox.send(next, void 0, () => !stopped);
+			if (await settled(outbox, id)) {
+				log.info?.(`Self-hosted Agents: agent ${pubkey.slice(0, 8)} record now says respond_to ${record.respond_to}`);
+				await outbox.dismiss?.(id)?.catch?.(() => {});
+			} else log.warn?.(`Self-hosted Agents: agent ${pubkey.slice(0, 8)} record was not updated`);
+		}
+	}
+	/** Run a pass now (or right after the one running). */
+	function run() {
+		if (stopped) return Promise.resolve();
+		if (running) {
+			again = true;
+			return running;
+		}
+		running = pass().catch((error) => log.warn?.(`Self-hosted Agents: agent records not synced (${error?.message ?? error})`)).finally(() => {
+			running = null;
+			if (again && !stopped) {
+				again = false;
+				run();
+			}
+		});
+		return running;
+	}
+	/** Run a pass after `delayMs`, coalescing requests made meanwhile. */
+	function request(delayMs = SAVE_DELAY_MS) {
+		if (stopped) return;
+		clearTimeout(timer);
+		timer = setTimeout(() => {
+			timer = null;
+			run();
+		}, delayMs);
+	}
+	return {
+		run,
+		request,
+		/** Wrap a buzz-host client so saves that can change respondTo request a pass. */
+		observe(target) {
+			return {
+				...target,
+				async call(method, params, options) {
+					const result = await target.call(method, params, options);
+					if (RECORD_METHODS.has(method)) request();
+					return result;
+				}
+			};
+		},
+		start() {
+			if (stopped || interval) return;
+			const onRelay = () => {
+				const snap = relay?.snapshot?.();
+				const key = snap?.status === "ready" && !snap.cached ? `${snap.origin}|${snap.viewer}|${snap.generation}` : "";
+				if (key && key !== lastReady) request(SAVE_DELAY_MS);
+				lastReady = key;
+			};
+			unsubscribe = relay?.subscribe?.(onRelay) ?? (() => {});
+			onRelay();
+			interval = setInterval(() => void run(), intervalMs);
+		},
+		stop() {
+			stopped = true;
+			clearTimeout(timer);
+			clearInterval(interval);
+			unsubscribe();
+		}
+	};
+}
+
+//#endregion
+//#region plugin/src/share.js
+const KIND_MEMBERSHIP = 13534;
+const HEX64 = /^[0-9a-f]{64}$/;
+const MAX_SHOWN_AVATARS = 5;
+const SHARE_MODES = [
+	{
+		value: "owner-only",
+		label: "Only me",
+		hint: "The agent answers only you."
+	},
+	{
+		value: "allowlist",
+		label: "Specific people",
+		hint: "The agent answers you and the people you pick."
+	},
+	{
+		value: "anyone",
+		label: "Everyone in this community",
+		hint: "The agent answers every member who talks to it."
+	}
+];
+const HOST_NOTE = HOST_SHARED_NOTE;
+/** Members of the newest relay-signed kind:13534 roster, in roster order. */
+function rosterMembers(events, relayAuthor) {
+	const author = String(relayAuthor ?? "").toLowerCase();
+	const latest = (events ?? []).filter((e) => e?.kind === 13534 && (!author || e.pubkey === author)).sort((a, b) => b.created_at - a.created_at)[0];
+	if (!latest) return [];
+	const seen = /* @__PURE__ */ new Set();
+	const out = [];
+	for (const [name, pubkey, role] of latest.tags ?? []) {
+		const pk = String(pubkey ?? "").toLowerCase();
+		if (name !== "member" || !HEX64.test(pk) || seen.has(pk)) continue;
+		seen.add(pk);
+		out.push({
+			pubkey: pk,
+			role: role === "owner" || role === "admin" ? role : "member"
+		});
+	}
+	return out;
+}
+/** pubkey -> { name, picture } from kind:0 events (newest per author). */
+function profilesFrom(events) {
+	const newest = /* @__PURE__ */ new Map();
+	for (const event of events ?? []) {
+		if (event?.kind !== 0 || !HEX64.test(event.pubkey ?? "")) continue;
+		const prior = newest.get(event.pubkey);
+		if (!prior || event.created_at > prior.created_at) newest.set(event.pubkey, event);
+	}
+	const out = /* @__PURE__ */ new Map();
+	for (const [pubkey, event] of newest) try {
+		const c = JSON.parse(event.content);
+		const name = String(c?.display_name || c?.displayName || c?.name || "").trim();
+		const picture = typeof c?.picture === "string" && /^https?:\/\//i.test(c.picture) ? c.picture : "";
+		out.set(pubkey, {
+			name,
+			picture
+		});
+	} catch {}
+	return out;
+}
+const shortKey = (pubkey) => `${String(pubkey).slice(0, 8)}…`;
+/** One line naming whom the agent is shared with. */
+function shareSummary(respondTo, allowlist = [], names = /* @__PURE__ */ new Map()) {
+	if (respondTo === "anyone") return "Everyone in this community";
+	if (respondTo !== "allowlist" || !allowlist.length) return "Only you";
+	const named = allowlist.map((pk) => names.get(pk)?.name || shortKey(pk));
+	if (named.length <= 2) return `You and ${named.join(" and ")}`;
+	return `You, ${named[0]}, ${named[1]} and ${named.length - 2} more`;
+}
+/** The settings.set params for a picked mode and people (owner and agent left out). */
+function shareParams(pubkey, respondTo, picked, { owner = "", agent = "" } = {}) {
+	const drop = /* @__PURE__ */ new Set([String(owner).toLowerCase(), String(agent).toLowerCase()]);
+	const list = respondTo === "allowlist" ? [...new Set(picked.map((pk) => String(pk).toLowerCase()))].filter((pk) => HEX64.test(pk) && !drop.has(pk)) : [];
+	if (respondTo === "allowlist" && !list.length) return {
+		pubkey,
+		respondTo: "owner-only",
+		respondToAllowlist: []
+	};
+	return {
+		pubkey,
+		respondTo,
+		respondToAllowlist: list
+	};
+}
+function createShareAccess({ React, client, relay, ctx }) {
+	const h = React.createElement;
+	const agentUi = () => {
+		try {
+			const value = ctx?.reflect?.get?.("agentUi");
+			return value?.version === 1 ? value : void 0;
+		} catch {
+			return;
+		}
+	};
+	/** The community's members and their profiles, read through Buzz's session. */
+	function useMembers() {
+		const [state, setState] = React.useState({
+			members: void 0,
+			profiles: /* @__PURE__ */ new Map(),
+			error: "",
+			viewer: ""
+		});
+		React.useEffect(() => {
+			let cancelled = false;
+			const load = async () => {
+				const snap = relay?.snapshot?.();
+				const session = snap?.session;
+				if (snap?.status !== "ready" || typeof session?.read !== "function") {
+					setState((s) => ({
+						...s,
+						members: s.members,
+						error: s.members ? "" : "Connecting to the community…"
+					}));
+					return;
+				}
+				try {
+					const author = session.relayAuthor;
+					const members = rosterMembers(await session.read([{
+						kinds: [KIND_MEMBERSHIP],
+						...author ? { authors: [author] } : {},
+						limit: 1
+					}], { fresh: true }), author);
+					const keys = members.map((m) => m.pubkey);
+					const profiles = keys.length ? profilesFrom(await session.read([{
+						kinds: [0],
+						authors: keys,
+						limit: keys.length * 2
+					}], {})) : /* @__PURE__ */ new Map();
+					if (!cancelled) setState({
+						members,
+						profiles,
+						error: "",
+						viewer: String(snap.viewer ?? "").toLowerCase()
+					});
+				} catch (e) {
+					if (!cancelled) setState((s) => ({
+						...s,
+						members: s.members ?? [],
+						error: `Member list unavailable: ${e?.message ?? e}`
+					}));
+				}
+			};
+			load();
+			const stop = relay?.subscribe?.(() => {
+				if (relay.snapshot?.()?.status === "ready") load();
+			});
+			return () => {
+				cancelled = true;
+				stop?.();
+			};
+		}, []);
+		return state;
+	}
+	function Avatar({ pubkey, profile, size = 28 }) {
+		const label = profile?.name || shortKey(pubkey);
+		const style = {
+			width: size,
+			height: size,
+			borderRadius: "50%",
+			flex: "none",
+			objectFit: "cover",
+			background: "var(--surface-inset)",
+			display: "inline-grid",
+			placeItems: "center",
+			fontSize: size * .42,
+			fontWeight: 600,
+			color: "var(--text-secondary)",
+			border: "1px solid var(--border-standard)"
+		};
+		return profile?.picture ? h("img", {
+			src: profile.picture,
+			alt: "",
+			title: label,
+			style,
+			referrerPolicy: "no-referrer"
+		}) : h("span", {
+			"aria-hidden": true,
+			title: label,
+			style
+		}, label.slice(0, 1).toUpperCase());
+	}
+	function SharedWith({ respondTo, allowlist, profiles }) {
+		const shown = respondTo === "allowlist" ? allowlist.slice(0, MAX_SHOWN_AVATARS) : [];
+		return h("div", { style: {
+			display: "flex",
+			alignItems: "center",
+			gap: "var(--space-2)"
+		} }, shown.length > 0 && h("span", { style: { display: "inline-flex" } }, shown.map((pk, i) => h("span", {
+			key: pk,
+			style: { marginLeft: i ? -8 : 0 }
+		}, h(Avatar, {
+			pubkey: pk,
+			profile: profiles.get(pk),
+			size: 24
+		})))), h("span", { className: "text-body-sm" }, shareSummary(respondTo, allowlist, profiles)));
+	}
+	function ShareAccessTab({ agent }) {
+		const pubkey = agent?.pubkey;
+		const ui = agentUi();
+		const { members, profiles, error: membersError, viewer } = useMembers();
+		const [loaded, setLoaded] = React.useState();
+		const [loadError, setLoadError] = React.useState("");
+		const [mode, setMode] = React.useState("owner-only");
+		const [picked, setPicked] = React.useState([]);
+		const [query, setQuery] = React.useState("");
+		const [busy, setBusy] = React.useState(false);
+		const [error, setError] = React.useState("");
+		const [notice, setNotice] = React.useState("");
+		const [revision, setRevision] = React.useState(0);
+		React.useEffect(() => {
+			const controller = new AbortController();
+			setLoadError("");
+			client.call("settings.get", { pubkey }, { signal: controller.signal }).then((s) => {
+				if (controller.signal.aborted) return;
+				const next = {
+					respondTo: s.respondTo || "owner-only",
+					allowlist: Array.isArray(s.respondToAllowlist) ? s.respondToAllowlist.map((k) => String(k).toLowerCase()) : [],
+					runner: s.runner || "host"
+				};
+				setLoaded(next);
+				setMode(next.respondTo);
+				setPicked(next.allowlist);
+			}, (e) => !controller.signal.aborted && setLoadError(String(e?.message ?? e)));
+			return () => controller.abort();
+		}, [pubkey, revision]);
+		if (!loaded) return h("div", { className: "grid gap-2 justify-items-start" }, loadError ? [h("p", {
+			key: "e",
+			role: "alert",
+			className: "buzz-field-error"
+		}, loadError), h("button", {
+			key: "r",
+			type: "button",
+			className: "buzz-button",
+			onClick: () => setRevision((r) => r + 1)
+		}, "Retry")] : h("p", {
+			role: "status",
+			className: "m-0 text-body-sm text-secondary"
+		}, "Loading from buzz-host…"));
+		const owner = String(agent?.owner ?? viewer ?? "").toLowerCase();
+		const params = shareParams(pubkey, mode, picked, {
+			owner: owner || viewer,
+			agent: pubkey
+		});
+		const dirty = params.respondTo !== loaded.respondTo || [...params.respondToAllowlist].sort().join() !== [...loaded.respondTo === "allowlist" ? loaded.allowlist : []].sort().join();
+		const save = async () => {
+			setBusy(true);
+			setError("");
+			setNotice("");
+			try {
+				await client.call("settings.set", params);
+				setLoaded({
+					...loaded,
+					respondTo: params.respondTo,
+					allowlist: params.respondToAllowlist
+				});
+				setMode(params.respondTo);
+				setPicked(params.respondToAllowlist);
+				setNotice("Saved. The agent restarted with the new access; Buzz updates who can see it in a few seconds.");
+			} catch (e) {
+				setError(String(e?.message ?? e));
+			} finally {
+				setBusy(false);
+			}
+		};
+		const toggle = (pk) => setPicked((list) => list.includes(pk) ? list.filter((k) => k !== pk) : [...list, pk]);
+		const skip = new Set([
+			owner,
+			viewer,
+			pubkey
+		].filter(Boolean));
+		const people = (members ?? []).filter((m) => !skip.has(m.pubkey));
+		for (const pk of picked) if (!skip.has(pk) && !people.some((m) => m.pubkey === pk)) people.push({
+			pubkey: pk,
+			role: "former"
+		});
+		const q = query.trim().toLowerCase();
+		const visible = q ? people.filter((m) => (profiles.get(m.pubkey)?.name || "").toLowerCase().includes(q) || m.pubkey.startsWith(q)) : people;
+		const Button = ui?.Button;
+		const modeRow = (m) => h("label", {
+			key: m.value,
+			style: {
+				display: "flex",
+				gap: "var(--space-2)",
+				alignItems: "flex-start",
+				cursor: busy ? "default" : "pointer"
+			}
+		}, h("input", {
+			type: "radio",
+			name: `share-access-${pubkey}`,
+			value: m.value,
+			checked: mode === m.value,
+			disabled: busy,
+			onChange: () => setMode(m.value),
+			style: { marginTop: 3 }
+		}), h("span", { style: { display: "grid" } }, h("span", { style: { fontWeight: 600 } }, m.label), h("span", { className: "text-body-sm text-secondary" }, m.hint)));
+		const picker = mode === "allowlist" && h("div", { className: "grid gap-2" }, h("input", {
+			type: "search",
+			placeholder: "Search members",
+			"aria-label": "Search members",
+			value: query,
+			disabled: busy,
+			onChange: (e) => setQuery(e.target.value),
+			style: {
+				font: "inherit",
+				color: "var(--text-standard)",
+				background: "var(--surface-inset)",
+				border: "1px solid var(--border-standard)",
+				borderRadius: "var(--radius-control)",
+				padding: "var(--space-1) var(--space-2)"
+			}
+		}), members === void 0 ? h("p", {
+			role: "status",
+			className: "m-0 text-body-sm text-secondary"
+		}, membersError || "Reading the member list…") : h("ul", {
+			"aria-label": "Community members",
+			style: {
+				listStyle: "none",
+				margin: 0,
+				padding: 0,
+				display: "grid",
+				gap: 2,
+				maxHeight: 320,
+				overflowY: "auto"
+			}
+		}, visible.length === 0 && h("li", { className: "text-body-sm text-secondary" }, q ? "No member matches." : "No other members in this community."), visible.map((m) => {
+			const profile = profiles.get(m.pubkey);
+			return h("li", { key: m.pubkey }, h("label", { style: {
+				display: "flex",
+				alignItems: "center",
+				gap: "var(--space-2)",
+				padding: "var(--space-1)",
+				borderRadius: "var(--radius-control)",
+				cursor: busy ? "default" : "pointer"
+			} }, h("input", {
+				type: "checkbox",
+				checked: picked.includes(m.pubkey),
+				disabled: busy,
+				onChange: () => toggle(m.pubkey)
+			}), h(Avatar, {
+				pubkey: m.pubkey,
+				profile
+			}), h("span", { style: {
+				display: "grid",
+				minWidth: 0
+			} }, h("span", { style: {
+				overflow: "hidden",
+				textOverflow: "ellipsis",
+				whiteSpace: "nowrap"
+			} }, profile?.name || shortKey(m.pubkey)), (m.role === "admin" || m.role === "owner" || m.role === "former") && h("span", { className: "text-body-sm text-secondary" }, m.role === "former" ? "Not in the member list" : m.role === "owner" ? "Community owner" : "Admin"))));
+		})), membersError && members !== void 0 && h("p", {
+			role: "alert",
+			className: "buzz-field-error"
+		}, membersError));
+		const saveButton = Button ? h(Button, {
+			onClick: save,
+			disabled: busy || !dirty
+		}, busy ? "Saving…" : "Save access") : h("button", {
+			type: "button",
+			className: "buzz-button",
+			onClick: save,
+			disabled: busy || !dirty
+		}, busy ? "Saving…" : "Save access");
+		return h("div", {
+			className: "grid gap-4",
+			style: { maxWidth: 560 }
+		}, h("div", { className: "grid gap-1" }, h("span", { className: "text-body-sm text-secondary" }, "Shared with"), h(SharedWith, {
+			respondTo: loaded.respondTo,
+			allowlist: loaded.allowlist,
+			profiles
+		})), h("fieldset", { style: {
+			border: 0,
+			margin: 0,
+			padding: 0,
+			display: "grid",
+			gap: "var(--space-2)"
+		} }, h("legend", { style: {
+			fontWeight: 600,
+			marginBottom: "var(--space-2)"
+		} }, "Who can talk to this agent"), SHARE_MODES.map(modeRow)), picker, loaded.runner === "host" && h("p", { className: "m-0 text-body-sm text-secondary" }, HOST_NOTE), h("div", { style: {
+			display: "flex",
+			gap: "var(--space-2)",
+			alignItems: "center"
+		} }, saveButton, dirty && !busy && h("span", { className: "text-body-sm text-secondary" }, "Saving restarts the agent.")), error && h("p", {
+			role: "alert",
+			className: "buzz-field-error"
+		}, error), notice && h("p", {
+			role: "status",
+			className: "m-0 text-body-sm text-secondary"
+		}, notice));
+	}
+	return { ShareAccessTab };
+}
+
+//#endregion
 //#region plugin/src/index.js
 const inject = [
 	"react",
@@ -3421,11 +4579,22 @@ function apply(ctx) {
 	const React = ctx.react;
 	const uiKit = ui(React);
 	const { Btn, Icon } = createBuzzPrimitives(React);
-	const owner = createClientService(createClient());
+	const relay = ctx.reflect?.get?.("relay");
+	const records = createAgentRecordSync({
+		client: {
+			call: (...args) => client.call(...args),
+			listMachines: () => client.listMachines()
+		},
+		relay
+	});
+	const owner = createClientService(records.observe(createClient()));
 	const client = owner.service;
 	ctx.effect(() => () => owner.close());
 	ctx.provide(CLIENT_SERVICE, client);
-	const relay = ctx.reflect?.get?.("relay");
+	ctx.effect(() => {
+		records.start();
+		return () => records.stop();
+	});
 	const { invalidateCatalog, hostedModels, hostedSessions } = createComposer({
 		client,
 		ctx
@@ -3443,6 +4612,12 @@ function apply(ctx) {
 		uiKit,
 		Btn
 	});
+	const { ShareAccessTab } = createShareAccess({
+		React,
+		client,
+		relay,
+		ctx
+	});
 	createType({
 		React,
 		client,
@@ -3450,6 +4625,7 @@ function apply(ctx) {
 		uiKit,
 		invalidateCatalog,
 		ActivityTab,
+		ShareAccessTab,
 		hostedModels,
 		hostedSessions
 	});
