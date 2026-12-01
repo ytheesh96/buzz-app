@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { verifiedSymbol } from "nostr-tools";
 import { assert, afterEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "./session";
 import { connectBrokerTransport } from "./transport";
@@ -701,7 +702,7 @@ it("replies the re-established stream replays before refresh are not overlap wit
 
 it("refresh after establishment drops a retained reply it cannot reach within the page bound and settles on the range the reader had", async () => {
   const old = at(1);
-  const fresh = Array.from({ length: 10 }, (_, index) => at(20 - index));
+  const fresh = Array.from({ length: 50 }, (_, index) => at(100 - index));
   let reconnected = false;
   const h = await setup((filter) => {
     if (filter.ids) return [root];
@@ -720,9 +721,9 @@ it("refresh after establishment drops a retained reply it cannot reach within th
   await h.view.refresh();
   reconnected = true;
   h.traffic.established(channel);
-  // Ten pages never reached `old`: it goes rather than sitting below a gap.
+  // Fifty pages never reached `old`: it goes rather than sitting below a gap.
   // The pages read stay, but the reader had one page, so the range settles
-  // on one: a later refresh re-reads one page, not ten, and older pages
+  // on one: a later refresh re-reads one page, not fifty, and older pages
   // continue from its bound. The repair stays ready throughout, so wait on
   // its rows.
   const shown = fresh.map((row) => row.id).reverse();
@@ -1069,6 +1070,69 @@ it("stops an exact view's overlapped window when the root is missing", async () 
   release();
 });
 
+it.each([true, false])(
+  "publishes live root proof without revealing a new root before the strict window (root already visible: %s)",
+  async (rootVisible) => {
+    const row = reply(0);
+    let admitRoot!: () => void;
+    const rootAdmitted = new Promise<void>((resolve) => {
+      admitRoot = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const thread = createThreadView({
+      channelId: channel,
+      messageId: row.id,
+      relayAuthor: relay.pubkey,
+      reader: {
+        async read([filter]) {
+          assert.exists(filter);
+          if (filter.ids?.includes(row.id)) return [row];
+          if (filter.ids?.includes(root.id)) {
+            if (rootVisible) thread.receive([root]);
+            return [root];
+          }
+          if (!filter.thread_window) return [];
+          await held;
+          return [row, bounds(filter)];
+        },
+      },
+      seed: undefined,
+      local: undefined,
+      exact: true,
+      canAccess: () => true,
+      visible: (events) => events,
+      notify: () => {},
+      admit(events) {
+        if (events.some((event) => event.id === root.id)) admitRoot();
+        return events;
+      },
+    });
+    const { view } = thread;
+    const loading = view.refresh();
+    try {
+      await rootAdmitted;
+      expect(view.snapshot()).toMatchObject({
+        status: "loading",
+        root: rootVisible ? { id: root.id } : undefined,
+        rootVerified: rootVisible ? true : undefined,
+        target: { id: row.id },
+        targetStatus: "ready",
+      });
+    } finally {
+      release();
+      await loading;
+    }
+    expect(view.snapshot()).toMatchObject({
+      status: "ready",
+      root: { id: root.id },
+      rootVerified: true,
+    });
+  },
+);
+
 it("revalidates a missing strict root before repair and preserves tombstones on retry", async () => {
   const row = reply(0);
   let missing = false;
@@ -1095,6 +1159,7 @@ it("revalidates a missing strict root before repair and preserves tombstones on 
     root: undefined,
     replies: [],
     canLoadMore: false,
+    missing: true,
   });
   expect(h.view.snapshot().error).toContain(
     "original thread message is unavailable",
@@ -1107,6 +1172,186 @@ it("revalidates a missing strict root before repair and preserves tombstones on 
     replies: [],
     canLoadMore: false,
   });
+  expect(h.view.snapshot().missing).toBeUndefined();
+});
+
+it("marks a legacy read missing when an old relay's fallback answers without the root", async () => {
+  // The strict root read finds it; the window has no bounds, so the reader
+  // falls back to the legacy read, which no longer returns the root.
+  let rootReads = 0;
+  const h = await setup((f) =>
+    f.ids
+      ? ++rootReads === 1
+        ? [root]
+        : []
+      : f.thread_window
+        ? [reply(100)]
+        : [reply(0)],
+  );
+  await h.view.refresh();
+  expect(rootReads).toBe(2);
+  expect(h.requests.at(-1)).toHaveLength(2);
+  expect(h.requests.at(-1)?.[1]).not.toHaveProperty("thread_window");
+  expect(h.view.snapshot()).toMatchObject({
+    status: "error",
+    root: undefined,
+    canLoadMore: false,
+    missing: true,
+  });
+  expect(h.view.snapshot().error).toContain(
+    "original thread message is unavailable",
+  );
+});
+
+it.each([
+  ["a root the opening named, which the relay answers without", "root", true],
+  ["a reply whose root may still exist", "reply", undefined],
+] as const)(
+  "an exact read marks missing only %s",
+  async (_, opened, expected) => {
+    const h = await setup(() => []);
+    const id = "e".repeat(64);
+    const gone = h.session.thread(channel, id, {
+      exact: true,
+      openedRoot: opened === "root" ? id : root.id,
+    });
+    try {
+      await gone.refresh();
+      expect(gone.snapshot()).toMatchObject({
+        status: "ready",
+        targetStatus: "unavailable",
+      });
+      expect(gone.snapshot().missing).toBe(expected);
+    } finally {
+      gone.dispose();
+    }
+  },
+);
+
+it("an exact read never marks its named root missing when the read fails", async () => {
+  const h = await setup((filter) => {
+    if (filter.ids) throw new Error("relay down");
+    return [];
+  });
+  const id = "e".repeat(64);
+  const gone = h.session.thread(channel, id, { exact: true, openedRoot: id });
+  try {
+    await gone.refresh();
+    expect(gone.snapshot().targetStatus).not.toBe("ready");
+    expect(gone.snapshot().missing).toBeUndefined();
+  } finally {
+    gone.dispose();
+  }
+});
+
+it("an exact read marks its root missing when the relay returns it with its deletion", async () => {
+  const deletion = signed(author, {
+    kind: 5,
+    created_at: 500,
+    content: "",
+    tags: [["e", root.id]],
+  });
+  const h = await setup((filter) =>
+    filter.ids
+      ? [root]
+      : filter.kinds?.includes(5) && filter["#e"]?.includes(root.id)
+        ? [deletion]
+        : [],
+  );
+  const gone = h.session.thread(channel, root.id, {
+    exact: true,
+    openedRoot: root.id,
+  });
+  try {
+    await gone.refresh();
+    expect(gone.snapshot()).toMatchObject({
+      status: "ready",
+      root: undefined,
+      targetStatus: "unavailable",
+      missing: true,
+    });
+  } finally {
+    gone.dispose();
+  }
+});
+
+it("marks a root missing once a live deletion folds it away, and never for a reply's", async () => {
+  const row = reply(0);
+  const h = await setup((filter) =>
+    filter.ids ? [root] : [row, bounds(filter)],
+  );
+  await h.view.refresh();
+  expect(h.view.snapshot()).toMatchObject({
+    status: "ready",
+    root: { id: root.id },
+  });
+  h.traffic.receive([
+    signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", row.id]],
+    }),
+  ]);
+  expect(h.view.snapshot().replies).toEqual([]);
+  expect(h.view.snapshot().missing).toBeUndefined();
+  h.traffic.receive([
+    signed(author, {
+      kind: 5,
+      created_at: 501,
+      content: "",
+      tags: [["e", root.id]],
+    }),
+  ]);
+  expect(h.view.snapshot()).toMatchObject({ root: undefined, missing: true });
+});
+
+it("never marks a root missing for a deletion the fold doesn't apply", async () => {
+  const h = await setup((filter) => (filter.ids ? [root] : [bounds(filter)]));
+  await h.view.refresh();
+  h.traffic.receive([
+    signed(keypair(), {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", root.id]],
+    }),
+  ]);
+  expect(h.view.snapshot()).toMatchObject({ root: { id: root.id } });
+  expect(h.view.snapshot().missing).toBeUndefined();
+});
+
+it("never marks a thread missing when its read fails", async () => {
+  const h = await setup((filter) => {
+    if (filter.ids) throw new Error("relay down");
+    return [bounds(filter)];
+  });
+  const gone = h.session.thread(channel, "e".repeat(64));
+  try {
+    await gone.refresh();
+    expect(gone.snapshot().status).not.toBe("ready");
+    expect(gone.snapshot().missing).toBeUndefined();
+  } finally {
+    gone.dispose();
+  }
+});
+
+it("marks a thread missing when the relay answers without the message it opened", async () => {
+  const h = await setup((filter) => (filter.ids ? [] : [bounds(filter)]));
+  const gone = h.session.thread(channel, "e".repeat(64));
+  try {
+    expect(gone.snapshot().missing).toBeUndefined();
+    await gone.refresh();
+    expect(gone.snapshot()).toMatchObject({
+      status: "error",
+      root: undefined,
+      missing: true,
+    });
+    // A thread whose read found its root is never marked.
+    expect(h.view.snapshot().missing).toBeUndefined();
+  } finally {
+    gone.dispose();
+  }
 });
 
 it.each([
@@ -1952,8 +2197,8 @@ it("settles session recovery when a read view with a quiet failure passes its me
     expect(recovery.snapshot().recovering).toBe(true);
     // Live replies alone pass the limit: no read is running to report it.
     h.traffic.receive(
-      Array.from({ length: 5 }, (_, n) =>
-        message(author, channel, "x".repeat(1 << 20), 1000 + n, [
+      Array.from({ length: 9 }, (_, n) =>
+        message(author, channel, "x".repeat(4 << 20), 1000 + n, [
           ["e", root.id, "", "reply"],
         ]),
       ),
@@ -1974,5 +2219,55 @@ it("settles session recovery when a read view with a quiet failure passes its me
     vi.useRealTimers();
     vi.restoreAllMocks();
     view.dispose();
+  }
+});
+
+it("pages a 2,050-reply strict thread all the way to its oldest reply", async () => {
+  const rows: RelayEvent[] = Array.from({ length: 2050 }, (_, n) => ({
+    id: n.toString(16).padStart(64, "0"),
+    pubkey: author.pubkey,
+    created_at: 20 + n,
+    kind: 9,
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+    ],
+    content: `reply ${n}`,
+    sig: "0".repeat(128),
+    [verifiedSymbol]: true,
+  }));
+  const serve = serving(rows);
+  let windowReads = 0;
+  const thread = createThreadView({
+    channelId: channel,
+    messageId: root.id,
+    relayAuthor: relay.pubkey,
+    reader: {
+      read: async (filters) => {
+        if (filters.some((f) => f.thread_window)) windowReads++;
+        return filters.flatMap(serve);
+      },
+    },
+    seed: root,
+    local: undefined,
+    canAccess: () => true,
+    visible: (events) => events,
+    notify: () => {},
+  });
+  try {
+    await thread.view.refresh();
+    while (thread.view.snapshot().canLoadMore) await thread.view.loadMore();
+    const snapshot = thread.view.snapshot();
+    expect(snapshot).toMatchObject({
+      status: "ready",
+      canLoadMore: false,
+      limited: false,
+    });
+    expect(windowReads).toBe(42);
+    expect(snapshot.replies).toHaveLength(2050);
+    expect(snapshot.replies[0]?.id).toBe(rows[0]?.id);
+    expect(snapshot.replies.at(-1)?.id).toBe(rows.at(-1)?.id);
+  } finally {
+    thread.view.dispose();
   }
 });

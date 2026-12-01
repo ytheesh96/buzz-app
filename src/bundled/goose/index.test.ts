@@ -3,7 +3,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentType } from "../../features/agents/service";
 import { GooseRuntime } from "./runtime";
 import { GooseSetup } from "./setup";
+import { GooseHistory } from "./transcript";
+import { GooseVoiceSettings } from "./voice-settings";
 import { apply } from "./index";
+import { fakeSpawn } from "./goose-testing";
+import type { Spawn } from "./goose";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
 afterEach(() => vi.restoreAllMocks());
@@ -38,6 +42,13 @@ it("observes saved conversations with the status of open sessions", () => {
   } as never);
   // A reload stops its turns, so the owner is asked to resume them.
   expect(type?.resumes).toBe(true);
+  // Huddles invite it only while this device's voice switch is on.
+  const enabled = vi.spyOn(GooseVoiceSettings.prototype, "enabled", "get");
+  enabled.mockReturnValue(false);
+  expect(type?.voiceReady?.()).toBe(false);
+  enabled.mockReturnValue(true);
+  expect(type?.voiceReady?.()).toBe(true);
+  expect(type?.skillFolders).toEqual(["~/.agents/skills"]);
   expect(
     type?.importShared?.({
       runtime: "goose",
@@ -125,6 +136,48 @@ it("lists the models of the providers that answer when another's list fails", as
   ]);
 });
 
+it("discovers review models without the device's environment variables", async () => {
+  const fake = fakeSpawn({
+    providers: [
+      {
+        providerId: "openai",
+        providerName: "OpenAI",
+        configured: true,
+        visibleInSetup: true,
+      },
+    ],
+    supported: ["gpt-5"],
+  });
+  const started: Parameters<Spawn>[1][] = [];
+  const spawn: Spawn = async (id, options) => {
+    if (id === "goose") started.push(options);
+    return fake.spawn(id, options);
+  };
+  const registerModels = vi.fn();
+  apply({
+    pluginOwner: { id: "buzz.goose", revision: "r1" },
+    host: { request: vi.fn(), spawn, resolveDirectory: fake.resolveDirectory },
+    agentProtection: { registerModels },
+    agents: {
+      register: vi.fn(),
+      relay: () => undefined,
+      subscribe: () => () => {},
+      snapshot: () => ({ status: "loading" }),
+    },
+    effect: vi.fn(),
+  } as never);
+  const [registered] = registerModels.mock.calls[0] as [
+    { models(): Promise<unknown> },
+  ];
+  started.length = 0;
+  await expect(registered.models()).resolves.toEqual([
+    { provider: "openai", id: "gpt-5", label: "OpenAI · gpt-5" },
+  ]);
+  // The provider list and its live model list, each in its own goose.
+  expect(started.length).toBeGreaterThanOrEqual(2);
+  for (const options of started) expect(options).not.toHaveProperty("secrets");
+});
+
 it("lists no review models for the providers Goose reviews refuse", async () => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   vi.spyOn(GooseSetup.prototype, "providers").mockResolvedValue({
@@ -149,6 +202,51 @@ it("lists no review models for the providers Goose reviews refuse", async () => 
   await expect(registered.models()).resolves.toEqual([
     { provider: "openai", id: "model", label: "openai · Model" },
   ]);
+});
+
+it("finds a conversation's history in goose when the app no longer lists its session", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  // The app's cache of conversations forgot it, past its limit.
+  vi.spyOn(GooseRuntime.prototype, "conversations").mockReturnValue([]);
+  vi.spyOn(GooseRuntime.prototype, "sessions").mockReturnValue([]);
+  const started = vi
+    .spyOn(GooseHistory.prototype, "started")
+    .mockResolvedValue(true);
+  const key = "a".repeat(64);
+  let type: AgentType | undefined;
+  apply({
+    pluginOwner: { id: "buzz.goose", revision: "r1" },
+    host: { request: vi.fn() },
+    agentProtection: { registerModels: vi.fn() },
+    agents: {
+      register: (registered: AgentType) => {
+        type = registered;
+      },
+      relay: () => undefined,
+    },
+    effect: vi.fn(),
+  } as never);
+  expect(type?.sessions?.list(key)).toEqual([]);
+  // From the agent's saved config, with no snapshot of running agents.
+  const agent = { key, config: { workspace: "~/w" } } as never;
+  await expect(type?.sessions?.history?.(agent, "room/root")).resolves.toBe(
+    true,
+  );
+  expect(started).toHaveBeenCalledWith(
+    "~/w",
+    key,
+    "room/root",
+    expect.any(AbortSignal),
+  );
+  started.mockResolvedValue(false);
+  await expect(type?.sessions?.history?.(agent, "room/root")).resolves.toBe(
+    false,
+  );
+  // Only goose itself being unreadable rejects.
+  started.mockRejectedValue(new Error("goose is unavailable"));
+  await expect(type?.sessions?.history?.(agent, "room/root")).rejects.toThrow(
+    "goose is unavailable",
+  );
 });
 
 it("links a failed turn's refused key to Goose's own Agent setup, quoting goose", () => {

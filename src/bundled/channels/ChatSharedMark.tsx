@@ -94,30 +94,23 @@ export function ChatSharedMark({
   channel: ChannelSummary | undefined;
   onOpen(trigger: HTMLElement): void;
 }) {
+  // Ownership is shown inside the chat, not as a mark on its row.
   const shared = useSharedWithPeople(session, channel);
-  const owner = useSoloOwner(session, channel);
-  if (!channel || (!shared && !owner)) return null;
-  const label = owner ? soloOwnerLabel(owner) : "Shared";
+  if (!channel || !shared) return null;
   return (
     <>
       <IconButton
         data-solo-shared=""
-        variant={owner ? "avatar" : "bare"}
+        variant="bare"
         size="compact"
-        aria-label={label}
-        title={label}
+        aria-label="Shared"
+        title="Shared"
         aria-haspopup="dialog"
         onClick={(event) => onOpen(event.currentTarget)}
-        icon={
-          owner ? (
-            <SoloOwnerAvatar owner={owner} />
-          ) : (
-            <UsersIcon size={16} aria-hidden="true" />
-          )
-        }
+        icon={<UsersIcon size={16} aria-hidden="true" />}
       />
       <span id={soloSharedMarkId(channel.id)} hidden>
-        {label}
+        Shared
       </span>
     </>
   );
