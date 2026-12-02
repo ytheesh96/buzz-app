@@ -268,7 +268,6 @@ function boundaryFixture({ reading = false } = {}) {
   );
   owners.push(owner);
   const unreadIds = new Set<string>(),
-    forcedIds = new Set<string>(),
     unknownIds = new Set<string>(),
     pendingIds = new Set<string>(),
     ineligibleIds = new Set<string>(),
@@ -329,7 +328,7 @@ function boundaryFixture({ reading = false } = {}) {
           !row.huddle &&
           row.audience !== "agents" &&
           row.authorId !== viewer.pubkey &&
-          (unreadIds.has(row.id) || forcedIds.has(row.id)),
+          unreadIds.has(row.id),
       )
       .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))[0];
     return {
@@ -390,7 +389,6 @@ function boundaryFixture({ reading = false } = {}) {
             : ("eligible" as const),
         ...(pendingIds.has(id) ? { pending: true } : {}),
         unread: unreadIds.has(id),
-        forced: forcedIds.has(id),
         viewing: false,
         ...(!unreadIds.has(id) && !receiptIds.has(id)
           ? { prefixRead: true as const }
@@ -524,7 +522,6 @@ function boundaryFixture({ reading = false } = {}) {
     tree,
     unread,
     unreadIds,
-    forcedIds,
     unknownIds,
     pendingIds,
     ineligibleIds,
@@ -620,10 +617,8 @@ it("waits for entry and unread evidence before selecting a verified entry bounda
   });
   const firstUnread = h.row(message(h.peer, "c", "First unread message", 4));
   const laterUnread = h.row(message(h.peer, "c", "Later unread message", 5));
-  h.forcedIds.add(own.id);
   h.unreadIds.add(agents.id);
   h.unreadIds.add(firstUnread.id);
-  h.forcedIds.add(firstUnread.id);
   h.unreadIds.add(laterUnread.id);
   const rows = [own, agents, joined, firstUnread, laterUnread];
   const mounted = render(h.tree("c", rows));
@@ -788,7 +783,7 @@ it.each([{ olderUnread: false }, { olderUnread: true }])(
     } else {
       // Catch-up read every ordinary row above the read one, but a sample
       // that stopped short could still miss an unread mention, broadcast or
-      // marked message there; docs/unread.md records that residual.
+      // marked message there.
       expect(precedes(divider(), screen.getByText("First loaded unread"))).toBe(
         true,
       );
@@ -2144,6 +2139,26 @@ it.each(
     }
   },
 );
+it.each([
+  [true, false],
+  [false, true],
+])(
+  "measures the held row's inset before commit only for a reader off the end (follow: %s)",
+  async (bottom, measured) => {
+    const h = mount(bottom);
+    await frame();
+    const rowReads: HTMLElement[] = [];
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.closest("[data-message-id]")) rowReads.push(this);
+        return new DOMRect(0, 0, 800, 100);
+      },
+    );
+    h.promote();
+    expect(rowReads.length > 0).toBe(measured);
+  },
+);
+
 it("keeps the message's place when older rows move its date separator to another item", async () => {
   const h = mount(true);
   await frame();
@@ -2504,11 +2519,11 @@ it("retains the saved anchor correction when cached rows are promoted before its
     offset: -42,
   });
 });
-it("reader input cancels the queued correction even when cached rows are then promoted", async () => {
+it("reader input cancels bottom follow even when cached rows are then promoted", async () => {
   const h = mount();
   await frame();
-  scroll.toIndex.mockClear();
   await h.measured();
+  scroll.toIndex.mockClear();
   fireEvent.wheel(
     screen.getByRole("region", { name: "Channel message history" }),
   );
@@ -4103,7 +4118,7 @@ it("places no line on an arrival while older unloaded history is unread", async 
     await h.dwell();
     h.catchUp.mockClear();
     // Marked unread elsewhere; catch-up's activity mark never reads it.
-    h.forcedIds.add(older.id);
+    h.unreadIds.add(older.id);
     h.publish();
     setDocumentActive(false);
     const arrival = h.row(message(h.peer, "c", "Arrived while away", 11));

@@ -19,8 +19,8 @@ import {
   ContextMenuRoot,
   ContextMenuTrigger,
   MenuPopup,
-  MenuRoot,
   MenuTrigger,
+  type MenuHandle,
 } from "../../shared/design-system/ui/Menu";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
@@ -43,13 +43,19 @@ import { useWorkingAgents } from "./useWorkingAgents";
 import { WorkingAgentsBadge } from "./WorkingAgentsBadge";
 import styles from "./Channels.module.css";
 import { SidebarRowRenderer } from "../../features/channel-navigation/SidebarRowRenderer";
+import { TeamRowChannelGroup } from "../../features/channel-navigation/RegionChannelGroup";
 import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
 import {
+  pluginRowSectionKey,
   sidebarRow,
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { avatarMedia } from "../../shared/avatar-source";
-import { sidebarRowKind, type SidebarRowKind } from "./sidebar-sections";
+import {
+  sidebarHome,
+  sidebarRowKind,
+  type SidebarRowKind,
+} from "./sidebar-sections";
 
 type ItemProps = {
   chatIcon?: ChatIcon["component"] | undefined;
@@ -98,6 +104,8 @@ type ItemProps = {
     sectionKey: string,
     anchor?: HTMLElement,
   ) => void;
+  actionsMenuHandle?: MenuHandle<unknown> | undefined;
+  actionsMenuOpen?: boolean;
   menuOpen?: boolean;
   menuAnchor?: HTMLElement | undefined;
   /** Only the open row receives content, so closed rows keep equal props. */
@@ -180,6 +188,8 @@ function ChannelSidebarItemCore({
   sectionKey,
   selectFrame: SelectFrame,
   onOpenMenu,
+  actionsMenuHandle,
+  actionsMenuOpen = false,
   menuOpen = false,
   menuAnchor,
   menuContent,
@@ -204,16 +214,56 @@ function ChannelSidebarItemCore({
       ? channel.participants[0]
       : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
-  const actions = useRef<HTMLButtonElement>(null);
-  const actionsOpen = !!menuAnchor && menuAnchor === actions.current;
   const menuLabel = `Actions for ${channel.name}`;
+  const channelActions = sidebarHome(channel) === "channels";
+  const rowActionKind =
+    menuEnabled &&
+    actionsMenuHandle &&
+    sectionKey &&
+    (channelActions || channel.channelType === "solo")
+      ? channelActions
+        ? ("channel" as const)
+        : ("solo" as const)
+      : undefined;
   // Keep the closing row's items through the popup's exit transition.
   const lastMenuContent = useRef<ReactNode>(undefined);
   useLayoutEffect(() => {
     if (menuContent !== undefined) lastMenuContent.current = menuContent;
   }, [menuContent]);
+  // Each row keeps only a detached trigger bound to the sidebar's shared
+  // MenuRoot, preserving native keyboard focus without per-row roots/popups.
+  const menuAction = useMemo(
+    () =>
+      rowActionKind &&
+      actionsMenuHandle && (
+        <MenuTrigger
+          handle={actionsMenuHandle}
+          render={(props) => (
+            <IconButton
+              {...props}
+              variant="bare"
+              size="compact"
+              aria-label={menuLabel}
+              data-channel-row-action={channelActions ? "" : undefined}
+              data-solo-row-action={channelActions ? undefined : ""}
+              data-row-action-channel={channel.id}
+              data-row-action-section={sectionKey}
+              icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+            />
+          )}
+        />
+      ),
+    [
+      rowActionKind,
+      actionsMenuHandle,
+      channelActions,
+      channel.id,
+      sectionKey,
+      menuLabel,
+    ],
+  );
   const Icon = channelIcon(channel);
-  const row = (
+  const plainRow = (
     <ChannelSidebarRow
       channel={channel}
       title={
@@ -227,43 +277,9 @@ function ChannelSidebarItemCore({
           />
         ) : undefined
       }
-      menuAction={
-        menuEnabled &&
-        channel.channelType === "solo" && (
-          <MenuRoot
-            open={menuOpen && present && actionsOpen}
-            onOpenChange={(open) => {
-              if (open && sectionKey && actions.current)
-                onOpenMenu?.(channel, sectionKey, actions.current);
-              else if (!open && actionsOpen) onCloseMenu?.();
-            }}
-            onOpenChangeComplete={(open) => {
-              if (!open) onMenuClosed?.(channel.id);
-            }}
-          >
-            <MenuTrigger
-              ref={actions}
-              render={(props) => (
-                <IconButton
-                  {...props}
-                  variant="bare"
-                  size="compact"
-                  aria-label={menuLabel}
-                  data-solo-row-action=""
-                  icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
-                />
-              )}
-            />
-            <MenuPopup
-              align="end"
-              aria-label={menuLabel}
-              finalFocus={() => menuFinalFocus?.(channel.id) ?? false}
-            >
-              {menuContent ?? lastMenuContent.current}
-            </MenuPopup>
-          </MenuRoot>
-        )
-      }
+      menuAction={menuAction}
+      rowActionKind={rowActionKind}
+      actionMenuOpen={actionsMenuOpen}
       sharedDescription={
         onShareChat && channel.channelType === "solo"
           ? soloSharedMarkId(channel.id)
@@ -422,6 +438,16 @@ function ChannelSidebarItemCore({
       {...(onHideDm ? { onHideDm } : {})}
     />
   );
+  // Part of the host row: contributions wrap or hide the group with it.
+  const row =
+    sectionKey &&
+    (channel.channelType === "stream" || channel.channelType === "forum") ? (
+      <TeamRowChannelGroup session={session} channelId={channel.id}>
+        {plainRow}
+      </TeamRowChannelGroup>
+    ) : (
+      plainRow
+    );
   const rendered =
     sectionKey && rowContributions ? (
       <ContributionBoundary fallback={row} resetIdentity={rowContributions}>
@@ -441,7 +467,7 @@ function ChannelSidebarItemCore({
   if (!menuEnabled) return rendered;
   return (
     <ContextMenuRoot
-      open={menuOpen && present && !actionsOpen}
+      open={menuOpen && present}
       onOpenChange={(open) => {
         if (open) {
           if (sectionKey) onOpenMenu?.(channel, sectionKey);
@@ -495,12 +521,7 @@ function ContributedChannelRow({
   );
   const unread = useSyncExternalStore(subscribe, snapshot, snapshot);
   const live = useLiveChannelSummary(session.channels, channel);
-  const pluginSection =
-    channel.channelType === "solo"
-      ? sectionKey.startsWith("group:")
-        ? sectionKey.slice(6)
-        : ""
-      : sectionKey;
+  const pluginSection = pluginRowSectionKey(channel, sectionKey);
   const row = useMemo(
     () => sidebarRow(live, pluginSection, unread),
     [live, pluginSection, unread],

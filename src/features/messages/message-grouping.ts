@@ -14,9 +14,17 @@ export function continuesMessageGroup(
     !current.workflowOwnerId &&
     !current.sentFromThread &&
     !previous.sentFromThread &&
+    // A relayed line is another agent's, never part of its signer's group.
+    !previous.relayedFrom?.verified &&
+    !current.relayedFrom?.verified &&
+    // A thread title is its own line, the way its thread is its own topic.
+    !previous.threadTitle &&
+    !current.threadTitle &&
     previous.channelId === current.channelId &&
     previous.authorId === current.authorId &&
-    (previous.audience === current.audience || current.audience === "agents") &&
+    // Agent activity stacks under anything; details are for people too, so
+    // they stack with the author's messages.
+    (current.audience === "agents" || previous.audience !== "agents") &&
     current.createdAt >= previous.createdAt &&
     current.createdAt - previous.createdAt <= 5 * 60 &&
     calendarDay(previous.createdAt) === calendarDay(current.createdAt)

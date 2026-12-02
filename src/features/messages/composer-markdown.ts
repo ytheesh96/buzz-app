@@ -11,6 +11,7 @@ import {
 } from "mdast-util-gfm-strikethrough";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import type { Emphasis, PhrasingContent, Root, Text } from "mdast";
+import { parseCommonMark } from "../markdown/parse-cache";
 import type { MentionDraft } from "./mention-draft";
 import { prepareMarkdown } from "./markdown-preparation";
 import {
@@ -80,6 +81,24 @@ export function composerMarkdown(
   // span binds, so qualifiers there would only add characters.
   const sent = wire(qualified);
   return prepareMarkdown(sent).kind === "plain" ? wire(doc) : sent;
+}
+
+/** Unmarked chat paragraphs send their source with a newline between them. */
+export function plainChatLength(doc: EditorNode): number | undefined {
+  let length = doc.childCount - 1;
+  for (const block of doc.content.content) {
+    if (
+      block.type !== composerSchema.nodes.paragraph ||
+      !block.content.content.every(
+        (node) =>
+          !node.marks.length &&
+          (node.isText || node.type === composerSchema.nodes.hard_break),
+      )
+    )
+      return undefined;
+    length += block.content.size;
+  }
+  return length;
 }
 
 /** The empty paragraph a code block exit opens at an edge of the draft, a
@@ -355,7 +374,7 @@ function authoredLiteralRanges(doc: EditorNode, mode: ComposerMarkdownMode) {
               context.ranges?.push({ start: from, end: to });
           } else if ("children" in node) node.children.forEach(visit);
         };
-        visit(fromMarkdown(context.source));
+        visit(parseCommonMark(context.source).tree as unknown as Root);
       }
       return context.ranges
         .filter((range) => range.start < end && range.end > start)
@@ -489,7 +508,7 @@ function paragraphMarkdown(
             source.slice(end);
       }
     }
-    visit(fromMarkdown(source));
+    visit(parseCommonMark(source).tree as unknown as Root);
     attention.set(node, spans);
     return spans;
   };

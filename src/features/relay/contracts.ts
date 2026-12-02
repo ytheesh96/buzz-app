@@ -26,7 +26,10 @@ export type ChannelSummary = Readonly<{
   visibility?: "public" | "private" | undefined;
   /** Default for future participants; never an existing participant's role. */
   joinRole?: "member" | "guest" | undefined;
-  /** Viewer role from the relay-signed roster, independent of admission defaults. */
+  /** Viewer-scoped membership evidence; peer roster availability is independent.
+   * An explicit false outranks a retained peer roster. Cache freshness stays in cached. */
+  viewerMembership?: Readonly<{ pubkey: string; joined: boolean }>;
+  /** Viewer role from verified membership, independent of admission defaults. */
   viewerRole?: "owner" | "admin" | "member" | "guest" | "bot" | undefined;
   preview?: string | undefined;
   /** Newest verified user-visible activity for sidebar ordering, in Unix
@@ -115,6 +118,8 @@ export type Attachment = Readonly<{
 }>;
 /** Signed URL binding a timecoded reply to one attachment in a media gallery. */
 export const MEDIA_TARGET_TAG = "buzz:media";
+export const INVOCATION_INTENT_TAG = "buzz:invocation-intent";
+export const INVOCATION_INTENT_VERSION = 1;
 /** Relay-authored membership activity, not a membership grant or user message. */
 export type MembershipChange = Readonly<{
   type: "member_joined" | "member_left" | "member_removed";
@@ -143,8 +148,22 @@ export type ChannelMessage = Readonly<{
   /** Original kind 40002, regardless of edits; self-declared display evidence, not authority. */
   agentEnvelope?: true;
   /** Signed `audience` tag of the original event: `agents` is coordination
-   * between agents, shown quietly. Absent means everyone; unknown values too. */
-  audience?: "agents";
+   * between agents, shown quietly; `details` is fuller material for people,
+   * read in its own viewer. Absent means everyone; unknown values too. */
+  audience?: "agents" | "details";
+  /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
+   * text in another chat. `verified` when the signer is the author and the
+   * agent's cryptographically verified owner; only then is it drawn as the agent's. */
+  relayedFrom?: Readonly<{
+    agent: string;
+    channelId?: string;
+    /** The signed original's text before its first blank line. */
+    notice?: string;
+    verified: boolean;
+  }>;
+  /** Signed `thread-title` tag on a top-level message: the signer's claim
+   * that it is only its thread's title. Display metadata, not authority. */
+  threadTitle?: true;
   /** Signed `buzz:request` tag: the agent's claim of the triggering message
    * this update belongs to, separate from its flattened reply link. */
   request?: string;
@@ -361,6 +380,13 @@ export interface ChannelQueries {
   }>;
   /** Current reference state from local evidence; never reads. */
   describe?(channelId: string): ChannelReference;
+  /** Whether the relay ended the viewer's access to this channel itself: it
+   * denied a read of the channel, or the channel's roster dropped the viewer.
+   * The channel has left `list()` by then, and unlike other missing channels
+   * it needs no complete roster read to be known gone. False for a channel a
+   * roster read only omitted, and after a refusal of the whole roster read.
+   * Local evidence; never reads. List subscribers hear the change. */
+  revoked?(channelId: string): boolean;
   /** Demand a background lookup for a reference that isn't `found`, or is
    * found but not `readable`, until the returned release. The store coalesces requests into bounded reads, keeps
    * a `withheld` answer for a few minutes, backs off after failures,
@@ -405,7 +431,13 @@ export interface ChannelQueries {
   subscribeWindow(channelId: string, listener: () => void): () => void;
   ensureList(): void;
   ensure(channelId: string): void;
-  loadOlder(channelId: string): void;
+  /** Read the next older page of `rows` top-level rows (default 20, at most
+   * 200). A page past the history budget slides the window down to it,
+   * detached from the head. A read `ahead` of the reader never slides: past
+   * the budget it is dropped, and read-ahead stops until the reader pages. */
+  loadOlder(channelId: string, rows?: number, ahead?: boolean): void;
+  /** Cancel the window's older read in flight. */
+  cancelOlder?(channelId: string): void;
   /** Detach the window to history at `from` (unix seconds; 0 is the channel
    * start). Resolves the first message at or after `from`, else the newest. */
   seek?(

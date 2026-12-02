@@ -26,70 +26,85 @@
   z-index: 1;
 }
 /* Keep the menu trigger compact enough for the row. */
-.row:has([data-solo-row-action]) {
+.row[data-row-action] {
   --solo-row-action-size: calc(var(--space-6) + var(--space-1));
 }
-.row [data-solo-row-action] {
+.row :is([data-channel-row-action], [data-solo-row-action]) {
   flex-shrink: 0;
   width: var(--solo-row-action-size);
   height: var(--solo-row-action-size);
   min-height: 0;
 }
 @media (hover: hover) and (pointer: fine) {
-  .row [data-solo-row-action] {
+  .row :is([data-channel-row-action], [data-solo-row-action]) {
+    position: absolute;
+    inset-inline-end: var(--channel-row-fill-end, 0%);
     opacity: 0;
+  }
+  .row [data-channel-row-action] {
     pointer-events: none;
   }
-  .row:hover [data-solo-row-action],
-  .row:has(:focus-visible) [data-solo-row-action],
-  .row [data-solo-row-action][aria-expanded="true"] {
+  .row[data-row-action="channel"]:hover [data-channel-row-action],
+  .row[data-row-action="solo"] [data-solo-row-action]:hover,
+  .row[data-action-menu-open]
+    :is([data-channel-row-action], [data-solo-row-action]),
+  :where(html[data-keyboard-navigation])
+    .row[data-row-action]:has(:focus-visible)
+    :is([data-channel-row-action], [data-solo-row-action]) {
     opacity: 1;
     pointer-events: auto;
   }
+  /* Shared keeps its hit area when the menu appears beside it. */
+  .row[data-row-action="solo"]:has([data-solo-shared]) [data-solo-row-action] {
+    inset-inline-end: var(--size-control-sm);
+  }
+  /* Keep mask state stable at rest so hover fade triggers no layout pass. */
+  /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
+  :where(.row[data-row-action] .select) :global(.navigation-item-label) {
+    mask-image: linear-gradient(black, black);
+  }
   /* Keep badges in their usual column until the trailing menu appears.
-     Move the badge visually so the title's layout stays fixed. */
-  .row:has([data-solo-row-action]) {
-    & [data-solo-row-action] {
-      position: absolute;
-      inset-inline-end: var(--channel-row-fill-end, 0%);
+     Shift with transform so hover triggers no layout pass. */
+  :is(
+    .row[data-row-action="channel"]:hover,
+    .row[data-row-action="solo"]:has([data-solo-row-action]:hover),
+    html[data-keyboard-navigation] .row[data-row-action]:has(:focus-visible),
+    .row[data-row-action][data-action-menu-open]
+  ) {
+    & .badges {
+      transform: translateX(calc(-1 * var(--solo-row-action-size)));
     }
-    /* Shared keeps its hit area when the menu appears beside it. */
-    &:has([data-solo-shared]) [data-solo-row-action] {
-      inset-inline-end: var(--size-control-sm);
+    &:dir(rtl) .badges {
+      transform: translateX(var(--solo-row-action-size));
     }
-    &:is(
-        :hover,
-        :has(:focus-visible),
-        :has([data-solo-row-action][aria-expanded="true"])
-      ) {
-      & .badges {
-        position: relative;
-        inset-inline-end: var(--solo-row-action-size);
-      }
-      /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; a class selector, not [class~=], because Chromium treats [class~=] as a class-attribute feature and this :has() rule would restyle every classed element in the sidebar on unread changes. */
-      & .select :global(.navigation-item-label) {
-        mask-image: linear-gradient(
-          to left,
-          transparent var(--solo-row-action-size),
-          black calc(var(--solo-row-action-size) + var(--space-2))
-        );
-      }
+    /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; a class selector, not [class~=], because Chromium treats [class~=] as a class-attribute feature and this :has() rule would restyle every classed element in the sidebar on unread changes. */
+    & .select :global(.navigation-item-label) {
+      mask-image: linear-gradient(
+        to left,
+        transparent var(--solo-row-action-size),
+        black calc(var(--solo-row-action-size) + var(--space-2))
+      );
     }
   }
 }
 .row:is(:hover, :has([data-context-menu-present])):not(
-  [data-selected]
+  [data-selected],
+  :has([data-spring-loaded="on"])
 )::before {
   background: var(--affordance-panel-hover);
 }
-.row[data-selected] {
+/* A spring-loaded file drag selects the row until it opens or blinks off. */
+.row:is([data-selected], :has([data-spring-loaded="on"])) {
   --text-row: var(--text-sidebar-selected);
   --text-subtle: var(--text-sidebar-selected);
   --text-metadata: var(--text-sidebar-selected);
   color: var(--text-sidebar-selected);
 }
-.row[data-selected]::before {
+.row:is([data-selected], :has([data-spring-loaded="on"]))::before {
   background: var(--surface-sidebar-selected);
+}
+.row:has([data-spring-loaded]) {
+  transition: none;
 }
 .row .select [data-buzz-ui][data-variant="row"] {
   background: transparent;
@@ -139,6 +154,7 @@
 }
 .badges {
   display: inline-flex;
+  transform: translateX(0);
   align-items: center;
   padding-inline-end: var(--space-1);
   gap: var(--space-2);
