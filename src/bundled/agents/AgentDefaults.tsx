@@ -41,8 +41,15 @@ export function AgentDefaults({
   }, [types]);
   // Remote harnesses first, as in the Create agent Harness picker.
   const ordered = [true, false].flatMap((remote) =>
-    types.filter((type) => Boolean(type.remote) === remote),
+    types.filter(
+      (type) =>
+        Boolean(type.remote) === remote &&
+        type.provider &&
+        !type.provider.hideInDefaults,
+    ),
   );
+  // Nothing to set here (every provider has its own page): no empty section.
+  if (!ordered.length) return null;
   return (
     <div className="mt-section-gap">
       <InlineHeader title="Harness defaults" />

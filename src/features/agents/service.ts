@@ -1214,6 +1214,9 @@ export type AgentProvider = Readonly<{
   DialogBody: ComponentType<{ onClose(): void }>;
   /** Compact device default picker; persistence remains provider-owned. */
   DefaultControl?: ComponentType<{ onConfigure(): void }>;
+  /** The provider has its own page, so Harness defaults shows no row for it.
+   * Its dialog still opens where a setup step needs it (Create agent's Set up). */
+  hideInDefaults?: boolean;
 }>;
 /** The artifact types an agent's config channel binding has made synced. */
 export type ConfigBinding = Readonly<{

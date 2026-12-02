@@ -3,7 +3,7 @@ import {
   offerMachinePairing,
   parseMachinePairingLink,
   peekMachinePairing,
-  SELF_HOSTED_SETTINGS_TARGET,
+  MACHINES_PAGE_TARGET,
   subscribeMachinePairing,
   takeMachinePairing,
 } from "./machine-pairing";
@@ -58,10 +58,8 @@ describe("buzz://pair links", () => {
       expect(parseMachinePairingLink(bad), bad).toBeNull();
   });
 
-  it("opens Agent setup's Self-hosted dialog, a valid Settings target", () => {
-    expect(parseOpenTarget(SELF_HOSTED_SETTINGS_TARGET)).toEqual(
-      SELF_HOSTED_SETTINGS_TARGET,
-    );
+  it("opens the Machines page, a valid page target", () => {
+    expect(parseOpenTarget(MACHINES_PAGE_TARGET)).toEqual(MACHINES_PAGE_TARGET);
   });
 
   it("holds the latest pairing in memory until the form consumes it", () => {
