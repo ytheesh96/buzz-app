@@ -1,5 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { check } from "@tauri-apps/plugin-updater";
+import { check, Update } from "@tauri-apps/plugin-updater";
+
+export type UpdateChannel = { id: string; label: string };
+export type UpdateChannelConfig = {
+  channels: UpdateChannel[];
+  default: string;
+};
+const CHANNEL_KEY = "buzz-update-channel.v1";
 
 export type UpdateStatus =
   | { state: "idle" }
@@ -22,7 +29,8 @@ export type UpdateHandle = {
 
 export type UpdatePlatform = {
   desktop: boolean;
-  check(): Promise<UpdateHandle | null>;
+  channels?(): Promise<UpdateChannelConfig | null>;
+  check(channel?: string): Promise<UpdateHandle | null>;
   relaunch(): Promise<void>;
 };
 
@@ -31,8 +39,8 @@ export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 // The updater does not carry the check timeout over to the download.
 export const UPDATE_CHECK_TIMEOUT_MS = 30 * 1000;
 export const UPDATE_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
-const BACKGROUND_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
-  "checking",
+// Neither a background nor a manual check replaces an update in progress.
+const CHECK_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
   "available",
   "downloading",
   "installing",
@@ -41,11 +49,19 @@ const BACKGROUND_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
 
 const tauriPlatform: UpdatePlatform = {
   desktop: isTauri(),
-  check: () =>
-    check({
+  channels: () => invoke("update_channels"),
+  check: async (channel) => {
+    if (channel) {
+      const metadata = await invoke<
+        ConstructorParameters<typeof Update>[0] | null
+      >("update_channel_check", { channel });
+      return metadata ? new Update(metadata) : null;
+    }
+    return check({
       headers: { "Cache-Control": "no-cache" },
       timeout: UPDATE_CHECK_TIMEOUT_MS,
-    }),
+    });
+  },
   // Restarts only after agent shutdown is confirmed, like Quit.
   relaunch: () => invoke("update_restart"),
 };
@@ -59,8 +75,19 @@ const isUpdaterUnavailable = (message: string) =>
   message.includes("not initialized");
 
 /** App-wide update lifecycle: background checks, download, install and relaunch. */
-export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
+export function createUpdates(
+  platform: UpdatePlatform = tauriPlatform,
+  host: Window | undefined = typeof window === "undefined" ? undefined : window,
+) {
   let status: UpdateStatus = { state: "idle" };
+  let channelsLoaded = false;
+  let channelState = {
+    channels: [] as UpdateChannel[],
+    selected: "",
+    error: null as string | null,
+  };
+  let revision = 0;
+  let disposed = false;
   let update: UpdateHandle | null = null;
   let checkInFlight = false;
   let downloadInFlight = false;
@@ -99,6 +126,7 @@ export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
       setStatus({ state: "error", message: toErrorMessage(err) });
     } finally {
       downloadInFlight = false;
+      if (disposed) await closeUpdate();
     }
   };
 
@@ -120,6 +148,7 @@ export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
   };
 
   const runCheck = async (background: boolean) => {
+    if (disposed) return;
     if (!platform.desktop) {
       if (!background) setStatus({ state: "unavailable" });
       return;
@@ -131,14 +160,49 @@ export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
       }
       return;
     }
-    if (background && BACKGROUND_BLOCKED_STATES.has(status.state)) return;
+    if (CHECK_BLOCKED_STATES.has(status.state)) return;
 
     checkInFlight = true;
     manualResultRequested = false;
+    const started = revision;
     try {
       await closeUpdate();
+      if (disposed || started !== revision) return;
       if (!background) setStatus({ state: "checking" });
-      const found = await platform.check();
+      if (!channelsLoaded) {
+        const config = await platform.channels?.();
+        if (disposed) return;
+        channelsLoaded = true;
+        if (config) {
+          channelState = {
+            channels: config.channels,
+            selected: "",
+            error: null,
+          };
+          try {
+            const saved =
+              host?.localStorage.getItem(CHANNEL_KEY) ?? config.default;
+            if (config.channels.some((channel) => channel.id === saved))
+              channelState.selected = saved;
+            else
+              channelState.error =
+                "Your saved update channel is no longer supported. Choose a channel to resume updates.";
+          } catch {
+            channelState.error =
+              "Your update channel could not be read. Choose a channel to resume updates.";
+          }
+          notify();
+        }
+      }
+      if (channelState.channels.length && !channelState.selected) {
+        setStatus({ state: "idle" });
+        return;
+      }
+      const found = await platform.check(channelState.selected || undefined);
+      if (disposed || started !== revision) {
+        await found?.close();
+        return;
+      }
       if (found) {
         update = found;
         setStatus({ state: "available", version: found.version });
@@ -147,16 +211,20 @@ export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
         setStatus({ state: "up-to-date" });
       }
     } catch (err) {
+      if (disposed || started !== revision) return;
       const message = toErrorMessage(err);
-      if (!background || manualResultRequested)
+      if (!background || manualResultRequested || !channelsLoaded)
         setStatus(
           isUpdaterUnavailable(message)
             ? { state: "unavailable" }
             : { state: "error", message },
         );
     } finally {
+      const recheck =
+        !disposed && started !== revision && manualResultRequested;
       manualResultRequested = false;
       checkInFlight = false;
+      if (recheck) void runCheck(false);
     }
   };
 
@@ -172,6 +240,39 @@ export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
       return () => listeners.delete(listener);
     },
     snapshot: () => status,
+    channelSnapshot: () => channelState,
+    selectChannel(id: string) {
+      if (disposed || downloadInFlight || installInFlight) return;
+      if (!channelState.channels.some((channel) => channel.id === id))
+        throw new Error("Unsupported update channel");
+      if (channelState.selected === id && !channelState.error) return;
+      try {
+        if (!host) throw new Error("Storage unavailable");
+        host.localStorage.setItem(CHANNEL_KEY, id);
+      } catch {
+        channelState = {
+          ...channelState,
+          error:
+            "The update channel could not be saved. Try again. Your channel has not changed.",
+        };
+        notify();
+        return;
+      }
+      revision++;
+      manualResultRequested = false;
+      channelState = { ...channelState, selected: id, error: null };
+      noticeRecovery = false;
+      setStatus({ state: "idle" });
+      const selectedRevision = revision;
+      void closeUpdate().catch((error) => {
+        if (
+          !disposed &&
+          selectedRevision === revision &&
+          status.state === "idle"
+        )
+          setStatus({ state: "error", message: toErrorMessage(error) });
+      });
+    },
     /** Settings shows the same action inline; the toast yields while it is on screen. */
     showInline() {
       inlineViews++;
@@ -191,6 +292,8 @@ export function createUpdates(platform: UpdatePlatform = tauriPlatform) {
     checkForUpdate: () => runCheck(false),
     installAndRelaunch,
     dispose() {
+      disposed = true;
+      revision++;
       clearInterval(interval);
       void closeUpdate();
     },

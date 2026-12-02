@@ -5,13 +5,15 @@ import { sessionTools } from "../../buzz-mcp/session-tools";
 import {
   AcpProcess,
   REQUEST_TIMEOUT_MS,
+  SAVED,
   STOP_TIMEOUT_MS,
 } from "../../features/agent-harness/acp/process";
 import type {
   AcpSession,
   ConfigOptions,
 } from "../../features/agent-harness/acp/session";
-import { errorMessage } from "../../features/agent-harness/acp/steps";
+import { codeOf, errorMessage } from "../../features/agent-harness/acp/steps";
+import type { HostProcessOptions } from "../../features/host/service";
 import type {
   AcpHooks,
   ServeMcp,
@@ -67,6 +69,11 @@ export const ENV: Readonly<Record<string, string | null>> = {
   BUZZ_RELAY_URL: null,
   GOOSE_PROVIDER: null,
   GOOSE_MODEL: null,
+  GOOSE_LIVE_VOICE_ENABLED: "false",
+  GOOSE_LIVE_VOICE_ENDPOINT: null,
+  GOOSE_LIVE_VOICE_MODEL: null,
+  GOOSE_LIVE_VOICE_API_KEY: null,
+  GOOSE_LIVE_VOICE: null,
 };
 
 /** A packaged Databricks workspace, which goose prefers to its own config. */
@@ -80,8 +87,20 @@ export const GOOSE: AcpHooks = {
   program: "goose",
   missing: "goose-acp is missing from this Buzz build.",
   env: ENV,
+  clientCapabilities: { _meta: { goose: { customNotifications: true } } },
+  acceptSessionUpdate: (update) =>
+    (update._meta as { goose?: { liveTranscript?: unknown } } | undefined)
+      ?.goose?.liveTranscript !== true,
   // goose is asked to close every session, advertised or not.
   closeSession: "always",
+  // A stopped voice interaction holds the session until goose has saved its
+  // transcript, after it has answered the stop and ended delegated work.
+  // Exactly goose's refusal before a prompt runs (`StartRunError::
+  // LiveVoiceInteractionExists`), never an error quoting it after.
+  heldByOther: (error) =>
+    codeOf(error) === -32602 &&
+    (error as { data?: unknown }).data ===
+      "session already has an active Live run",
   // goose names an untitled session with a model call, unless its config
   // sets `GOOSE_DISABLE_SESSION_NAMING`.
   names: (goose) =>
@@ -102,7 +121,7 @@ export const GOOSE: AcpHooks = {
     // The session's whole tool set: goose's developer tools and the Buzz
     // tools, so extensions in the owner's goose config and plugins never load
     // into a Buzz agent. The pinned Goose persists this list, including the
-    // Buzz MCP token; aaif-goose/goose#12908 is not in v1.60.1. Keep the entry
+    // Buzz MCP token; aaif-goose/goose#12908 is not in v1.61.0. Keep the entry
     // until upstream supports client MCP servers alongside this allowlist.
     // The non-persistence acceptance test remains a known failure.
     // Mesh sessions pass a narrower `platform` set (see mesh-compute).
@@ -118,7 +137,7 @@ export const GOOSE: AcpHooks = {
   // Appended under goose's own prompt, which carries each extension's
   // instructions. `set` replaces that prompt and renders the text as a
   // template, so ours goes in raw.
-  systemPrompt: async (goose, sessionId, text, replace) => {
+  systemPrompt: async (goose, sessionId, text, replace, untimed) => {
     await goose.request(
       "_goose/unstable/session/system-prompt/set",
       replace
@@ -128,7 +147,7 @@ export const GOOSE: AcpHooks = {
             text: `{% raw %}${text.replace(/{%-?\s*endraw\s*-?%}/g, "")}{% endraw %}`,
           }
         : { sessionId, mode: "append", key: "buzz", text },
-      REQUEST_TIMEOUT_MS,
+      untimed ? undefined : REQUEST_TIMEOUT_MS,
     );
   },
   steering: {
@@ -169,10 +188,17 @@ export const GOOSE: AcpHooks = {
       want.provider !== session.chosen.provider ||
       (session.chosen.model && !want.model)
     ) {
-      // goose keeps the model when the provider stays the same.
+      // goose keeps the model when the provider stays the same, as it does
+      // when a resumed session is put back on the provider it was saved
+      // with. goose's own default provider resets it to the default model.
+      const resumed = session.chosen.provider === SAVED.provider;
       if (want.provider && want.provider === session.chosen.provider)
         await configure("model", await defaultModel(goose, want.provider));
-      else await configure("provider", want.provider || CONFIGURED);
+      else {
+        await configure("provider", want.provider || CONFIGURED);
+        if (resumed && want.provider && !want.model)
+          await configure("model", await defaultModel(goose, want.provider));
+      }
       session.chosen = {
         ...session.chosen,
         provider: want.provider,
@@ -206,6 +232,9 @@ export const GooseProcess = {
       signal?: AbortSignal;
       onProcess?: (goose: AcpProcess) => void;
       agent?: Readonly<{ pubkey: string; relay: string }>;
+      /** Native-held secrets: a local agent's own launch asks for
+       * `agent-env`, and a goose Buzz starts briefly for its device list. */
+      secrets?: HostProcessOptions["secrets"];
     }>,
   ) => {
     const goose = await AcpProcess.start(spawn, GOOSE, {

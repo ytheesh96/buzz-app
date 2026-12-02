@@ -1,3 +1,4 @@
+import { readSubthread } from "../../features/relay/subthread";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -15,6 +16,7 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { protectionTranscript } from "./protection-transcript";
 import { compactAt } from "../../features/agents/compact-at";
+import { launchModel, routeOf } from "../../features/agents/model-routes";
 import type { PRESET } from "../../features/agents/recommended";
 import { fileStore } from "../../features/agents/state";
 import type { AgentExecution } from "../../features/agents/execution";
@@ -27,6 +29,7 @@ import { executionSpawn } from "./execution";
 // the in-process Buzz tools, signed by the agent's native-held key; the runtime
 // only reports a turn that fails.
 import type { Context } from "../../buzz-mcp/client";
+import type { InvocationSubthread } from "../../features/agents/session-admission";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { type Listing, respond } from "../../buzz-mcp/rpc";
 import {
@@ -44,14 +47,23 @@ import {
   mentionAuthority,
   workflowOf,
 } from "../../features/agents/owner-attestation";
-import type { TranscriptTurn } from "../../features/agents/activity-transcript";
+import {
+  promptSections,
+  type TranscriptTurn,
+} from "../../features/agents/activity-transcript";
 import { type AgentReads, workflowMarked } from "../../features/agents/reads";
+import {
+  ownerLabel,
+  ownerRows,
+  ownerTurns,
+} from "../../features/agents/owner-view";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import {
   agentFolders,
   conversationFolder,
   conversationKey,
   existingFolder,
+  startingFolder,
 } from "../../features/agents/conversation-folders";
 import type {
   Agent,
@@ -64,23 +76,29 @@ import type {
   TurnResult,
 } from "../../features/agents/service";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
+import { hasOwnEnv } from "../agents/agent-env";
 import type { Host } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
-import {
-  wakeAnchor,
-  wakeLands,
-} from "../../features/agent-harness/plugin-wake";
+import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
-import { appClient, readFile } from "../../buzz-mcp/app-client";
+import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
   MemoryReads,
   READ_TIMEOUT_MS,
   recentNotesSection,
 } from "../../features/agent-harness/core-memory";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
-import { readProject } from "../../features/agent-harness/project";
+import {
+  readProject,
+  worksElsewhere,
+} from "../../features/agent-harness/project";
+import {
+  placeOf,
+  replacedSections,
+  sectionsOf,
+} from "../../features/agent-harness/sections/compose";
 import {
   referencedFolders,
   referencedSkills,
@@ -90,6 +108,7 @@ import type {
   SessionPlace,
   SessionControlAction,
   SessionState,
+  SessionUsage,
 } from "../../features/agents/service";
 import {
   CONTEXT_LIMIT,
@@ -118,12 +137,16 @@ import {
   readLatestTurns,
   readSessionTitle,
   readTranscript,
+  readTranscriptPreview,
   withNotices,
+  type ClaudeTranscript,
+  type WorkingPoll,
   type Conversation,
   type SessionsPlace,
 } from "./transcript";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
+import { withWakes } from "../../features/agents/session-usage";
 
 /** The effort levels Claude lists, which a session can switch to between
  * turns. Claude runs `max` as `xhigh` in a stream-json session, so it is not
@@ -180,6 +203,22 @@ export type SavedConversation = Conversation &
 /** A little over the host's grace (`STOP_GRACE`) before it kills a stopped
  * process. */
 const STOP_WAIT_MS = 5_000;
+/** An agent's own `claude`, and the check of which custom headers it starts
+ * with, ask for the device's environment variables and that agent's; its
+ * pinned protected copy and other setup steps never do. A spare, started for
+ * no agent yet, asks with none named and gets the device's alone. */
+const agentEnv = (
+  id: string,
+  options: Parameters<Spawn>[1],
+  agent?: AgentKey,
+) =>
+  id === "claude" || id === "inherited-headers"
+    ? {
+        ...options,
+        secrets: [...(options?.secrets ?? []), "agent-env" as const],
+        ...(agent && { envAgent: pubkeyOf(agent) }),
+      }
+    : options;
 const CONVERSATION_READ_TIMEOUT_MS = 4_000;
 const CHAT = [9, 40002];
 
@@ -206,6 +245,7 @@ type Entry = {
   directories: Map<string, readonly string[]>;
   /** The folders each conversation's owner messages referenced. */
   referenced: Map<string, readonly string[]>;
+  /** Session id → a hash of the base prompt its process was last given. */
   /** Each conversation's latest posting policy: when its turns were handed
    * over, and when all of them settled. */
   policies: Map<
@@ -229,9 +269,11 @@ type Entry = {
  * compaction. */
 const where = ({ workspace, model, effort, ...config }: Config) => {
   const tokens = compactAt(config.compactAt);
+  // A saved model route picks per turn; the process starts on the default.
+  const launch = launchModel(model.trim());
   return {
     cwd: workspace,
-    ...(model.trim() ? { model: model.trim() } : {}),
+    ...(launch ? { model: launch } : {}),
     ...(effort ? { effort } : {}),
     ...(tokens ? { compactAt: tokens } : {}),
   };
@@ -258,6 +300,11 @@ const NOTICE_LIMIT = 100;
 
 /** A turn's gateway route and frozen context, as `Delivery.gateway` has it. */
 type Gateway = Readonly<{ route: EligibleRoute; turn: TurnContext }>;
+/** The label of a base prompt that a saved session prompt got later. */
+const BASE_LABEL = "base ";
+/** The base prompt in a system prompt. */
+const baseOf = (systemPrompt: string) =>
+  promptSections(systemPrompt).find(({ tag }) => tag === "base")?.body ?? "";
 
 /** A turn's run returns once Claude has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
@@ -301,7 +348,7 @@ export class ClaudeRuntime {
   /** One process started ahead of need, for any agent's next new conversation. */
   private readonly spare = new Spare(
     // Started ahead of need, it never stops a conversation to make room.
-    (id, options) => this.spawn(id, options),
+    (id, options) => this.spawn(id, agentEnv(id, options)),
     (_conversation, message) =>
       respond(undefined, {}, message, this.added(), listing(this.added())),
     undefined,
@@ -353,6 +400,9 @@ export class ClaudeRuntime {
   /** A failed turn's error as its report says it, such as where to fix
    * Claude's credentials. */
   explain: (error: string) => string = (error) => error;
+  /** Whether the Usage plugin is on, asked as each one-off turn starts: only
+   * then is the turn's key kept with its session, for Usage. */
+  usageOn: () => boolean = () => false;
 
   private executionKey(agent: AgentKey, conversation: string) {
     const scope = this.reads(agent)?.scope;
@@ -367,6 +417,16 @@ export class ClaudeRuntime {
     if (!reads) throw new Error("Buzz is not connected");
     return reads.scope
       ? conversationFolder(this.storage, reads.scope, agent, key)
+      : undefined;
+  }
+  /** `folder`, for a launching session, which records that a conversation
+   * without one starts in the workspace. */
+  private startFolder(agent: AgentKey, key: string | undefined) {
+    if (!key || this.target) return undefined;
+    const reads = this.reads(agent);
+    if (!reads) throw new Error("Buzz is not connected");
+    return reads.scope
+      ? startingFolder(this.storage, reads.scope, agent, key)
       : undefined;
   }
   /** Where the conversation's sessions ran: its own folder, or else the
@@ -701,7 +761,8 @@ export class ClaudeRuntime {
   /** `models`, saying whether Claude itself lists the current model. */
   private async catalog(agent: AgentKey) {
     const entry = this.agents.get(agent);
-    const configured = entry?.config.model.trim();
+    const saved = entry?.config.model.trim();
+    const configured = saved && launchModel(saved);
     const {
       models: listed,
       model: reported,
@@ -721,6 +782,9 @@ export class ClaudeRuntime {
         ...resting(offeredEfforts),
       };
     });
+    // A saved route is the current choice; the agents service lists it.
+    if (saved && routeOf(saved))
+      return { current: saved, models, listed: true };
     const current =
       offered.find(
         (model) => own === model.value || own === model.resolvedModel,
@@ -759,7 +823,12 @@ export class ClaudeRuntime {
     }
     return view;
   }
-  /** The agent's saved sessions, most recently used first. */
+  /** The agent's saved sessions its owner may see, for display. */
+  ownerConversations(agent: AgentKey): SavedConversation[] {
+    return ownerRows(this.conversations(agent), this.reads(agent));
+  }
+  /** The agent's saved sessions, most recently used first, including those in
+   * channels only the agent can read; show them through `ownerConversations`. */
   conversations(agent: AgentKey): SavedConversation[] {
     const reads = this.reads(agent);
     const saved =
@@ -795,7 +864,7 @@ export class ClaudeRuntime {
         ...location,
         channelId,
         ...(root ? { root } : {}),
-        ...reads?.channelLabel(channelId),
+        ...ownerLabel(reads, channelId),
         at: saved.at,
       };
     });
@@ -806,6 +875,7 @@ export class ClaudeRuntime {
     workspace: string,
     working: boolean,
     signal: AbortSignal,
+    poll?: WorkingPoll,
   ) {
     if (await this.inspect?.(conversation.agent))
       // Where the gateway would attribute it, also say that it isn't.
@@ -814,26 +884,82 @@ export class ClaudeRuntime {
           ? `${REMOTE_TRANSCRIPTS}. They aren't attributed in the agent gateway yet.`
           : `${REMOTE_TRANSCRIPTS}.`,
       );
+    return this.readActivity(
+      readTranscript,
+      conversation,
+      workspace,
+      working,
+      signal,
+      undefined,
+      poll,
+    );
+  }
+
+  async transcriptPreview(
+    conversation: Conversation,
+    workspace: string,
+    working: boolean,
+    signal: AbortSignal,
+  ) {
+    const { agent, sessionId } = conversation;
+    const key = conversation.community
+      ? COMMUNITY_SESSION
+      : conversationKey(conversation.channelId, conversation.root);
+    const saved = () => this.savedSessions(agent).get(key)?.id;
+    if (
+      !sessionId ||
+      saved() !== sessionId ||
+      !this.host.spawn ||
+      this.target ||
+      this.bound(agent) ||
+      (await this.inspect?.(agent))
+    )
+      return undefined;
+    signal.throwIfAborted();
+    const preview: ClaudeTranscript | undefined = await this.readActivity(
+      readTranscriptPreview,
+      conversation,
+      workspace,
+      working,
+      signal,
+      key,
+    );
+    signal.throwIfAborted();
+    return saved() === sessionId && !this.bound(agent) ? preview : undefined;
+  }
+
+  private readActivity(
+    read: typeof readTranscript,
+    conversation: Conversation,
+    workspace: string,
+    working: boolean,
+    signal: AbortSignal,
+    key = conversation.community
+      ? COMMUNITY_SESSION
+      : conversationKey(conversation.channelId, conversation.root),
+    poll?: WorkingPoll,
+  ) {
     const prompts = this.prompts(conversation.agent);
-    return readTranscript(
+    return read(
       this.spawn,
-      this.place(
-        conversation.agent,
-        conversation.community
-          ? COMMUNITY_SESSION
-          : conversationKey(conversation.channelId, conversation.root),
-        workspace,
-      ),
+      this.place(conversation.agent, key, workspace),
       conversation,
       working,
       signal,
       (pubkey) => this.reads(conversation.agent)?.name(pubkey),
+      poll,
     ).then(
       (transcript) =>
         transcript && {
           ...transcript,
           turns: withNotices(
-            prompts.shown(transcript.turns),
+            prompts.shown(
+              ownerTurns(
+                transcript.turns,
+                this.reads(conversation.agent),
+                conversation,
+              ),
+            ),
             this.notices.get(conversation.agent) ?? new Map(),
           ),
         },
@@ -861,6 +987,7 @@ export class ClaudeRuntime {
     working: boolean,
     signal: AbortSignal,
     held: readonly TranscriptTurn[],
+    poll?: WorkingPoll,
   ) {
     if (await this.inspect?.(conversation.agent)) return undefined;
     const read = await readLatestTurns(
@@ -876,13 +1003,19 @@ export class ClaudeRuntime {
       working,
       signal,
       (pubkey) => this.reads(conversation.agent)?.name(pubkey),
+      poll,
     );
     if (!read) return undefined;
+    const readable = ownerTurns(
+      read,
+      this.reads(conversation.agent),
+      conversation,
+    );
     // Turns older than all `held` keeps are left.
     const ids = new Set(held.map((turn) => turn.turnId));
-    const turns = read.slice(
+    const turns = readable.slice(
       Math.max(
-        read.findIndex((turn) => ids.has(turn.turnId)),
+        readable.findIndex((turn) => ids.has(turn.turnId)),
         0,
       ),
     );
@@ -898,6 +1031,14 @@ export class ClaudeRuntime {
           kept.has(turn.sessionId) ? (turns[index] ?? turn) : turn,
         ),
       this.notices.get(conversation.agent) ?? new Map(),
+    );
+  }
+  /** `sessions` with, for each a standalone turn started, the key it ran
+   * under. */
+  withWakes(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    return withWakes(
+      sessions,
+      standaloneSessions(this.storage, "claude-code", agent).list(),
     );
   }
   /** What each of the agent's sessions started with. */
@@ -945,7 +1086,7 @@ export class ClaudeRuntime {
   /** The community's current name and kind for a channel, if it lists it;
    * `useOpenedSession` gives them to a session `find` returned. */
   channelLabel(agent: AgentKey, channelId: string) {
-    return this.reads(agent)?.channelLabel(channelId);
+    return ownerLabel(this.reads(agent), channelId);
   }
   subscribe(listener: () => void) {
     this.listeners.add(listener);
@@ -966,7 +1107,7 @@ export class ClaudeRuntime {
   private readonly controls = new SessionControls(() => this.notify());
   private controlKey(agent: Agent, place: SessionPlace) {
     return scopedSessionKey(
-      config(agent.config).scope,
+      place.isolated ? "thread" : config(agent.config).scope,
       place.channelId,
       place.root,
     );
@@ -1140,6 +1281,7 @@ export class ClaudeRuntime {
       channelId,
       model,
       effort,
+      route: chooseModel,
       synced,
       team,
       workingUntil,
@@ -1148,6 +1290,7 @@ export class ClaudeRuntime {
       ignored,
       signal,
       step,
+      action,
       acknowledged,
       accepted,
       superseded,
@@ -1217,25 +1360,49 @@ export class ClaudeRuntime {
       const refused = kept && (await this.refusal(agent.key, kept));
       if (refused) throw new Error(refused);
     };
-    const event =
-      trigger.type !== "mention" ? wakeAnchor(trigger) : trigger.event;
-    const channel =
-      channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1] ?? undefined;
+    const channel = turnChannel(trigger, delivery);
     if (!channel) return;
     const solo =
       (await this.reads(agent.key)?.soloChat(agent.owner, channel, signal)) ??
       false;
-    const topLevel = solo || wake?.topLevel === true;
-    if (wake && !wakeLands(wake, topLevel)) return ignored?.();
+    // Where the host placed it; this harness has no rules of its own.
+    const turn = turnOf(trigger, delivery, channel, solo);
+    if (!turn) return ignored?.();
+    const { event, topLevel } = turn;
     // Frozen with the policy: a scope change while this waits must not move
     // its prompt to another conversation than the one it is delivered to.
-    const { key, source } = await this.key(
+    const native = await this.key(
       settings.scope,
       agent,
       event,
       channel,
       topLevel,
     );
+    const route =
+      !topLevel && native.source.root
+        ? await delivery.routeConversation?.(
+            {
+              source: native.source,
+              conversation: {
+                channelId: channel,
+                ...(native.key === COMMUNITY_SESSION
+                  ? { community: true }
+                  : native.key !== channel
+                    ? { root: native.source.root }
+                    : {}),
+              },
+            },
+            signal,
+          )
+        : undefined;
+    const key = route
+      ? scopedSessionKey("thread", channel, route.parent)
+      : native.key;
+    const source = route
+      ? { channelId: channel, root: route.parent }
+      : native.source;
+    const replyRoot =
+      route?.parent ?? threadReference(event)?.rootId ?? event.id;
     await rememberCommunitySource(this.storage, agent.key, key, channel);
     const admission = (deferred: boolean) =>
       delivery.prepareSession?.(
@@ -1243,7 +1410,9 @@ export class ClaudeRuntime {
           source: wake
             ? {
                 channelId: channel,
-                ...(source.root && wake.root ? { root: wake.root } : {}),
+                ...(source.root && wake.root
+                  ? { root: route?.parent ?? wake.root }
+                  : {}),
               }
             : source,
           conversation: {
@@ -1251,7 +1420,7 @@ export class ClaudeRuntime {
             ...(key === COMMUNITY_SESSION
               ? { community: true }
               : key !== channel
-                ? { root: threadReference(event)?.rootId ?? event.id }
+                ? { root: replyRoot }
                 : {}),
           },
         },
@@ -1292,6 +1461,7 @@ export class ClaudeRuntime {
             : lifetime;
           await runtime.run({
             ...delivery,
+            routeConversation: async () => route,
             ...(session ? { session } : {}),
             ...(sessionContext ? { sessionContext } : {}),
             signal: accepted,
@@ -1340,6 +1510,9 @@ export class ClaudeRuntime {
         const admitted = await admission(deferred);
         session = admitted?.session ?? session;
         sessionContext = admitted?.context ?? sessionContext;
+        const turnContext = [sessionContext, route?.turnContext]
+          .filter(Boolean)
+          .join("\n\n");
         // `fresh` is for a session that has been shown nothing yet.
         let acceptProject: (() => void) | undefined;
         const prompt = async (fresh: boolean) => {
@@ -1356,6 +1529,7 @@ export class ClaudeRuntime {
             fresh,
             solo,
             () => !interrupted && (!current || current()),
+            route,
           );
           acceptProject = turn.acceptProject;
           const text = turnPrompt({
@@ -1393,10 +1567,10 @@ export class ClaudeRuntime {
           key === channel ||
           (key === COMMUNITY_SESSION && !source.root)
             ? undefined
-            : (threadReference(event)?.rootId ?? event.id);
+            : replyRoot;
         const notes = agent.notes?.(channel, noteRoot) ?? [];
         const text = [
-          sessionContext,
+          turnContext,
           this.review(entry, prepared, notes, channel, noteRoot, key),
         ]
           .filter(Boolean)
@@ -1412,7 +1586,8 @@ export class ClaudeRuntime {
               ? { channel }
               : {
                   channel,
-                  root: threadReference(event)?.rootId ?? event.id,
+                  root: replyRoot,
+                  ...(route ? { sourceRoot: route.root } : {}),
                 }),
         };
         submitted = true;
@@ -1429,14 +1604,14 @@ export class ClaudeRuntime {
                     noteRoot,
                     key,
                   );
-                  return [sessionContext, text].filter(Boolean).join("\n\n");
+                  return [turnContext, text].filter(Boolean).join("\n\n");
                 },
               }
             : {}),
           steer: steerPrompt(text),
           fresh: async () =>
             [
-              sessionContext,
+              turnContext,
               this.review(
                 entry,
                 (await prompt(true)).text,
@@ -1449,10 +1624,9 @@ export class ClaudeRuntime {
               .filter(Boolean)
               .join("\n\n"),
           ...(contextRoot ? { contextRoot } : {}),
-          activityScope: topLevel
-            ? channel
-            : (threadReference(event)?.rootId ?? event.id),
+          activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
+          ...(action ? { action } : {}),
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
@@ -1464,6 +1638,7 @@ export class ClaudeRuntime {
             ...(model ? { model } : {}),
             ...(effort ? { effort } : {}),
           },
+          ...(chooseModel ? { route: chooseModel } : {}),
           admit,
           // Mentions already show the host's fallback under the request.
           ...this.turnAttribution(
@@ -1486,9 +1661,7 @@ export class ClaudeRuntime {
     const done = handed.then(
       async () => {
         const result = await delivered;
-        return key === COMMUNITY_SESSION &&
-          interrupted &&
-          (!submitted || result.undelivered)
+        return reserved && interrupted && (!submitted || result.undelivered)
           ? { ...result, ok: false, stopped: true as const }
           : result;
       },
@@ -1532,18 +1705,19 @@ export class ClaudeRuntime {
       entry.policies.delete(key);
       this.notify();
     });
+    interruptible?.(() => {
+      interrupted = true;
+      return submitted ? entry.sessions.interrupt(key) : Promise.resolve();
+    });
     // Deliveries keep their order: a later one waits on this handover, and
     // one with nothing to wait for is handed over before `run` returns.
     if (!wait && !handoff.deferred && !admittedDeferred) await handed;
     // The turn outlives `run`, which the host is told so it shows it as working.
     workingUntil(done);
-    interruptible?.(() => {
-      interrupted = true;
-      return submitted ? entry.sessions.interrupt(key) : Promise.resolve();
-    });
     this.notify();
     this.watch(done, async (error) => {
-      if (error) await this.report(agent, channel, event, error, topLevel);
+      if (error)
+        await this.report(agent, channel, event, error, topLevel, route);
     });
     if (solo && named && settings.scope !== "community")
       void this.offerTitle(done, agent.key, key, settings.workspace, named);
@@ -1819,6 +1993,8 @@ export class ClaudeRuntime {
   private async refusal(agent: AgentKey, kept: string | undefined) {
     if (!kept) return undefined;
     const { current, models, listed } = await this.catalog(agent);
+    // A route picks its own effort each turn.
+    if (routeOf(current)) return undefined;
     const own = models.find((model) => model.id === current);
     // A model Claude doesn't list has no levels to check the effort against.
     if (!listed || !own)
@@ -1866,6 +2042,7 @@ export class ClaudeRuntime {
     event: EventData,
     error: string,
     topLevel: boolean,
+    route?: InvocationSubthread,
   ) {
     return agent
       .publish({
@@ -1875,7 +2052,15 @@ export class ClaudeRuntime {
           ["h", channel],
           ...(topLevel
             ? []
-            : [["e", threadReference(event)?.rootId ?? event.id, "", "reply"]]),
+            : [
+                ...(route ? [["e", route.root, "", "root"]] : []),
+                [
+                  "e",
+                  route?.parent ?? threadReference(event)?.rootId ?? event.id,
+                  "",
+                  "reply",
+                ],
+              ]),
           ["p", agent.owner],
         ],
       })
@@ -1919,6 +2104,7 @@ export class ClaudeRuntime {
     fresh = false,
     solo = topLevel,
     current = () => true,
+    route?: InvocationSubthread,
   ) {
     const reads = this.reads(agent.key);
     const [summary, memory] = await Promise.all([
@@ -1930,7 +2116,7 @@ export class ClaudeRuntime {
     entry.memory = memory;
     const dm = summary?.dm === true;
     const thread = threadReference(event);
-    const rootId = thread?.rootId ?? event.id;
+    const rootId = route?.root ?? thread?.rootId ?? event.id;
     // The conversation it was admitted to, not the scope as it is now.
     const scope: Scope = scopeOfSession(key, channelId);
     // Sharing a session does not mean it has seen every thread in the channel.
@@ -1947,21 +2133,29 @@ export class ClaudeRuntime {
     const reading = solo
       ? readProject(
           canvas && owner ? () => canvas(channelId, owner) : undefined,
-          Boolean(reads && this.folder(agent.key, key)),
+          worksElsewhere(
+            reads ? this.folder(agent.key, key) : undefined,
+            sectionsOf(entry.handle, key),
+          ),
         )
       : Promise.resolve(undefined);
     let earlier: readonly EventData[] = [];
     // A chat its owner is still creating has nothing earlier to read.
     if (reads && !summary?.starting && (thread || dm || topLevel))
       try {
+        const budget = AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS);
         const events = await reads.read(
           thread && !topLevel
             ? [
-                { ids: [rootId], "#h": [channelId], limit: 1 },
+                {
+                  ids: [...new Set([rootId, ...(route ? [route.parent] : [])])],
+                  "#h": [channelId],
+                  limit: route ? 2 : 1,
+                },
                 { kinds: CHAT, "#h": [channelId], "#e": [rootId], limit: 200 },
               ]
             : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-          AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS),
+          budget,
         );
         earlier = events
           .filter(
@@ -1974,10 +2168,20 @@ export class ClaudeRuntime {
               item.created_at <= event.created_at,
           )
           .sort((a, b) => a.created_at - b.created_at);
+        if (route && event.id !== route.parent) {
+          earlier = (
+            await readSubthread(
+              earlier,
+              { channel: channelId, root: route.root, anchor: route.parent },
+              CHAT,
+              (filters) => reads.read(filters, budget),
+            )
+          ).events;
+        }
       } catch (error) {
+        earlier = [];
         console.warn("Claude could not read the conversation", error);
       }
-    // A session already has its own replies; a new one is shown them too.
     const unseen = earlier.filter(
       (item) =>
         item.created_at > seen && (!seen || item.pubkey !== agent.pubkey),
@@ -2032,7 +2236,14 @@ export class ClaudeRuntime {
         ...(summary?.name ? { name: summary.name } : {}),
         dm,
       },
-      ...(thread ? { thread } : {}),
+      ...(route
+        ? {
+            thread: { rootId: route.parent, parentId: route.parent },
+            sourceRoot: route.root,
+          }
+        : thread
+          ? { thread }
+          : {}),
       context: unseen,
       contextRoot,
       total: earlier.length + 1,
@@ -2075,11 +2286,13 @@ export class ClaudeRuntime {
     // it was given, until it is replaced.
     const tools =
       (cwd: string): ToolServer =>
-      async (conversation, message, signal, check) => {
+      async (conversation, message, signal, check, contextTokens) => {
         const handle = entry.handle;
         const client = () =>
           handle &&
           appClient(handle, {
+            // Each message it posts carries its session's context size.
+            contextTokens: () => contextTokens,
             // Its PreToolUse hook reviews every tool, Buzz's included.
             ...(!this.target && check ? { nativeCall: check } : {}),
             nativeToolGate: true,
@@ -2096,7 +2309,7 @@ export class ClaudeRuntime {
               return entry.sessions.captureProtectionContext(conversation);
             },
             relayAuthor: this.reads(agent)?.relayAuthor?.(),
-            signingAuthority: this.reads(agent)?.workflowAuthority(),
+            signingAuthority: relayKeyOf(this.reads(agent)),
             read: (path) =>
               this.target
                 ? this.target.readFile(path, { cwd })
@@ -2139,9 +2352,20 @@ export class ClaudeRuntime {
       };
     const saved = this.savedSessions(agent);
     entry.sessions = new AgentSessions({
-      spawn: (id, options) => this.spawn(id, options),
+      spawn: (id, options) => this.spawn(id, agentEnv(id, options, agent)),
       room: () => this.room(),
-      ...(!this.target ? { spare: this.spare } : {}),
+      // The spare has no agent's own variables: an agent with its own, or
+      // whose list can't be read, starts fresh. Checked at each handover.
+      ...(!this.target
+        ? {
+            spare: {
+              take: async (where: Parameters<Spare["take"]>[0]) =>
+                (await hasOwnEnv(agent)) === false
+                  ? this.spare.take(where)
+                  : undefined,
+            },
+          }
+        : {}),
       strictResume: !!this.target,
       store: {
         get: (key) => {
@@ -2169,10 +2393,29 @@ export class ClaudeRuntime {
         );
         // Its transcript names no conversation, so only this says it is the
         // agent's, for its usage; the saved prompts drop old sessions.
+        // Its key is kept only while Usage is on.
         if (once)
           void standaloneSessions(this.storage, "claude-code", agent).add(
             session,
+            this.usageOn() ? once : undefined,
           );
+      },
+      // The saved prompt shows the base sections again when a session
+      // resumes on other ones than it shows last. It is read from what is
+      // saved, so this also holds after the app starts again.
+      resumed: (session, text) => {
+        if (this.target) return;
+        const base = baseOf(text);
+        const parts = this.prompts(agent).get(session) ?? [];
+        const shown =
+          parts.filter(({ label }) => label.startsWith(BASE_LABEL)).at(-1)
+            ?.text ??
+          (parts[0] && baseOf(parts[0].text));
+        if (shown !== undefined && shown !== base)
+          void this.prompts(agent).add(session, {
+            label: `${BASE_LABEL}${new Date().toISOString()}`,
+            text: base,
+          });
       },
       onChange: () => this.notify(),
       fingerprint: (key) =>
@@ -2191,6 +2434,8 @@ export class ClaudeRuntime {
           addedKey(this.added()),
           this.credentials,
         ]),
+      // A change gives the session the new prompt at its next turn.
+      sections: (key) => replacedSections(sectionsOf(entry.handle, key)),
       launch: async (key) => {
         const { workspace, instructions, scope } = entry.config;
         const gate = entry.handle?.protection;
@@ -2199,7 +2444,7 @@ export class ClaudeRuntime {
         gate?.assertAvailable();
         // A conversation given its own folder starts there, never in the
         // workspace, which stays within reach as an absolute path.
-        const assigned = this.folder(agent, key);
+        const assigned = await this.startFolder(agent, key);
         const resolve = this.host.resolveDirectory?.bind(this.host);
         const folder = assigned && (await existingFolder(resolve, assigned));
         const home = folder && (await resolve?.(workspace));
@@ -2216,6 +2461,7 @@ export class ClaudeRuntime {
         const directories = home ? [home, ...(shared ?? [])] : shared;
         const cwd = folder || workspace;
         const handle = entry.handle;
+        const sections = sectionsOf(handle, key);
         return {
           ...where(entry.config),
           cwd,
@@ -2253,6 +2499,8 @@ export class ClaudeRuntime {
             team: entry.team,
             ...(memory === undefined ? {} : { memory }),
             notes,
+            sections,
+            place: placeOf(key),
           }),
         };
       },

@@ -196,6 +196,8 @@ export type UnreadReason = Readonly<{
   /** The newest thread the viewer is in with unread replies. A thread that
    * counts only for a mention or broadcast is not one. */
   thread?: ThreadActivityItem | undefined;
+  /** An ordinary message on its row is marked unread: that shows under mute. */
+  marked?: true | undefined;
 }>;
 
 /** Why each channel among `ids` (a JSON id array) needs attention beyond its
@@ -204,9 +206,10 @@ export function useUnreadReasons(unread: UnreadCapability, ids: string) {
   const channels = useMemo(() => JSON.parse(ids) as string[], [ids]);
   const subscribe = useCallback(
     (listener: () => void) => {
-      const stops = channels.map((channelId) =>
+      const stops = channels.flatMap((channelId) => [
         unread.subscribeActivity(channelId, listener),
-      );
+        unread.subscribe({ kind: "channel", channelId }, listener),
+      ]);
       return () => {
         for (const stop of stops) stop();
       };
@@ -235,11 +238,14 @@ export function useUnreadReasons(unread: UnreadCapability, ids: string) {
           );
           // Items come newest first.
           const thread = items?.find(({ participating }) => participating);
+          const marked = !!unread.snapshot({ kind: "channel", channelId }).row
+            ?.markedCount;
           const reason: UnreadReason = {
             ...(mention ? { mention } : {}),
             ...(thread ? { thread } : {}),
+            ...(marked ? { marked: true as const } : {}),
           };
-          return reason.mention || reason.thread
+          return reason.mention || reason.thread || reason.marked
             ? [[channelId, reason] as const]
             : [];
         }),

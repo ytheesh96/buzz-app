@@ -413,6 +413,34 @@ export function createNativeSession(
   return session;
 }
 
+/** How long `signInAgain` waits for its sign-out before giving up. */
+export const SIGN_OUT_WAIT_MS = 10_000;
+
+/**
+ * "Sign in with a different email": signs out of the shared sign-in, then
+ * starts a new one once the sign-out lands. After an explicit sign-out the
+ * browser asks for credentials, so it can't finish as the account just left.
+ * Only the Builderlab sign-in ends; this computer's Buzz key stays. A sign-out
+ * that fails, or doesn't land in time, starts nothing, and a later sign-out
+ * can't start one either.
+ */
+export function signInAgain(session: BuilderlabSession) {
+  if (session.snapshot().status !== "signed-in") {
+    void session.signIn();
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = session.subscribe(() => {
+    const now = session.snapshot().status;
+    if (now === "signed-in") return;
+    stop();
+    clearTimeout(timer);
+    if (now === "signed-out") void session.signIn();
+  });
+  timer = setTimeout(stop, SIGN_OUT_WAIT_MS);
+  session.signOut();
+}
+
 /** The Builderlab API a session's account belongs to: saved agents and
  * registrations are scoped to it. */
 export const sessionTarget = (session: BuilderlabSession) =>

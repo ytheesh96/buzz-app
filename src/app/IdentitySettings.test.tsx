@@ -48,6 +48,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 type Send = NonNullable<Parameters<typeof createBackupStatus>[0]>;
@@ -193,6 +194,46 @@ it.each([false, true])(
     expect(moved ? elsewhere : field).toHaveFocus();
   },
 );
+
+it("shows a copied Buzz ID in the badge's Copy button, and keeps a refusal's notice with the full ID", async () => {
+  const writeText = vi
+    .fn<(text: string) => Promise<void>>()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+  vi.spyOn(navigator, "clipboard", "get").mockReturnValue({
+    writeText,
+  } as unknown as Clipboard);
+  render(<IdentitySettings viewer={viewer} />, { wrapper: ToastProvider });
+  const copy = screen.getByRole("button", { name: "Copy Buzz ID" });
+  // Only the timers: with the clock faked too, this test leaves it ahead of
+  // the real one, and the tests after it fail to open their menus.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  await act(async () => fireEvent.click(copy));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(npubEncode(viewer));
+  expect(copy.querySelector(".tabler-icon-check")).not.toBeNull();
+  expect(copy).toHaveAccessibleName("Copy Buzz ID");
+  expect(screen.getByRole("status")).toHaveTextContent(/^Copied$/);
+  act(() => vi.advanceTimersByTime(1499));
+  expect(copy.querySelector(".tabler-icon-check")).not.toBeNull();
+  // The clock a toast mounts on has run: the status is all that says so.
+  expect(screen.getAllByText(/copied/i)).toHaveLength(1);
+  expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  act(() => vi.advanceTimersByTime(1));
+  expect(copy.querySelector(".tabler-icon-copy")).not.toBeNull();
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+  // A refusal is the notice's to report, with the full ID to select instead.
+  await act(async () => fireEvent.click(copy));
+  act(() => vi.runOnlyPendingTimers());
+  expect(screen.getByText("Identity wasn’t copied")).toBeVisible();
+  expect(
+    screen.getByText("Couldn’t copy buzz id. Select it and copy manually."),
+  ).toBeVisible();
+  expect(screen.getByText(npubEncode(viewer))).toBeVisible();
+  expect(copy.querySelector(".tabler-icon-copy")).not.toBeNull();
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+});
 
 it("clears a pending private-key reveal when the badge flips back", async () => {
   const h = backupHost(at(1, { status: "idle" }));
@@ -341,9 +382,9 @@ it("shows a renewal in progress with a Cancel that ends only the browser step", 
   });
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Renew sign-in" }));
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "Finish in your browser",
-  );
+  expect(
+    screen.getByText("Finish in your browser", { selector: '[role="status"]' }),
+  ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Renew sign-in" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(h.service.cancelSignIn).toHaveBeenCalledOnce();
@@ -496,9 +537,9 @@ it("shows a renewal that native reports as waiting, after the page reopens", asy
   render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
     wrapper: ToastProvider,
   });
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "Finish in your browser",
-  );
+  expect(
+    screen.getByText("Finish in your browser", { selector: '[role="status"]' }),
+  ).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(h.service.cancelSignIn).toHaveBeenCalledOnce();
   expect(
@@ -653,6 +694,52 @@ it("while backup waits for consent, Back up key opens the backup prompt and save
   // The saved choice wakes the uploader, and the action goes with the wait.
   host.push(at(2, { status: "running" }));
   expect(screen.queryByRole("button", sync)).toBeNull();
+});
+
+it("a key waiting for its backup says Not backed up on the card, whose one link turns to Back up key", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(at(1, { status: "waiting", reason: "no_consent" }));
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Not backed up/)).toBeVisible();
+  expect(badge.queryByText("Backed up")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(badge.getByRole("button", { name: "Back up" }));
+  expect(await screen.findByRole("button", sync)).toBeVisible();
+  // A pass that backs it up retires the status for Backed up.
+  host.push(at(2, { status: "complete" }));
+  await waitFor(() => expect(badge.queryByText(/Not backed up/)).toBeNull());
+});
+
+// With no account signed in, a backup made from another device can't be
+// ruled out, so the card says only what this device knows.
+it("a key whose backup waits on a sign-in says Backup not confirmed, not Not backed up", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
+  const host = renderBackup(at(1, { status: "waiting", reason: "no_session" }));
+  await host.settled();
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.getByText(/Backup not confirmed/)).toBeVisible();
+  expect(badge.queryByText(/Not backed up/)).toBeNull();
+  expect(badge.getByRole("button", { name: "Save a copy" })).toBeVisible();
+});
+
+// Imported from a device that backed it up: no receipt here, but the
+// account's read holds this key's backup.
+it("a key with no receipt here that the account shows backed up says nothing about a missing backup", async () => {
+  const { fi, mount } = accountFixture(
+    at(1, { status: "waiting", reason: "no_consent" }),
+  );
+  fi.request.mockImplementation(async ({ path }) => accountResponse(path));
+  mount();
+  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    await Promise.allSettled(
+      fi.request.mock.results.map((result) => result.value),
+    );
+  });
+  const badge = within(screen.getByRole("region", { name: "Your Buzz ID" }));
+  expect(badge.queryByText(/Not backed up/)).toBeNull();
+  expect(badge.queryByText(/Backup not confirmed/)).toBeNull();
 });
 
 it("closes the prompt when the consent wait settles without its answer", async () => {
