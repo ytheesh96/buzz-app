@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,9 +9,7 @@ import * as sharingPlugin from "../../plugins/sharing/plugin.js";
 import {
   addRemoteMachine,
   resetRemoteMachinesCache,
-  SELF_HOSTED_TYPE_KEY,
 } from "../features/agents/remote-machines";
-import { parseOpenTarget } from "../features/navigation/targets";
 import type { PluginModule } from "../plugins/api";
 
 type Json = Record<string, unknown>;
@@ -52,28 +50,6 @@ function stubHost(handlers: Record<string, (params: Json) => unknown>) {
   }
   vi.stubGlobal("WebSocket", FakeSocket);
   return calls;
-}
-
-/** The shared client facade Host Sharing receives from Self-hosted Agents. */
-function stubClient(handlers: Record<string, (params: Json) => unknown>) {
-  const calls: { method: string; params: Json }[] = [];
-  const snapshot = Object.freeze({
-    status: "online",
-    url: "wss://omarchy.example.org/_buzz-host",
-    machineId: "machine-1",
-    epoch: 0,
-  });
-  const client = {
-    async call(method: string, params: Json = {}) {
-      calls.push({ method, params });
-      const handler = handlers[method];
-      if (!handler) throw new Error(`unhandled ${method}`);
-      return handler(params);
-    },
-    snapshot: () => snapshot,
-    subscribe: () => () => {},
-  };
-  return { calls, client };
 }
 
 /** Applies one plugin and mounts its Settings card or inline invite card. */
@@ -176,11 +152,10 @@ async function mountPlugin(
     if (!InviteMessageCard)
       throw new Error("the plugin registered no inline invite card");
     render(<InviteMessageCard message={invite} />);
-  } else {
-    if (!Card) throw new Error("the plugin registered no Settings card");
+  } else if (Card) {
     render(<Card />);
   }
-  return { open };
+  return { open, hasCard: Boolean(Card) };
 }
 
 const hello = (extra: Json = {}) => ({
@@ -195,17 +170,6 @@ const hello = (extra: Json = {}) => ({
   publicGuestUrl: "wss://omarchy.example.org/_buzz-host",
   ...extra,
 });
-const token = (extra: Json) => ({
-  id: "t1",
-  label: "Anu",
-  role: "guest",
-  maxAgents: 2,
-  maxConcurrency: 2,
-  agentCount: 0,
-  allowedRuntimes: ["claude"],
-  ...extra,
-});
-
 beforeEach(() => {
   localStorage.clear();
   resetRemoteMachinesCache();
@@ -217,207 +181,25 @@ afterEach(() => {
   resetRemoteMachinesCache();
 });
 
-it("keeps the Self-hosted Agents card link-only with no machine status or polling", async () => {
+it("registers no Self-hosted Agents Settings card and polls no machine on load", async () => {
   addRemoteMachine({
     name: "Omarchy",
     url: "wss://omarchy.example.org/_buzz-host",
   });
   const calls = stubHost({});
-  const { open } = await mountPlugin(corePlugin);
-  expect(
-    screen.getByText(
-      "Connect and manage the machines that run your self-hosted agents in Agent setup.",
-    ),
-  ).toBeVisible();
-  expect(screen.queryByText("Online")).toBeNull();
-  expect(screen.queryByText("Offline")).toBeNull();
-  expect(screen.queryByText("Shared access")).toBeNull();
-  expect(screen.queryByLabelText(/Server/)).toBeNull();
-  expect(screen.queryByLabelText(/Access token/)).toBeNull();
+  const { hasCard } = await mountPlugin(corePlugin);
+  // Machines are managed on Buzz's Machines page now.
+  expect(hasCard).toBe(false);
   expect(calls).toEqual([]);
-  await userEvent.click(
-    screen.getByRole("button", { name: "Manage machines" }),
-  );
-  expect(open).toHaveBeenCalledWith({
-    version: 1,
-    kind: "settings",
-    section: "agents",
-    provider: SELF_HOSTED_TYPE_KEY,
-  });
-  expect(() => parseOpenTarget(open.mock.calls[0]?.[0])).not.toThrow();
 });
 
-it("lists Host Sharing guest invites as readable rows and hides admin tokens and revoked invites", async () => {
-  addRemoteMachine({
-    name: "Omarchy",
-    url: "wss://omarchy.example.org/_buzz-host",
-  });
-  const tokens = [
-    token({ id: "a", label: "Anu", agentCount: 1 }),
-    token({
-      id: "b",
-      label: "Ben",
-      ownerPubkey: "ab".repeat(32),
-      allowHostDesktop: true,
-    }),
-    token({ id: "c", label: "Cy" }),
-    token({ id: "d", label: "Dee", revokedAt: 1 }),
-    token({ id: "e", label: "Admin token", role: "admin" }),
-  ];
-  const { client } = stubClient({
-    hello: () => hello(),
-    "tokens.list": () => ({ tokens }),
-  });
-  await mountPlugin(sharingPlugin, { client });
-  expect(await screen.findByText("Anu")).toBeVisible();
-  expect(screen.getByText("1/2 agents · Sandboxed · In use")).toBeVisible();
-  expect(
-    screen.getByText("0/2 agents · Trusted host access · Invited via Buzz DM"),
-  ).toBeVisible();
-  expect(
-    screen.getByText("0/2 agents · Sandboxed · Not used yet"),
-  ).toBeVisible();
-  expect(screen.queryByText("Admin token")).toBeNull();
-  expect(screen.queryByText("Dee")).toBeNull();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Show revoked invites (1)" }),
-  );
-  expect(screen.getByText(/Dee · 0\/2 agents · revoked/)).toBeVisible();
-});
-
-it("revokes a Host Sharing invite", async () => {
-  addRemoteMachine({
-    name: "Omarchy",
-    url: "wss://omarchy.example.org/_buzz-host",
-  });
-  let tokens = [token({ id: "a", label: "Anu" })];
-  const { calls, client } = stubClient({
-    hello: () => hello(),
-    "tokens.list": () => ({ tokens }),
-    "tokens.revoke": ({ id }) => {
-      tokens = tokens.map((item) =>
-        item.id === id ? { ...item, revokedAt: 1 } : item,
-      );
-      return {};
-    },
-  });
-  await mountPlugin(sharingPlugin, { client });
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Revoke Anu" }),
-  );
-  await waitFor(() =>
-    expect(calls.some((call) => call.method === "tokens.revoke")).toBe(true),
-  );
-  expect(
-    await screen.findByRole("button", { name: "Show revoked invites (1)" }),
-  ).toBeVisible();
-});
-
-it("denies Host Sharing admin controls to guests", async () => {
-  addRemoteMachine({
-    name: "Friend's",
-    url: "wss://friend.example.org/_buzz-host",
-    token: "bhg_x",
-  });
-  const { calls, client } = stubClient({
-    hello: () => hello({ role: "guest", label: "Me" }),
-  });
-  await mountPlugin(sharingPlugin, { client });
-  expect(
-    await screen.findByText(/Only the machine's admin can invite people/),
-  ).toBeVisible();
-  expect(screen.queryByRole("button", { name: "+ Invite" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Revoke/ })).toBeNull();
-  expect(calls.some((call) => call.method.startsWith("tokens."))).toBe(false);
-});
-
-it("creates a Host Sharing token and sends its invite in a Buzz DM", async () => {
-  addRemoteMachine({
-    name: "Omarchy",
-    url: "wss://omarchy.example.org/_buzz-host",
-  });
-  const send = vi.fn(() => "event-1");
-  const { calls, client } = stubClient({
-    hello: () => hello(),
-    "tokens.list": () => ({ tokens: [] }),
-    "tokens.create": (params) => ({
-      token: "bhg_0123456789abcdef",
-      inviteUrl:
-        "wss://omarchy.example.org/_buzz-host#token=bhg_0123456789abcdef",
-      record: { label: params.label },
-    }),
-  });
-  await mountPlugin(sharingPlugin, {
-    client,
-    dm: {
-      people: [{ pubkey: "cd".repeat(32), name: "Anu", username: "anu" }],
-      send,
-    },
-  });
-  await userEvent.click(
-    await screen.findByRole("button", { name: "+ Invite" }),
-  );
-  expect(
-    screen.getByText("Limits & permissions").closest("details"),
-  ).not.toHaveAttribute("open");
-  await userEvent.click(await screen.findByRole("button", { name: /^Anu/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Send Invite" }));
-  await waitFor(() => expect(send).toHaveBeenCalled());
-  expect(
-    calls.find((call) => call.method === "tokens.create")?.params,
-  ).toMatchObject({
-    label: "Anu",
-    ownerPubkey: "cd".repeat(32),
-    maxAgents: 2,
-    maxConcurrency: 2,
-    allowHostDesktop: false,
-    allowSandboxDesktop: true,
-  });
-  expect(send).toHaveBeenCalledWith(
-    "dm-1",
-    expect.stringContaining("```buzz-host-invite"),
-  );
-  expect(await screen.findByText(/Invite sent to Anu in Buzz/)).toBeVisible();
-});
-
-it("keeps the created Host Sharing link available when DM delivery fails", async () => {
-  addRemoteMachine({
-    name: "Omarchy",
-    url: "wss://omarchy.example.org/_buzz-host",
-  });
-  const send = vi.fn();
-  const { calls, client } = stubClient({
-    hello: () => hello(),
-    "tokens.list": () => ({ tokens: [] }),
-    "tokens.create": (params) => ({
-      token: "bhg_fedcba9876543210",
-      inviteUrl:
-        "wss://omarchy.example.org/_buzz-host#token=bhg_fedcba9876543210",
-      record: { label: params.label },
-    }),
-  });
-  await mountPlugin(sharingPlugin, {
-    client,
-    dm: {
-      people: [{ pubkey: "cd".repeat(32), name: "Anu", username: "anu" }],
-      send,
-      fail: true,
-    },
-  });
-  await userEvent.click(
-    await screen.findByRole("button", { name: "+ Invite" }),
-  );
-  await userEvent.click(await screen.findByRole("button", { name: /^Anu/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Send Invite" }));
-  expect(await screen.findByText(/sending it failed/)).toBeVisible();
-  expect(calls.some((call) => call.method === "tokens.create")).toBe(true);
-  expect(send).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("Invite link")).toHaveValue(
-    "wss://omarchy.example.org/_buzz-host#token=bhg_fedcba9876543210",
-  );
-  expect(
-    screen.getByRole("button", { name: "Copy invite link" }),
-  ).toBeVisible();
+it("keeps the retired Host Sharing plugin inert, even with a client", async () => {
+  const client = { call: vi.fn() };
+  const { hasCard } = await mountPlugin(sharingPlugin, { client });
+  // Sharing moved to the Machines page's Share dialog.
+  expect(sharingPlugin.inject).toEqual([]);
+  expect(hasCard).toBe(false);
+  expect(client.call).not.toHaveBeenCalled();
 });
 
 it("accepts a passive invite with Self-hosted Agents while Host Sharing is disabled", async () => {

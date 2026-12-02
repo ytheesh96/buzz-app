@@ -45,13 +45,14 @@ it("maps only Self-hosted Agents through its provider and ships categorized icon
   expect(byId.get("local.buzz-host.orchestrator")?.module).toBe(orchestrator);
   expect(byId.get("local.buzz-host.viewport")?.module).toBe(viewport);
 
-  const expectedHeadings: Record<string, string[]> = {
+  const expectedHeadings: Record<string, string[] | null> = {
     "local.buzz-host": [
       "## Getting started",
       "## What it adds",
       "## Companion plugins",
     ],
-    "local.buzz-host.sharing": ["## Getting started", "## What it adds"],
+    // Retired: its README only points to the Machines page.
+    "local.buzz-host.sharing": null,
     "local.buzz-host.orchestrator": ["## Getting started", "## What it adds"],
     "local.buzz-host.viewport": ["## Getting started", "## What it adds"],
   };
