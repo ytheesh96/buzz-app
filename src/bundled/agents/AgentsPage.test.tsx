@@ -41,6 +41,8 @@ import type {
   AgentViewProps,
   Agents,
   AgentsSnapshot,
+  RegisteredAgentCardAction,
+  RegisteredAgentCardStatus,
   RegisteredAgentType,
   TeamChange,
   FoundAgents,
@@ -198,6 +200,8 @@ function setup(
     },
     teams = [] as AgentsSnapshot["teams"],
     linkTab = false,
+    cardActions = [] as RegisteredAgentCardAction[],
+    cardStatuses = [] as RegisteredAgentCardStatus[],
   } = {},
 ) {
   let snapshot: AgentsSnapshot = {
@@ -525,6 +529,10 @@ function setup(
           ]
         : [],
     registerTab: () => {},
+    registerAction: () => {},
+    addedActions: () => cardActions,
+    registerCardStatus: () => {},
+    cardStatuses: () => cardStatuses,
     controlAttention: () => {},
     recommend: () => {},
     gatewayHarnesses: () => {},
@@ -3827,6 +3835,63 @@ it("opens deletion from the card menu without selecting it and requires confirma
     "aria-selected",
     "true",
   );
+});
+
+it("lists a plugin's card action for the agents it applies to, runs it, and shows a failure on the card", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn(async (_agent: Agent) => {
+    throw new Error("No desktop yet");
+  });
+  const contribution = {
+    key: "viewport/open-desktop",
+    pluginId: "viewport",
+    revision: "1",
+    id: "open-desktop",
+    label: "Open desktop",
+    appliesTo: (agent: Agent) => agent.name === "Ada",
+    run,
+  };
+  const Live = ({ agent }: { agent: Agent }) =>
+    agent.name === "Ada" ? <span>Desktop live</span> : null;
+  const Broken = (): never => {
+    throw new Error("broken mark");
+  };
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  setup([agent("Ada", 1), agent("Bo", 2)], {
+    cardActions: [contribution],
+    cardStatuses: [
+      {
+        key: "viewport/live",
+        pluginId: "viewport",
+        revision: "1",
+        id: "live",
+        component: Live,
+      },
+      // One mark that throws hides only itself.
+      {
+        key: "other/broken",
+        pluginId: "other",
+        revision: "1",
+        id: "broken",
+        component: Broken,
+      },
+    ],
+  });
+  expect(screen.getAllByText("Desktop live")).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "Actions for Bo" }));
+  await screen.findByRole("menuitem", { name: "Copy public key" });
+  expect(
+    screen.queryByRole("menuitem", { name: "Open desktop" }),
+  ).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Actions for Ada" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Open desktop" }),
+  );
+  expect(run).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ name: "Ada" }),
+  );
+  expect(await screen.findByText("No desktop yet")).toBeInTheDocument();
 });
 
 it.each([false, true])(

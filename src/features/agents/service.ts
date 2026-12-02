@@ -552,6 +552,31 @@ export type AgentAddedTab = Readonly<{
   subscribe?: (listener: () => void) => () => void;
 }>;
 export type RegisteredAgentAddedTab = Contribution<AgentAddedTab>;
+/** A row a plugin adds to the actions menu of agent cards on the Agents page
+ * (the "..." button and right-click), for every agent or those `appliesTo`
+ * accepts. */
+export type AgentCardAction = Readonly<{
+  id: string;
+  label: string;
+  /** Drawn before the label. */
+  icon?: ComponentType;
+  /** Whether the row shows for this agent; absent, it shows for each. */
+  appliesTo?: (agent: Agent) => boolean;
+  /** Runs when the row is chosen. A rejection shows on the card. */
+  run(agent: Agent): void | Promise<void>;
+  /** Calls `listener` when `appliesTo` may answer differently. */
+  subscribe?: (listener: () => void) => () => void;
+}>;
+export type RegisteredAgentCardAction = Contribution<AgentCardAction>;
+/** A small mark a plugin draws on agent cards, such as a status dot. The
+ * component decides from `agent` whether to draw anything; it renders nothing
+ * to stay out of the way. Keep it small: the card gives it a line beside the
+ * name. */
+export type AgentCardStatus = Readonly<{
+  id: string;
+  component: ComponentType<{ agent: Agent }>;
+}>;
+export type RegisteredAgentCardStatus = Contribution<AgentCardStatus>;
 /** Standing instructions a plugin gives every turn of every agent this copy
  * of the app runs, or of those `when` accepts, while the plugin is on. */
 export type AgentInstructions = Readonly<{
@@ -1932,6 +1957,15 @@ export type Agents = {
   registerTab(tab: AgentAddedTab): void;
   /** The tabs active plugins add now. */
   addedTabs(): readonly RegisteredAgentAddedTab[];
+  /** Adds a row to agent cards' actions menu while the plugin is on. */
+  registerAction(action: AgentCardAction): void;
+  /** The card actions active plugins add now. */
+  addedActions(): readonly RegisteredAgentCardAction[];
+  /** Adds a small mark, such as a status dot, to agent cards while the plugin
+   * is on. */
+  registerCardStatus(status: AgentCardStatus): void;
+  /** The card marks active plugins add now. */
+  cardStatuses(): readonly RegisteredAgentCardStatus[];
   /** Says the calling plugin shows Attention. Agents' Attention runs on this
    * device only while such a plugin is on; with none, it is off for every
    * agent. */
@@ -2791,6 +2825,8 @@ export class AgentsService extends Service implements Agents {
   }
   private readonly contributions;
   private readonly tabContributions;
+  private readonly actionContributions;
+  private readonly cardStatusContributions;
   private readonly modelRouters;
   /** Each registered type's own `models`, before routes are added, by key. */
   private readonly ownModels = new Map<
@@ -2969,6 +3005,8 @@ export class AgentsService extends Service implements Agents {
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
+    this.actionContributions = createContributions<AgentCardAction>(ctx);
+    this.cardStatusContributions = createContributions<AgentCardStatus>(ctx);
     this.attentionControls = createContributions<{ id: string }>(ctx);
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
     this.addedInstructions = createContributions<AgentInstructions>(ctx);
@@ -3937,10 +3975,9 @@ export class AgentsService extends Service implements Agents {
             if (!identity.deleted) this.followRecommendedHarness(identity);
         }),
         // A new state object, so views reading `addedTabs()` render again.
-        this.tabContributions.subscribe(() => {
-          this.state = Object.freeze({ ...this.state });
-          this.notify();
-        }),
+        this.tabContributions.subscribe(() => this.renderAgain()),
+        this.actionContributions.subscribe(() => this.renderAgain()),
+        this.cardStatusContributions.subscribe(() => this.renderAgain()),
         communities.subscribe(() => {
           const { viewer } = communities.snapshot();
           const kept = this.requests.filter(
@@ -4101,15 +4138,43 @@ export class AgentsService extends Service implements Agents {
     this.tabContributions.register(this.ctx, tab);
     // A new state object, so views asking `when` render again.
     const { subscribe } = tab;
-    if (subscribe)
-      this.ctx.effect(() =>
-        subscribe(() => {
-          this.state = Object.freeze({ ...this.state });
-          this.notify();
-        }),
-      );
+    if (subscribe) this.ctx.effect(() => subscribe(() => this.renderAgain()));
   }
   addedTabs = () => this.tabContributions.snapshot();
+  registerAction(action: AgentCardAction) {
+    if (
+      !action ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(action.id ?? "") ||
+      typeof action.label !== "string" ||
+      !action.label.trim() ||
+      typeof action.run !== "function" ||
+      (action.icon !== undefined && typeof action.icon !== "function") ||
+      (action.appliesTo !== undefined &&
+        typeof action.appliesTo !== "function") ||
+      (action.subscribe !== undefined && typeof action.subscribe !== "function")
+    )
+      throw new Error("Agent card actions need an id, a label and a run");
+    this.actionContributions.register(this.ctx, action);
+    // A new state object, so cards asking `appliesTo` render again.
+    const { subscribe } = action;
+    if (subscribe) this.ctx.effect(() => subscribe(() => this.renderAgain()));
+  }
+  addedActions = () => this.actionContributions.snapshot();
+  registerCardStatus(status: AgentCardStatus) {
+    if (
+      !status ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(status.id ?? "") ||
+      typeof status.component !== "function"
+    )
+      throw new Error("Agent card statuses need an id and a component");
+    this.cardStatusContributions.register(this.ctx, status);
+  }
+  cardStatuses = () => this.cardStatusContributions.snapshot();
+  /** A new state object, so views reading contributions render again. */
+  private renderAgain() {
+    this.state = Object.freeze({ ...this.state });
+    this.notify();
+  }
   controlAttention() {
     this.attentionControls.register(this.ctx, { id: "attention" });
   }

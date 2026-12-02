@@ -63,6 +63,12 @@ export type Page = Readonly<{
    * listed in search and reachable by deep link or from another page.
    */
   primary?: boolean;
+  /**
+   * Keep the page out of search, the sidebar and the dock. It still opens by
+   * link, deep link or `navigation.open`, such as a page that only forwards
+   * an old link. A hidden page is never primary.
+   */
+  hidden?: boolean;
   /** Preferred navigation location for a primary page: a row in the Messages
    * sidebar (the default) or an app in the dock. `topbar` and `toolbar` are
    * pre-dock aliases for `dock`, still accepted.
@@ -87,6 +93,12 @@ export type Page = Readonly<{
   preview?: ComponentType<PagePreviewProps>;
 }>;
 export type RegisteredPage = Contribution<Page>;
+/** A hidden page keeps no navigation entry, so it can't also be primary. */
+function withoutNavigation(page: Page): Page {
+  if (!page.hidden || !page.primary) return page;
+  const { primary: _primary, ...rest } = page;
+  return rest;
+}
 export type PagesReader = {
   snapshot: () => readonly RegisteredPage[];
   subscribe: (listener: () => void) => () => void;
@@ -241,6 +253,7 @@ export class PagesService extends Service implements Pages {
         page.layout !== "workspace") ||
       (page.companion !== undefined && typeof page.companion !== "boolean") ||
       (page.primary !== undefined && typeof page.primary !== "boolean") ||
+      (page.hidden !== undefined && typeof page.hidden !== "boolean") ||
       (page.badge !== undefined && typeof page.badge !== "function") ||
       (page.preview !== undefined && typeof page.preview !== "function")
     ) {
@@ -259,7 +272,9 @@ export class PagesService extends Service implements Pages {
       throw new Error("Invalid page route contract");
     this.contributions.register(
       this.ctx,
-      this.withAcceptedPlacement(this.withAcceptedIcon(page)),
+      this.withAcceptedPlacement(
+        this.withAcceptedIcon(withoutNavigation(page)),
+      ),
     );
   }
   private withAcceptedPlacement(page: Page): Page {

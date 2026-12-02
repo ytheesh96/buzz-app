@@ -281,7 +281,8 @@ export function PageSearch({
   const needle = query.trim().toLowerCase();
   const searchPages: (Omit<SearchDestination, "run"> & { open: () => void })[] =
     [
-      ...orderPages(pages).map((page) => ({
+      // Hidden pages open only by link.
+      ...orderPages(pages.filter((page) => !page.hidden)).map((page) => ({
         key: page.key,
         ...pagePresentation(page),
         open: () => onSelect(page.key),
