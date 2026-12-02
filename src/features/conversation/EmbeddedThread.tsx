@@ -1,11 +1,20 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { ChatCircleIcon } from "../../shared/design-system/icons/index";
+import { Button } from "../../shared/design-system/ui/Button";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
+import { MessageEditScope } from "../messages/MessageEditScope";
 import type { ThreadPanelProps } from "../messages/ThreadPanel";
 import { messageViewKey } from "../messages/view-key";
+import { useChannelWindow } from "../relay/react";
 import {
   ConversationChannel,
+  ConversationComposer,
   ConversationThread,
+  ConversationTimeline,
   useConversation,
 } from "./Conversation";
+import styles from "./EmbeddedChat.module.css";
 import type {
   ConversationHostServices,
   ConversationInteractions,
@@ -40,6 +49,77 @@ export function EmbeddedThread({
     <HostedChannel {...props} threadId={messageId}>
       <ConversationThread messageId={messageId} />
     </HostedChannel>
+  );
+}
+
+export type EmbeddedChatProps = Omit<EmbeddedThreadProps, "messageId"> & {
+  /** Show this thread's replies and reply in it; absent, the channel's top
+   * level, where the composer posts top-level messages. */
+  threadRootId?: string | undefined;
+  /** The top-level composer's accessible name. */
+  label?: string | undefined;
+};
+
+/** One conversation in a narrow pane, such as a viewer's side pane: its
+ * latest messages above its composer. Sending posts exactly where the pane
+ * shows: in `threadRootId`'s thread, or at the channel's top level. */
+export function EmbeddedChat({
+  threadRootId,
+  label,
+  ...props
+}: EmbeddedChatProps & Hosted) {
+  if (threadRootId)
+    return <EmbeddedThread {...props} messageId={threadRootId} />;
+  return (
+    <HostedChannel {...props} active={false}>
+      <TopLevelChat label={label} />
+    </HostedChannel>
+  );
+}
+
+function TopLevelChat({ label }: { label?: string | undefined }) {
+  const { session, channelId, channelName } = useConversation();
+  const channelWindow = useChannelWindow(session.channels, channelId);
+  useEffect(() => {
+    if (channelWindow.status === "idle") session.channels.ensure(channelId);
+  }, [session, channelId, channelWindow.status]);
+  return (
+    <MessageEditScope>
+      <div className={styles.chat}>
+        <div className={styles.history} data-reading-surface="">
+          {!!channelWindow.rows.length && (
+            <ConversationTimeline window={channelWindow} transient />
+          )}
+          {channelWindow.status === "error" || channelWindow.error ? (
+            <div className={styles.note}>
+              <p role="alert" className="text-body-sm">
+                {channelWindow.error ?? "Could not load conversation."}
+              </p>
+              <Button
+                size="sm"
+                onClick={() => session.channels.refresh?.(channelId)}
+              >
+                Retry conversation
+              </Button>
+            </div>
+          ) : (
+            !channelWindow.rows.length &&
+            (channelWindow.status === "ready" ? (
+              <EmptyState
+                icon={<ChatCircleIcon />}
+                title="No messages yet"
+                description="Start the conversation below."
+              />
+            ) : (
+              <LoadingRegion pending label="Loading conversation…">
+                {null}
+              </LoadingRegion>
+            ))
+          )}
+        </div>
+        <ConversationComposer label={label ?? `Message ${channelName}`} />
+      </div>
+    </MessageEditScope>
   );
 }
 

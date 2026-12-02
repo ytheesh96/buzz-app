@@ -7,10 +7,6 @@ import { useReviewSidebarMotion } from "./use-review-sidebar-motion";
 import { readReviewOrigin } from "./use-review-entrance";
 import { VideoPlayer, videoTime } from "./VideoPlayer";
 import { useMediaElementSource } from "./use-media-element-source";
-import {
-  PanelHeader,
-  PanelHeaderLabel,
-} from "../../shared/design-system/ui/PanelHeader";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -24,7 +20,6 @@ import {
   type RefObject,
 } from "react";
 import {
-  SidebarIcon,
   ChatCircleIcon,
   CaretLeftIcon,
   CaretRightIcon,
@@ -49,6 +44,7 @@ import { parseMediaTimeReply } from "./media-timecode";
 import { VideoReviewReactions } from "./VideoReviewReactions";
 import styles from "./Messages.module.css";
 import { MediaReviewFrame } from "./MediaReviewFrame";
+import { ReviewAside, ReviewAsideToggle } from "./ReviewViewer";
 import { ComposerScopeProvider } from "./composer-overlay";
 import { avatarMedia } from "../../shared/avatar-source";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
@@ -453,116 +449,100 @@ function ReviewShell({
               />
             </div>
           )}
-          <IconButton
-            size="compact"
-            aria-label={commentsOpen ? "Hide comments" : "Show comments"}
-            aria-pressed={commentsOpen}
-            onClick={(event) => {
-              prepareSidebarMotion(event.detail > 0);
-              setCommentsMotion(event.detail > 0);
+          <ReviewAsideToggle
+            open={commentsOpen}
+            name="comments"
+            onToggle={(pointer) => {
+              prepareSidebarMotion(pointer);
+              setCommentsMotion(pointer);
               setCommentsOpen(!commentsOpen);
             }}
-            icon={<SidebarIcon size={20} />}
           />
         </>
       }
       sidebar={
-        <aside
-          data-review-chrome=""
-          className={styles.mediaReviewConversation}
-          inert={!commentsOpen}
-          aria-hidden={!commentsOpen || undefined}
-          aria-label="Media comments"
+        <ReviewAside
+          open={commentsOpen}
+          label="Media comments"
+          title="Comments"
+          icon={<ChatCircleIcon size={20} />}
+          actions={
+            rootId ? (
+              <span className={styles.mediaReviewCommentCount}>
+                {replies.length}
+              </span>
+            ) : undefined
+          }
           data-attachment-drop-zone=""
         >
-          <div className={styles.mediaReviewConversationContent}>
-            <div className={styles.mediaReviewThreadHeading}>
-              <PanelHeader
-                variant="compact"
-                title={
-                  <PanelHeaderLabel
-                    title="Comments"
-                    icon={<ChatCircleIcon size={20} />}
-                  />
-                }
-                actions={
-                  rootId ? (
-                    <span className={styles.mediaReviewCommentCount}>
-                      {replies.length}
-                    </span>
-                  ) : undefined
-                }
+          {rootId && source ? (
+            <MessageEditScope>
+              <ReviewComments
+                channelId={channelId}
+                threadRootId={rootId}
+                selectedComment={selectedComment}
+                readingAnchor={readingAnchor}
+                replies={replies}
+                limited={limited}
+                session={session}
+                scope={scope}
+                extensions={extensions}
+                selectAttachment={selectAttachment}
+                canSeekTimecode={timecodeApplies}
+                {...(attachment.kind === "video" && timecodesSeekable
+                  ? { seek }
+                  : {})}
               />
-            </div>
-            {rootId && source ? (
-              <MessageEditScope>
-                <ReviewComments
-                  channelId={channelId}
-                  threadRootId={rootId}
-                  selectedComment={selectedComment}
-                  readingAnchor={readingAnchor}
-                  replies={replies}
-                  limited={limited}
-                  session={session}
-                  scope={scope}
-                  extensions={extensions}
-                  selectAttachment={selectAttachment}
-                  canSeekTimecode={timecodeApplies}
-                  {...(attachment.kind === "video" && timecodesSeekable
-                    ? { seek }
-                    : {})}
-                />
-                {attachment.kind === "video" && (
-                  <div className={styles.mediaReviewTimeOption}>
-                    <span>{videoTime(currentTime)}</span>
-                    <Checkbox
-                      label="Comment at current frame"
-                      checked={includeTime}
-                      onCheckedChange={setIncludeTime}
-                    />
-                  </div>
-                )}
-                <div
-                  className={styles.mediaReviewComposer}
-                  onFocusCapture={() => {
-                    if (attachment.kind === "video") video.current?.pause();
-                  }}
-                >
-                  <MessageComposer
-                    evidenceOwner={hostComposerProvenance}
-                    shown={commentsOpen}
-                    extensions={extensions}
-                    session={session}
-                    scope={scope}
-                    channelId={channelId}
-                    channelName={channelName}
-                    threadRootId={rootId}
-                    editMessages={editMessages}
-                    {...(attachment.kind === "video" && includeTime
-                      ? {
-                          mediaTimeSeconds: currentTime,
-                          replyParentId: attachmentOwner?.id ?? rootId,
-                          mediaTargetUrl: attachment.url,
-                        }
-                      : {})}
-                    hideMediaTimeIndicator
+              {attachment.kind === "video" && (
+                <div className={styles.mediaReviewTimeOption}>
+                  <span>{videoTime(currentTime)}</span>
+                  <Checkbox
+                    label="Comment at current frame"
+                    checked={includeTime}
+                    onCheckedChange={setIncludeTime}
                   />
                 </div>
-              </MessageEditScope>
-            ) : !error ? (
-              <MessageLoading label="Loading comments…" />
-            ) : (
-              <p className={styles.empty} role="alert">
-                {error}
-                {retry && !unavailable && (
-                  <Button size="sm" type="button" onClick={retryThread}>
-                    Retry
-                  </Button>
-                )}
-              </p>
-            )}
-          </div>
-        </aside>
+              )}
+              <div
+                className={styles.mediaReviewComposer}
+                onFocusCapture={() => {
+                  if (attachment.kind === "video") video.current?.pause();
+                }}
+              >
+                <MessageComposer
+                  evidenceOwner={hostComposerProvenance}
+                  shown={commentsOpen}
+                  extensions={extensions}
+                  session={session}
+                  scope={scope}
+                  channelId={channelId}
+                  channelName={channelName}
+                  threadRootId={rootId}
+                  editMessages={editMessages}
+                  {...(attachment.kind === "video" && includeTime
+                    ? {
+                        mediaTimeSeconds: currentTime,
+                        replyParentId: attachmentOwner?.id ?? rootId,
+                        mediaTargetUrl: attachment.url,
+                      }
+                    : {})}
+                  hideMediaTimeIndicator
+                />
+              </div>
+            </MessageEditScope>
+          ) : !error ? (
+            <MessageLoading label="Loading comments…" />
+          ) : (
+            <p className={styles.empty} role="alert">
+              {error}
+              {retry && !unavailable && (
+                <Button size="sm" type="button" onClick={retryThread}>
+                  Retry
+                </Button>
+              )}
+            </p>
+          )}
+        </ReviewAside>
       }
     >
       {(!source &&
