@@ -2,8 +2,12 @@
 // buzz-host client (agents per machine) and its agent type's `machineSharing`
 // adapter (who a machine is shared with). The page draws everything; the
 // plugin owns the wire calls, the same split as an agent's `shareAccess`.
-import { useSyncExternalStore } from "react";
-import type { RemoteMachine } from "../../features/agents/remote-machines";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  refreshRemoteMachine,
+  type RemoteMachine,
+  type RemoteMachineStatus,
+} from "../../features/agents/remote-machines";
 
 export type MachineShareLimits = Readonly<{
   maxAgents: number;
@@ -165,3 +169,23 @@ export function machineAgentsFrom(raw: unknown): readonly MachineAgent[] {
 }
 
 export const isRunning = (agent: MachineAgent) => agent.status === "active";
+
+/**
+ * Check each listed machine that has no status yet, once. The app checks its
+ * machines at startup only, so one added later (an accepted invite, a pairing
+ * link) would otherwise read "Checking…" until someone clicks Check now.
+ */
+export function useCheckNewMachines(
+  machines: readonly RemoteMachine[],
+  statuses: Readonly<Record<string, RemoteMachineStatus>>,
+  refresh: (id: string) => Promise<unknown> = refreshRemoteMachine,
+): void {
+  const started = useRef(new Set<string>());
+  useEffect(() => {
+    for (const machine of machines) {
+      if (statuses[machine.id] || started.current.has(machine.id)) continue;
+      started.current.add(machine.id);
+      void refresh(machine.id);
+    }
+  }, [machines, statuses, refresh]);
+}
