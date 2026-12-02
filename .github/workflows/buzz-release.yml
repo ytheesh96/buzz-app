@@ -381,7 +381,15 @@ jobs:
 
   release:
     needs: [version, build, build-macos]
-    if: github.ref == 'refs/heads/patched' && (inputs.arch == '' || inputs.arch == 'all')
+    # Publish whenever the Linux builds succeed. GitHub's hosted macOS arm64
+    # pool often never assigns a runner (the job is cancelled after ~15 min
+    # with "not acquired by Runner"); that must not block Linux updates. When
+    # build-macos didn't succeed, the release and latest.json omit darwin, and
+    # macOS clients simply pick up the next release that has it.
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/patched' && (inputs.arch == '' || inputs.arch == 'all') &&
+      needs.version.result == 'success' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -392,31 +400,47 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
+          MACOS_RESULT: ${{ needs.build-macos.result }}
         run: |
           set -euo pipefail
           cd dist
+          has_mac=false
+          if [ "$MACOS_RESULT" = success ]; then
+            has_mac=true
+            mac_notes=", macOS Apple Silicon ad-hoc signed DMG + updater tarball"
+          else
+            echo "::warning::build-macos result is '$MACOS_RESULT'; publishing Linux-only release"
+            rm -f Buzz_aarch64.app.tar.gz Buzz_aarch64.app.tar.gz.sig Buzz_aarch64.dmg
+            mac_notes="; no macOS build this time (macOS runner unavailable)"
+          fi
           tag_url="${VERSION//+/%2B}"
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag_url}"
           jq -n --arg v "$VERSION" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg n "Patched Buzz (${{ needs.version.outputs.tag }}) at ${GITHUB_SHA::7}" \
             --arg base "$base_url" \
             --rawfile x Buzz_x86_64.AppImage.sig \
-            --rawfile a Buzz_aarch64.AppImage.sig \
-            --rawfile m Buzz_aarch64.app.tar.gz.sig '{
+            --rawfile a Buzz_aarch64.AppImage.sig '{
               version: $v, notes: $n, pub_date: $d,
               platforms: {
                 "linux-x86_64-appimage": {signature: $x, url: "\($base)/Buzz_x86_64.AppImage"},
-                "linux-aarch64-appimage": {signature: $a, url: "\($base)/Buzz_aarch64.AppImage"},
-                "darwin-aarch64": {signature: $m, url: "\($base)/Buzz_aarch64.app.tar.gz"}
+                "linux-aarch64-appimage": {signature: $a, url: "\($base)/Buzz_aarch64.AppImage"}
               }}' > latest.json
+          if $has_mac; then
+            jq --arg base "$base_url" --rawfile m Buzz_aarch64.app.tar.gz.sig \
+              '.platforms["darwin-aarch64"] = {signature: $m, url: "\($base)/Buzz_aarch64.app.tar.gz"}' \
+              latest.json > latest.json.tmp
+            mv latest.json.tmp latest.json
+          fi
           gh release create "$VERSION" ./* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "Buzz $VERSION" \
-            --notes "Patched Buzz desktop builds (Linux x86_64/aarch64 AppImages, macOS Apple Silicon ad-hoc signed DMG + updater tarball), based on ${{ needs.version.outputs.tag }} at ${GITHUB_SHA::7}."
+            --notes "Patched Buzz desktop builds (Linux x86_64/aarch64 AppImages${mac_notes}), based on ${{ needs.version.outputs.tag }} at ${GITHUB_SHA::7}."
           # Verify public updater manifest and asset URLs resolve cleanly.
           manifest_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
           curl -fsSL --retry 5 --retry-delay 3 "$manifest_url" | jq -e --arg v "$VERSION" '.version == $v' >/dev/null
-          for k in linux-x86_64-appimage linux-aarch64-appimage darwin-aarch64; do
+          for k in $(jq -r '.platforms | keys[]' latest.json); do
             u="$(jq -r --arg k "$k" '.platforms[$k].url' latest.json)"
             curl -fsIL --retry 5 --retry-delay 3 -o /dev/null "$u"
           done
-          curl -fsIL --retry 5 --retry-delay 3 -o /dev/null "$base_url/Buzz_aarch64.dmg"
+          if $has_mac; then
+            curl -fsIL --retry 5 --retry-delay 3 -o /dev/null "$base_url/Buzz_aarch64.dmg"
+          fi
