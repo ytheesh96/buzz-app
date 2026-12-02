@@ -19,7 +19,7 @@ import { isSignInLink, requestSignIn } from "../identity/sign-in-requests";
 import {
   offerMachinePairing,
   parseMachinePairingLink,
-  SELF_HOSTED_SETTINGS_TARGET,
+  MACHINES_PAGE_TARGET,
   type MachinePairing,
 } from "../agents/machine-pairing";
 
@@ -236,7 +236,7 @@ export function bindDeepLinks(
       // Only prefills Add machine; the user confirms before anything is saved.
       held = undefined;
       offerMachinePairing(incoming.pairing);
-      return host.navigation.open(SELF_HOSTED_SETTINGS_TARGET);
+      return host.navigation.open(MACHINES_PAGE_TARGET);
     }
     const invite = incoming.invite;
     if (incoming.authorization) {
