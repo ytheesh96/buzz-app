@@ -542,10 +542,13 @@ export function MachineEditorForm({
  * as the Create agent Run on picker. */
 export function MachineEditorDialog({
   machine,
+  pairing,
   onClose,
   onSaved,
 }: {
   machine?: RemoteMachine | undefined;
+  /** A `buzz://pair` link's prefill for Add machine. */
+  pairing?: MachinePairing | undefined;
   onClose(): void;
   onSaved?: ((machine: RemoteMachine) => void) | undefined;
 }) {
@@ -572,6 +575,7 @@ export function MachineEditorDialog({
       <ProviderDialogFooter value={footer}>
         <MachineForm
           machine={machine}
+          pairing={pairing}
           inputRef={urlInputRef}
           onPendingChange={setPending}
           onCancel={() => setOpen(false)}
