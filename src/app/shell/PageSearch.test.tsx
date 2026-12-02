@@ -827,6 +827,8 @@ it("ranks pages by match when no community is connected", async () => {
         pages={[
           page("test/processes", "Processes"),
           page("test/sessions", "Sessions"),
+          // Opens only by link, so search never lists it.
+          { ...page("test/old-sessions", "Sessions (old link)"), hidden: true },
         ]}
         onSelect={select}
         services={services}

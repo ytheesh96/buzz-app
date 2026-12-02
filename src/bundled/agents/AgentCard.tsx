@@ -79,6 +79,7 @@ export function AgentCard({
   onBestieCelebrated,
   children,
   menu,
+  status,
   ...props
 }: Omit<ComponentProps<"div">, "className" | "children"> & {
   /** Marks the explicitly saved Bestie without adding another card action. */
@@ -93,6 +94,8 @@ export function AgentCard({
   /** Actions below the detail. */
   children?: ReactNode;
   menu?: ReactNode;
+  /** Small marks beside the name, such as a plugin's status dot. */
+  status?: ReactNode;
 }) {
   return (
     <div {...props} className={`${styles.card} ${styles.agentCard}`}>
@@ -162,7 +165,14 @@ export function AgentCard({
         <AgentPortrait agent={agent} community={community} />
       </span>
       <span className={styles.identity}>
-        <span className={`${styles.name} text-label`}>{agent.name}</span>
+        {status ? (
+          <span className={styles.nameRow}>
+            <span className={`${styles.name} text-label`}>{agent.name}</span>
+            <span className={styles.status}>{status}</span>
+          </span>
+        ) : (
+          <span className={`${styles.name} text-label`}>{agent.name}</span>
+        )}
         {detail && (
           <span className={styles.detail}>
             {icon}
