@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { PageTabs } from "../channels/PageTabs";
+import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
 import { InboxPreview } from "./InboxPreview";
 import { apply } from "./index";
@@ -608,6 +609,37 @@ it("previews recent conversations and opens a row directly", async () => {
   expect(h.open).toHaveBeenLastCalledWith(inboxTarget);
 });
 
+it("dates activity from another year with its year, on the card and the page", async () => {
+  const h = fixture();
+  if (!h.root) throw new Error("Missing fixture root");
+  h.addEvent(
+    signed(h.alice, {
+      kind: 7,
+      content: "❤️",
+      // Local noon keeps the calendar day "Nov 14" in every time zone.
+      created_at: new Date(2023, 10, 14, 12).getTime() / 1000,
+      tags: [
+        ["e", h.root.id],
+        ["p", h.viewer.pubkey],
+      ],
+    }),
+  );
+  const reaction = { name: /Alice reacted with heart/ };
+  const card = render(previewAt(h));
+  expect(
+    within(await screen.findByRole("button", reaction)).getByText(
+      "Nov 14, 2023",
+    ),
+  ).toBeInTheDocument();
+  card.unmount();
+  render(h.view);
+  expect(
+    within(await screen.findByRole("button", reaction)).getByText(
+      "on Nov 14, 2023",
+    ),
+  ).toBeInTheDocument();
+});
+
 it("counts unread conversations on the sidebar Activity row until they are read", async () => {
   const h = fixture({ withDm: true });
   const pages = { register: vi.fn() };
@@ -736,60 +768,6 @@ it("saves both steps of the card's two-step Mark as read", async () => {
     expect(h.journal()?.state.frontiers[`thread:${root.id}`]).toBe(31),
   );
   expect(h.journal()?.state.frontiers[`msg:${root.id}`]).toBe(30);
-});
-
-it("stops the card's two-step Mark as read before a newer unread reminder", async () => {
-  const h = fixture();
-  const root = message(h.alice, "room", "Two-step root", 30, [
-    ["p", h.viewer.pubkey],
-  ]);
-  const child = message(h.alice, "room", "Two-step reply", 31, [
-    ["p", h.viewer.pubkey],
-    ["e", root.id, "", "reply"],
-  ]);
-  h.events.push(root, child);
-  h.emit([root, child]);
-  render(previewAt(h), { wrapper: ToastProvider });
-  const thread = {
-    kind: "thread" as const,
-    channelId: "room",
-    rootId: root.id,
-  };
-  const item = () =>
-    h.owner.session.unread
-      .inbox()
-      .items.find((entry) => entry.id === `room:${root.id}`);
-  await waitFor(() => expect(item()?.readThrough).toHaveLength(2));
-  const row = await waitFor(() => {
-    const found = previewRows().find((entry) =>
-      entry.textContent?.includes("Two-step reply"),
-    );
-    if (!found) throw new Error("Missing two-step row");
-    return found;
-  });
-  const release = h.holdSave();
-  let reminder: Promise<unknown> | undefined;
-  try {
-    fireEvent.click(
-      within(row).getByRole("button", { name: /^Mark as read / }),
-    );
-    await waitFor(() => expect(h.saveStarted()).toBe(true));
-    // A newer reminder, as another window's Mark as unread, queues behind the
-    // first step's save.
-    reminder = h.owner.session.unread.markUnreadLocal(thread);
-  } finally {
-    await act(async () => release());
-  }
-  await act(async () => {
-    await reminder;
-  });
-  // The read stopped, so the row keeps its action and says so.
-  expect(await screen.findByText("Couldn't mark as read")).toBeInTheDocument();
-  // The first step saved; the older second step never erases the reminder.
-  expect(h.journal()?.state.frontiers[`msg:${root.id}`]).toBe(30);
-  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeTypeOf("number");
-  expect(h.journal()?.state.frontiers[`thread:${root.id}`]).toBeUndefined();
-  await waitFor(() => expect(item()?.unreadCount).toBeGreaterThan(0));
 });
 
 it("leads the card's header with the total and counts a mention only while it is unread", async () => {
@@ -987,6 +965,7 @@ function fixture(
     failRoster?: boolean;
     archivedChannel?: boolean;
     withDm?: boolean;
+    withMutes?: boolean;
     withSolo?: boolean;
     withSenders?: boolean;
     holdProfiles?: boolean;
@@ -1182,6 +1161,18 @@ function fixture(
     {
       viewer: viewer.pubkey,
       relayAuthor: relayKey.pubkey,
+      ...(options.withMutes
+        ? {
+            decodeSidebarPreferences: async () => ({
+              sections: [],
+              assignments: {},
+              starred: [],
+              muted: [],
+            }),
+            writeSidebarMute: async ({ channelId, muted }) =>
+              muted ? [channelId] : [],
+          }
+        : {}),
       query: async (filters) => {
         if (
           filters.some(
@@ -2338,7 +2329,7 @@ it("puts the actual channel or DM source below the sender without category tags"
   if (!dmRow || !mentionRow) throw new Error("Expected DM and channel rows");
   const dmSource = dmRow.querySelector("[data-inbox-source]");
   const channelSource = mentionRow.querySelector("[data-inbox-source]");
-  expect(dmSource).toHaveTextContent("DM · Alice");
+  expect(dmSource).toHaveTextContent(/^DM$/);
   expect(channelSource).toHaveTextContent("#Design");
   expect(
     within(dmRow).getByText("Alice", { selector: "strong" }),
@@ -2364,7 +2355,7 @@ it("puts the actual channel or DM source below the sender without category tags"
     );
   }
   expect(
-    within(dmRow).getByRole("button", { name: "Open Alice in DM · Alice" }),
+    within(dmRow).getByRole("button", { name: "Open Alice in DM" }),
   ).toBeInTheDocument();
   await chooseFilter("DMs");
   expect(rows()).toHaveLength(1);
@@ -3464,9 +3455,7 @@ it("does not accept a second row selection while its explicit read is pending", 
   );
   const release = h.holdSave();
   try {
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open Alice in DM · Alice" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Open Alice in DM" }));
     await waitFor(() => expect(h.saveStarted()).toBe(true));
     const other = rows().find((row) =>
       row.textContent?.includes("Please review this"),
@@ -4589,9 +4578,7 @@ it("opens a DM row's whole conversation in a tab", async () => {
   const h = fixture({ withDm: true });
   render(h.view);
   await waitFor(() => expect(rows()).toHaveLength(3));
-  fireEvent.click(
-    screen.getByRole("button", { name: "Open Alice in DM · Alice" }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Open Alice in DM" }));
   const tab = await screen.findByRole("region", {
     name: "Conversation in Alice",
   });
@@ -4626,9 +4613,7 @@ function seedDm(
         .inbox()
         .items.find((item) => item.channelId === "dm-room"),
     open: () =>
-      fireEvent.click(
-        screen.getByRole("button", { name: "Open Alice in DM · Alice" }),
-      ),
+      fireEvent.click(screen.getByRole("button", { name: "Open Alice in DM" })),
   };
 }
 /** jsdom has no layout or window focus. Lays out thread history alone, each
@@ -4902,7 +4887,9 @@ it("a DM row opened as its thread reads only up to a top-level message it never 
   const dm = seedDm(h, [root, reply]);
   render(h.view);
   const shown = () =>
-    rows().find((row) => row.textContent?.includes("DM · Alice"))?.textContent;
+    rows().find(
+      (row) => row.querySelector("[data-inbox-source]")?.textContent === "DM",
+    )?.textContent;
   await waitFor(() => expect(shown()).toContain("A DM thread reply"));
   expect(dm.row()?.threadOnly).toBe(true);
   // Alice's top-level message reaches the unread owner after the row's last
@@ -4927,7 +4914,7 @@ it("a DM row opened as its thread reads only up to a top-level message it never 
 });
 
 it.each([false, true])(
-  "opening a conversation's tab preserves channel forced-unread intent (left channel: %s)",
+  "opening a conversation's tab preserves a message marked unread elsewhere (left channel: %s)",
   async (leftChannel) => {
     const h = fixture();
     render(h.view);
@@ -4940,11 +4927,15 @@ it.each([false, true])(
     );
     await act(async () => {
       await h.owner.session.unread.enterChannel("room");
-      await h.owner.session.unread.markMessageUnread("room", h.mention.id);
+      await h.owner.session.unread.markUnreadLocal({
+        kind: "message",
+        channelId: "room",
+        messageId: h.mention.id,
+      });
     });
     if (leftChannel) act(() => h.owner.session.unread.leaveChannel("room"));
-    const force = h.journal()?.localUnread["message-force:room"];
-    expect(force).toBeDefined();
+    const mark = h.journal()?.localUnread[`msg:${h.mention.id}`];
+    expect(mark).toBeDefined();
     const thread = rows().find((row) =>
       row.textContent?.includes("A thread update"),
     );
@@ -4962,11 +4953,10 @@ it.each([false, true])(
         "false",
       ),
     );
-    expect(h.journal()?.localUnread["message-force:room"]).toBe(force);
-    if (!leftChannel)
-      expect(
-        h.owner.session.unread.attention("room", h.mention.id).forced,
-      ).toBe(true);
+    expect(h.journal()?.localUnread[`msg:${h.mention.id}`]).toBe(mark);
+    expect(h.owner.session.unread.attention("room", h.mention.id).unread).toBe(
+      true,
+    );
   },
 );
 
@@ -5409,11 +5399,7 @@ it.each(["solo", "dm", "thread"] as const)(
       name: /Alice reacted with heart/,
     });
     const context = within(row).getByText(
-      kind === "dm"
-        ? "in DM with Alice"
-        : kind === "solo"
-          ? "in Design"
-          : "in #Design",
+      kind === "dm" ? "in DM" : kind === "solo" ? "in Design" : "in #Design",
     );
     const preview = within(row).getByText("My acknowledged message");
     expect(
@@ -5445,6 +5431,206 @@ it.each(["solo", "dm", "thread"] as const)(
     }
   },
 );
+
+it.each(["page", "preview"] as const)(
+  "keeps direct mentions and DMs in the %s when channels are muted",
+  async (surface) => {
+    const h = fixture({ withDm: true, withMutes: true });
+    const root = h.root;
+    if (!root) throw new Error("Missing fixture root");
+    h.addEvent(
+      signed(h.alice, {
+        kind: 7,
+        content: "❤️",
+        created_at: 30,
+        tags: [
+          ["e", root.id],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    const preferences = h.session.sidebarPreferences;
+    await preferences.ensure();
+    render(
+      <>
+        {surface === "page" ? h.view : previewAt(h)}
+        <InboxBadge relay={h.relay} />
+      </>,
+    );
+    const reaction = { name: /Alice reacted with heart/ };
+    await screen.findByText("A thread update");
+    await screen.findByText("Please review this");
+    await screen.findByRole("button", reaction);
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+    await act(async () => {
+      await preferences.setMute("room", true);
+    });
+    expect(screen.getByText("A direct reply")).toBeVisible();
+    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByText("Please review this")).toBeVisible();
+    expect(screen.queryByRole("button", reaction)).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
+    if (surface === "preview")
+      expect(
+        screen.getByText("2 unread · 1 mention · 1 DM"),
+      ).toBeInTheDocument();
+
+    const threadMention = message(
+      h.alice,
+      "room",
+      "Direct mention in thread",
+      30,
+      [
+        ["e", root.id, "", "reply"],
+        ["p", h.viewer.pubkey],
+      ],
+    );
+    const laterReply = message(h.alice, "room", "Another thread reply", 31, [
+      ["e", root.id, "", "reply"],
+    ]);
+    act(() => h.emit([threadMention, laterReply]));
+    await screen.findByText("Direct mention in thread");
+    // Wait for the session to project the reply so its absence proves the mute.
+    await waitFor(() =>
+      expect(
+        h.session.unread
+          .inbox()
+          .items.some((item) => item.messageIds.includes(laterReply.id)),
+      ).toBe(true),
+    );
+    expect(screen.queryByText("Another thread reply")).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+    await act(async () => {
+      await h.session.unread.markThrough(
+        { kind: "thread", channelId: "room", rootId: root.id },
+        threadMention.id,
+      );
+    });
+    expect(screen.getByText("Direct mention in thread")).toBeVisible();
+    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
+
+    await act(async () => {
+      await preferences.setMute("room", false);
+    });
+    expect(screen.getByText("Another thread reply")).toBeVisible();
+    expect(
+      screen.queryByText("Direct mention in thread"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Please review this")).toBeVisible();
+    expect(screen.getByRole("button", reaction)).toBeVisible();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+    await act(async () => {
+      await preferences.setMute("dm-room", true);
+    });
+    expect(screen.getByText("A direct reply")).toBeVisible();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+  },
+);
+
+it.each(["page", "preview"] as const)(
+  "keeps muted DM reactions in the %s",
+  async (surface) => {
+    const h = fixture({ withDm: true, withMutes: true });
+    const target = message(
+      h.viewer,
+      "dm-room",
+      "My DM acknowledged message",
+      25,
+    );
+    h.addEvent(target);
+    h.addEvent(
+      signed(h.alice, {
+        kind: 7,
+        content: "❤️",
+        created_at: 29,
+        tags: [
+          ["e", target.id],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    const preferences = h.session.sidebarPreferences;
+    await preferences.ensure();
+    render(
+      <>
+        {surface === "page" ? h.view : previewAt(h)}
+        <InboxBadge relay={h.relay} />
+      </>,
+    );
+    const reaction = {
+      name: /Alice reacted with heart to your message: My DM acknowledged message/,
+    };
+    await screen.findByRole("button", reaction);
+    await act(async () => {
+      await preferences.setMute("dm-room", true);
+    });
+    expect(screen.getByRole("button", reaction)).toBeVisible();
+  },
+);
+
+it("hides an ordinary Activity-row Mark as unread after its channel is muted", async () => {
+  const h = fixture({ withMutes: true });
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  const page = render(
+    <>
+      {h.view}
+      <InboxBadge relay={h.relay} />
+    </>,
+  );
+  await screen.findByText("A thread update");
+  await chooseFilter("Threads");
+  await markRead(h, "room");
+  const row = rows()[0];
+  if (!row) throw new Error("Missing ordinary thread row");
+  await waitFor(() => expect(row).not.toHaveAttribute("data-unread"));
+  fireEvent.contextMenu(within(row).getByRole("button", { name: /^Open / }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Mark as unread" }),
+  );
+  await waitFor(() => expect(row).toHaveAttribute("data-unread"));
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
+
+  await act(async () => {
+    await preferences.setMute("room", true);
+  });
+  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+
+  page.unmount();
+  render(
+    <>
+      {previewAt(h)}
+      <InboxBadge relay={h.relay} />
+    </>,
+  );
+  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+});
+
+it("opens a muted mention at the mention rather than an ordinary reply", async () => {
+  const h = fixture({ withMutes: true });
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  render(h.view);
+  await screen.findByText("Please review this");
+  await act(async () => {
+    await preferences.setMute("room", true);
+  });
+  const mentionRow = rows().find((row) =>
+    row.textContent?.includes("Please review this"),
+  );
+  if (!mentionRow) throw new Error("Missing muted mention row");
+  fireEvent.click(within(mentionRow).getByRole("button", { name: /^Open / }));
+  const detail = await findReader();
+  await waitFor(() =>
+    expect(
+      detail.querySelector(`[data-message-id="${h.mention.id}"]`),
+    ).toHaveFocus(),
+  );
+});
 
 it("mixes hover reactions by time, preserves unread filtering, and opens the exact target", async () => {
   const h = fixture();

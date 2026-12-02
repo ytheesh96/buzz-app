@@ -12,6 +12,7 @@ import { ChannelsPage } from "./ChannelsPage";
 import { ConversationWorkspace, PageTabs } from "./PageTabs";
 import { registerCanvas } from "./canvas-panel";
 import { registerRemoteFiles } from "./remote-files-panel";
+import { registerPins } from "./pins-panel";
 import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
 import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
 import { isApplePlatform } from "../../features/shortcuts/format";
@@ -68,6 +69,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.reflect.get("sidebarSections")?.registerSource?.(teamSidebarSource);
   registerCanvas(ctx);
   registerRemoteFiles(ctx);
+  registerPins(ctx);
   ctx.conversation.registerCompletion({
     id: "channel-typeahead",
     title: "Channel",
@@ -78,9 +80,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
   extensions.registerTabs((props) => (
     <PageTabs {...props} host={ctx} extensions={extensions} />
   ));
-  extensions.registerWorkspace((props) => (
-    <ConversationWorkspace {...props} host={ctx} extensions={extensions} />
-  ));
+  extensions.registerWorkspace(
+    (props) => (
+      <ConversationWorkspace {...props} host={ctx} extensions={extensions} />
+    ),
+    { slots: { headerActions: true, trailing: true, aside: true } },
+  );
   const relay = ctx.relay;
   const navigator = ctx.navigation;
   ctx.conversation.registerMessageAction({
@@ -192,6 +197,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         agents={agents}
         communities={ctx.communityReader}
         membership={membership}
+        seen={ctx.reflect.get("seen")}
       />
     ),
   });

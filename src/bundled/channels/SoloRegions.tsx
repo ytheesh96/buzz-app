@@ -5,6 +5,7 @@ import {
 } from "../../features/channel-navigation/RegionChannelGroup";
 import {
   WorkspaceCompositionContext,
+  RegionWorkspaceHostContext,
   RegionWorkspace,
   RegionChats,
   RegionChatList,
@@ -35,7 +36,6 @@ import { Button } from "../../shared/design-system/ui/Button";
 import {
   SlidersHorizontalIcon,
   DotsThreeIcon,
-  PencilSimpleIcon,
   PlusIcon,
 } from "../../shared/design-system/icons";
 import {
@@ -220,8 +220,22 @@ function RegionFrame({
   const { retryReveal, revealAgain } = sidebar;
   const open = !sidebar.collapsed.includes(sectionKey);
   const { channels, live } = region;
-  const destination = useMemo(
-    () => ({
+  const destination = useMemo(() => {
+    const active = () =>
+      !!binding &&
+      service.snapshot().binding === binding &&
+      !!source &&
+      service.sources().includes(source);
+    const runAction = async (action: () => void | Promise<void>) => {
+      if (!active()) return;
+      setActionError(false);
+      try {
+        await action();
+      } catch {
+        if (active()) setActionError(true);
+      }
+    };
+    return {
       channels,
       live,
       session,
@@ -229,28 +243,24 @@ function RegionFrame({
       pendingClick,
       scope,
       current,
-      active: () =>
-        !!binding &&
-        service.snapshot().binding === binding &&
-        !!source &&
-        service.sources().includes(source),
+      active,
+      runAction,
       retryReveal,
-    }),
-    [
-      channels,
-      live,
-      session,
-      navigator,
-      pendingClick,
-      scope,
-      current,
-      binding,
-      service,
-      source,
-      retryReveal,
-    ],
-  );
-  const { active } = destination;
+    };
+  }, [
+    channels,
+    live,
+    session,
+    navigator,
+    pendingClick,
+    scope,
+    current,
+    binding,
+    service,
+    source,
+    retryReveal,
+  ]);
+  const { runAction } = destination;
   useLayoutEffect(() => {
     if (!revealRequest) return;
     if (revealRequest === current) revealAgain(sectionKey);
@@ -277,15 +287,8 @@ function RegionFrame({
   } catch {
     /* Actions do not fail the region body. */
   }
-  const run = async (action: Pick<SoloRegionAction, "onSelect">) => {
-    if (!active()) return;
-    setActionError(false);
-    try {
-      await action.onSelect();
-    } catch {
-      if (active()) setActionError(true);
-    }
-  };
+  const run = (action: Pick<SoloRegionAction, "onSelect">) =>
+    runAction(() => action.onSelect());
   const recovery = (
     <>
       <p role={region.reason === "failed" ? "alert" : "status"}>
@@ -327,7 +330,7 @@ function RegionFrame({
   );
   const composing = !!source?.composeWorkspaces && !!composeOrdinary;
   // The region's own create action trails its other actions. Composed
-  // workspaces show a direct create as a pencil and a create menu as actions.
+  // workspaces show a create menu as actions.
   const create = actions.find((action) => action.icon === "plus");
   const headerActions = (
     <>
@@ -339,14 +342,10 @@ function RegionFrame({
       {create && (
         <RegionAction
           action={
-            composing
+            composing && create.menu
               ? {
                   ...create,
-                  icon: create.menu ? (
-                    <DotsThreeIcon size={15} strokeWidth={2.5} />
-                  ) : (
-                    <PencilSimpleIcon size={15} />
-                  ),
+                  icon: <DotsThreeIcon size={15} strokeWidth={2.5} />,
                 }
               : create
           }
@@ -365,6 +364,14 @@ function RegionFrame({
       {recovery}
       {composing && <RegionChats all />}
     </>
+  );
+  const workspaceHost = useMemo(
+    () => ({
+      sectionKey,
+      collapsed: sidebar.collapsed,
+      toggle: sidebar.toggle,
+    }),
+    [sectionKey, sidebar.collapsed, sidebar.toggle],
   );
   const body =
     source &&
@@ -392,7 +399,12 @@ function RegionFrame({
                     Chats: RegionChats,
                     ChatList: RegionChatList,
                   }
-                : destinationUi
+                : source.composeWorkspaces
+                  ? destinationUi
+                  : {
+                      ...destinationUi,
+                      Workspace: RegionWorkspace,
+                    }
             }
           />
         )}
@@ -425,7 +437,11 @@ function RegionFrame({
           headerNotice={headerNotice}
         >
           <RegionChannelGroups session={session}>
-            {contents}
+            <RegionWorkspaceHostContext
+              value={source?.composeWorkspaces ? undefined : workspaceHost}
+            >
+              {contents}
+            </RegionWorkspaceHostContext>
           </RegionChannelGroups>
         </SidebarSection>
         {composing ? null : ordinary}
@@ -555,4 +571,5 @@ const destinationUi = {
   Card: RegionCard,
   Disclosure: SoloDisclosure,
   ChannelGroup: RegionChannelGroup,
+  headerMenuActions: true as const,
 };

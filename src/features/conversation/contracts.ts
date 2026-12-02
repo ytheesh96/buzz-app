@@ -5,6 +5,7 @@ import type { VoiceRecording } from "../relay/voice-media";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "../messages/composer-session";
+import type { OutgoingMessage } from "../messages/outgoing-message";
 
 /**
  * Opens a target, such as a plugin panel URL, where the conversation host
@@ -30,16 +31,17 @@ export type ComposerToolProps = Readonly<{
   /** Read-only: who the draft mentions, in draft order. The tool re-renders when
    * this changes; the array keeps its identity while only the prose changes. */
   recipients: readonly Readonly<{ pubkey: string; name: string }>[];
-  /** Solo, alone with agents: who hears the message. Inline mentions decide
-   * when there are any; otherwise the toolbar's agents stand in. `only`
-   * replaces those stand-ins with a non-empty list and `toggle` adds or
-   * removes one, never the last; they also follow each send. While inline
-   * mentions decide, `toggle` adds or removes that mention instead. Absent
-   * elsewhere, where mentions alone decide. */
+  /** Solo, alone with agents: who hears the message. A draft that opens with
+   * an inline mention is for whoever its mentions name; otherwise its
+   * mentions join the toolbar's agents. `only` replaces those agents with a
+   * non-empty list and `toggle` adds or removes one, never the last unless a
+   * mention remains; they also follow each send. `toggle` removes a mention
+   * from the text, and while mentions decide, `only` and `toggle` edit the
+   * mentions instead. Absent elsewhere, where mentions alone decide. */
   audience?:
     | Readonly<{
         recipients: readonly Readonly<{ pubkey: string; name: string }>[];
-        /** True while inline mentions in the text decide, so picks only change the stand-ins. */
+        /** True while inline mentions alone decide, as when the draft opens with one, so picks edit them. */
         named: boolean;
         only(
           recipients: readonly Readonly<{ pubkey: string; name: string }>[],
@@ -113,6 +115,8 @@ export type ReactionToolProps = Readonly<{
   disabled: boolean;
   /** Host-owned reaction intent; revoked when the tool or target is removed. */
   select(emoji: string): boolean;
+  /** Whether the viewer already reacted with this emoji, so selecting it removes that reaction. */
+  reacted?: ((emoji: string) => boolean) | undefined;
 }>;
 export type ComposerTool = Readonly<{
   id: string;
@@ -163,6 +167,8 @@ export type LinkPreviewProps = Readonly<{
    * plugin's own panel. Absent on hosts that predate it. */
   opener?: TargetOpener | undefined;
 }>;
+/** Whether a link preview renderer can draw its cards. */
+export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing leaves the link without a card.
@@ -174,6 +180,15 @@ export type LinkPreviewRenderer = Readonly<{
   /** Claim strength when several renderers match a URL; see `MatchOrder`. */
   order?: MatchOrder | undefined;
   component: ComponentType<LinkPreviewProps>;
+  /** Side-effect free, like a decision provider's `status()`. While it is
+   * `checking` the link has no card; while it is `needs-setup` the host draws
+   * a card that opens `settings`. Absent means always `ready`. Needs
+   * `subscribe` and `settings`. */
+  status?: (() => LinkPreviewStatus) | undefined;
+  /** Calls `listener` when `status()` may have changed. */
+  subscribe?: ((listener: () => void) => () => void) | undefined;
+  /** The id of a Settings card this plugin registers, where setup happens. */
+  settings?: string | undefined;
 }>;
 /** Presentation for a fenced code block, chosen by its info-string language.
  * The host retains the frame and copy action; failure or removal restores the code. */
@@ -293,6 +308,12 @@ export type IdentityMarkProps = Readonly<{
   pubkey: string;
   profiles: RelaySession["profiles"];
 }>;
+export type LinkPreviewSettings = Readonly<{
+  /** True while that plugin Settings card is registered and visible, so Settings can open it. */
+  has(section: string): boolean;
+  subscribe(listener: () => void): () => void;
+  open(section: string): void;
+}>;
 export type ConversationExtensions = Readonly<{
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
@@ -304,9 +325,32 @@ export type ConversationExtensions = Readonly<{
   completions?: ContributionReader<ComposerCompletion>;
   links?: ContributionReader<LinkRenderer>;
   linkPreviews?: ContributionReader<LinkPreviewRenderer>;
+  /** Plugin Settings cards by `plugin/card` key, for a link preview's setup card. */
+  settings?: LinkPreviewSettings | undefined;
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
+  sendGates?: ContributionReader<SendGate>;
 }>;
+/** Decides whether a message a conversation composer is about to publish
+ * goes out now. The host asks gates in contribution-key order, after the
+ * composer's own prompts and uploads; the first gate that answers true or
+ * `{ refuse }` with a non-blank reason decides. `hold` must answer at once:
+ * true keeps the message, so the host clears the draft as sent and forgets
+ * the message (save it first, then publish it later with `publish`).
+ * `{ refuse }` sends nothing: the draft stays as it is and the composer shows
+ * `refuse` as its send error. Any other answer, such as false, a blank
+ * reason, a promise or a throw, passes to the next gate, and the host
+ * publishes the message now when no gate decides. A message with a pasted
+ * forward is never offered to gates: it publishes at once, and can't be
+ * refused. */
+export type SendGate = Readonly<{
+  id: string;
+  hold(
+    message: OutgoingMessage,
+    session: RelaySession,
+  ): boolean | Readonly<{ refuse: string }>;
+}>;
+export type { OutgoingMessage };
 
 /** One document revision of the draft an annotator may mark: the projected text
  * completion providers observe, without the selection. `prose` lists its
@@ -422,6 +466,8 @@ export type CompletionSuggestion = Readonly<{
   disabled?: string | undefined;
   /** Final synchronous evidence check; false never falls through to sending. */
   canSelect?: ((key: string) => boolean) | undefined;
+  /** Bundled providers only: called once after the host inserts this choice. */
+  onSelect?: (() => void) | undefined;
 }>;
 export type CompletionResult = Readonly<{
   items: readonly CompletionSuggestion[];
@@ -433,6 +479,10 @@ export type CompletionResult = Readonly<{
   status?: string;
   /** Optional explicit recovery. A new query or disposal revokes this action. */
   retry?: () => void;
+  /** Supplements only: something in the provider's whole source, not only its
+   * shown rows, has or extends the typed name, or that source is still
+   * loading. A terminator then never accepts the winner's exact match. */
+  holdAutoSelect?: boolean;
 }>;
 export type ComposerCompletionProps = CompletionContext &
   Readonly<{
@@ -446,6 +496,14 @@ export type ComposerCompletion = Readonly<{
   id: string;
   title: string;
   order?: number;
+  /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
+   * it. Adds rows beside the provider that owns the caret when this one's match
+   * has the same `start`; never owns it, so never opens alone. Its rows sit
+   * under a host-drawn `title`, sections in `order` then key. A supplement
+   * that has published nothing holds nothing, so one whose source is still
+   * loading publishes `holdAutoSelect: true` in its mount effect, for every
+   * query. Its `spaceId`, `spacePending`, `agent` and `group` are ignored. */
+  supplement?: true;
   /** Pure syntax matcher. Host prefers the closest trigger; order/key break ties. */
   match(
     observation: ComposerObservation,
@@ -464,9 +522,20 @@ export type ComposerCompletion = Readonly<{
 export type PageTabTarget = {
   channelId: string;
   threadId?: string;
+  /** Invocation branch within threadId, for a page-owned task conversation. */
+  subthreadId?: string;
   messageId?: string;
   unreadSince?: number;
 };
+/** Optional `ConversationWorkspaceProps` a workspace provider renders. */
+/** An aside's width in pixels. A later host may also accept an object form,
+ * such as a share of a wide reader. */
+export type WorkspaceAsideWidth = number;
+export type WorkspaceSlots = Readonly<{
+  headerActions?: true;
+  trailing?: true;
+  aside?: true;
+}>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
   id: string;
@@ -480,6 +549,41 @@ export type ConversationWorkspaceProps = {
   label: string;
   /** Content at the start of history. It scrolls with the messages. */
   intro?: ReactNode;
+  /** Controls in the main tab's toolbar, before the actions menu. */
+  headerActions?: ReactNode;
+  /** A card over the bottom of the main tab's history: the channel
+   * timeline, or the replies when `target` names a thread, so the page
+   * already knows which. At rest its first `restHeight` pixels show below
+   * the latest message. Scrolling over the card grows it, then slides it
+   * up; `expanded` is true once it has grown. `toggle()` grows it to near
+   * the view's top, or back. Render the whole card at rest too: growing
+   * scrolls it into view. */
+  trailing?: {
+    restHeight: number;
+    content(state: { expanded: boolean; toggle(): void }): ReactNode;
+  };
+  /** Content beside the main tab's history. The host places it in a box of
+   * `asideWidth` over the history's end edge, beside its scrollbar, from the
+   * history's top to the reader's bottom; the history and composer keep to
+   * the width beside it. When the reader would get too narrow, the aside
+   * floats over the history and the composer's end instead, shown only
+   * while open. The box draws nothing: the content draws its own card, sizes
+   * to it, and scrolls itself when taller than the box.
+   * Only the content takes pointer input, so the wheel beside or below it
+   * scrolls the history. */
+  aside?: ReactNode;
+  /** The aside's width. Defaults to 320. */
+  asideWidth?: WorkspaceAsideWidth;
+  /** Whether the aside shows: docked by default, floating once opened. The
+   * host closes a floating aside when the reader narrows to it, restores the
+   * docked state when it widens again, and closes the overlay on Escape or a
+   * press outside it, reporting each change. A page drives it from its own
+   * control; without one, a floating aside stays closed. */
+  asideOpen?: boolean;
+  onAsideOpenChange?(open: boolean): void;
+  /** Called with whether the aside floats, once the host first places it and
+   * whenever it moves between docked and floating. */
+  onAsideFloatingChange?(floating: boolean): void;
   /** Actions in the pane's menu and the main tab's context menu. */
   actions?: readonly { label: string; run(): void }[];
   /** Select this panel on entry. Closing it keeps the main conversation. */

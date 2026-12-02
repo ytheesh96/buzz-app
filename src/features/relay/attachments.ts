@@ -52,7 +52,7 @@ export const UPLOAD_FAILURES = {
   image: "Image conversion failed. This HEIC/HEIF photo could not be prepared.",
   ffmpeg:
     "Media conversion requires ffmpeg on this computer (version 8 or newer for HEIC images). Install or update it, then restart the app.",
-  io: "Media preparation could not access temporary storage. Check available disk space and retry.",
+  io: "Media preparation could not access upload storage. Retry, or restart Buzz if it keeps failing.",
   video:
     "Video preparation failed. This recording could not be converted to MP4.",
   capacity: "Uploads are busy. Retry this file shortly.",
@@ -64,6 +64,7 @@ export const UPLOAD_FAILURES = {
     "Videos can be at most 10 minutes long. Trim this recording, then retry.",
   codec:
     "This file’s codec isn’t supported. Use H.264 video and AAC audio, then retry.",
+  type: "This file type isn’t supported.",
   rejected:
     "The server could not accept this file. Its format or metadata may not be supported.",
   denied: "You don’t have permission to upload here.",

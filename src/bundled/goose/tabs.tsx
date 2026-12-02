@@ -2,6 +2,7 @@ import {
   COMMUNITY_SESSION,
   sessionScope,
 } from "../../features/agent-harness/session-scope";
+import { VoiceSettings } from "./VoiceSettings";
 import { ModelDiscoveryRecovery } from "../../features/agents/ModelDiscoveryRecovery";
 // goose's New agent choices and agent settings. Providers, their keys and
 // their models are goose's own: listed from it, and saved into its config.
@@ -36,6 +37,13 @@ import {
   type ModelChoice,
   ModelPicker,
 } from "../../features/agents/ModelPicker";
+import {
+  activeRoute,
+  routeModel,
+  routeOf,
+  useInitialRoute,
+  useModelRoutes,
+} from "../../features/agents/model-routes";
 import {
   OpenedConversation,
   useOpenTranscript,
@@ -101,20 +109,29 @@ type Read<T> = (
   | { status: "error"; error: string; value?: T }
 ) & { scope?: string };
 
-/** `read()` as it settles, read again when `key` changes or on `retry`. A
- * value already shown stays while it is read again, even when that read
- * fails, but only for the same `scope`; another scope's value is never shown. */
+/** Read again when `key` changes or on request. Keep the prior value in the
+ * same scope, even if the read fails. A background reload keeps it ready. */
 function useRead<T>(read: () => Promise<T>, key: string, scope = key) {
   const [state, setState] = useState<Read<T>>({ status: "loading" });
-  const [round, setRound] = useState(0);
+  const [reload, requestReload] = useState<{ background: boolean }>();
+  const last = useRef({ key, reload });
   // biome-ignore lint/correctness/useExhaustiveDependencies: `read` follows `key`.
   useEffect(() => {
     let current = true;
+    const background =
+      !!reload?.background &&
+      reload !== last.current.reload &&
+      key === last.current.key;
+    last.current = { key, reload };
     const kept = (prior: Read<T>) =>
       prior.value === undefined || prior.scope !== scope
         ? {}
         : { value: prior.value, scope };
-    setState((prior) => ({ status: "loading", ...kept(prior) }));
+    setState((prior) =>
+      background && prior.status === "ready" && prior.scope === scope
+        ? prior
+        : { status: "loading", ...kept(prior) },
+    );
     read().then(
       (value) => current && setState({ status: "ready", value, scope }),
       (error: unknown) =>
@@ -128,8 +145,12 @@ function useRead<T>(read: () => Promise<T>, key: string, scope = key) {
     return () => {
       current = false;
     };
-  }, [key, round]);
-  return [state, () => setRound((value) => value + 1)] as const;
+  }, [key, reload]);
+  return [
+    state,
+    () => requestReload({ background: false }),
+    () => requestReload({ background: true }),
+  ] as const;
 }
 
 /** A session the profile can show: one found for a place, or one goose
@@ -146,6 +167,8 @@ type Row = Readonly<{
   sessions?: readonly string[];
   /** Its channel's name, when the community lists it. */
   name?: string;
+  /** Started outside any conversation, such as a watch's or timer's turn. */
+  standalone?: true;
 }>;
 const placeOf = (key: string): Place => {
   const [channelId = key, root] = key.split("/");
@@ -199,7 +222,16 @@ export function activityRows(
   const standalone = starts
     .flatMap(({ id, at, title = "", conversation }): Row[] =>
       conversation === null && at !== undefined
-        ? [{ key: id, sessionId: id, title, at, channelId: "" }]
+        ? [
+            {
+              key: id,
+              sessionId: id,
+              title,
+              at,
+              channelId: "",
+              standalone: true as const,
+            },
+          ]
         : [],
     )
     .reverse()
@@ -255,6 +287,23 @@ export function createTabs({
     return resolved;
   }
 
+  function useModelRefresh(provider: string, reloadInBackground: () => void) {
+    // biome-ignore lint/correctness/useExhaustiveDependencies: refresh when the provider changes.
+    useEffect(() => {
+      if (!provider) return;
+      let current = true;
+      void setup.refreshModels(provider).then(
+        (refreshed) => {
+          if (current && refreshed) reloadInBackground();
+        },
+        () => undefined,
+      );
+      return () => {
+        current = false;
+      };
+    }, [provider]);
+  }
+
   function DefaultControl({ onConfigure }: { onConfigure(): void }) {
     const state = useSyncExternalStore(setup.subscribe, setup.snapshot);
     const [listing, reload] = useRead(
@@ -264,11 +313,12 @@ export function createTabs({
     );
     const current = listing.value?.defaults;
     const id = current?.provider ?? "";
-    const [models, reloadModels] = useRead(
+    const [models, reloadModels, reloadModelsInBackground] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as ModelChoice[])),
       `${id}:${state.readiness}:${!!state.blocking}`,
       id,
     );
+    useModelRefresh(id, reloadModelsInBackground);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     return (
@@ -317,6 +367,9 @@ export function createTabs({
             }}
           />
         </ModelDiscoveryRecovery>
+        <Button size="sm" onClick={onConfigure}>
+          Voice settings
+        </Button>
         {error && <span role="alert">{error}</span>}
       </>
     );
@@ -363,6 +416,7 @@ export function createTabs({
         ) : (
           <p role="status">Loading Goose defaults…</p>
         )}
+        <VoiceSettings settings={runtime.voiceSettings} />
         {error && <p role="alert">{error}</p>}
         <ProviderDialogActions>
           <Button disabled={!!state.blocking || saving} onClick={onClose}>
@@ -432,13 +486,17 @@ export function createTabs({
     const fallback = providers?.defaults.provider;
     const id = value.provider || (deviceDefaults ? "" : fallback) || "";
     const provider = providers?.providers.find((item) => item.id === id);
-    const [models] = useRead(
+    const [models, , reloadModelsInBackground] = useRead(
       () =>
         provider?.configured
           ? setup.models(id)
           : Promise.resolve([] as ModelChoice[]),
       `${id}:${provider?.configured ?? false}:${saves}:${revision}`,
       id,
+    );
+    useModelRefresh(
+      !hideModel && provider?.configured ? id : "",
+      reloadModelsInBackground,
     );
     const named = (key: string | undefined) =>
       providers?.providers.find((item) => item.id === key)?.name ?? key;
@@ -556,6 +614,7 @@ export function createTabs({
         {!hideModel && provider && (provider.configured || rows) && (
           <ModelPicker
             key={`models:${id}`}
+            harness="goose"
             groupByFamily
             modelLabelPrefixes={
               id.startsWith("databricks")
@@ -670,8 +729,13 @@ export function createTabs({
     disabled?: boolean;
     onChange(effort: string): void;
   }>) {
+    // A route picks each turn's level itself.
+    const routed = Boolean(routeOf(choice.model));
     const [efforts, retry] = useRead(
-      () => setup.efforts(choice),
+      () =>
+        routed
+          ? Promise.resolve({ current: "", levels: [] })
+          : setup.efforts(choice),
       `${choice.provider}\u0000${choice.model.trim()}:${revision}`,
     );
     const failed =
@@ -692,13 +756,20 @@ export function createTabs({
         variant={compact ? "compact" : "preference"}
         {...(compact && { align: "end" as const })}
         value={value}
-        {...(!value
+        {...(routed
           ? {
-              valueLabel: fallback ?? "Default",
-              ...(compact && fallback ? { valueSuffix: " · Default" } : {}),
+              valueLabel: "Auto",
+              ...(!compact && {
+                description: "Chosen for each conversation's turns",
+              }),
             }
-          : {})}
-        disabled={disabled}
+          : !value
+            ? {
+                valueLabel: fallback ?? "Default",
+                ...(compact && fallback ? { valueSuffix: " · Default" } : {}),
+              }
+            : {})}
+        disabled={routed || disabled}
         {...(failed && !compact ? { description: failed } : {})}
         groups={[
           {
@@ -874,7 +945,8 @@ export function createTabs({
       const transcript = await history.transcript(
         {
           agent: agent.key,
-          workspace,
+          // Where the conversation's sessions ran.
+          workspace: runtime.folders(agent.key).get(row.key) ?? workspace,
           ...(row.sessionId ? { sessionId: row.sessionId } : {}),
           ...(row.sessions ? { sessions: row.sessions } : {}),
           ...(row.channelId
@@ -891,11 +963,23 @@ export function createTabs({
         signal,
         (pubkey) => runtime.name(agent.key, pubkey),
         reuse,
+        runtime.notices(agent.key),
       );
       return (
         transcript && {
           ...transcript,
-          turns: runtime.prompts(agent.key).shown(transcript.turns),
+          turns: runtime.prompts(agent.key).shown(
+            row.standalone
+              ? transcript.turns
+              : // Without a known place, each turn shows only by its own source.
+                runtime.readableTurns(
+                  agent.key,
+                  row.channelId
+                    ? row
+                    : { ...row, channelId: "", community: true },
+                  transcript.turns,
+                ),
+          ),
         }
       );
     };
@@ -957,13 +1041,14 @@ export function createTabs({
       () => runtime.prompts(agent.key).sessions(),
       [agent.key, live],
     );
-    const { conversations, standalone } = activityRows(
+    const { conversations: all, standalone } = activityRows(
       saved,
       live,
       starts,
       (id) => runtime.channelLabel(agent.key, id),
       (key) => runtime.source(agent.key, key),
     );
+    const conversations = runtime.readableRows(agent.key, all);
     // The opened conversation's session: a thread's saved or live one, else
     // its channel's, read again each render so a first save is picked up.
     // With neither, its transcript finds the place's sessions by their goose
@@ -1195,6 +1280,7 @@ export function createTabs({
   }
 
   function CreateModel({
+    agent,
     config,
     onChange,
     onReadyChange,
@@ -1205,13 +1291,20 @@ export function createTabs({
     // A pick here takes the agent off Recommended, from what it runs on.
     const resolved = useRecommended(onRecommended(config));
     const current = offRecommended(running(config, resolved));
+    useInitialRoute(
+      "goose",
+      !agent && !onRecommended(config),
+      current.model,
+      (model) => onChange({ ...current, model, effort: "" }),
+    );
     const [open, setOpen] = useState(false);
     const [listing, reload] = useRead(() => setup.providers(), "providers");
     const provider = current.provider || listing.value?.defaults.provider || "";
-    const [models, reloadModels] = useRead(
+    const [models, reloadModels, reloadModelsInBackground] = useRead(
       () => (provider ? setup.models(provider) : Promise.resolve([])),
       provider,
     );
+    useModelRefresh(provider, reloadModelsInBackground);
     const refresh = () => {
       reload();
       reloadModels();
@@ -1229,7 +1322,7 @@ export function createTabs({
     useEffect(() => onReadyChange?.(ready), [onReadyChange, ready]);
     const [thinking] = useRead(
       () =>
-        provider && selectedModel
+        provider && selectedModel && !routeOf(selectedModel)
           ? setup.efforts({ provider, model: selectedModel })
           : Promise.resolve({ current: "", levels: [] }),
       `${provider}\u0000${selectedModel}`,
@@ -1264,6 +1357,7 @@ export function createTabs({
         >
           <ModelPicker
             compact
+            harness="goose"
             groupByFamily
             includeDefault={false}
             resetLabel="Use Goose default"
@@ -1379,6 +1473,9 @@ export function createTabs({
     // Inert in a build that recommends nothing for goose.
     const following = onRecommended(draft) && candidatesFor("goose").length > 0;
     const resolved = useRecommended(following);
+    // The route Automatic runs on, while a plugin offers one.
+    useModelRoutes("goose");
+    const automaticRoute = activeRoute("goose", "", true);
     const manual = (
       <>
         {settingsHost?.typeControl?.(configChanged)}
@@ -1388,7 +1485,14 @@ export function createTabs({
           rows
           value={draft}
           onChange={(choice) =>
-            setDraft(offRecommended({ ...draft, ...choice }))
+            setDraft(
+              offRecommended({
+                ...draft,
+                ...choice,
+                // A route picks each turn's level itself.
+                ...(routeOf(choice.model) ? { effort: "" } : {}),
+              }),
+            )
           }
         />
         <ThinkingField
@@ -1415,7 +1519,7 @@ export function createTabs({
             throw new Error(
               "Clear the model and thinking overrides to use the target’s defaults.",
             );
-          if (next.model) {
+          if (next.model && !routeOf(next.model)) {
             const provider =
               next.provider || (await setup.providers()).defaults.provider;
             if (
@@ -1474,13 +1578,23 @@ export function createTabs({
                   {...runsOnDetails(
                     { title: "Goose", icon: GooseLogoIcon },
                     resolved,
+                    automaticRoute,
                   )}
                   onChange={(on) =>
-                    // Manual starts from the recommendation it ran on.
+                    // Manual starts from the recommendation it ran on, or
+                    // from its Automatic route on that provider.
                     setDraft(
                       on
                         ? readConfig(withRecommended(draft))
-                        : offRecommended(running(draft, resolved)),
+                        : offRecommended(
+                            automaticRoute
+                              ? {
+                                  ...running(draft, resolved),
+                                  model: routeModel(automaticRoute.id),
+                                  effort: "",
+                                }
+                              : running(draft, resolved),
+                          ),
                     )
                   }
                 >

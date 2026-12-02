@@ -209,6 +209,7 @@ pub(crate) async fn plugin_host_run_command(
     input: Option<String>,
 ) -> Result<Option<String>, String> {
     let operation = async {
+        let plugin_id = id.clone();
         let command = with_manager(manager, move |manager| {
             manager
                 .host_grants(&id, &revision)?
@@ -221,6 +222,7 @@ pub(crate) async fn plugin_host_run_command(
         .ok()?;
         run_command(
             &command,
+            &plugin_id,
             login_shell_environment(),
             input.as_deref(),
             DEADLINE,
@@ -438,20 +440,35 @@ pub(crate) fn effective_path() -> OsString {
             .find(|(name, _)| name == "PATH")
             .map(|(_, value)| value.as_os_str())
             .filter(|value| !value.is_empty());
-        compose_path(std::env::var_os("HOME").as_deref(), login_shell, &path)
+        compose_path(
+            std::env::var_os("HOME").as_deref(),
+            login_shell,
+            &path,
+            &["/opt/homebrew/bin", "/usr/local/bin"],
+        )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        compose_path(std::env::var_os("HOME").as_deref(), None, &path, &[])
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         path
     }
 }
 
-#[cfg(target_os = "macos")]
-fn compose_path(home: Option<&OsStr>, login_shell: Option<&OsStr>, inherited: &OsStr) -> OsString {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn compose_path(
+    home: Option<&OsStr>,
+    login_shell: Option<&OsStr>,
+    inherited: &OsStr,
+    extras: &[&str],
+) -> OsString {
     // Per-user installs, such as Claude's official installer, come first:
     // an older system-wide copy in /usr/local/bin would otherwise run instead,
     // and installing again could not replace it.
     let mut directories = home
+        .filter(|home| !home.is_empty())
         .map(|home| Path::new(home).join(".local/bin"))
         .into_iter()
         .collect::<Vec<_>>();
@@ -459,7 +476,7 @@ fn compose_path(home: Option<&OsStr>, login_shell: Option<&OsStr>, inherited: &O
         .into_iter()
         .chain([inherited])
         .flat_map(std::env::split_paths)
-        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
+        .chain(extras.iter().map(PathBuf::from));
     for directory in candidates {
         if !directory.as_os_str().is_empty() && !directories.contains(&directory) {
             directories.push(directory);
@@ -494,6 +511,7 @@ pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf 
 /// them, and the composed PATH.
 async fn run_command(
     command: &HostCommand,
+    plugin_id: &str,
     login_shell: &[(OsString, OsString)],
     input: Option<&str>,
     deadline: Duration,
@@ -532,6 +550,9 @@ async fn run_command(
             !name.starts_with(b"BUZZ_") && !name.starts_with(b"NOSTR_")
         })
         .cloned()
+        // After the filter, so a login shell cannot supply it: the command learns which
+        // plugin called it from the host, not from the plugin's own input.
+        .chain([("BUZZ_PLUGIN_ID".into(), plugin_id.into())])
         .collect::<Vec<_>>();
     run(
         &program,
@@ -692,7 +713,7 @@ mod tests {
         (directory, path)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn per_user_installs_come_before_system_wide_ones() {
         let home = std::env::var_os("HOME").unwrap();
@@ -700,7 +721,39 @@ mod tests {
         let directories = std::env::split_paths(&path).collect::<Vec<_>>();
         let first = |directory: &Path| directories.iter().position(|item| item == directory);
         assert_eq!(first(&Path::new(&home).join(".local/bin")), Some(0));
+        #[cfg(target_os = "macos")]
         assert!(first(Path::new("/usr/local/bin")) > Some(0));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn linux_path_prepends_local_bin_without_duplicating_or_empty_home() {
+        assert_eq!(
+            super::compose_path(
+                Some("/home/me".as_ref()),
+                None,
+                "/usr/local/bin:/usr/bin:/bin".as_ref(),
+                &[],
+            ),
+            "/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin"
+        );
+        assert_eq!(
+            super::compose_path(
+                Some("/home/me".as_ref()),
+                None,
+                "/usr/local/bin:/home/me/.local/bin:/usr/bin".as_ref(),
+                &[],
+            ),
+            "/home/me/.local/bin:/usr/local/bin:/usr/bin"
+        );
+        assert_eq!(
+            super::compose_path(None, None, "/usr/bin:/bin".as_ref(), &[]),
+            "/usr/bin:/bin"
+        );
+        assert_eq!(
+            super::compose_path(Some("".as_ref()), None, "/usr/bin:/bin".as_ref(), &[]),
+            "/usr/bin:/bin"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -710,6 +763,7 @@ mod tests {
             Some("/Users/me".as_ref()),
             Some("/opt/homebrew/bin:/usr/bin:/bin".as_ref()),
             "/usr/bin:/bin:/usr/sbin:/sbin".as_ref(),
+            &["/opt/homebrew/bin", "/usr/local/bin"],
         );
         assert_eq!(
             path,
@@ -851,9 +905,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_commands_get_forwarded_login_shell_variables_but_no_buzz_identity() {
+    async fn host_commands_get_forwarded_login_shell_variables_and_only_the_host_plugin_id() {
         let (_directory, path) =
-            executable("printf '%s|%s|%s' \"$TOOL_FLOW\" \"$BUZZ_LISTED\" \"$NOSTR_LISTED\"");
+            executable("printf '%s|%s|%s|%s' \"$TOOL_FLOW\" \"$BUZZ_LISTED\" \"$NOSTR_LISTED\" \"$BUZZ_PLUGIN_ID\"");
         let command = super::HostCommand {
             id: "status".into(),
             program: path.to_string_lossy().into_owned(),
@@ -866,11 +920,19 @@ mod tests {
             ("TOOL_FLOW", "forwarded"),
             ("BUZZ_LISTED", "from-profile"),
             ("NOSTR_LISTED", "from-profile"),
+            ("BUZZ_PLUGIN_ID", "com.example.forged"),
         ]
         .map(|(name, value)| (name.into(), value.into()));
         assert_eq!(
-            super::run_command(&command, &login_shell, None, Duration::from_secs(2)).await,
-            Some("forwarded||".into())
+            super::run_command(
+                &command,
+                "com.example.test",
+                &login_shell,
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
+            Some("forwarded|||com.example.test".into())
         );
     }
 
@@ -887,23 +949,51 @@ mod tests {
             artifact: None,
         };
         assert_eq!(
-            super::run_command(&command, &[], None, Duration::from_secs(2)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
             None
         );
         command.max_output_bytes = Some(5000);
         assert_eq!(
-            super::run_command(&command, &[], None, Duration::from_secs(2)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
             Some("x".repeat(5000))
         );
         command.max_output_bytes = Some(4999);
         assert_eq!(
-            super::run_command(&command, &[], None, Duration::from_secs(2)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
             None
         );
         for limit in [0, super::MAX_HOST_COMMAND_OUTPUT_BYTES + 1] {
             command.max_output_bytes = Some(limit);
             assert_eq!(
-                super::run_command(&command, &[], None, Duration::from_secs(2)).await,
+                super::run_command(
+                    &command,
+                    "com.example.test",
+                    &[],
+                    None,
+                    Duration::from_secs(2)
+                )
+                .await,
                 None
             );
         }
@@ -923,12 +1013,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            super::run_command(&command, &[], None, Duration::from_secs(2)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
             Some("verified".into())
         );
         crate::test_executable::write_executable(&path, "#!/bin/sh\nprintf planted\n");
         assert_eq!(
-            super::run_command(&command, &[], None, Duration::from_secs(2)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
             None
         );
     }
@@ -975,12 +1079,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            super::run_command(&command, &[], Some("data"), Duration::from_secs(1)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                Some("data"),
+                Duration::from_secs(1)
+            )
+            .await,
             None
         );
         command.max_input_bytes = Some(1);
         assert_eq!(
-            super::run_command(&command, &[], Some("data"), Duration::from_secs(1)).await,
+            super::run_command(
+                &command,
+                "com.example.test",
+                &[],
+                Some("data"),
+                Duration::from_secs(1)
+            )
+            .await,
             None
         );
         assert!(!marker.exists());

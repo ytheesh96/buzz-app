@@ -323,8 +323,7 @@ export function createAgentChoices({
         void library.refresh();
       if (includeLegacy && shared?.snapshot().status === "idle")
         void shared.refresh();
-      if (archive && archives?.snapshot().status === "idle")
-        void archives.ensure();
+      if (archive) void archives?.ensure();
     },
     /** `fresh` rereads inventory even over a read already in flight, as after
      * a change that read may predate. */

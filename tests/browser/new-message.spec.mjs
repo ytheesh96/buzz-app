@@ -21,6 +21,8 @@ const test = base.extend({
   pairingFixture: [false, { scope: "worker" }],
   localAgentActivity: [false, { scope: "worker" }],
   startupFailureFixture: [false, { scope: "worker" }],
+  diagnostics: [false, { scope: "worker" }],
+  installOnlyRecommendations: [[], { scope: "worker" }],
   compiledApp: [buildApp, { scope: "worker" }],
   directorySize: [35, { option: true }],
   app: async ({ compiledApp, page, context, directorySize }, use) => {
@@ -817,10 +819,8 @@ test("profile Message drafts a new DM and restores a hidden one", async ({
       .locator("[data-message-id]", { hasText: "Hello from Avery" })
       .getByRole("button", { name: "View Avery Chen profile" })
       .click();
-    const profile = page.getByRole("complementary", {
-      name: "Profile",
-      exact: true,
-    });
+    // Inline, the default, opens the profile as a sheet over the channel.
+    const profile = page.getByRole("dialog", { name: "Profile", exact: true });
     await profile.getByRole("button", { name: "Message", exact: true }).click();
   };
   await expect(sidebarDm).toHaveCount(0);

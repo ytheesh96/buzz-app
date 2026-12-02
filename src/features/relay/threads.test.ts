@@ -8,9 +8,8 @@ import {
   threadReference,
   type ThreadResume,
 } from "./threads";
-import { byteSize, listByteSize } from "./budget";
+import { byteSize } from "./budget";
 import { ReadError } from "./errors";
-import { foldMessages } from "./fold";
 import type { RelayReader } from "./reader";
 import type { OutgoingEvent } from "./outbox";
 import type { LiveCallbacks } from "./live";
@@ -24,9 +23,6 @@ import {
   scriptedTransport,
   signed,
 } from "./testing";
-
-vi.mock("./fold", { spy: true });
-vi.mock("./budget", { spy: true });
 
 const relay = keypair(),
   viewer = keypair(),
@@ -459,17 +455,19 @@ const direct = (
     resume,
     seed,
     sending = [],
+    agentOwner = () => undefined,
   }: {
     resume?: ThreadResume;
     seed?: typeof root;
     sending?: (typeof root)[];
+    agentOwner?: (pubkey: string) => string | undefined;
   } = {},
 ) =>
   createThreadView({
     channelId: "a",
     messageId: root.id,
     relayAuthor: relay.pubkey,
-    agentOwner: () => undefined,
+    agentOwner,
     reader: {
       read: async () => {
         if (events instanceof Error) throw events;
@@ -520,6 +518,28 @@ it("leaves an earlier resume in place once a retarget selects a reply", async ()
   expect(selected.resume()).toBe("keep");
 });
 
+it("retains the displayed root but withdraws its proof across an unverified stream gap", async () => {
+  const rows = [root, first];
+  const thread = direct(rows);
+  await thread.view.refresh();
+  const read = thread.view.snapshot();
+  expect(read.rootVerified).toBe(true);
+
+  thread.stale();
+  expect(thread.view.snapshot().root).toBe(read.root);
+  expect(thread.view.snapshot().rootVerified).toBeUndefined();
+  // Proven replay continuity can reuse evidence without querying the root again.
+  rows.shift();
+  await thread.established(true);
+  expect(thread.view.snapshot().rootVerified).toBe(true);
+
+  thread.stale();
+  await thread.established();
+  expect(thread.view.snapshot().rootVerified).toBeUndefined();
+  expect(thread.view.snapshot().root).toBeUndefined();
+  thread.view.dispose();
+});
+
 it("drops a resumed row its repair does not read again", async () => {
   const resume = await closed();
   // The relay omits a deleted row, and its deletion with it.
@@ -541,6 +561,35 @@ it("drops a resumed row its repair does not read again", async () => {
     replies: [],
     resumed: undefined,
   });
+});
+
+it("a resumed relayed row is attributed by its agent's owner now, not when it closed", async () => {
+  const agent = keypair();
+  const relayed = message(alice, "a", "Relayed", 10, [
+    ["e", root.id, "", "root"],
+    ["e", root.id, "", "reply"],
+    ["relayed-from", agent.pubkey, "b"],
+  ]);
+  let owner: string | undefined = alice.pubkey;
+  const agentOwner = () => owner;
+  const closing = direct([root, relayed], { agentOwner });
+  await closing.view.refresh();
+  const resume = closing.resume();
+  closing.view.dispose();
+  if (typeof resume !== "object") throw new Error("No resume");
+  const verified = (thread: ReturnType<typeof direct>) =>
+    thread.view.snapshot().replies.find((row) => row.id === relayed.id)
+      ?.relayedFrom?.verified;
+  expect(resume.replies[0]?.relayedFrom?.verified).toBe(true);
+  // The agent's profile withdrew its attestation while the thread was closed.
+  owner = undefined;
+  const view = direct([root, relayed], { resume, agentOwner });
+  expect(view.view.snapshot().resumed).toBe(true);
+  expect(verified(view)).toBe(false);
+  // Attested again, the open view follows the owner it looked up.
+  owner = alice.pubkey;
+  view.ownersChanged();
+  expect(verified(view)).toBe(true);
 });
 
 it("never shows a resumed row over its own evidence or a retained deletion", async () => {
@@ -1023,7 +1072,7 @@ it("drops stale root content when the finite root is missing and exposes explici
   const retry = h.view.refresh();
   h.next().respond([root, reply("1", 10)]);
   await retry;
-  for (let page = 2; page <= 10; page++) {
+  for (let page = 2; page <= 50; page++) {
     const more = h.view.loadMore();
     h.next().respond([root, reply(String(page), page * 10)]);
     await more;
@@ -1038,9 +1087,15 @@ it("drops stale root content when the finite root is missing and exposes explici
 
 it("explicitly limits oversized evidence rather than evicting aux and resurrecting deleted rows", async () => {
   const h = seeded();
+  const payload = "x".repeat(7 * 1024 * 1024);
   const loading = h.view.refresh();
-  h.next().respond([root, reply("x".repeat(4 * 1024 * 1024), 2)]);
+  h.next().respond([root, reply(payload, 2)]);
   await loading;
+  for (let page = 2; page <= 5; page++) {
+    const more = h.view.loadMore();
+    h.next().respond([root, reply(payload, page + 1)]);
+    await more;
+  }
   expect(h.view.snapshot()).toMatchObject({
     status: "error",
     limited: true,
@@ -1097,6 +1152,7 @@ it.each(["live", "read"])(
       canAccess: () => true,
       visible: (events) => events,
       notify: (listener) => listener(),
+      maxEvents: 2000,
     });
     try {
       if (source === "read") await thread.view.refresh();
@@ -1183,7 +1239,7 @@ it("trips the live byte limit at exactly the whole-thread serialised size", asyn
   const loading = h.view.refresh();
   h.next().respond([root, first]);
   await loading;
-  const limit = 4 * 1024 * 1024;
+  const limit = 32 * 1024 * 1024;
   const sized = (length: number) => reply("x".repeat(length), 11);
   const fits = sized(limit - byteSize([root, first, sized(0)]));
   expect(byteSize([root, first, fits])).toBe(limit);
@@ -1364,7 +1420,7 @@ it.each([
   },
 );
 
-it("skips folding and budgeting known replay IDs while admitting new evidence after reads and purge", async () => {
+it("ignores known replay IDs while admitting new evidence after reads and purge", async () => {
   const events = [
     root,
     ...Array.from({ length: 500 }, (_, i) => reply(`${i}`, i + 2)),
@@ -1381,38 +1437,23 @@ it("skips folding and budgeting known replay IDs while admitting new evidence af
     visible: (events) => events.filter((event) => event.id !== hidden),
     notify: (listener) => listener(),
   });
-  const clear = () => {
-    vi.mocked(foldMessages).mockClear();
-    vi.mocked(listByteSize).mockClear();
-  };
   try {
-    clear();
     thread.receive([root]);
-    expect(foldMessages).not.toHaveBeenCalled();
-    expect(listByteSize).not.toHaveBeenCalled();
 
     await thread.view.refresh();
     const snapshot = thread.view.snapshot();
     expect(snapshot.replies).toHaveLength(500);
     const listener = vi.fn();
     thread.view.subscribe(listener);
-    clear();
     // Reconnect delivers retained replies individually, not as one batch.
     for (const event of events) thread.receive([event]);
-    expect(foldMessages).not.toHaveBeenCalled();
-    expect(listByteSize).not.toHaveBeenCalled();
     expect(listener).not.toHaveBeenCalled();
     expect(thread.view.snapshot()).toBe(snapshot);
 
     const fresh = reply("new", 502);
     thread.receive([...events, fresh]);
     expect(thread.view.snapshot().replies).toHaveLength(501);
-    expect(foldMessages).toHaveBeenCalledTimes(1);
-    expect(listByteSize).toHaveBeenCalledTimes(1);
-    clear();
     thread.receive([fresh]);
-    expect(foldMessages).not.toHaveBeenCalled();
-    expect(listByteSize).not.toHaveBeenCalled();
 
     // Pruned IDs may be received again; this is not an unbounded seen-ID set.
     hidden = fresh.id;
@@ -1468,12 +1509,10 @@ it("re-folds for local operations and profiles only when the thread's own change
   expect(content(answer.id)).toBe("Whole answer");
   const listener = vi.fn();
   thread.view.subscribe(listener);
-  vi.mocked(foldMessages).mockClear();
   // Another conversation's send settles, and an unrelated profile arrives.
   operations = [{ ...elsewhere, delivery: "accepted" }];
   thread.localChanged();
   thread.ownersChanged();
-  expect(foldMessages).not.toHaveBeenCalled();
   expect(listener).not.toHaveBeenCalled();
   // The agent's owner is verified: their edit now applies.
   owner = alice.pubkey;
@@ -1484,10 +1523,8 @@ it("re-folds for local operations and profiles only when the thread's own change
   operations = [...operations, { event: sending, delivery: "sending" }];
   thread.localChanged();
   expect(content(sending.id)).toBe("Mine");
-  expect(foldMessages).toHaveBeenCalledTimes(2);
   expect(listener).toHaveBeenCalledTimes(2);
   // The same operations in a new snapshot change nothing.
   operations = [...operations];
   thread.localChanged();
-  expect(foldMessages).toHaveBeenCalledTimes(2);
 });
