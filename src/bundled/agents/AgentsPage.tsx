@@ -121,6 +121,7 @@ import {
   ContextMenuTrigger,
   MenuSeparator,
   MenuPopup,
+  MenuIcon,
   MenuItem,
   MenuRadioGroup,
   MenuRadioItem,
@@ -128,6 +129,10 @@ import {
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
+import {
+  ContributionBoundary,
+  contributionKey,
+} from "../../features/conversation/ContributionBoundary";
 import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
@@ -1202,6 +1207,23 @@ function DefaultAgentInventory({
   );
 }
 
+/** A plugin's `appliesTo`; one that throws hides only its own row. */
+function applies(
+  appliesTo: (agent: Agent) => boolean,
+  agent: Agent,
+  key: string,
+) {
+  try {
+    return appliesTo(agent);
+  } catch (error) {
+    console.error(
+      `Agent card action ${key} could not decide whether to show`,
+      error,
+    );
+    return false;
+  }
+}
+
 /** Right-clicking an agent card opens its actions menu; the context-menu key
  * and Shift+F10 open it from the keyboard. */
 function CardContextMenu({
@@ -1525,6 +1547,13 @@ function InventoryCard({
       setSaving(false);
     }
   };
+  const pluginActions = service
+    .addedActions()
+    .filter(
+      (action) =>
+        !action.appliesTo || applies(action.appliesTo, agent, action.key),
+    );
+  const statuses = service.cardStatuses();
   // The "..." button and right-click share one set of actions.
   const actions = (remove?: () => void, leave?: () => void) => (
     <>
@@ -1555,6 +1584,30 @@ function InventoryCard({
       >
         Copy public key
       </MenuItem>
+      {pluginActions.map((action) => (
+        <MenuItem
+          key={action.key}
+          onClick={() => {
+            setError("");
+            // A plugin's own failure shows on its card, like the host's.
+            Promise.resolve()
+              .then(() => action.run(agent))
+              .catch((reason) => setError(message(reason)));
+          }}
+        >
+          {action.icon && (
+            <MenuIcon>
+              <ContributionBoundary
+                key={contributionKey(action)}
+                fallback={null}
+              >
+                <action.icon />
+              </ContributionBoundary>
+            </MenuIcon>
+          )}
+          {action.label}
+        </MenuItem>
+      ))}
       {leave && (
         <MenuItem tone="danger" onClick={leave}>
           Remove from this community
@@ -1587,6 +1640,20 @@ function InventoryCard({
               <span className="text-primary">{modelLabel} (Automatic)</span>
             ) : Model ? undefined : (
               props.detail
+            )
+          }
+          status={
+            statuses.length > 0 && (
+              <>
+                {statuses.map((status) => (
+                  <ContributionBoundary
+                    key={contributionKey(status)}
+                    fallback={null}
+                  >
+                    <status.component agent={agent} />
+                  </ContributionBoundary>
+                ))}
+              </>
             )
           }
           menu={

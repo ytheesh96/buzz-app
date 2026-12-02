@@ -16974,6 +16974,70 @@ it("renders a tab's views again when its `when` may answer differently", async (
   expect(listeners.size).toBe(0);
 });
 
+it("adds a plugin's card actions and marks until the plugin goes", async () => {
+  const { service, ctx } = await setup();
+  const owner = ctx.extend({
+    pluginOwner: Object.freeze({ id: "buzz.viewport", revision: "bundled" }),
+  });
+  const listeners = new Set<() => void>();
+  const action = {
+    id: "open-desktop",
+    label: "Open desktop",
+    run: vi.fn(),
+    appliesTo: () => true,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+  const status = { id: "live", component: () => null };
+  const before = service.snapshot();
+  const plugin = owner.plugin({
+    inject: ["agents"],
+    apply: (child: Context) => {
+      child.agents.registerAction(action);
+      child.agents.registerCardStatus(status);
+    },
+  });
+  await plugin;
+  expect(service.addedActions()).toMatchObject([
+    { key: "buzz.viewport/open-desktop", label: "Open desktop" },
+  ]);
+  expect(service.cardStatuses()).toMatchObject([
+    { key: "buzz.viewport/live", pluginId: "buzz.viewport" },
+  ]);
+  expect(service.snapshot()).not.toBe(before);
+  // Cards ask `appliesTo` again when the plugin says it may differ.
+  const listener = vi.fn();
+  service.subscribe(listener);
+  const seen = service.snapshot();
+  for (const changed of listeners) changed();
+  expect(service.snapshot()).not.toBe(seen);
+  expect(listener).toHaveBeenCalled();
+  for (const bad of [
+    { ...action, id: "Not An Id" },
+    { ...action, id: "other", label: " " },
+    { ...action, id: "other", run: undefined as never },
+    { ...action, id: "other", icon: "dot" as never },
+    { ...action, id: "other", appliesTo: true as never },
+    { ...action, id: "other", subscribe: "soon" as never },
+  ])
+    expect(() => owner.agents.registerAction(bad)).toThrow(
+      /Agent card actions need/,
+    );
+  for (const bad of [
+    { ...status, id: "" },
+    { ...status, id: "other", component: undefined as never },
+  ])
+    expect(() => owner.agents.registerCardStatus(bad)).toThrow(
+      /Agent card statuses need/,
+    );
+  await plugin.dispose();
+  expect(service.addedActions()).toEqual([]);
+  expect(service.cardStatuses()).toEqual([]);
+  expect(listeners.size).toBe(0);
+});
+
 it("refuses a hosted type that also runs here", async () => {
   const { plugin } = await setup();
   const { type } = cloud();

@@ -182,6 +182,24 @@ html[data-keyboard-navigation] .card:focus-visible {
 .identity .name {
   margin-block: 0;
 }
+/* Plugin marks sit after the name and never push it off the card. */
+.nameRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+}
+.status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+.status:empty {
+  display: none;
+}
 /* Keep photos at their existing size without invisible spacing around them. */
 .agentCard .portrait:has(> [class~="buzz-avatar-status"]) {
   width: clamp(3rem, 12cqw, 6rem);

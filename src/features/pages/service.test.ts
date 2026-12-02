@@ -35,6 +35,35 @@ it("validates the primary flag and exposes it on registered pages", async () => 
   await root.fiber.dispose();
 });
 
+it("keeps a hidden page registered but never primary", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const pages = new PagesService(root);
+  const scope = root.extend({
+    pluginOwner: { id: "example", revision: "one" },
+  });
+  const fiber = scope.plugin((ctx) => {
+    const base = { id: "main", title: "Main", component: () => null };
+    for (const hidden of [null, "yes", 1])
+      expect(() => ctx.pages.register({ ...base, hidden } as never)).toThrow();
+    ctx.pages.register({ ...base, id: "listed", primary: true });
+    // A hidden page asking for navigation still gets none.
+    ctx.pages.register({ ...base, id: "forward", hidden: true, primary: true });
+  });
+  await fiber.await();
+  expect(
+    pages.snapshot().map((page) => [page.id, page.primary, page.hidden]),
+  ).toEqual([
+    ["listed", true, undefined],
+    ["forward", undefined, true],
+  ]);
+  await fiber.dispose();
+  await root.fiber.dispose();
+});
+
 describe("page decoration validation", () => {
   afterEach(() => {
     vi.restoreAllMocks();
