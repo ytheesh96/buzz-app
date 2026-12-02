@@ -149,6 +149,51 @@ pub(crate) async fn clipboard_write_text<R: tauri::Runtime>(
     Ok(())
 }
 
+/// The clipboard image as PNG bytes, empty when the clipboard holds none.
+///
+/// WebKitGTK can fire a paste before the clipboard transfer lands: on Wayland
+/// the image file it offers is empty, and on X11 the event can carry nothing
+/// at all. The composer then reads the image here. Other platforms' webviews
+/// paste images themselves, so they get nothing.
+///
+/// Reads run on a worker with their own handle, as the expiry check does, and
+/// only one at a time: an owner that never finishes a transfer holds it.
+#[tauri::command]
+pub(crate) async fn clipboard_read_image() -> Result<tauri::ipc::Response, String> {
+    if !cfg!(all(unix, not(target_os = "macos"))) {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    }
+    let failed = || "Could not paste the image".to_owned();
+    let reading = Reading::begin(&IMAGE_READING).ok_or_else(failed)?;
+    let read = tauri::async_runtime::spawn_blocking(move || {
+        let _reading = reading;
+        let image = match arboard::Clipboard::new().map_err(|_| ())?.get_image() {
+            Ok(image) => image,
+            Err(arboard::Error::ContentNotAvailable) => return Ok(Vec::new()),
+            Err(_) => return Err(()),
+        };
+        png(&image)
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(10), read).await {
+        Ok(Ok(Ok(png))) => Ok(tauri::ipc::Response::new(png)),
+        _ => Err(failed()),
+    }
+}
+
+/// Set while an image read runs; see `READING`.
+static IMAGE_READING: AtomicBool = AtomicBool::new(false);
+
+fn png(image: &arboard::ImageData) -> Result<Vec<u8>, ()> {
+    use image::ImageEncoder as _;
+    let width = u32::try_from(image.width).map_err(|_| ())?;
+    let height = u32::try_from(image.height).map_err(|_| ())?;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&image.bytes, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|_| ())?;
+    Ok(png)
+}
+
 /// On Linux the clipboard owner can be this app's own GTK main loop: a copy
 /// inside Buzz after the key makes WebKitGTK the owner. A read on that loop
 /// would wait on itself (arboard waits up to 4 s on X11, without limit on
@@ -330,6 +375,22 @@ mod tests {
         board.text = None;
         clear_secret(&mut board, &secrets, first, &fingerprint("nsec1key"));
         assert_eq!(board.text, None);
+    }
+
+    #[test]
+    fn a_pasted_clipboard_image_reaches_the_webview_as_its_pixels() {
+        let pixels: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 128];
+        let png = png(&arboard::ImageData {
+            width: 2,
+            height: 1,
+            bytes: std::borrow::Cow::Borrowed(&pixels),
+        })
+        .unwrap();
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.into_raw(), pixels);
     }
 
     #[test]

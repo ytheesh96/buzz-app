@@ -17,7 +17,7 @@ import {
 } from "../../bundled/emoji/GifDraftPreview";
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { restoreChatLinks } from "./composer-chat-cards";
-import { pastedFiles } from "./composer-clipboard";
+import { pastedFiles, pasteLostImage } from "./composer-clipboard";
 import { chatLinkIds } from "./chat-cards";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { TypingPresentation } from "../conversation/typing-presentation";
@@ -36,7 +36,7 @@ import {
   ToastNotice,
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
-import { writeClipboardText } from "../../shared/clipboard";
+import { readClipboardImage, writeClipboardText } from "../../shared/clipboard";
 import {
   AddressedAgentsContext,
   SelectedMentionContext,
@@ -4227,10 +4227,21 @@ function Composer({
           }}
           onPasteCapture={(event) => {
             const files = pastedFiles(event.clipboardData);
-            if (!files.length) return;
+            const lost = pasteLostImage(event.clipboardData, files);
+            if (!files.length && !lost) return;
             event.preventDefault();
             event.stopPropagation();
-            attachFiles(files);
+            if (!lost) {
+              attachFiles(files);
+              return;
+            }
+            // Without the app's copy, an empty file still says why nothing attached.
+            void readClipboardImage()
+              .catch(() => null)
+              .then((image) => {
+                if (image) attachFiles([image]);
+                else if (files.length) attachFiles(files);
+              });
           }}
           aria-label={
             editing.target
