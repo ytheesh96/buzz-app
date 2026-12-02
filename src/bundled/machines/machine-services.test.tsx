@@ -16,7 +16,8 @@ it("checks a machine added after startup, once", () => {
   const refresh = vi.fn(() => Promise.resolve(undefined));
   const known = machine("omarchy");
   const { rerender } = renderHook(
-    ({ machines, statuses }) => useCheckNewMachines(machines, statuses, refresh),
+    ({ machines, statuses }) =>
+      useCheckNewMachines(machines, statuses, refresh),
     {
       initialProps: {
         machines: [known],
