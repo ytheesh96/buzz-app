@@ -59,9 +59,7 @@ describe("buzz://pair links", () => {
   });
 
   it("opens the Machines page, a valid page target", () => {
-    expect(parseOpenTarget(MACHINES_PAGE_TARGET)).toEqual(
-      MACHINES_PAGE_TARGET,
-    );
+    expect(parseOpenTarget(MACHINES_PAGE_TARGET)).toEqual(MACHINES_PAGE_TARGET);
   });
 
   it("holds the latest pairing in memory until the form consumes it", () => {
