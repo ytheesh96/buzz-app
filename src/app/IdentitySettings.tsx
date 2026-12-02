@@ -253,25 +253,19 @@ export function IdentitySettings({
     "small",
     selectedProfileSession?.media,
   );
-  const [copyStatus, setCopyStatus] = useState<{
-    message: string;
-    failed: boolean;
-  } | null>(null);
+  // The badge's Copy button shows a copy that works. A refusal raises a
+  // notice that stays, and prints the full ID to select.
+  const [copyFailed, setCopyFailed] = useState(false);
   const copyAttempt = useRef(0);
   const npub = viewer ? npubEncode(viewer) : "";
-  async function copyIdentity(value: string, label: string) {
+  async function copyBuzzId() {
     const attempt = ++copyAttempt.current;
-    setCopyStatus(null);
+    setCopyFailed(false);
     try {
-      await writeClipboardText(value);
-      if (attempt === copyAttempt.current)
-        setCopyStatus({ message: `${label} copied.`, failed: false });
-    } catch {
-      if (attempt === copyAttempt.current)
-        setCopyStatus({
-          message: `Couldn’t copy ${label.toLowerCase()}. Select it and copy manually.`,
-          failed: true,
-        });
+      await writeClipboardText(npub);
+    } catch (error) {
+      if (attempt === copyAttempt.current) setCopyFailed(true);
+      throw error;
     }
   }
   return (
@@ -315,10 +309,32 @@ export function IdentitySettings({
                           ? "attention"
                           : managed
                             ? "attention"
-                            : "pending"
+                            : // Only a finished check says it isn't backed
+                              // up; one still to run, an account read still
+                              // under way, or an account that holds this
+                              // key's backup says nothing. With no account
+                              // signed in, a backup made from another device
+                              // can't be ruled out.
+                              accountBackup.pending ||
+                                accountBackup.key === viewer
+                              ? "pending"
+                              : status.status === "waiting" &&
+                                  status.reason === "no_session"
+                                ? "unconfirmed"
+                                : status.status === "waiting" ||
+                                    status.status === "complete"
+                                  ? "missing"
+                                  : "pending"
               }
               backupAccount={backupAccount}
-              onCopy={() => void copyIdentity(npub, "Buzz ID")}
+              backupAction={
+                offered &&
+                status?.status === "waiting" &&
+                status.reason === "no_consent"
+                  ? "Back up"
+                  : "Save a copy"
+              }
+              onCopy={copyBuzzId}
             >
               {(active, badgeAction) => (
                 <>
@@ -427,7 +443,7 @@ export function IdentitySettings({
               </section>
             )}
           </div>
-          {copyStatus?.failed && (
+          {copyFailed && (
             <p className="text-body-sm">
               Full Buzz ID:{" "}
               <code className={`text-mono ${styles.identityValue}`}>
@@ -452,24 +468,19 @@ export function IdentitySettings({
               {signingOut && (
                 <SignOutDialog
                   identity={identity}
+                  viewer={viewer}
                   onClose={() => setSigningOut(false)}
                 />
               )}
             </>
           )}
-          {copyStatus && (
+          {copyFailed && (
             <ToastNotice
-              title={
-                copyStatus.failed
-                  ? "Identity wasn’t copied"
-                  : copyStatus.message
-              }
-              {...(copyStatus.failed
-                ? { description: copyStatus.message }
-                : {})}
-              tone={copyStatus.failed ? "error" : "success"}
-              timeout={copyStatus.failed ? 0 : 5000}
-              onDismiss={() => setCopyStatus(null)}
+              title="Identity wasn’t copied"
+              description="Couldn’t copy buzz id. Select it and copy manually."
+              tone="error"
+              timeout={0}
+              onDismiss={() => setCopyFailed(false)}
             />
           )}
         </>

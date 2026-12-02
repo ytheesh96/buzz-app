@@ -15,6 +15,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { SettingsCardsService } from "../settings/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
+import type { RelaySession } from "../relay/session";
 import type { UnreadCapability } from "../relay/unread";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { CommunityPicker } from "./CommunityPicker";
@@ -111,6 +112,15 @@ function harness({
     notify();
     return leaveResidue;
   });
+  // Mirrors the service: the community takes the place the other holds.
+  const reorder = vi.fn((id: string, over: string) => {
+    const memberships = [...snapshot.memberships];
+    const from = memberships.findIndex((m) => m.id === id);
+    const to = memberships.findIndex((m) => m.id === over);
+    memberships.splice(to, 0, ...memberships.splice(from, 1));
+    snapshot = { ...snapshot, memberships };
+    notify();
+  });
   const read = vi.fn(async () => [
     {
       id: "e".repeat(64),
@@ -154,6 +164,7 @@ function harness({
     },
     select,
     leave,
+    reorder,
     relay,
   } as unknown as Communities;
   // The broker's session contract is deliberately unanswered: the picker holds
@@ -172,6 +183,7 @@ function harness({
     communities,
     select,
     leave,
+    reorder,
     read,
     fetch,
     markAllChannelsRead,
@@ -259,11 +271,13 @@ it("offers the original's actions on the selected community and only reads its r
   await within(menu).findByRole("menuitem", { name: "Invite to community" });
   expect(items(menu)).toEqual([
     "Mark all as read",
+    "Move up",
+    "Move down",
     "Copy community URL",
     "Invite to community",
     "Leave community",
   ]);
-  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(3);
   expect(
     within(menu).getByRole("menuitem", { name: "Mark all as read" }),
   ).not.toHaveAttribute("aria-disabled");
@@ -284,16 +298,18 @@ it("offers the original's actions on the selected community and only reads its r
   const inactive = await openMenu("Secondary");
   expect(items(inactive)).toEqual([
     "Mark all as read",
+    "Move up",
+    "Move down",
     "Copy community URL",
     "Leave community",
   ]);
-  expect(within(inactive).getAllByRole("separator")).toHaveLength(2);
+  expect(within(inactive).getAllByRole("separator")).toHaveLength(3);
   const markAll = within(inactive).getByRole("menuitem", {
     name: "Mark all as read",
   });
   expect(markAll).toHaveAttribute("aria-disabled", "true");
   expect(markAll).toHaveAccessibleDescription(
-    "Only the selected community can be marked as read.",
+    "Open Secondary to mark it as read.",
   );
   fireEvent.click(markAll);
   expect(h.markAllChannelsRead).not.toHaveBeenCalled();
@@ -315,6 +331,8 @@ it("offers no Invite and reads nothing while the session carries no relay author
   await act(async () => {});
   expect(items(menu)).toEqual([
     "Mark all as read",
+    "Move up",
+    "Move down",
     "Copy community URL",
     "Leave community",
   ]);
@@ -455,6 +473,51 @@ it("returns focus after a pointer open to the field the right-click interrupted,
   await waitFor(() => expect(target).toHaveFocus());
 });
 
+it("moves a community up and down from its menu, keeping the selection and the keyboard's place", async () => {
+  const user = userEvent.setup();
+  const h = harness();
+  render(<CommunityPicker communities={h.communities} />);
+  const rows = () =>
+    screen
+      .getAllByRole("button", { name: /^Switch to / })
+      .map((row) => row.getAttribute("aria-label"));
+  expect(rows()).toEqual(["Switch to Primary", "Switch to Secondary"]);
+  // The keyboard path: the row's own menu, opened from the row.
+  button("Secondary").focus();
+  fireEvent.keyDown(button("Secondary"), { key: "F10", shiftKey: true });
+  let menu = await screen.findByRole("menu", {
+    name: "Actions for Secondary",
+  });
+  // The last community has nowhere further down to go.
+  const down = within(menu).getByRole("menuitem", { name: "Move down" });
+  expect(down).toHaveAttribute("aria-disabled", "true");
+  await user.click(down);
+  expect(h.reorder).not.toHaveBeenCalled();
+  await user.click(within(menu).getByRole("menuitem", { name: "Move up" }));
+  expect(h.reorder).toHaveBeenLastCalledWith(secondary, primary);
+  expect(rows()).toEqual(["Switch to Secondary", "Switch to Primary"]);
+  await waitFor(() => expect(button("Secondary")).toHaveFocus());
+  // A move is not a switch: the selected community stays selected.
+  expect(h.select).not.toHaveBeenCalled();
+  expect(button("Primary")).toHaveAttribute("aria-current", "true");
+  expect(switcher()).toHaveAccessibleName("Community switcher: Primary");
+  // Now first, it can only go down.
+  menu = await openMenu("Secondary");
+  expect(
+    within(menu).getByRole("menuitem", { name: "Move up" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(within(menu).getByRole("menuitem", { name: "Move down" }));
+  expect(h.reorder).toHaveBeenLastCalledWith(secondary, primary);
+  expect(rows()).toEqual(["Switch to Primary", "Switch to Secondary"]);
+  // A single community has nothing to reorder.
+  h.update({ memberships: [{ id: primary, name: "Primary" }] });
+  expect(items(await openMenu("Primary"))).toEqual([
+    "Mark all as read",
+    "Copy community URL",
+    "Leave community",
+  ]);
+});
+
 it("copies the canonical community origin and reports the outcome", async () => {
   const user = userEvent.setup();
   const write = vi
@@ -504,6 +567,37 @@ it("marks every channel read through the selected session and reports failures",
   );
   await screen.findByText("Couldn’t mark everything as read.");
   expect(h.select).not.toHaveBeenCalled();
+});
+
+it("marks an inactive community read through its own session without selecting it", async () => {
+  const user = userEvent.setup();
+  const h = harness();
+  const markAllChannelsRead = vi.fn(async () => []);
+  const background = {
+    unread: {
+      sync: () => ({ capability: "frontier-sync" as const }),
+      subscribeSync: () => () => {},
+      markAllChannelsRead,
+    },
+  };
+  // Known unread, even when all read, is what exposes the session.
+  const states = new Map([[secondary, { unread: false, attention: 0 }]]);
+  const unreads = {
+    snapshot: () => states,
+    subscribe: () => () => {},
+    session: (id: string) =>
+      id === secondary ? (background as unknown as RelaySession) : undefined,
+  };
+  render(<CommunityPicker communities={h.communities} unreads={unreads} />);
+  const menu = await openMenu("Secondary");
+  await user.click(
+    within(menu).getByRole("menuitem", { name: "Mark all as read" }),
+  );
+  await screen.findByText("Marked all as read.");
+  expect(markAllChannelsRead).toHaveBeenCalledTimes(1);
+  expect(h.markAllChannelsRead).not.toHaveBeenCalled();
+  expect(h.select).not.toHaveBeenCalled();
+  expect(button("Primary")).toHaveAttribute("aria-current", "true");
 });
 
 it.each([
@@ -1221,6 +1315,31 @@ it("connects at once to a community the person asked to join from the app", asyn
   expect(t.select).not.toHaveBeenCalled();
 });
 
+it("an empty switcher says communities may be under another identity, and Check your identity opens Settings → Identity", async () => {
+  const h = harness();
+  h.update({ selected: null, memberships: [] });
+  rtlRender(
+    <CommunityPicker
+      communities={h.communities}
+      onOpenTarget={h.onOpenTarget}
+    />,
+    { wrapper: ToastProvider },
+  );
+  const user = userEvent.setup();
+  await user.click(switcher());
+  expect(screen.getByText(/Don’t see your communities\?/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Check your identity" }));
+  expect(h.onOpenTarget).toHaveBeenCalledExactlyOnceWith({
+    version: 1,
+    kind: "settings",
+    section: "identity",
+  });
+  // A saved community retires the hint.
+  h.update({ memberships: [{ id: primary, name: "Primary" }] });
+  await user.click(switcher());
+  expect(screen.queryByText(/Don’t see your communities\?/)).toBeNull();
+});
+
 it("labels the existing picker Communities only while no community is saved", async () => {
   const h = harness();
   h.update({ selected: null, memberships: [] });
@@ -1435,6 +1554,7 @@ it("badges other communities' unread on their rows and the closed switcher", () 
         listeners.delete(listener);
       };
     },
+    session: () => undefined,
   };
   const change = (next: typeof states) =>
     act(() => {

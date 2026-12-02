@@ -1849,19 +1849,18 @@ it("keeps Chat settings in the chat actions menu, not as a separate heading butt
   expect(screen.queryByRole("button", { name: "Chat settings" })).toBeNull();
 });
 
-it("names the owner on the access controls of someone else's shared chat", async () => {
+it("names the owner in the header and offers Shared on the sidebar row", async () => {
   const person = "e".repeat(64);
   const f = fixture({ placed: false, ownedBy: person, people: [person] });
   f.mountWithSidebar();
   const user = userEvent.setup();
-  // The header names the owner; the sidebar mark retains the owner avatar.
+  // The header names the owner; the sidebar row shows only the Shared mark.
   const header = await screen.findByRole("button", {
     name: "Share access to Planning, Teammate’s chat",
   });
   expect(header).toHaveTextContent("Planning");
   expect(header).toHaveAttribute("title", "Teammate’s chat");
-  const mark = screen.getByRole("button", { name: "Teammate’s chat" });
-  expect(mark).toHaveTextContent("T");
+  const mark = screen.getByRole("button", { name: "Shared" });
   await user.click(mark);
   expect(
     await screen.findByRole("dialog", { name: /Share access/ }),
@@ -1870,6 +1869,24 @@ it("names the owner on the access controls of someone else's shared chat", async
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(mark).toHaveFocus();
+});
+
+it("keeps Share access in the header when an agent started the chat for one person", async () => {
+  const f = fixture({ placed: false, member: true });
+  f.session.profiles.snapshot().set(agent, { name: "Scout" });
+  f.mountWithSidebar();
+
+  const header = await screen.findByRole("button", {
+    name: "Share access to Planning, Scout’s chat",
+  });
+  expect(screen.getByRole("button", { name: /^Planning$/ })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: /^(Shared|Scout’s chat)$/ }),
+  ).toBeNull();
+  await userEvent.click(header);
+  expect(
+    await screen.findByRole("dialog", { name: "Share access" }),
+  ).toBeVisible();
 });
 
 it.each([

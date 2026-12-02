@@ -1091,6 +1091,27 @@ impl IdentityHost {
         })))
     }
 
+    /// Holds this identity's lock on another thread until the returned
+    /// sender sends or drops, so a test can stop `viewer()` partway.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, holding) = std::sync::mpsc::channel();
+        let identity = self.0.clone();
+        std::thread::spawn(move || {
+            let _held = identity.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        holding.recv().unwrap();
+        release
+    }
+    /// How many handles share this identity: `viewer()` takes one while it waits.
+    #[cfg(test)]
+    pub(crate) fn handles(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// The saved key's public key, or `None` when secure storage confirms none.
     pub(crate) async fn saved_viewer(&self) -> Result<Option<String>> {
         with_identity(self.clone(), Identity::restore).await
@@ -1466,15 +1487,31 @@ impl IdentityHost {
         created_at: u64,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        let system_clock: fn() -> Result<u64> = || {
+            Ok(std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "System clock is unavailable")?
+                .as_secs())
+        };
+        self.sign_thread_follows_at(slot, created_at, payload, system_clock)
+            .await
+    }
+
+    /// `sign_thread_follows` against `clock`, so a test can hold the instant
+    /// the 60-second window is measured from.
+    pub(crate) async fn sign_thread_follows_at(
+        &self,
+        slot: String,
+        created_at: u64,
+        payload: serde_json::Value,
+        clock: fn() -> Result<u64>,
+    ) -> Result<serde_json::Value> {
         with_identity(self.clone(), move |identity| {
             identity.restore()?;
             let State::Ready(key) = &identity.state else {
                 return Err("Set up your identity first".into());
             };
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "System clock is unavailable")?
-                .as_secs();
+            let now = clock()?;
             if !valid_follow_coordinate(&format!("thread-follows:{slot}"))
                 || created_at > u32::MAX as u64
                 || now.abs_diff(created_at) > 60

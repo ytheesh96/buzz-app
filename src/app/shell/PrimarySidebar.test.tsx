@@ -11,6 +11,9 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { useState } from "react";
+import type { SoloRegionProps } from "../../features/channel-navigation/solo-navigation-contract";
+import type { SidebarRows } from "../../features/channel-navigation/sidebar-rows-service";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import { readView, writeView } from "../../shared/view-state";
 import {
@@ -877,6 +880,189 @@ it("omits a contributed create action whose menu fails", async () => {
   }
 });
 
+it("shows a region channel group with its Team row", async () => {
+  const h = createSoloRegionFixture(viewer);
+  h.session.channelWrites = { ...h.session.channelWrites, available: true };
+  h.roster(
+    [
+      ...h.session.channels.list().channels,
+      {
+        id: "source",
+        name: "Source",
+        channelType: "stream",
+        members: [viewer],
+      },
+    ],
+    "ready",
+  );
+  const create = vi.fn();
+  let move: (() => void) | undefined;
+  function Body({ ui }: SoloRegionProps) {
+    const [expanded, setExpanded] = useState(true);
+    const [inline, setInline] = useState(true);
+    move = () => setInline((value) => !value);
+    const Group = ui.ChannelGroup;
+    if (!Group) return null;
+    return (
+      <>
+        <button type="button" onClick={() => setInline(!inline)}>
+          Move tasks
+        </button>
+        <Group
+          channelId="source"
+          onSelect={() => {}}
+          expanded={expanded}
+          controls="source-tasks"
+          disclosureLabel="Toggle Source tasks"
+          onToggle={() => setExpanded(!expanded)}
+          onNewTask={create}
+          headerLeading={{
+            icon: <span>Lead</span>,
+            label: "Open Lead",
+            onActivate() {},
+          }}
+          {...(inline ? { placement: "team-row" as const } : {})}
+        >
+          <input aria-label="Task draft" />
+        </Group>
+      </>
+    );
+  }
+  const source = await h.register({ title: "Nexus", component: Body });
+  expect(source.handle.teamRowChannelGroups).toBe(true);
+  let rows: ReturnType<SidebarRows["snapshot"]> = [];
+  const rowListeners = new Set<() => void>();
+  const hide = (hidden: boolean) => {
+    rows = hidden
+      ? [
+          {
+            version: 1,
+            id: "hide-source",
+            key: "example/hide-source",
+            pluginId: "example",
+            revision: "1",
+            render: (item, Default) => (item.id === "source" ? null : Default),
+          },
+        ]
+      : [];
+    for (const listener of rowListeners) listener();
+  };
+  const view = render(
+    <ToastProvider>
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={h.navigator}
+        target={conversationTarget(h.scope, "chat")}
+        sidebarRows={{
+          version: 1,
+          snapshot: () => rows,
+          subscribe(listener) {
+            rowListeners.add(listener);
+            return () => rowListeners.delete(listener);
+          },
+          register() {},
+        }}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  try {
+    const group = () =>
+      view.container.querySelector('[data-team-row-channel-group="source"]');
+    const row = () =>
+      view.container.querySelector('button[data-channel-id="source"]');
+    const draft = await screen.findByRole(
+      "textbox",
+      { name: "Task draft" },
+      { timeout: SIDEBAR_REVEAL_BUDGET_MS * 2 },
+    );
+    // The Team row stays the only heading; the region shows no second one.
+    expect(group()).toContainElement(row() as HTMLElement);
+    expect(group()).toContainElement(draft);
+    expect(
+      view.container.querySelectorAll("[data-solo-channel-group]"),
+    ).toHaveLength(0);
+    expect(screen.getAllByText("Source")).toHaveLength(1);
+    // The row keeps a plain caret: the region's leading action stays there.
+    expect(
+      screen.queryByRole("button", { name: "Open Lead" }),
+    ).not.toBeInTheDocument();
+    const disclosure = screen.getByRole("button", {
+      name: "Toggle Source tasks",
+    });
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(draft).toBeInTheDocument();
+    expect(draft).not.toBeVisible();
+    await user.click(disclosure);
+    await user.click(
+      screen.getByRole("button", { name: "New task in Source" }),
+    );
+    expect(create).toHaveBeenCalledOnce();
+
+    // Without the placement the group returns to the region and the row to its plain form.
+    await user.click(screen.getByRole("button", { name: "Move tasks" }));
+    expect(group()).toBeNull();
+    expect(row()).toBeInTheDocument();
+    expect(
+      view.container.querySelector('[data-solo-channel-group="source"]'),
+    ).toContainElement(screen.getByRole("textbox", { name: "Task draft" }));
+    expect(
+      screen.getByRole("button", { name: "Open Lead" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Move tasks" }));
+    expect(group()).toContainElement(
+      screen.getByRole("textbox", { name: "Task draft" }),
+    );
+
+    // Focus in the group's controls returns to the row when they leave it.
+    for (const name of ["Toggle Source tasks", "New task in Source"]) {
+      screen.getByRole("button", { name }).focus();
+      await act(() => move?.());
+      await waitFor(() => expect(row()).toHaveFocus());
+      await act(() => move?.());
+      expect(group()).toContainElement(row() as HTMLElement);
+    }
+
+    // The wrapped row is still the channel's own row.
+    await user.click(row() as HTMLElement);
+    await waitFor(() =>
+      expect(h.navigator.snapshot().entry.target).toEqual(
+        conversationTarget(h.scope, "source"),
+      ),
+    );
+
+    // A contribution that hides the row hides its group with it, in both places.
+    await act(() => hide(true));
+    expect(row()).toBeNull();
+    expect(group()).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "Task draft" }),
+    ).not.toBeInTheDocument();
+    await act(() => hide(false));
+    expect(group()).toContainElement(
+      screen.getByRole("textbox", { name: "Task draft" }),
+    );
+
+    // Focus in a control the hidden row takes with it moves to a surviving heading.
+    const section = row()?.closest("[data-sidebar-section]");
+    const heading = section?.querySelector("summary");
+    expect(heading).toBeInstanceOf(HTMLElement);
+    for (const name of ["Toggle Source tasks", "New task in Source"]) {
+      screen.getByRole("button", { name }).focus();
+      await act(() => hide(true));
+      await waitFor(() => expect(heading).toHaveFocus());
+      await act(() => hide(false));
+      expect(group()).toContainElement(row() as HTMLElement);
+    }
+  } finally {
+    view.unmount();
+    await h.dispose();
+  }
+});
+
 it("collapses contributed Solo rows while leaving the single ordinary chat in Solo", async () => {
   const h = createSoloRegionFixture(viewer);
   h.roster(
@@ -1262,9 +1448,12 @@ it("shows a disabled region's chat in Solo while leaving its saved filing dorman
   }
 });
 
-it.each(["New options"])(
-  "selects the created workspace through its source from %s and retains selection failures for retry",
-  async (triggerName) => {
+it.each([
+  { mode: "composing", composeWorkspaces: true as const },
+  { mode: "independent", composeWorkspaces: undefined },
+])(
+  "selects the created workspace through its $mode source from New options and retains selection failures for retry",
+  async ({ composeWorkspaces }) => {
     const h = createSoloRegionFixture(viewer);
     let saved: SidebarPreferences = {
       sections: [],
@@ -1300,7 +1489,7 @@ it.each(["New options"])(
       throw new Error("The workspace could not be opened. Try again.");
     });
     const source = await h.register({
-      composeWorkspaces: true,
+      ...(composeWorkspaces ? { composeWorkspaces } : {}),
       openWorkspace: select,
       component: ({ ui }) => (ui.Chats ? <ui.Chats /> : null),
     });
@@ -1320,7 +1509,7 @@ it.each(["New options"])(
     );
     const user = userEvent.setup();
     try {
-      await user.click(screen.getByRole("button", { name: triggerName }));
+      await user.click(screen.getByRole("button", { name: "New options" }));
       await user.click(
         await screen.findByRole("menuitem", { name: "New workspace" }),
       );
@@ -1357,6 +1546,275 @@ it.each(["New options"])(
     }
   },
 );
+
+it("falls back to a host workspace draft when an independent openWorkspace source is unavailable", async () => {
+  const h = createSoloRegionFixture(viewer);
+  let saved: SidebarPreferences = {
+    sections: [],
+    assignments: {},
+    starred: [],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    writeStar: async () => [],
+    read: async () => saved,
+    write: async () => saved,
+    createSection: async (section) => {
+      if (!saved.sections.some(({ id }) => id === section.id))
+        saved = {
+          ...saved,
+          sections: [...saved.sections, { ...section, order: 0 }],
+        };
+      return saved;
+    },
+  });
+  await preferences.queries.ensure();
+  Object.assign(h.session, {
+    sidebarPreferences: preferences.queries,
+  });
+  const select = vi.fn(async () => {});
+  const source = await h.register({
+    openWorkspace: select,
+    component: () => null,
+  });
+  source.update({
+    status: "unavailable",
+    binding: source.binding(),
+    revision: 2,
+  });
+  const open = vi.fn(async () => ({ status: "opened" as const }));
+  const navigator = { ...h.navigator, open };
+  const view = render(
+    <ToastProvider>
+      <NewMenu relay={h.relay} navigator={navigator} />
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={navigator}
+        target={conversationTarget(h.scope, "owned")}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  try {
+    await user.click(screen.getByRole("button", { name: "New options" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "New workspace" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "New workspace",
+    });
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+      "Fallback",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    const workspace = saved.sections[0];
+    if (!workspace) throw new Error("Missing saved workspace");
+    expect(select).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "page",
+        pageId: "channels",
+        route: expect.objectContaining({
+          params: { kind: "solo-draft", project: workspace.id },
+        }),
+      }),
+    );
+  } finally {
+    view.unmount();
+    preferences.dispose();
+    await h.dispose();
+  }
+});
+
+it("gives an independent source native workspace controls while preserving Solo, mixed workspaces and create actions", async () => {
+  const h = createSoloRegionFixture(viewer);
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    writeStar: async () => [],
+    read: async () => ({
+      sections: [
+        { id: "work", name: "Work", order: 0 },
+        { id: "mixed", name: "Mixed", order: 1 },
+      ],
+      assignments: {
+        filed: "work",
+        "mixed-chat": "mixed",
+        public: "mixed",
+      },
+      starred: [],
+      muted: [],
+    }),
+  });
+  await preferences.queries.ensure();
+  Object.assign(h.session, { sidebarPreferences: preferences.queries });
+  h.roster(
+    [
+      ...h.session.channels
+        .list()
+        .channels.map((channel) =>
+          channel.id === "chat"
+            ? { ...channel, cached: true as const }
+            : channel,
+        ),
+      { id: "filed", name: "Filed chat", channelType: "solo", creator: viewer },
+      {
+        id: "mixed-chat",
+        name: "Mixed chat",
+        channelType: "solo",
+        creator: viewer,
+      },
+      { id: "public", name: "Public channel", channelType: "stream" },
+    ],
+    "ready",
+  );
+  const open = vi.fn(async () => ({ status: "opened" as const }));
+  const navigator = { ...h.navigator, open };
+  const newItem = vi.fn();
+  const newWorkspaceTask = vi.fn();
+  await h.register({
+    title: "Items",
+    actions: () => [
+      { id: "new-item", label: "New item", icon: "plus", onSelect: newItem },
+    ],
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      if (!Workspace) throw new Error("Missing independent ui.Workspace");
+      if (ui.Chats || ui.ChatList)
+        throw new Error("Independent source must not receive chat composition");
+      return (
+        <>
+          <Workspace id="work" onNewTask={() => newWorkspaceTask("work")}>
+            <button type="button">Work item</button>
+          </Workspace>
+          <Workspace id="mixed" onNewTask={() => newWorkspaceTask("mixed")}>
+            <button type="button">Mixed item</button>
+          </Workspace>
+          <ui.Conversation channelId="owned">
+            {(c) => <c.Link label={c.name} />}
+          </ui.Conversation>
+        </>
+      );
+    },
+  });
+  const view = render(
+    <ToastProvider>
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={navigator}
+        target={conversationTarget(h.scope, "chat")}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  try {
+    await screen.findByRole("button", { name: "New chat in Work" });
+    await screen.findByRole("button", { name: "Work item" });
+    const solo = view.container.querySelector<HTMLElement>(
+      '[data-sidebar-section="solo"]',
+    );
+    const items = view.container.querySelector<HTMLElement>(
+      '[data-sidebar-section="solo-region:example/work"]',
+    );
+    const workGroup = view.container.querySelector<HTMLElement>(
+      '[data-sidebar-section="group:work"]',
+    );
+    const mixedGroup = view.container.querySelector<HTMLElement>(
+      '[data-sidebar-section="group:mixed"]',
+    );
+    if (!solo || !items || !workGroup || !mixedGroup)
+      throw new Error("Missing expected sidebar sections");
+
+    // Ordinary Solo, Solo workspaces and mixed workspaces stay in place once.
+    expect(within(solo).getByRole("button", { name: /^Chat$/ })).toBeVisible();
+    expect(
+      within(solo).getByRole("button", { name: "New Solo chat" }),
+    ).toBeVisible();
+    expect(
+      within(workGroup).getByRole("button", { name: "New chat in Work" }),
+    ).toBeVisible();
+    expect(
+      within(workGroup).getByRole("button", { name: /^Filed chat$/ }),
+    ).toBeVisible();
+    expect(
+      within(mixedGroup).getByRole("button", { name: /^Mixed chat$/ }),
+    ).toBeVisible();
+    expect(
+      within(mixedGroup).getByRole("button", { name: /^Public channel$/ }),
+    ).toBeVisible();
+    for (const id of ["chat", "filed", "mixed-chat", "owned"]) {
+      expect(
+        view.container.querySelectorAll(
+          `[data-solo-channel-id="${id}"], [data-solo-destination-id="${id}"]`,
+        ),
+      ).toHaveLength(1);
+    }
+
+    // Independent section shows native workspace controls for both Solo and mixed workspaces.
+    expect(
+      items.querySelector('[data-solo-workspace="work"]'),
+    ).toBeInTheDocument();
+    expect(
+      items.querySelector('[data-solo-workspace="mixed"]'),
+    ).toBeInTheDocument();
+    expect(items.querySelector("[data-solo-project]")).toBeNull();
+    expect(
+      items.querySelector('[data-solo-menu-id="project-work"]'),
+    ).toBeNull();
+    expect(
+      within(items).getByRole("button", { name: "Work item" }),
+    ).toBeVisible();
+    expect(
+      within(items).getByRole("button", { name: "Mixed item" }),
+    ).toBeVisible();
+
+    // Workspace disclosure inside Items stays independent of the unified Work section.
+    await user.click(
+      within(items).getByRole("button", { name: "Hide tasks in Work" }),
+    );
+    expect(
+      within(items).queryByRole("button", { name: "Work item" }),
+    ).toBeNull();
+    expect(
+      within(workGroup).getByRole("button", { name: /^Filed chat$/ }),
+    ).toBeVisible();
+
+    // Close Items; Solo navigation and host New chat remain usable.
+    await user.click(
+      within(items).getByLabelText("Items", { selector: "summary" }),
+    );
+    expect(within(items).queryByRole("button", { name: "Owned" })).toBeNull();
+    await user.click(
+      within(solo).getByRole("button", { name: "New Solo chat" }),
+    );
+    expect(open).toHaveBeenLastCalledWith(soloDraftTarget(h.scope));
+
+    // Reopen Items, close Solo; Items navigation and source New action remain usable.
+    await user.click(
+      within(items).getByLabelText("Items", { selector: "summary" }),
+    );
+    await user.click(
+      within(solo).getByLabelText("Solo", { selector: "summary" }),
+    );
+    expect(within(solo).queryByRole("button", { name: /^Chat$/ })).toBeNull();
+    await user.click(within(items).getByRole("button", { name: "New item" }));
+    expect(newItem).toHaveBeenCalledOnce();
+    await user.click(
+      within(items).getByRole("button", { name: "New task in Mixed" }),
+    );
+    expect(newWorkspaceTask).toHaveBeenCalledExactlyOnceWith("mixed");
+  } finally {
+    view.unmount();
+    preferences.dispose();
+    await h.dispose();
+  }
+});
 
 it.each(["neighbor", "heading", "moved"])(
   "recovers plain-list focus after the last chat in a workspace disappears (%s)",

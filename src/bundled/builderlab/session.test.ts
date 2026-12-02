@@ -6,6 +6,8 @@ import {
   createNativeSession,
   followCommunity,
   sessionSite,
+  signInAgain,
+  SIGN_OUT_WAIT_MS,
   type BuilderlabSession,
 } from "./session";
 
@@ -38,6 +40,7 @@ it("reads each native session's account once and fences requests and viewers to 
     email: "first@example.com",
     canUseRemoteAgents: true,
     canUseBuilderlabDecisions: false,
+    canUseHostedTranscription: false,
   });
   expect(h.request).toHaveBeenLastCalledWith({
     path: "/api/goose/v1/auth/me",
@@ -198,6 +201,7 @@ it("keeps permissions at most a minute old as the session is read, without retir
         email: "user@example.com",
         canUseRemoteAgents: false,
         canUseBuilderlabDecisions: true,
+        canUseHostedTranscription: false,
       },
     });
     expect(h.request).toHaveBeenCalledTimes(2);
@@ -493,4 +497,46 @@ it("names the build's site, else the selected server's origin, for usage and bil
     "https://peer.example/",
   );
   vi.unstubAllEnvs();
+});
+
+it("signs in again only after its own sign-out lands, keeping no wait behind", async () => {
+  const h = federatedFixture();
+  h.request.mockResolvedValue(me("user"));
+  h.publish({ status: "signed-in", revision: "user:1" });
+  const session = createNativeSession(h.service);
+  await expect.poll(() => session.snapshot().status).toBe("signed-in");
+  signInAgain(session);
+  expect(h.service.signOut).toHaveBeenCalledOnce();
+  await expect.poll(() => h.service.signIn).toHaveBeenCalledOnce();
+  await expect.poll(() => session.snapshot().status).toBe("signed-in");
+  // A later sign-out, by the person, starts nothing.
+  session.signOut();
+  await expect.poll(() => session.snapshot().status).toBe("signed-out");
+  expect(h.service.signIn).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
+it("starts no sign-in when its sign-out never lands", async () => {
+  vi.useFakeTimers();
+  try {
+    const h = federatedFixture();
+    h.request.mockResolvedValue(me("user"));
+    h.publish({ status: "signed-in", revision: "user:1" });
+    const session = createNativeSession(h.service);
+    await vi.waitFor(() => expect(session.snapshot().status).toBe("signed-in"));
+    vi.mocked(h.service.signOut).mockImplementationOnce(async () =>
+      h.service.snapshot(),
+    );
+    signInAgain(session);
+    vi.advanceTimersByTime(SIGN_OUT_WAIT_MS);
+    // Signing out much later, by hand, doesn't start a sign-in either.
+    session.signOut();
+    await vi.waitFor(() =>
+      expect(session.snapshot().status).toBe("signed-out"),
+    );
+    expect(h.service.signIn).not.toHaveBeenCalled();
+    session.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });

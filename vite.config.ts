@@ -6,6 +6,7 @@ import { defineConfig, loadEnv, type PluginOption } from "vite";
 import react from "@vitejs/plugin-react";
 import { diffHighlighterAliases } from "./scripts/diff-highlighter-aliases.mjs";
 import { worktreePort } from "./scripts/worktree-port.mjs";
+import { captureBuildIdentity } from "./scripts/build-identity.mjs";
 import {
   parseCommunityAliases,
   relayOrigin,
@@ -13,6 +14,7 @@ import {
 import { parseFirstRunAccountSeed } from "./src/features/identity/first-run-seed.ts";
 import { isBuiltInBuilderlab } from "./src/features/federated-identity/community-hosts.ts";
 import { selectGatewayDescriptor } from "./src/features/agents/gateway/descriptor.ts";
+import { parseInstallOnlyRecommendations } from "./src/plugins/managed-config.ts";
 import { parseRecommended } from "./src/features/agents/recommended.ts";
 
 /** A value native builds also read: process first, then repository-root
@@ -93,6 +95,12 @@ function federatedBuilderlabUrl(legacy: string | undefined, live: boolean) {
 
 export default defineConfig(async ({ command, mode }) => {
   const env = loadEnv(mode, ".", "BUZZ_");
+  const frontendIdentity = captureBuildIdentity(
+    fileURLToPath(new URL(".", import.meta.url)),
+    {
+      mutable: command === "serve",
+    },
+  );
   // Native builds consume only process values and repository-root .env.local.
   // Keep this frontend value on the same source so Vite mode files cannot
   // select a different same-origin deployment path.
@@ -104,6 +112,9 @@ export default defineConfig(async ({ command, mode }) => {
   const federatedUrl = federatedBuilderlabUrl(legacyUrl, live);
   const builderlabUrl = federatedUrl ?? legacyUrl ?? BUILT_IN_BUILDERLAB;
   const appsControlPlane = sharedAppsControlPlane(builderlabUrl);
+  const installOnlyRecommendations =
+    sharedBuildValue("BUZZ_BUILD_INSTALL_ONLY_RECOMMENDATIONS") ?? "";
+  parseInstallOnlyRecommendations(installOnlyRecommendations);
   const aliases = env.BUZZ_COMMUNITY_ALIASES ?? "";
   parseCommunityAliases(aliases);
   const externalMcpCommunities = (env.BUZZ_EXTERNAL_MCP_COMMUNITIES ?? "")
@@ -215,11 +226,24 @@ export default defineConfig(async ({ command, mode }) => {
   return {
     plugins,
     resolve: { alias: diffHighlighterAliases },
+    // The diff highlighting worker splits its grammars into chunks.
+    worker: { format: "es" as const },
     define: {
+      "import.meta.env.VITE_BUZZ_INSTALL_ONLY_RECOMMENDATIONS": JSON.stringify(
+        installOnlyRecommendations,
+      ),
+      "import.meta.env.VITE_BUZZ_FRONTEND_SOURCE_REVISION": JSON.stringify(
+        frontendIdentity.revision ?? "",
+      ),
+      "import.meta.env.VITE_BUZZ_FRONTEND_SOURCE_STATE": JSON.stringify(
+        frontendIdentity.state,
+      ),
       "import.meta.env.VITE_BUZZ_LIVE": JSON.stringify(live ? "1" : "0"),
       "import.meta.env.VITE_BUZZ_AGENT_GATEWAY": JSON.stringify(
         gateway ? JSON.stringify(gateway) : "",
       ),
+      // Only the browser test build opts in to Diagnostics.
+      "import.meta.env.VITE_BUZZ_TEST_DIAGNOSTICS": '"0"',
       "import.meta.env.VITE_BUZZ_NOTIFICATIONS_PAUSED": JSON.stringify(
         command === "serve" && env.BUZZ_DEV_NOTIFICATIONS === "0" ? "1" : "0",
       ),
