@@ -3,7 +3,6 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import * as React from "react";
 import * as orchestrator from "../../plugins/orchestrator/plugin.js";
 import orchestratorManifest from "../../plugins/orchestrator/manifest.json";
-import * as sharing from "../../plugins/sharing/plugin.js";
 import sharingManifest from "../../plugins/sharing/manifest.json";
 import {
   createPluginManager,
@@ -438,6 +437,31 @@ it("defaults to platform storage using the bundled manifests", async () => {
   expect(values.get("buzzodz.plugins.v1")).toContain('"example":false');
 });
 
+// Host Sharing is retired and adds nothing, so stand in a companion that
+// registers a settings card once Self-hosted Agents provides its client,
+// the way the old Host Sharing plugin did.
+const cardCompanion = {
+  inject: ["settingsCards"],
+  apply(ctx: unknown) {
+    type Scope = {
+      buzzHostClient?: unknown;
+      settingsCards: { register: (card: unknown) => void };
+    };
+    const plugin = ctx as {
+      inject: (deps: string[], callback: (scope: Scope) => void) => void;
+    };
+    plugin.inject(["buzzHostClient"], (scope) => {
+      if (!scope.buzzHostClient) return;
+      scope.settingsCards.register({
+        id: "sharing",
+        title: "Host Sharing",
+        group: "Plugins",
+        component: () => null,
+      });
+    });
+  },
+};
+
 it("activates deferred companions without the client and scopes their contributions to its provider", async () => {
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -463,7 +487,7 @@ it("activates deferred companions without the client and scopes their contributi
     bundled: [
       {
         manifest: { ...sharingManifest, apiVersion: 1 },
-        module: sharing,
+        module: cardCompanion,
         enabledByDefault: true,
       },
       {
