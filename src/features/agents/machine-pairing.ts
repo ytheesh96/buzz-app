@@ -3,7 +3,7 @@
 // Settings → Agent setup → Self-hosted; the user still confirms with Connect
 // and save. The token stays in the fragment and never enters a navigation
 // target, browser history or a log: it waits here, in memory, for the form.
-import { parseMachineInput, SELF_HOSTED_TYPE_KEY } from "./remote-machines";
+import { parseMachineInput } from "./remote-machines";
 
 export type MachinePairing = Readonly<{
   /** Distinguishes two openings of the same link. */
@@ -64,18 +64,19 @@ export function parseMachinePairingLink(raw: string): MachinePairing | null {
   });
 }
 
-/** Settings → Agent setup with the Self-hosted provider's dialog open. */
-export const SELF_HOSTED_SETTINGS_TARGET = Object.freeze({
+/** The Machines page (registered by Self-hosted Agents), which opens Add
+ * machine with a held pairing. */
+export const MACHINES_PAGE_TARGET = Object.freeze({
   version: 1,
-  kind: "settings",
-  section: "agents",
-  provider: SELF_HOSTED_TYPE_KEY,
+  kind: "page",
+  pluginId: "local.buzz-host",
+  pageId: "machines",
 } as const);
 
 let pending: MachinePairing | undefined;
 const listeners = new Set<() => void>();
 
-/** Hold `pairing` for the Self-hosted dialog; a newer one replaces it. */
+/** Hold `pairing` for Add machine (Machines page or the Self-hosted dialog); a newer one replaces it. */
 export function offerMachinePairing(pairing: MachinePairing): void {
   pending = pairing;
   for (const listener of [...listeners]) listener();

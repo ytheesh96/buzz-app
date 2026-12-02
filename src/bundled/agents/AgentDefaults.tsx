@@ -48,7 +48,7 @@ export function AgentDefaults({
       <InlineHeader title="Harness defaults" />
       <SettingsGroup>
         {ordered.map((type) => {
-          if (!type.provider) return null;
+          if (!type.provider || type.provider.hideInDefaults) return null;
           const fallback = (
             <PreferenceRow
               title={type.title}

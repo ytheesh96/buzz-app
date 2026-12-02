@@ -62,7 +62,8 @@ const same = (a: Draft, b: Draft) =>
   a.access === b.access &&
   [...a.people].sort().join() === [...b.people].sort().join();
 
-function useProfiles(session: RelaySession, ids: readonly string[]) {
+/** Profiles for these pubkeys, kept while new ones load. */
+export function useProfiles(session: RelaySession, ids: readonly string[]) {
   const key = [...new Set(ids)].sort().join(":");
   const last = useRef<ReadonlyMap<string, Profile>>(undefined);
   const selection = useMemo(

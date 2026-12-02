@@ -1311,9 +1311,9 @@ it.each(["viewer", "selected"] as const)(
       expect(t.host.rejected).not.toHaveBeenCalled();
       expect(t.host.navigation.snapshot().entry.target).toEqual({
         version: 1,
-        kind: "settings",
-        section: "agents",
-        provider: "local.buzz-host/omarchy",
+        kind: "page",
+        pluginId: "local.buzz-host",
+        pageId: "machines",
       });
       expect(t.log.join("\n")).not.toContain("bha_");
       const pairing = peekMachinePairing();
