@@ -65,6 +65,7 @@ import {
   type MachineAgent,
   type MachineClient,
   type MachineSharingState,
+  useCheckNewMachines,
   useMachineServices,
 } from "./machine-services";
 import { MachineShareDialog, personStatus } from "./MachineShareDialog";
@@ -572,6 +573,7 @@ export function MachinesPage({
 }) {
   const machines = useRemoteMachines();
   const statuses = useRemoteMachineStatuses();
+  useCheckNewMachines(machines, statuses);
   const { client } = useMachineServices();
   const connection = useRelayConnection(relay);
   const session =
