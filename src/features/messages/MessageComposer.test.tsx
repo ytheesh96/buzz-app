@@ -2657,6 +2657,54 @@ it("pauses while disabled and resumes attachment Send without Retry when re-enab
   expect(h.uploadCalls).toHaveLength(2);
 });
 
+it.each([
+  [
+    "an empty image file",
+    ["Files"],
+    [
+      {
+        kind: "file",
+        getAsFile: () => new File([], "image.png", { type: "image/png" }),
+      },
+    ],
+  ],
+  ["nothing", [], []],
+])(
+  "attaches the app's clipboard image when WebKitGTK pastes %s",
+  async (_, types, items) => {
+    const png = Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      ),
+      (char) => char.charCodeAt(0),
+    ).buffer;
+    const invoke = vi.fn(async (command: string) =>
+      command === "clipboard_read_image" ? png : undefined,
+    );
+    vi.stubGlobal("isTauri", true);
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    const reads = () =>
+      invoke.mock.calls.filter(
+        ([command]) => command === "clipboard_read_image",
+      ).length;
+    const h = await mountUploadComposer();
+    fireEvent.paste(h.input(), {
+      clipboardData: {
+        types: ["text/plain"],
+        items: [],
+        getData: (type: string) => (type === "text/plain" ? "words" : ""),
+      },
+    });
+    expect(reads()).toBe(0);
+    fireEvent.paste(h.input(), {
+      clipboardData: { types, items, getData: () => "" },
+    });
+    // WebKit's own empty file would be refused, so the chip is the app's image.
+    expect(await within(h.form()).findByText("image.png")).toBeInTheDocument();
+    expect(reads()).toBe(1);
+  },
+);
+
 it("starts picker, paste and drop uploads eagerly and publishes only after Send", async () => {
   const h = await mountUploadComposer();
   const picker =

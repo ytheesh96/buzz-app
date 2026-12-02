@@ -35,6 +35,17 @@ export function writeClipboardRichText(
   ]);
 }
 
+/** Reads the clipboard image through the app, or null when it holds none.
+ * WebKitGTK can paste an image before its bytes arrive; the Linux app reads
+ * them itself. Browsers and the other apps' webviews paste their own. */
+export async function readClipboardImage(): Promise<File | null> {
+  if (!isTauri()) return null;
+  const png = await invoke<ArrayBuffer>("clipboard_read_image");
+  return png.byteLength
+    ? new File([png], "image.png", { type: "image/png" })
+    : null;
+}
+
 /** How long a copied secret stays on the clipboard before Buzz clears it. */
 export const SECRET_CLIPBOARD_SECONDS = 60;
 
