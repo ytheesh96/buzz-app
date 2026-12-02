@@ -14,7 +14,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { EmbeddedThread } from "./EmbeddedThread";
+import { EmbeddedChat, EmbeddedThread } from "./EmbeddedThread";
 import { ConversationChannel } from "./Conversation";
 import type { Context } from "@deepseek-ai/cordis";
 import type { ComponentProps } from "react";
@@ -29,7 +29,14 @@ import type { RelaySession } from "../relay/session";
 // its own mounted suites is reduced to the props this owner supplies.
 vi.mock("../relay/react", () => {
   const profiles = new Map();
-  return { useProfileGeneration: () => 0, useRowProfiles: () => profiles };
+  return {
+    useProfileGeneration: () => 0,
+    useRowProfiles: () => profiles,
+    useChannelWindow: (
+      queries: { window(id: string): unknown },
+      channelId: string,
+    ) => queries.window(channelId),
+  };
 });
 vi.mock("../messages/MessageRow", () => ({
   MessageRow: ({ row, onOpenLink, onOpenMediaReview }: MessageRowProps) => (
@@ -50,8 +57,12 @@ vi.mock("../messages/MessageRow", () => ({
     </article>
   ),
 }));
+const composers = vi.hoisted(() => [] as { threadRootId?: string }[]);
 vi.mock("../messages/MessageComposer", () => ({
-  MessageComposer: () => <section aria-label="Composer" />,
+  MessageComposer: (props: { threadRootId?: string }) => {
+    composers.push(props);
+    return <section aria-label="Composer" />;
+  },
 }));
 vi.mock("../messages/MediaReviewViewer", () => ({
   MediaReviewViewer: (props: { onOpenLink(url: string): boolean }) => (
@@ -165,7 +176,8 @@ function fixture(
     channels: {
       subscribeList: () => () => {},
       list: () => channels,
-      window: () => ({ rows: [] }),
+      window: () => ({ rows: [], status: "ready" }),
+      ensure: () => () => {},
     },
     profiles: {
       ensure: async () => {},
@@ -389,4 +401,20 @@ it("the shared conversation host supplies live actions and retires them while it
   view.rerender(mount(true));
   fireEvent.click(screen.getByText("Open profile"));
   expect(screen.getByText("Linked content")).toBeVisible();
+});
+
+it("Chat posts where it shows: in the thread it names, else at the top level", () => {
+  const thread = fixture();
+  const { messageId: root, ...threadProps } = thread.props;
+  const view = render(<EmbeddedChat {...threadProps} threadRootId={root} />);
+  expect(screen.getByLabelText("Composer")).toBeInTheDocument();
+  expect(composers.at(-1)?.threadRootId).toBe(root);
+  view.unmount();
+  composers.length = 0;
+  // A Solo chat's agents answer at its top level.
+  const { messageId: _, ...soloProps } = fixture("solo").props;
+  render(<EmbeddedChat {...soloProps} />);
+  expect(screen.getByText("No messages yet")).toBeInTheDocument();
+  expect(screen.getByLabelText("Composer")).toBeInTheDocument();
+  expect(composers.at(-1)?.threadRootId).toBeUndefined();
 });

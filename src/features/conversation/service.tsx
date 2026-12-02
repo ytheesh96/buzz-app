@@ -1,8 +1,10 @@
 // FOUNDATION: Shared conversation UI and plugin-owned tools/renderers; never another data owner.
 import type { ComponentType, ReactNode } from "react";
 import {
+  EmbeddedChat,
   EmbeddedConversation,
   EmbeddedThread,
+  type EmbeddedChatProps,
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
@@ -50,6 +52,7 @@ import {
   RelayImageViewer,
   type ImageViewerProps,
 } from "../messages/ImageViewer";
+import { ReviewViewer, type ReviewViewerProps } from "../messages/ReviewViewer";
 import type { RelaySession } from "../relay/session";
 import {
   ChannelMembersDialog,
@@ -134,7 +137,15 @@ export type Conversation = {
     Markdown: (props: MarkdownProps) => ReactNode;
     /** Controlled fullscreen viewer for an https image that is not a message attachment. */
     ImageViewer: (props: ImageViewerProps) => ReactNode;
+    /** Controlled fullscreen viewer, as media review shows: a header with the
+     * caller's title and actions, a dark stage with the caller's content, and
+     * an optional side pane, such as a `Chat`. */
+    ReviewViewer: (props: ReviewViewerProps) => ReactNode;
     Thread: (props: EmbeddedThreadProps) => ReactNode;
+    /** One conversation's latest messages above its composer, for a narrow
+     * pane: a thread's when `threadRootId` is given, else the channel's top
+     * level. Sending posts exactly there. */
+    Chat: (props: EmbeddedChatProps) => ReactNode;
     /** One channel's message management, edit target and overlays for a page's
      * own `Message` rows and `Composer`, without visiting the channel. */
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
@@ -363,8 +374,12 @@ export class ConversationService extends Service implements Conversation {
           navigation={this.ctx.reflect.get("navigation")}
         />
       ),
+      ReviewViewer,
       Thread: (props: EmbeddedThreadProps) => (
         <EmbeddedThread {...props} host={this.ctx} extensions={this} />
+      ),
+      Chat: (props: EmbeddedChatProps) => (
+        <EmbeddedChat {...props} host={this.ctx} extensions={this} />
       ),
       Conversation: (props: EmbeddedConversationProps) => (
         <EmbeddedConversation {...props} host={this.ctx} extensions={this} />
