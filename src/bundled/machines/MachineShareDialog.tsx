@@ -313,7 +313,7 @@ export function MachineShareDialog({
     (editing.kind === "invite" ? (
       <section
         aria-label={`Invite ${editing.name}`}
-        className="grid gap-3 px-1 pb-3"
+        className="grid gap-3 px-3 pb-3"
       >
         <ul aria-label="Person to invite">
           {personRow(
@@ -345,7 +345,7 @@ export function MachineShareDialog({
         </div>
       </section>
     ) : (
-      <section aria-label="Change limits" className="grid gap-3 px-1 pb-3">
+      <section aria-label="Change limits" className="grid gap-3 px-3 pb-3">
         <p className="m-0 text-body-sm">
           Limits for {name(editing.person.pubkey, editing.person.label)}
         </p>
