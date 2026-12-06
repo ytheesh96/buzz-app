@@ -32,11 +32,19 @@ const STEP_LABELS: Readonly<Record<SshSetupStep, string>> = {
   connect: "Connect over SSH",
   upload: "Upload the release",
   install: "Install and start buzz-host",
+  release: "Download, check and install the latest buzz-host",
   start: "Start buzz-host",
 };
 
-function stepsFor(releaseDir: string): readonly SshSetupStep[] {
-  return releaseDir ? ["connect", "upload", "install"] : ["connect", "start"];
+/** The steps to show. Without a release folder, setup only knows after
+ * connecting whether it starts the installed buzz-host or installs one. */
+function stepsFor(
+  releaseDir: string,
+  step: SshSetupStep | undefined,
+): readonly SshSetupStep[] {
+  if (releaseDir) return ["connect", "upload", "install"];
+  if (step === "release" || step === "start") return ["connect", step];
+  return ["connect"];
 }
 
 function newMachineId(): string {
@@ -221,7 +229,7 @@ export function SshMachineForm({
     );
   }
 
-  const steps = stepsFor(releaseDir);
+  const steps = stepsFor(releaseDir, step);
   const current = step ? steps.indexOf(step) : -1;
 
   return (
@@ -292,7 +300,7 @@ export function SshMachineForm({
             label="Release folder"
             optional
             nativeLabel={false}
-            description="To install or upgrade buzz-host, choose a folder with install.sh, the buzz-host bundle for the machine, and SHA256SUMS. Leave empty to start the buzz-host already installed there."
+            description="Leave empty to start the buzz-host installed there, or to install the latest release when it has none. To install a specific build, choose a folder with install.sh, the buzz-host bundle for the machine, and SHA256SUMS."
           >
             <div className="flex items-center gap-2">
               <FieldButton
