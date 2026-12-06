@@ -1,0 +1,259 @@
+<!doctype html>
+<!-- MOCKUP ONLY (v2, Harbor-inspired style): Machines page network map for the patched Buzz app.
+     Query params: ?theme=light|dark&n=2|6  (render with headless chromium via render.sh) -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --page:#f3f3f6; --win:#fbfbfc; --bar:#f6f6f8; --fg:#1c1c1f; --muted:#7c7c85; --border:#e3e3e8;
+    --card:#ffffff; --shadow:0 1px 2px rgba(20,20,40,.06), 0 6px 18px rgba(20,20,40,.08);
+    --dot:#d6d6dc; --canvas:#f7f7f9; --blue:#4a6cf0; --blue-soft:#e9edfe; --red:#e0484b;
+    --green:#21a453; --pill:#ffffff; --btn:#ececef; --btn-fg:#1c1c1f; --side:#f9f9fb;
+    --band:linear-gradient(90deg,#e7edff 0%,#f6eafa 100%); --band-fg:#6d6d78;
+    --glow1:rgba(122,150,255,.38); --glow2:rgba(222,140,230,.34); --chip:#eef0f6;
+    --primary:#1c1c1f; --primary-fg:#fff;
+  }
+  [data-theme=dark] {
+    --page:#0d0d10; --win:#17171b; --bar:#1b1b20; --fg:#ececf0; --muted:#8e8e99; --border:#2b2b32;
+    --card:#212127; --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 22px rgba(0,0,0,.35);
+    --dot:#2f2f37; --canvas:#141418; --blue:#7b95ff; --blue-soft:#232a45; --red:#f06b6e;
+    --green:#3ccb72; --pill:#2a2a31; --btn:#2a2a31; --btn-fg:#ececf0; --side:#1a1a1f;
+    --band:linear-gradient(90deg,#222b4c 0%,#3a2440 100%); --band-fg:#b9b9c6;
+    --glow1:rgba(90,115,255,.30); --glow2:rgba(200,90,220,.24); --chip:#2c2f3d;
+    --primary:#ececf0; --primary-fg:#17171b;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; width:1280px; height:800px; overflow:hidden; }
+  body { background:var(--page); color:var(--fg); position:relative;
+         font:13px/1.35 Inter, "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .glow { position:absolute; border-radius:50%; filter:blur(70px); pointer-events:none; }
+  .g1 { width:520px; height:360px; left:-170px; top:330px; background:var(--glow1); }
+  .g2 { width:520px; height:380px; right:-180px; top:200px; background:var(--glow2); }
+  .g3 { width:640px; height:180px; left:330px; top:-120px;
+        background:linear-gradient(90deg,var(--glow1),var(--glow2)); }
+  .win { position:absolute; left:28px; top:24px; right:28px; bottom:24px; background:var(--win);
+         border:1px solid var(--border); border-radius:16px; overflow:hidden; display:flex;
+         flex-direction:column; box-shadow:0 20px 60px rgba(30,30,60,.14); }
+  /* toolbar */
+  .bar { height:54px; flex:none; display:grid; grid-template-columns:1fr auto 1fr; align-items:center;
+         padding:0 14px 0 20px; background:var(--bar); border-bottom:1px solid var(--border); }
+  .bar .title { font-weight:600; font-size:14px; display:flex; align-items:center; gap:8px; }
+  .bar .title .sub { font-weight:400; color:var(--muted); font-size:12.5px; }
+  .status-pill { display:flex; align-items:center; gap:8px; background:var(--pill); border:1px solid var(--border);
+         border-radius:999px; padding:6px 16px; font-size:12.5px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .status-pill .off { color:var(--muted); }
+  .dot { width:7px; height:7px; border-radius:50%; background:var(--green); display:inline-block; flex:none; }
+  .dot.red { background:var(--red); }
+  .right { display:flex; justify-content:flex-end; gap:10px; align-items:center; }
+  .primary { background:var(--primary); color:var(--primary-fg); border-radius:999px; padding:6px 14px;
+             font-weight:500; font-size:12.5px; display:flex; gap:6px; align-items:center; }
+  .round { width:32px; height:32px; border-radius:50%; border:1px solid var(--border); background:var(--pill);
+           display:grid; place-items:center; color:var(--fg); }
+  /* body */
+  .main { flex:1; display:flex; min-height:0; }
+  .canvas { flex:1; position:relative; background-color:var(--canvas);
+            background-image:radial-gradient(var(--dot) 1px, transparent 1.2px); background-size:18px 18px; }
+  svg.edges { position:absolute; inset:0; width:100%; height:100%; overflow:visible; }
+  .edge { fill:none; stroke:var(--blue); stroke-width:1.6; }
+  .edge.relay { stroke-dasharray:5 4; }
+  .edge.off { stroke:var(--red); stroke-dasharray:4 4; opacity:.85; }
+  .epill { position:absolute; transform:translate(-50%,-50%); background:var(--pill); border:1px solid var(--border);
+           border-radius:999px; padding:2px 8px 2px 7px; font-size:11px; font-weight:600; display:flex; gap:4px;
+           align-items:center; white-space:nowrap; box-shadow:0 1px 3px rgba(0,0,0,.08); color:var(--fg); }
+  .epill svg { color:var(--blue); }
+  .epill.off { color:var(--red); } .epill.off svg { color:var(--red); }
+  .card { position:absolute; width:216px; background:var(--card); border-radius:14px; box-shadow:var(--shadow);
+          border:1px solid transparent; overflow:hidden; }
+  [data-theme=dark] .card { border-color:#2d2d35; }
+  .card.me { border:1.5px solid var(--blue); }
+  .card.sel { border:1.5px solid var(--blue); box-shadow:0 0 0 4px var(--blue-soft), var(--shadow); }
+  .card.dim { opacity:.62; }
+  .band { background:var(--band); color:var(--band-fg); font-size:11px; text-align:center; padding:3px 0 4px;
+          border-bottom:1px solid var(--border); }
+  .cbody { padding:12px 14px 12px; }
+  .cbody .ic { color:var(--fg); height:20px; }
+  .cbody h4 { margin:6px 0 6px; font-size:13.5px; font-weight:650; }
+  .kv { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px; height:20px; }
+  .kv .k { color:var(--muted); } .kv .v { text-align:right; white-space:nowrap; }
+  .kv .v.muted { color:var(--muted); }
+  .av { display:inline-flex; align-items:center; gap:4px; background:var(--chip); border-radius:999px;
+        padding:1px 7px 1px 2px; font-size:11.5px; }
+  .av i { font-style:normal; width:15px; height:15px; border-radius:50%; display:grid; place-items:center;
+          color:#fff; font-size:9px; font-weight:700; }
+  /* inspector */
+  .side { width:252px; flex:none; border-left:1px solid var(--border); background:var(--side); padding:14px 16px;
+          overflow:hidden; }
+  .side .head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .side .head b { font-size:14px; }
+  .side h5 { margin:12px 0 4px; font-size:12.5px; font-weight:650; }
+  .side .kv { height:21px; font-size:12px; }
+  .sbtn { margin-top:7px; background:var(--btn); color:var(--btn-fg); border-radius:7px; text-align:center;
+          padding:4px 0; font-size:12px; font-weight:500; }
+  .alist { font-size:12px; margin:2px 0 0; padding:0; list-style:none; }
+  .alist li { display:flex; align-items:center; gap:7px; height:20px; }
+  .alist .more { color:var(--muted); padding-left:14px; }
+  .mock { position:absolute; left:40px; bottom:6px; font-size:10.5px; letter-spacing:.06em; color:var(--muted);
+          text-transform:uppercase; }
+</style>
+</head>
+<body>
+<div class="glow g1"></div><div class="glow g2"></div><div class="glow g3"></div>
+<div class="win">
+  <div class="bar">
+    <div class="title">Machines <span class="sub">Computers that run your agents</span></div>
+    <div class="status-pill" id="pill"></div>
+    <div class="right">
+      <div class="primary"><svg width="13" height="13" viewBox="0 0 256 256"><path d="M128 40v176M40 128h176" stroke="currentColor" stroke-width="22" stroke-linecap="round"/></svg>Add machine</div>
+      <div class="round" title="Show inspector"><svg width="16" height="16" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="16"><rect x="32" y="48" width="192" height="160" rx="16"/><path d="M160 48v160"/></svg></div>
+    </div>
+  </div>
+  <div class="main">
+    <div class="canvas" id="canvas"><svg class="edges" id="edges"></svg></div>
+    <div class="side" id="side"></div>
+  </div>
+</div>
+<div class="mock">Mockup · connection states are examples</div>
+
+<script>
+const q = new URLSearchParams(location.search);
+document.documentElement.dataset.theme = q.get('theme') || 'light';
+const N = +(q.get('n') || 2);
+
+// Phosphor-style line icons (own simple paths, 256 viewBox)
+const I = {
+  laptop:'<rect x="48" y="56" width="160" height="112" rx="10"/><path d="M24 196h208"/>',
+  desktop:'<rect x="32" y="48" width="192" height="128" rx="12"/><path d="M96 216h64M128 176v40"/>',
+  server:'<rect x="40" y="56" width="176" height="64" rx="10"/><rect x="40" y="136" width="176" height="64" rx="10"/><circle cx="180" cy="88" r="4"/><circle cx="180" cy="168" r="4"/>',
+  mini:'<rect x="36" y="92" width="184" height="72" rx="14"/><path d="M68 128h20"/>',
+  bolt:'<path d="M152 24 64 144h56l-16 88 88-120h-56z"/>',
+  cloud:'<path d="M80 200h96a52 52 0 0 0 0-104 60 60 0 0 0-112 20 44 44 0 0 0 16 84z"/>',
+  off:'<path d="M48 48l160 160M96 96a44 44 0 0 0-8 2M80 200h96a52 52 0 0 0 30-10M216 160a52 52 0 0 0-40-64 60 60 0 0 0-72-40"/>',
+};
+const icon = (k, s=18, w=16) =>
+  `<svg width="${s}" height="${s}" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${I[k]}</svg>`;
+const avatar = (name, color) => `<span class="av"><i style="background:${color}">${name[0]}</i>${name}</span>`;
+const ANU = avatar('Anu', '#d46aa8'), SAM = avatar('Sam', '#4f9d78');
+
+const EDGE = {
+  direct:{ cls:'', ic:'bolt', label:'Direct' },
+  relay:{ cls:'relay', ic:'cloud', label:'Via relay' },
+  off:{ cls:'off', ic:'off', label:"Can't reach" },
+};
+
+// Layouts: x,y are card top-left inside the canvas (canvas is ~970 x 696).
+const SETS = {
+  2: {
+    me:{ x:377, y:140 },
+    nodes:[
+      { id:'omarchy', name:'Omarchy', ic:'desktop', x:150, y:440, path:'direct', sel:true,
+        rows:[['Agents','5 running'],['Platform','Linux'],['Shared with',ANU]] },
+      { id:'m1', name:'m1', ic:'laptop', x:604, y:440, path:'direct',
+        rows:[['Agents','2 running'],['Platform','Linux'],['Shared with','<span class="v muted">No one</span>']] },
+    ],
+    route:{ omarchy:['left',0,'down'], m1:['right',0,'down'] },
+  },
+  6: {
+    me:{ x:377, y:262 },
+    nodes:[
+      { id:'omarchy', name:'Omarchy', ic:'desktop', x:56, y:70, path:'direct', sel:true,
+        rows:[['Agents','5 running'],['Platform','Linux'],['Shared with',ANU]] },
+      { id:'m1', name:'m1', ic:'laptop', x:698, y:70, path:'direct',
+        rows:[['Agents','2 running'],['Platform','Linux'],['Shared with','<span class="v muted">No one</span>']] },
+      { id:'studio', name:'Studio PC', ic:'desktop', x:56, y:440, path:'relay',
+        rows:[['Agents','1 running'],['Platform','Windows'],['Shared with',SAM]] },
+      { id:'nas', name:'Home server', ic:'server', x:698, y:440, path:'direct',
+        rows:[['Agents','3 running'],['Platform','Linux'],['Shared with',ANU+' '+SAM]] },
+      { id:'old', name:'Old laptop', ic:'laptop', x:377, y:540, path:'off', dim:true,
+        rows:[['Agents','<span class="v muted">Unknown</span>'],['Platform','macOS'],['Last seen','2 days ago']] },
+    ],
+    route:{ omarchy:['left',-22,'side'], studio:['left',22,'side'], m1:['right',-22,'side'], nas:['right',22,'side'], old:['bottom',0] },
+  },
+};
+const S = SETS[N] || SETS[2];
+const online = S.nodes.filter(n => n.path !== 'off').length, offline = S.nodes.length - online;
+document.getElementById('pill').innerHTML =
+  `<span class="dot"></span>${online} machines online` +
+  (offline ? `<span class="off">· ${offline} can't be reached</span>` : '');
+
+const canvas = document.getElementById('canvas');
+function card(n, me) {
+  const el = document.createElement('div');
+  el.className = 'card' + (me ? ' me' : '') + (n.sel ? ' sel' : '') + (n.dim ? ' dim' : '');
+  el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
+  el.innerHTML = (me ? '<div class="band">This computer</div>' : '') +
+    `<div class="cbody"><div class="ic">${icon(n.ic, 22, 14)}</div><h4>${n.name}</h4>` +
+    n.rows.map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('') +
+    '</div>';
+  canvas.appendChild(el); n.el = el; return el;
+}
+const me = { name:'Vaitheesh’s laptop', ic:'laptop', ...S.me,
+  rows:[['Role','Buzz app'],['Hosting','Off']] };
+card(me, true);
+S.nodes.forEach(n => card(n, false));
+
+// Orthogonal routes with rounded corners
+function box(el) {
+  const c = canvas.getBoundingClientRect(), r = el.getBoundingClientRect();
+  return { l:r.left-c.left, t:r.top-c.top, r:r.right-c.left, b:r.bottom-c.top,
+           cx:(r.left+r.right)/2-c.left, cy:(r.top+r.bottom)/2-c.top };
+}
+function rounded(pts, rad=12) {
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px,py] = pts[i-1], [x,y] = pts[i], [nx,ny] = pts[i+1];
+    const r1 = Math.min(rad, Math.hypot(x-px,y-py)/2, Math.hypot(nx-x,ny-y)/2);
+    const ax = x - Math.sign(x-px)*r1, ay = y - Math.sign(y-py)*r1;
+    const bx = x + Math.sign(nx-x)*r1, by = y + Math.sign(ny-y)*r1;
+    d += ` L${ax},${ay} Q${x},${y} ${bx},${by}`;
+  }
+  const l = pts[pts.length-1]; return d + ` L${l[0]},${l[1]}`;
+}
+const svg = document.getElementById('edges'), M = box(me.el);
+S.nodes.forEach(n => {
+  const B = box(n.el), [side, dy, mode] = S.route[n.id], e = EDGE[n.path];
+  let pts, mid;
+  if (side === 'bottom') {                                       // straight down onto the card top
+    pts = [[M.cx, M.b], [B.cx, B.t]]; mid = [M.cx, (M.b + B.t) / 2];
+  } else {
+    const sx = side === 'left' ? M.l : M.r, sy = M.cy + dy;
+    if (mode === 'down') {                                       // out sideways, then down onto the card top
+      const tx = B.cx + (side === 'left' ? 30 : -30);
+      pts = [[sx, sy], [tx, sy], [tx, B.t]]; mid = [tx, (sy + B.t) / 2];
+    } else {                                                     // out, vertical, into the side of a card beside
+      const ex = side === 'left' ? B.r : B.l, vx = (sx + ex) / 2;
+      pts = [[sx, sy], [vx, sy], [vx, B.cy], [ex, B.cy]]; mid = [vx, (sy + B.cy) / 2];
+    }
+  }
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', rounded(pts)); p.setAttribute('class', 'edge ' + e.cls); svg.appendChild(p);
+  const pill = document.createElement('div');
+  pill.className = 'epill ' + e.cls; pill.style.left = mid[0] + 'px'; pill.style.top = mid[1] + 'px';
+  pill.innerHTML = icon(e.ic, 12, 20) + e.label; canvas.appendChild(pill);
+});
+
+// Inspector for the selected machine (Omarchy)
+const kv = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+document.getElementById('side').innerHTML = `
+  <div class="head">${icon('desktop', 20, 14)}<b>Omarchy</b></div>
+  <h5>Status</h5>
+  ${kv('Status', '<span class="dot"></span>&nbsp;Online')}
+  ${kv('Version', 'from source (a62d5dd)')}
+  ${kv('Uptime', '3 days, 4 h')}
+  <h5>Connection</h5>
+  ${kv('Path', 'Direct')}
+  ${kv('Round trip', '12 ms')}
+  <div class="sbtn">Connection details</div>
+  <h5>Agents</h5>
+  ${kv('Agents', '5 running')}
+  <ul class="alist">
+    <li><span class="dot"></span>buzzy</li><li><span class="dot"></span>Giraffe</li>
+    <li><span class="dot"></span>Octopus</li><li class="more">and 2 more</li>
+  </ul>
+  <div class="sbtn">Open agents</div>
+  <h5>Sharing</h5>
+  ${kv('Shared with', ANU)}
+  <div class="sbtn">Share…</div>`;
+</script>
+</body>
+</html>

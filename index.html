@@ -1,0 +1,183 @@
+<!doctype html>
+<!-- MOCKUP ONLY: Machines page "network map" for the patched Buzz app.
+     Query params: ?theme=light|dark&n=1|2|6  (render with headless chromium) -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg:#ffffff; --fg:#18181b; --muted:#71717a; --border:#e4e4e7; --card:#ffffff;
+    --chip:#f4f4f5; --ok-bg:#e8f5ec; --ok-fg:#1f7a3d; --green:#22a559; --idle:#c4c4cc;
+    --line:#3f3f46; --relay:#8a8a94; --bad:#dc2626; --bad-bg:#fdecec; --map:#fafafa;
+    --tip-bg:#18181b; --tip-fg:#fafafa; --btn:#18181b; --btn-fg:#fff;
+  }
+  [data-theme=dark] {
+    --bg:#111113; --fg:#ededef; --muted:#a1a1aa; --border:#2e2e33; --card:#18181b;
+    --chip:#27272a; --ok-bg:#163322; --ok-fg:#6ee79a; --green:#34d07a; --idle:#52525b;
+    --line:#d4d4d8; --relay:#8b8b95; --bad:#f87171; --bad-bg:#3a1717; --map:#151518;
+    --tip-bg:#fafafa; --tip-fg:#18181b; --btn:#fafafa; --btn-fg:#18181b;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.4 Inter, "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .bar { display:flex; align-items:center; justify-content:space-between;
+         padding:8px 12px 8px 18px; border-bottom:1px solid var(--border); }
+  .bar .title { display:flex; gap:8px; align-items:center; font-size:14px; }
+  .btn { background:var(--btn); color:var(--btn-fg); border-radius:999px; padding:7px 16px;
+         font-weight:500; }
+  .page { padding:18px 20px 24px; }
+  .lead { color:var(--muted); margin:0 0 16px; }
+  .mock { font-size:11px; color:var(--muted); letter-spacing:.04em; text-transform:uppercase;
+          margin-bottom:6px; }
+  .map { position:relative; border:1px solid var(--border); border-radius:20px;
+         background:var(--map); padding:16px 16px 12px; }
+  .map h3 { margin:0; font-size:14px; font-weight:600; }
+  .map .sub { color:var(--muted); font-size:12.5px; margin:2px 0 0; }
+  #svg { display:block; width:100%; overflow:visible; }
+  svg text { fill:var(--fg); font-family:inherit; }
+  .node { fill:var(--card); stroke:var(--border); stroke-width:1; }
+  .node.bad { stroke:var(--bad); }
+  .legend { display:flex; flex-wrap:wrap; gap:20px; padding-top:10px; margin-top:6px;
+            border-top:1px solid var(--border); color:var(--muted); font-size:12.5px; }
+  .legend span { display:inline-flex; align-items:center; gap:8px; }
+  .cards { display:flex; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-top:18px; }
+  .card { width:220px; border:1px solid var(--border); border-radius:20px; background:var(--card);
+          padding:14px 16px; }
+  .card b { font-weight:500; font-size:14.5px; }
+  .badge { display:inline-block; font-size:12px; padding:1px 6px; border-radius:6px;
+           background:var(--chip); color:var(--muted); margin-right:4px; }
+  .badge.ok { background:var(--ok-bg); color:var(--ok-fg); }
+  .badge.bad { background:var(--bad-bg); color:var(--bad); }
+  .card .meta { color:var(--muted); font-size:12.5px; margin-top:4px; }
+  .tip { position:absolute; background:var(--tip-bg); color:var(--tip-fg); border-radius:10px;
+         padding:8px 11px; font-size:12.5px; width:250px; box-shadow:0 6px 20px rgba(0,0,0,.18); }
+  .tip b { display:block; font-weight:600; margin-bottom:2px; }
+  .tip:after { content:""; position:absolute; left:18px; bottom:-6px; width:12px; height:12px;
+               background:var(--tip-bg); transform:rotate(45deg); }
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="title">☁︎ Machines</div>
+  <div class="btn">+ Add machine</div>
+</div>
+<div class="page">
+  <p class="lead">A machine is a computer that runs your agents, so they keep working while this one is off. Share one to let a friend run their own agents on it.</p>
+  <div class="mock">Mockup · connection states are examples</div>
+  <div class="map" id="map">
+    <h3>How this computer reaches your machines</h3>
+    <p class="sub">Checked when the page opened. Hover a line for details.</p>
+    <svg id="svg"></svg>
+    <div class="legend">
+      <span><svg width="34" height="8"><line x1="0" y1="4" x2="34" y2="4" stroke="var(--line)" stroke-width="2.5"/></svg>Direct: fast and private</span>
+      <span><svg width="34" height="8"><line x1="0" y1="4" x2="34" y2="4" stroke="var(--relay)" stroke-width="2.5" stroke-dasharray="6 5"/></svg>Through a relay: works anywhere, a bit slower</span>
+      <span><svg width="34" height="8"><line x1="0" y1="4" x2="13" y2="4" stroke="var(--bad)" stroke-width="2.5"/><line x1="21" y1="4" x2="34" y2="4" stroke="var(--bad)" stroke-width="2.5"/></svg>Can't reach it right now</span>
+      <span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--green)"/></svg>Agent running</span>
+      <span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--idle)"/></svg>Agent stopped</span>
+    </div>
+  </div>
+  <div class="cards" id="cards"></div>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+document.documentElement.dataset.theme = q.get("theme") || "light";
+const n = Number(q.get("n") || 2);
+const ALL = [
+  { name:"Omarchy", agents:5, running:5, link:"direct", people:["Anu"], os:"Linux" },
+  { name:"m1", agents:2, running:2, link:"relay", people:[], os:"Linux" },
+  { name:"studio-mac", agents:3, running:1, link:"direct", people:["Sam"], os:"macOS" },
+  { name:"nas", agents:1, running:0, link:"down", people:[], os:"Linux" },
+  { name:"work-laptop", agents:2, running:2, link:"relay", people:[], os:"Windows" },
+  { name:"pi", agents:1, running:1, link:"direct", people:["Anu","Sam"], os:"Linux" },
+];
+const ms = ALL.slice(0, n);
+if (n === 1) ms[0].link = "direct";
+
+const W = 1160, nodeW = n > 4 ? 162 : 200, nodeH = 74;
+const topY = 18, rowY = 210, H = rowY + nodeH + 64;
+const svg = document.getElementById("svg");
+svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+svg.setAttribute("height", H);
+const NS = "http://www.w3.org/2000/svg";
+const el = (tag, attrs, parent = svg) => { const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); parent.appendChild(e); return e; };
+const text = (x, y, s, attrs = {}) => { const t = el("text", { x, y, ...attrs }); t.textContent = s; return t; };
+
+// "This computer" node
+const cx = W / 2, meW = 210, meH = 58;
+const gap = n === 1 ? 0 : Math.min(230, (W - nodeW) / (n - 1));
+const xs = ms.map((_, i) => cx + (i - (n - 1) / 2) * gap);
+
+// lines first (under nodes)
+ms.forEach((m, i) => {
+  const x1 = cx, y1 = topY + meH, x2 = xs[i], y2 = rowY;
+  const d = `M${x1},${y1} C${x1},${y1 + 70} ${x2},${y2 - 80} ${x2},${y2}`;
+  if (i === 0) window.tipPath = d;
+  if (m.link === "down") {
+    const p = el("path", { d, fill:"none", stroke:"var(--bad)", "stroke-width":2.5 });
+    const L = p.getTotalLength(); const g = 22;
+    p.setAttribute("stroke-dasharray", `${L/2 - g/2} ${g} ${L}`);
+    const mid = p.getPointAtLength(L / 2);
+    el("circle", { cx: mid.x, cy: mid.y, r: 10, fill:"var(--bad-bg)", stroke:"var(--bad)", "stroke-width":1.5 });
+    text(mid.x, mid.y + 4.5, "!", { "text-anchor":"middle", "font-size":13, "font-weight":700, style:"fill:var(--bad)" });
+  } else {
+    el("path", { d, fill:"none", stroke: m.link === "direct" ? "var(--line)" : "var(--relay)",
+      "stroke-width": 2.5, ...(m.link === "relay" ? { "stroke-dasharray":"7 6" } : {}) });
+  }
+});
+
+el("rect", { x: cx - meW/2, y: topY, width: meW, height: meH, rx: 16, class:"node" });
+text(cx - meW/2 + 18, topY + 36, "🖥", { "font-size": 20 });
+text(cx - meW/2 + 52, topY + 26, "This computer", { "font-weight":600, "font-size":14 });
+text(cx - meW/2 + 52, topY + 44, "The Buzz app you are using", { "font-size":12, style:"fill:var(--muted)" });
+
+ms.forEach((m, i) => {
+  const x = xs[i] - nodeW / 2, y = rowY;
+  el("rect", { x, y, width: nodeW, height: nodeH, rx: 16, class: "node" + (m.link === "down" ? " bad" : "") });
+  text(x + 16, y + 26, "☁︎", { "font-size": 15 });
+  text(x + 36, y + 26, m.name, { "font-weight":600, "font-size":14 });
+  // agent dots
+  for (let a = 0; a < m.agents; a++)
+    el("circle", { cx: x + 22 + a * 14, cy: y + 47, r: 5,
+      fill: m.link === "down" ? "var(--idle)" : a < m.running ? "var(--green)" : "var(--idle)" });
+  const label = m.link === "down" ? "status unknown" : `${m.running} of ${m.agents} running`;
+  text(x + 16, y + 66, label, { "font-size":11.5, style:"fill:var(--muted)" });
+  // people chips under the machine
+  m.people.forEach((p, j) => {
+    const w = 62, px = xs[i] - (m.people.length * (w + 6) - 6) / 2 + j * (w + 6), py = y + nodeH + 16;
+    el("line", { x1: px + w/2, y1: y + nodeH, x2: px + w/2, y2: py, stroke:"var(--border)", "stroke-width":1.5 });
+    el("rect", { x: px, y: py, width: w, height: 24, rx: 12, fill:"var(--chip)", stroke:"var(--border)" });
+    text(px + w/2, py + 16.5, "👤 " + p, { "text-anchor":"middle", "font-size":12 });
+  });
+});
+
+// One tooltip shown open, on the first machine's line
+const tipMachine = 0;
+const tip = document.createElement("div");
+tip.className = "tip";
+tip.innerHTML = "<b>Omarchy · connected directly</b>Connected directly over the internet. Fast and private.";
+document.getElementById("map").appendChild(tip);
+requestAnimationFrame(() => {
+  const r = svg.getBoundingClientRect(), mapR = document.getElementById("map").getBoundingClientRect();
+  const s = r.width / W;
+  const tp = el("path", { d: window.tipPath, fill: "none", stroke: "none" });
+  const pt = tp.getPointAtLength(tp.getTotalLength() * 0.72);
+  const lx = pt.x, ly = pt.y;
+  tip.style.left = (r.left - mapR.left + lx * s - 24) + "px";
+  tip.style.top = (r.top - mapR.top + ly * s - tip.offsetHeight - 14) + "px";
+  document.body.dataset.ready = "1";
+});
+
+// simplified cards below the map
+const cards = document.getElementById("cards");
+for (const m of ms) {
+  const c = document.createElement("div"); c.className = "card";
+  const st = m.link === "down" ? '<span class="badge bad">Can\'t reach</span>' : '<span class="badge ok">Online</span>';
+  c.innerHTML = `<b>☁︎ ${m.name}</b><div style="margin-top:6px">${st}<span class="badge">${m.os}</span></div>
+    <div class="meta">${m.agents} agent${m.agents > 1 ? "s" : ""}${m.link === "down" ? "" : " · " + m.running + " running"}</div>
+    ${m.people.length ? `<div class="meta">Shared with ${m.people.join(" and ")}</div>` : ""}`;
+  cards.appendChild(c);
+}
+</script>
+</body>
+</html>
