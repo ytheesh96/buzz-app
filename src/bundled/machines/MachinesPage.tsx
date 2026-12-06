@@ -21,6 +21,7 @@ import {
   takeMachinePairing,
   type MachinePairing,
 } from "../../features/agents/machine-pairing";
+import type { MachineRouteType } from "../../features/agents/iroh-tunnel";
 import type { OpenTarget } from "../../features/navigation/targets";
 import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
@@ -35,6 +36,7 @@ import {
   PlusIcon,
   ShareIcon,
 } from "../../shared/design-system/icons";
+import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -73,6 +75,14 @@ import { MachineCardUpdate, MachineVersionRow } from "./MachineUpdate";
 import { useMachineUpdate } from "./machine-update";
 
 export const MACHINES_PAGE_ID = "machines";
+
+const SHARE_HINT = "Let a friend run their own agents on this machine";
+
+const ROUTE_LABELS: Record<MachineRouteType, string> = {
+  iroh: "direct connection (Iroh)",
+  wss: "web address (WSS)",
+  ssh: "SSH",
+};
 
 /** An agent's desktop in Viewport; Viewport offers to turn it on when it is off. */
 const desktopTarget = (pubkey: string): OpenTarget => ({
@@ -219,11 +229,11 @@ function sharedLine(
 ) {
   if (machine.role === "guest") {
     return sharing?.sharedBy
-      ? `Shared by ${nameOf(sharing.sharedBy)}`
+      ? `Shared with you by ${nameOf(sharing.sharedBy)}`
       : "Shared with you";
   }
   if (sharing?.role !== "admin") return "";
-  if (!sharing.people.length) return "Not shared";
+  if (!sharing.people.length) return "Not shared · only you use it";
   const names = sharing.people.map((p) => nameOf(p.pubkey, p.label));
   return `Shared with ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}`;
 }
@@ -288,9 +298,7 @@ function MachineCard({
           {guest && <Badge>Guest</Badge>}
         </span>
         <span className="truncate text-caption text-subtle">
-          {[hostLabel(machine), agentsLine(agents, status)]
-            .filter(Boolean)
-            .join(" · ")}
+          {agentsLine(agents, status)}
         </span>
         <span className="truncate text-caption text-subtle">
           {sharedLine(machine, sharing, nameOf)}
@@ -308,6 +316,7 @@ function MachineCard({
             ref={shareButton}
             size="sm"
             variant="subtle"
+            title={SHARE_HINT}
             onClick={() => setSharingOpen(true)}
           >
             <ShareIcon size={16} aria-hidden="true" />
@@ -410,6 +419,7 @@ function MachineDetail({
             ref={shareButton}
             size="sm"
             variant="subtle"
+            title={SHARE_HINT}
             onClick={() => setSharingOpen(true)}
           >
             <ShareIcon size={16} aria-hidden="true" />
@@ -425,10 +435,10 @@ function MachineDetail({
       {guest && (
         <p className="m-0 text-body-sm text-subtle">
           {sharing?.sharedBy
-            ? `Shared by ${nameOf(sharing.sharedBy)}`
-            : "Shared with you"}
-          . You see only your own agents here. Each has its own sandboxed
-          desktop with its files.
+            ? `${nameOf(sharing.sharedBy)} shared this machine with you`
+            : "This machine is shared with you"}
+          . You see only your own agents here, and each one has its own private
+          desktop for its files.
         </p>
       )}
       <section className="grid gap-2">
@@ -502,10 +512,14 @@ function MachineDetail({
         <section className="grid gap-2">
           <InlineHeader
             title="Shared with"
-            subtitle="Each person runs their own agents here in a sandbox."
+            subtitle="People you share with run their own agents here, each in a separate sandbox. They see only their own agents, not yours."
           />
           {sharing.people.length === 0 ? (
-            <p className="m-0 text-body-sm text-subtle">Only you.</p>
+            <p className="m-0 text-body-sm text-subtle">
+              {canShare
+                ? "Only you. Choose Share to let a friend run their own agents here."
+                : "Only you."}
+            </p>
           ) : (
             <SettingsGroup>
               {sharing.people.map((person) => {
@@ -523,37 +537,8 @@ function MachineDetail({
         </section>
       )}
       <section className="grid gap-2">
-        <InlineHeader title="Connection" />
+        <InlineHeader title="About this machine" />
         <SettingsGroup>
-          <PreferenceRow
-            title="Address"
-            subtitle={hostLabel(machine) || "Direct (Iroh)"}
-            trailing={
-              guest ? undefined : (
-                <Button size="sm" onClick={onEdit}>
-                  Edit configuration
-                </Button>
-              )
-            }
-          />
-          <PreferenceRow
-            title="Status"
-            subtitle={
-              status?.state === "online"
-                ? `Online${status.activeRoute ? ` over ${status.activeRoute.toUpperCase()}` : ""}`
-                : status?.state === "offline"
-                  ? `Offline${status.error ? ` · ${status.error}` : ""}`
-                  : "Checking…"
-            }
-            trailing={
-              <Button
-                size="sm"
-                onClick={() => void refreshRemoteMachine(machine.id)}
-              >
-                Check now
-              </Button>
-            }
-          />
           <MachineVersionRow
             machineId={machine.id}
             machineName={machine.name}
@@ -566,6 +551,53 @@ function MachineDetail({
               subtitle={formatPlatformLabel(machine.platform)}
             />
           )}
+          <Accordion
+            variant="settings"
+            items={[
+              {
+                value: "connection-details",
+                title: "Connection details",
+                triggerLabel: "Connection details",
+                content: (
+                  <div className="grid gap-1">
+                    <PreferenceRow
+                      title="Address"
+                      subtitle={
+                        hostLabel(machine) || "Direct connection (Iroh)"
+                      }
+                      trailing={
+                        guest ? undefined : (
+                          <Button size="sm" onClick={onEdit}>
+                            Edit configuration
+                          </Button>
+                        )
+                      }
+                    />
+                    <PreferenceRow
+                      title="Connected"
+                      subtitle={
+                        status?.state === "online"
+                          ? status.activeRoute
+                            ? `Yes, over ${ROUTE_LABELS[status.activeRoute]}`
+                            : "Yes"
+                          : status?.state === "offline"
+                            ? `No${status.error ? ` · ${status.error}` : ""}`
+                            : "Checking…"
+                      }
+                      trailing={
+                        <Button
+                          size="sm"
+                          onClick={() => void refreshRemoteMachine(machine.id)}
+                        >
+                          Check now
+                        </Button>
+                      }
+                    />
+                  </div>
+                ),
+              },
+            ]}
+          />
         </SettingsGroup>
       </section>
       {sharingOpen && adapter && (
@@ -665,10 +697,17 @@ export function MachinesPage({
                   <EmptyState
                     icon={<CloudIcon size={24} aria-hidden="true" />}
                     title="No machines yet"
-                    description="Add a Linux or macOS computer running buzz-host. Agents on it keep answering while this computer is off, and you can share it with friends."
+                    description="A machine is a computer that runs your agents, so they keep working while this one is off. Add a Linux or Mac computer that runs buzz-host, and share it with friends if you like."
                     action={add}
                   />
                 ) : (
+                  <p className="m-0 text-body-sm text-subtle">
+                    A machine is a computer that runs your agents, so they keep
+                    working while this one is off. Share one to let a friend run
+                    their own agents on it.
+                  </p>
+                )}
+                {machines.length > 0 && (
                   <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-3 p-0">
                     {machines.map((machine) => (
                       <MachineCard
