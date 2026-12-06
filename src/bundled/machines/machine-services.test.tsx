@@ -11,6 +11,7 @@ afterEach(cleanup);
 
 const machine = (id: string) => ({ id, name: id }) as unknown as RemoteMachine;
 type Statuses = Readonly<Record<string, RemoteMachineStatus>>;
+const ONLINE = { state: "online", activeRoute: "wss" } as RemoteMachineStatus;
 
 it("checks a machine added after startup, once", () => {
   const refresh = vi.fn(() => Promise.resolve(undefined));
@@ -21,7 +22,7 @@ it("checks a machine added after startup, once", () => {
     {
       initialProps: {
         machines: [known],
-        statuses: { omarchy: { state: "online" } } as Statuses,
+        statuses: { omarchy: ONLINE } as Statuses,
       },
     },
   );
@@ -31,7 +32,7 @@ it("checks a machine added after startup, once", () => {
   const shared = machine("default");
   rerender({
     machines: [known, shared],
-    statuses: { omarchy: { state: "online" } },
+    statuses: { omarchy: ONLINE },
   });
   expect(refresh).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalledWith("default");
@@ -39,7 +40,29 @@ it("checks a machine added after startup, once", () => {
   // The page renders again before the check reports back: no second check.
   rerender({
     machines: [known, shared],
-    statuses: { omarchy: { state: "online" } },
+    statuses: { omarchy: ONLINE },
   });
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it("checks a machine the relay heartbeat reports online without a route, once", () => {
+  const refresh = vi.fn(() => Promise.resolve(undefined));
+  const props = {
+    machines: [machine("omarchy"), machine("m1")],
+    statuses: {
+      omarchy: { state: "online" },
+      m1: { state: "online", activeRoute: "iroh", activePath: "direct" },
+    } as Statuses,
+  };
+  const { rerender } = renderHook(
+    ({ machines, statuses }) =>
+      useCheckNewMachines(machines, statuses, refresh),
+    { initialProps: props },
+  );
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledWith("omarchy");
+
+  // Still no route on the next render (the check is in flight): no second check.
+  rerender(props);
   expect(refresh).toHaveBeenCalledTimes(1);
 });
