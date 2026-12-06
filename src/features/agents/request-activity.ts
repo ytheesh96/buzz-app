@@ -10,7 +10,11 @@ type Parsed = Readonly<{
     turnId: string;
     seq: number;
     timestamp?: unknown;
-    payload?: { triggeringEventIds?: unknown; outcome?: unknown };
+    payload?: {
+      triggeringEventIds?: unknown;
+      outcome?: unknown;
+      error?: unknown;
+    };
   };
 }>;
 // Snapshot record arrays are immutable and every mounted message row asks about
@@ -145,6 +149,18 @@ function wantedTriggers(requestId: string | readonly string[]) {
   return wanted;
 }
 
+const REASON_MAX = 600;
+/** A failed turn's own explanation (`turn_error`'s `error`), bounded for display. */
+function failureReason(value: Parsed["value"]) {
+  if (value.kind !== "turn_error" && value.kind !== "agent_panic") return;
+  const error = value.payload?.error;
+  if (typeof error !== "string") return;
+  const text = error.replace(/\s+/g, " ").trim();
+  return text.length > REASON_MAX
+    ? `${text.slice(0, REASON_MAX - 1).trimEnd()}…`
+    : text || undefined;
+}
+
 /** Live request association from explicit captured trigger IDs only. No time/name
  * inference, backfill, or broader channel fallback when the start is missing. */
 export function requestActivity(
@@ -160,8 +176,16 @@ export function requestActivity(
     string,
     NonNullable<ReturnType<typeof terminalOutcome>>
   >();
+  /** What the agent's runner said about a failed turn, such as how to sign in. */
+  const reasons = new Map<string, string>();
   let uncertain = false;
-  const result = () => ({ records: selected, turnIds, terminal, uncertain });
+  const result = () => ({
+    records: selected,
+    turnIds,
+    terminal,
+    reasons,
+    uncertain,
+  });
   const triggersWanted = wantedTriggers(requestId);
   if (!triggersWanted.size) return result();
   const parsed = parseRecords(records, agent, channelId);
@@ -267,12 +291,15 @@ export function requestActivity(
           item.value.kind,
         ) && admitted(item),
     );
-    if (end && end.value.seq >= start.value.seq)
+    if (end && end.value.seq >= start.value.seq) {
       terminal.set(
         start.value.turnId,
         terminalOutcome(end.value.kind, end.value.payload?.outcome) ??
           "unknown",
       );
+      const reason = failureReason(end.value);
+      if (reason) reasons.set(start.value.turnId, reason);
+    }
   }
   // The lifecycle owns bounded request associations and the first terminal
   // receipt. Raw-buffer eviction must not erase either fact.
