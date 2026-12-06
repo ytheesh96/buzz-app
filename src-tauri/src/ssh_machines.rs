@@ -78,6 +78,57 @@ bh="$HOME/.local/bin/buzz-host"
 exec "$bh" up --json </dev/null
 "#;
 
+/// The GitHub repo whose releases setup installs.
+const RELEASE_REPO: &str = "ytheesh96/buzz-host";
+
+/// Installs a published release on the remote, then runs `up --json`.
+/// `$1` = repo, `$2` = tag (`latest` resolves to one concrete tag, so every
+/// file comes from the same release), `$3` = optional releases base URL
+/// (tests). install.sh is checked against the release's SHA256SUMS when the
+/// release lists it; install.sh itself checks the bundle against SHA256SUMS.
+const RELEASE_SCRIPT: &str = r#"
+set -eu
+repo="$1"; tag="$2"; releases="${3:-}"
+die() { printf 'buzz-host setup: %s\n' "$*" >&2; exit 1; }
+fetch() {
+  if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"
+  else die "the machine needs curl or wget to download buzz-host"; fi
+}
+if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+else die "the machine needs sha256sum or shasum"; fi
+d="$(mktemp -d "${TMPDIR:-/tmp}/buzz-host-setup.XXXXXX")"
+trap 'rm -rf "$d"' EXIT
+if [ "$tag" = latest ]; then
+  fetch "https://api.github.com/repos/$repo/releases/latest" "$d/release.json" || die "could not look up the latest buzz-host release"
+  tag="$(tr ',{' '\n\n' < "$d/release.json" | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+fi
+case "$tag" in
+  v[0-9]*) ;;
+  *) die "unexpected release tag '$tag'" ;;
+esac
+case "$tag" in
+  *[!A-Za-z0-9._-]*) die "unexpected release tag '$tag'" ;;
+esac
+base="${releases:-https://github.com/$repo/releases}/download/$tag"
+printf 'buzz-host setup: downloading install.sh %s\n' "$tag" >&2
+fetch "$base/SHA256SUMS" "$d/SHA256SUMS" || die "could not download SHA256SUMS for $tag"
+fetch "$base/install.sh" "$d/install.sh" || die "could not download install.sh for $tag"
+want="$(awk '$2 == "install.sh" || $2 == "*install.sh" {print $1; exit}' "$d/SHA256SUMS")"
+if [ -n "$want" ]; then
+  [ "$(sha "$d/install.sh")" = "$want" ] || die "install.sh for $tag does not match SHA256SUMS"
+  printf 'buzz-host setup: install.sh matches SHA256SUMS\n' >&2
+else
+  printf 'buzz-host setup: %s does not list install.sh in SHA256SUMS; the bundle is still checked\n' "$tag" >&2
+fi
+if [ -n "$releases" ]; then
+  sh "$d/install.sh" --base-url "$base" --up --json </dev/null
+else
+  sh "$d/install.sh" --repo "$repo" --version "$tag" --up --json </dev/null
+fi
+"#;
+
 /// `user@host`, `host`, `host:port`-free aliases from `~/.ssh/config`, or an
 /// IPv6 literal. Never a leading `-`, which ssh would read as an option.
 fn validate_target(target: &str) -> Result<(), String> {
@@ -416,6 +467,22 @@ async fn run(
     }
 }
 
+/// Rewrites ssh's host-key failures into what to do about them. Buzz never
+/// accepts a host key itself: `BatchMode` fails closed on an unknown or
+/// changed key, and the user checks it in a terminal.
+fn explain_ssh_error(target: &str, error: String) -> String {
+    if error.contains("Host key verification failed")
+        || error.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        || error.contains("host key is known")
+    {
+        format!(
+            "{target}'s host key isn't trusted yet, or it changed. Run `ssh {target}` once in a terminal, check the fingerprint, then try again."
+        )
+    } else {
+        error
+    }
+}
+
 async fn remote_script(
     ssh: &Path,
     target: &str,
@@ -434,8 +501,9 @@ async fn remote_script(
     run(command, script, on_log).await
 }
 
-/// Installs or upgrades buzz-host on `target` (from `release_dir` when
-/// given), starts it, and returns its `up --json` contract.
+/// Installs or upgrades buzz-host on `target` from `release_dir` when given,
+/// installs the latest published release when buzz-host is missing, starts
+/// it, and returns its `up --json` contract.
 async fn setup(
     (ssh, scp): (&Path, &Path),
     target: &str,
@@ -446,7 +514,11 @@ async fn setup(
     let log = |line: String| progress(SetupProgress::Log { line });
 
     progress(SetupProgress::Step { step: "connect" });
-    let probe = parse_probe(&remote_script(ssh, target, PROBE_SCRIPT, &[], &log).await?)?;
+    let probe = parse_probe(
+        &remote_script(ssh, target, PROBE_SCRIPT, &[], &log)
+            .await
+            .map_err(|e| explain_ssh_error(target, e))?,
+    )?;
     let platform = match probe.os.as_str() {
         "Linux" => "linux",
         "Darwin" => "darwin",
@@ -477,16 +549,16 @@ async fn setup(
         progress(SetupProgress::Step { step: "start" });
         remote_script(ssh, target, UP_SCRIPT, &[], &log).await?
     } else {
-        return Err(format!(
-            "buzz-host is not installed on {target}. Choose a release folder to install it."
-        ));
+        bundle_target(&probe.os, &probe.cpu)?;
+        progress(SetupProgress::Step { step: "release" });
+        remote_script(ssh, target, RELEASE_SCRIPT, &[RELEASE_REPO, "latest"], &log).await?
     };
     let up = parse_up(&stdout)?;
     Ok(SetupResult {
         tunnel_port: loopback_port(&up.url),
         up,
         previous_version,
-        installed: release_dir.is_some(),
+        installed: release_dir.is_some() || probe.bin.is_empty(),
         platform,
     })
 }
@@ -673,7 +745,7 @@ async fn supervise(
                 }
                 let last = last.lock().unwrap().clone();
                 Some(if !last.is_empty() {
-                    last
+                    explain_ssh_error(&spec.target, last)
                 } else {
                     match status {
                         Ok(status) => format!("ssh exited with {status}."),
@@ -943,6 +1015,90 @@ mod tests {
         assert_eq!(files.len(), 3);
         assert!(release_files(&dir, "linux-x64").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn host_key_failures_explain_what_to_do() {
+        let message = explain_ssh_error("m1", "Host key verification failed.".into());
+        assert!(message.contains("Run `ssh m1` once in a terminal"));
+        assert_eq!(
+            explain_ssh_error("m1", "Connection refused".into()),
+            "Connection refused"
+        );
+    }
+
+    /// Runs the release script locally against a `file://` releases mirror
+    /// whose install.sh prints its arguments and an `up --json` line.
+    #[cfg(unix)]
+    async fn run_release_script(
+        name: &str,
+        tag: &str,
+        sums: Option<&str>,
+    ) -> Result<String, String> {
+        let dir = std::env::temp_dir().join(format!("buzz-ssh-rel-{name}-{}", std::process::id()));
+        let download = dir.join("download").join("v9.9.9");
+        std::fs::create_dir_all(&download).unwrap();
+        let installer = "printf 'args=%s\\n' \"$*\" >&2\nprintf '%s\\n' '{\"version\":\"9.9.9\",\"url\":\"ws://127.0.0.1:8457\",\"token\":\"bha_x\"}'\n";
+        std::fs::write(download.join("install.sh"), installer).unwrap();
+        let digest = {
+            use sha2::Digest as _;
+            hex::encode(sha2::Sha256::digest(installer.as_bytes()))
+        };
+        let listed = match sums {
+            Some("match") => format!("{digest}  install.sh\n"),
+            Some(other) => other.to_owned(),
+            None => String::new(),
+        };
+        std::fs::write(
+            download.join("SHA256SUMS"),
+            format!("{}  buzz-host-linux-x64.tar.gz\n{listed}", "1".repeat(64)),
+        )
+        .unwrap();
+        let releases = format!("file://{}", dir.display());
+        let mut command = Command::new("sh");
+        command.args(["-s", "--", RELEASE_REPO, tag, &releases]);
+        let logs = Mutex::new(Vec::new());
+        let result = run(command, RELEASE_SCRIPT, &|line| {
+            logs.lock().unwrap().push(line)
+        })
+        .await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        let logs = logs.into_inner().unwrap().join("\n");
+        result.map(|out| format!("{logs}\n{out}"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn release_script_checks_install_sh_before_running_it() {
+        let out = run_release_script("match", "v9.9.9", Some("match"))
+            .await
+            .unwrap();
+        assert!(out.contains("install.sh matches SHA256SUMS"), "{out}");
+        assert!(out.contains("args=--base-url file://"), "{out}");
+        assert!(out.contains("--up --json"), "{out}");
+        assert_eq!(parse_up(&out).unwrap().version, "9.9.9");
+
+        let err = run_release_script(
+            "mismatch",
+            "v9.9.9",
+            Some(&format!("{}  install.sh\n", "0".repeat(64))),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("does not match SHA256SUMS"), "{err}");
+
+        // Releases before install.sh was listed still install; install.sh
+        // checks the bundle itself.
+        let out = run_release_script("unlisted", "v9.9.9", None)
+            .await
+            .unwrap();
+        assert!(out.contains("does not list install.sh"), "{out}");
+        assert!(parse_up(&out).is_ok());
+
+        let err = run_release_script("badtag", "v1;rm", Some("match"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("unexpected release tag"), "{err}");
     }
 
     /// A fake `ssh` that runs the forward with a local TCP relay, so the

@@ -21,7 +21,12 @@ export type SshTunnelState = Readonly<{
   error?: string;
 }>;
 
-export type SshSetupStep = "connect" | "upload" | "install" | "start";
+export type SshSetupStep =
+  | "connect"
+  | "upload"
+  | "install"
+  | "release"
+  | "start";
 
 export type SshSetupProgress =
   | Readonly<{ kind: "step"; step: SshSetupStep }>
@@ -46,7 +51,8 @@ export async function sshConfigHosts(): Promise<readonly string[]> {
   return invoke<string[]>("ssh_config_hosts").catch(() => []);
 }
 
-/** Installs (with `releaseDir`) or starts buzz-host on `target`. */
+/** Installs buzz-host on `target` from `releaseDir`, or from the latest
+ * published release when it is missing there, then starts it. */
 export async function setupSshMachine(
   target: string,
   releaseDir: string | undefined,
