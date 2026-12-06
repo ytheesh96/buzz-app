@@ -26,6 +26,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   ActivityAccessory,
   ActivityTypingReplacement,
+  ThreadStepSummary,
 } from "./ActivityAccessory";
 import {
   ActivityIndicatorPresentation,
@@ -1259,6 +1260,66 @@ it("keeps a failure on its channel request while its thread has no replies", () 
     ).toBeNull();
     f.send(A, "own", 2, "turn_error", { error: "Claude isn't signed in" });
     expect(screen.getByText("Couldn’t finish")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+it("shows a threaded turn's live step in its channel request's thread summary", () => {
+  const f = fixture();
+  const { threadRootId: _, ...channel } = f.props;
+  const view = render(
+    <>
+      <ActivityAccessory {...channel} messageLayout="timeline" />
+      <ThreadStepSummary
+        {...channel}
+        renderMessageSummary={(activity) => (
+          <button type="button">
+            {activity ? `View thread: ${activity.label}` : "View thread"}
+            {activity?.content}
+          </button>
+        )}
+      />
+    </>,
+  );
+  try {
+    f.send(A, "own", 1, "turn_started", {
+      triggeringEventIds: [root],
+      threadRootEventId: root,
+    });
+    f.send(A, "own", 2, "acp_read", {
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "read",
+          title: "buzz-dev-mcp__read_file",
+          status: "in_progress",
+          rawInput: { path: "/project/file.ts" },
+        },
+      },
+    });
+    // The step shows once: in the summary, not as a bubble on the request.
+    expect(
+      screen.getByRole("button", {
+        name: /^View thread: Blossom, Read file · Running/,
+      }),
+    ).toHaveTextContent("Read file · Running · file.ts");
+    expect(
+      screen.queryByLabelText("Agent activity on this message"),
+    ).toBeNull();
+    // Work answered in the channel keeps its bubble and stays out of the summary.
+    f.send(B, "channel", 1, "turn_started", { triggeringEventIds: [root] });
+    expect(
+      screen.getByLabelText("Agent activity on this message"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^View thread:/ }),
+    ).not.toHaveAccessibleName(/Bubbles/);
+    f.send(A, "own", 3, "turn_completed");
+    expect(
+      screen.getByRole("button", { name: "View thread" }),
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     f.dispose();

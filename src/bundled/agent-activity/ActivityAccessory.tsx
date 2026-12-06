@@ -75,6 +75,9 @@ import {
 } from "../../features/agents/remote-machines";
 
 const noSubscribe = () => () => {};
+type ActivitySnapshot = ReturnType<
+  ComposerAccessoryProps["session"]["agentActivity"]["snapshot"]
+>;
 const noSnapshot = () => undefined;
 export type ActivityAgents = WorkStopAgents;
 type ActivityProps = ComposerAccessoryProps & { agents?: ActivityAgents };
@@ -228,57 +231,7 @@ function MessageWork(
     const threadScoped =
       props.threadScoped ??
       (props.messageLayout === "thread" || !!message?.threadRootId);
-    const local = (snapshot?.local ?? []).filter(
-      (work) =>
-        work.agent === entry.agent &&
-        work.channelId === channelId &&
-        work.messageId === messageId,
-    );
-    // Live local work shows where its turn is; an outcome stays on its
-    // request, in the channel too while the request has no thread to open.
-    const outcome = settledOutcome(entry);
-    if (threadScoped && local.length && !outcome)
-      return local.some(
-        (work) =>
-          !work.thread ||
-          work.threadRootId === (message?.threadRootId ?? messageId),
-      );
-    if (!threadScoped) {
-      if (local.length)
-        return local.some((work) =>
-          work.thread
-            ? outcome && message?.replyCount === 0
-            : !(
-                message &&
-                message.replyCount > 0 &&
-                work.threadRootId === message.id
-              ),
-        );
-      const turns = activityTranscript(entry.selected.records, {
-        agent: entry.agent,
-        channelId,
-      }).turns;
-      // A turn in a thread shows there. An outcome of a thread rooted at this
-      // request stays on it while there is no thread to open (it failed
-      // before replying), as for local work.
-      const threaded = (root: string | null | undefined) =>
-        !!root &&
-        !(outcome && root === message?.id && message.replyCount === 0);
-      if (
-        entry.turns.length
-          ? entry.turns.every(
-              (turn) =>
-                threaded(turn.threadRootId) ||
-                turns.some(
-                  (raw) =>
-                    raw.turnId === turn.turnId && threaded(raw.threadRootId),
-                ),
-            )
-          : turns.length && turns.every((turn) => threaded(turn.threadRootId))
-      )
-        return false;
-    }
-    return true;
+    return shownOnRequest(entry, snapshot, channelId, message, threadScoped);
   };
   const shown: Entry[] = entries
     // Published replies do not end work. Only a mounted history owner can
@@ -414,6 +367,81 @@ function MessageWork(
       </AgentResponsePreview>
     </section>
   );
+}
+
+/** Whether a request's work shows on its own row. Live work of a turn that
+ * runs in a thread shows there instead; in the channel, the request's thread
+ * summary carries its step ({@link ThreadStepSummary}). */
+function shownOnRequest(
+  entry: RequestWork,
+  snapshot: ActivitySnapshot | undefined,
+  channelId: string,
+  message: ComposerAccessoryProps["message"],
+  threadScoped: boolean,
+) {
+  const messageId = message?.id;
+  const local = (snapshot?.local ?? []).filter(
+    (work) =>
+      work.agent === entry.agent &&
+      work.channelId === channelId &&
+      work.messageId === messageId,
+  );
+  // Live local work shows where its turn is; an outcome stays on its
+  // request, in the channel too while the request has no thread to open.
+  const outcome = settledOutcome(entry);
+  if (threadScoped && local.length && !outcome)
+    return local.some(
+      (work) =>
+        !work.thread ||
+        work.threadRootId === (message?.threadRootId ?? messageId),
+    );
+  if (!threadScoped) {
+    if (local.length)
+      return local.some((work) =>
+        work.thread
+          ? outcome && message?.replyCount === 0
+          : !(
+              message &&
+              message.replyCount > 0 &&
+              work.threadRootId === message.id
+            ),
+      );
+    const turns = activityTranscript(entry.selected.records, {
+      agent: entry.agent,
+      channelId,
+    }).turns;
+    // A turn in a thread shows there. An outcome of a thread rooted at this
+    // request stays on it while there is no thread to open (it failed
+    // before replying), as for local work.
+    const threaded = (root: string | null | undefined) =>
+      !!root && !(outcome && root === message?.id && message.replyCount === 0);
+    if (
+      entry.turns.length
+        ? entry.turns.every(
+            (turn) =>
+              threaded(turn.threadRootId) ||
+              turns.some(
+                (raw) =>
+                  raw.turnId === turn.turnId && threaded(raw.threadRootId),
+              ),
+          )
+        : turns.length && turns.every((turn) => threaded(turn.threadRootId))
+    )
+      return false;
+  }
+  return true;
+}
+
+/** The current step of a remote turn as one line, such as
+ * "Bash · Running · npm test". */
+function currentStepText(
+  records: Entry["records"],
+  turns: readonly ActivityTurn[],
+) {
+  const preview = currentActivity(records, turns);
+  return preview
+    ? [preview.title, preview.detail].filter(Boolean).join(" · ")
+    : undefined;
 }
 
 type Entry = {
@@ -594,19 +622,12 @@ function ActivityBubble({
   const current =
     otherEntries.find((entry) => entry.working && entry.step) ??
     otherEntries.find((entry) => entry.working);
-  const currentPreview =
-    current && !current.lifecycle
-      ? currentActivity(current.records, current.turns)
-      : undefined;
   const stepText = current?.step
     ? label(current)
-    : currentPreview
-      ? [currentPreview.title, currentPreview.detail]
-          .filter(Boolean)
-          .join(" · ")
-      : entries.length === 1
-        ? current?.remoteStatus
-        : undefined;
+    : ((current && !current.lifecycle
+        ? currentStepText(current.records, current.turns)
+        : undefined) ??
+      (entries.length === 1 ? current?.remoteStatus : undefined));
   const avatars = (group: Entry[]) => (
     <AvatarStack
       size="mini"
@@ -905,6 +926,116 @@ function ActivityBubble({
       </PopoverPopup>
     </PopoverRoot>
   );
+}
+
+type ThreadStep = { agent: string; text?: string; working: boolean };
+/** Live work on a top-level request whose turn runs in the request's thread,
+ * which its channel row does not show as a bubble. */
+function threadSteps(
+  snapshot: ActivitySnapshot,
+  channelId: string,
+  message: NonNullable<ComposerAccessoryProps["message"]>,
+  canOpen: ComposerAccessoryProps["canOpen"],
+): ThreadStep[] {
+  return messageWork(snapshot, channelId, message.id)
+    .live.filter(
+      (entry) =>
+        (entry.working || (entry.lifecycle && entry.state === "waiting")) &&
+        canOpen(profileActivityViewTarget(entry.agent) ?? "") &&
+        !shownOnRequest(entry, snapshot, channelId, message, false),
+    )
+    .map((entry) => {
+      // Local work breathes until its first step, as in the bubble.
+      const starting =
+        entry.lifecycle && (entry.state === "waiting" || !entry.step);
+      const text = entry.lifecycle
+        ? entry.step && localWorkLabel({ state: "working", step: entry.step })
+        : currentStepText(entry.selected.records, entry.turns);
+      return {
+        agent: entry.agent,
+        ...(text ? { text } : {}),
+        working: !starting,
+      };
+    });
+}
+/** In the channel, a top-level request whose agent works in its thread shows
+ * that agent's live step in the request's thread summary, such as
+ * "Bash · Running · npm test". The thread keeps the full activity bubble; once
+ * the turn ends the summary shows only the thread again. */
+export function ThreadStepSummary(props: ComposerAccessoryProps) {
+  const { session, channelId, message, renderMessageSummary, canOpen } = props;
+  const subscribe = useChannelActivitySubscription(
+    session.agentActivity,
+    channelId,
+  );
+  const applies = !!renderMessageSummary && !!message && !message.threadRootId;
+  // A primitive snapshot: rows re-render only when their own step changes.
+  const key = useSyncExternalStore(applies ? subscribe : noSubscribe, () => {
+    if (!applies || !message) return "";
+    const steps = threadSteps(
+      session.agentActivity.snapshot(channelId),
+      channelId,
+      message,
+      canOpen,
+    );
+    return steps.length ? JSON.stringify(steps) : "";
+  });
+  const steps: ThreadStep[] = key ? JSON.parse(key) : [];
+  const hasSteps = steps.length > 0;
+  const profiles = useSyncExternalStore(
+    hasSteps ? session.profiles.subscribe : noSubscribe,
+    session.profiles.snapshot,
+  );
+  const choices = useSyncExternalStore(
+    hasSteps ? session.agentChoices.subscribe : noSubscribe,
+    session.agentChoices.snapshot,
+  );
+  const resolveName = useChannelIdentityNames(session, channelId);
+  if (!renderMessageSummary) return null;
+  if (!hasSteps) return renderMessageSummary();
+  const identity = (agent: string) => {
+    const choice = choices.identities.find((row) => row.pubkey === agent);
+    const profile = profiles.get(agent);
+    return {
+      name: resolveName(agent, profile?.name ?? choice?.name ?? "Agent"),
+      picture: profile?.picture ?? choice?.avatar,
+    };
+  };
+  const primary = steps.find((step) => step.text) ?? steps[0];
+  return renderMessageSummary({
+    participants: steps.map((step) => step.agent),
+    label: steps
+      .map(
+        (step) =>
+          `${identity(step.agent).name}, ${step.text ?? (step.working ? "working" : "waiting")}`,
+      )
+      .join("; "),
+    ref: null,
+    content: (
+      <span
+        className={`${styles.threadStep} buzz-arrive`}
+        data-thread-step=""
+        aria-hidden="true"
+      >
+        <AvatarStack
+          size="mini"
+          items={steps.slice(0, 3).map((step) => {
+            const { name, picture } = identity(step.agent);
+            return {
+              id: step.agent,
+              name,
+              src: avatarMedia(picture, session.media),
+              shape: "squircle",
+            };
+          })}
+        />
+        <ActivityStepPreview
+          text={primary?.text}
+          state={steps.some((step) => step.working) ? "working" : "waiting"}
+        />
+      </span>
+    ),
+  });
 }
 
 /** Message-linked work replaces the composer control; unassociated work keeps
