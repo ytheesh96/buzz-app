@@ -4,6 +4,7 @@ import {
   type LocalBuzzHostController,
   type LocalBuzzHostPhase,
   type LocalBuzzHostSnapshot,
+  type LocalHostStatus,
   localBuzzHost,
 } from "../features/agents/local-buzz-host";
 import { writeClipboardSecret } from "../shared/clipboard";
@@ -15,6 +16,7 @@ import {
   MonitorIcon,
 } from "../shared/design-system/icons";
 import { Accordion } from "../shared/design-system/ui/Accordion";
+import { Badge } from "../shared/design-system/ui/Badge";
 import { Button } from "../shared/design-system/ui/Button";
 import { Field } from "../shared/design-system/ui/Field";
 import { FieldButton } from "../shared/design-system/ui/FieldButton";
@@ -60,29 +62,45 @@ function hostSubtitle(snapshot: LocalBuzzHostSnapshot): string {
   if (busy) return busy;
   if (status?.installKind === "external")
     return [
-      `buzz-host deployed with deploy.sh is ${status.running ? "running" : "stopped"} here`,
-      status.version && `v${status.version}`,
-      "Buzz connects to it but never restarts or stops it.",
-    ]
-      .filter(Boolean)
-      .join(" · ");
+      status.running ? "Running" : "Stopped",
+      status.sourceRevision
+        ? `from source (${status.sourceRevision})`
+        : "from source",
+      "Set up outside Buzz, so Buzz doesn't start or stop it.",
+    ].join(" · ");
   if (!snapshot.enabled)
-    return "Run buzz-host here as a background service, so agents keep running after Buzz closes.";
+    return "Run your agents here in the background, so they keep running after Buzz closes.";
   if (!status) return BUSY_LABELS.checking ?? "";
   if (!status.running) return "Stopped";
-  return [
-    "Running",
-    status.version && `v${status.version}`,
-    status.url,
-    snapshot.attested && "attested",
-  ]
+  return ["Running", status.version && `v${status.version}`]
     .filter(Boolean)
     .join(" · ");
 }
 
-/** "Host on this computer" in the Self-hosted machines dialog: runs a
- * Buzz-managed buzz-host here, or shows one deployed with deploy.sh. Renders
- * nothing outside the desktop app. */
+/** Whether other devices can connect, in plain words. Iroh is the main way
+ * in; Tailscale Serve only adds an extra address (see Connection details). */
+function reachableSubtitle(status: LocalHostStatus): string {
+  if (status.irohNodeId)
+    return "Yes. Your other computers running Buzz connect to it directly, wherever they are.";
+  if (status.running) return "Getting ready…";
+  return "Not while the host is stopped.";
+}
+
+function tailscaleSubtitle(status: LocalHostStatus): string {
+  if (status.tailscaleServeActive && status.publicGuestUrl)
+    return `On · ${status.publicGuestUrl}`;
+  if (!status.tailscaleAvailable)
+    return "Install Tailscale to use this. Not needed for direct connections.";
+  return "Adds a private address that only devices on your Tailscale network can use. Not needed for direct connections.";
+}
+
+function shortId(id: string): string {
+  return id.length > 16 ? `${id.slice(0, 12)}…` : id;
+}
+
+/** "This computer" on the Machines page: runs a Buzz-managed buzz-host here,
+ * or shows one deployed with deploy.sh. Renders nothing outside the desktop
+ * app. */
 export function LocalBuzzHostSection({
   controller = localBuzzHost(),
 }: {
@@ -145,9 +163,129 @@ export function LocalBuzzHostSection({
     }
   };
 
+  const showDetails =
+    (enabled || external) && Boolean(status) && status?.installKind !== "none";
+  const accordionItems = [
+    ...(status && showDetails
+      ? [
+          {
+            value: "connection-details",
+            title: "Connection details",
+            triggerLabel: "Connection details",
+            content: (
+              <div className="grid gap-1">
+                {portable ? (
+                  <SwitchPreferenceRow
+                    label="Also publish on your Tailscale network"
+                    description={tailscaleSubtitle(status)}
+                    checked={status.tailscaleServeActive}
+                    disabled={
+                      busy ||
+                      snapshot.tailscalePending ||
+                      (!status.tailscaleAvailable &&
+                        !status.tailscaleServeActive)
+                    }
+                    onCheckedChange={(next) =>
+                      void controller.setTailscaleServe(next)
+                    }
+                  />
+                ) : (
+                  <PreferenceRow
+                    title="Tailscale network address"
+                    subtitle={`${
+                      status.tailscaleServeActive && status.publicGuestUrl
+                        ? status.publicGuestUrl
+                        : "Not published"
+                    } · set up outside Buzz`}
+                  />
+                )}
+                <PreferenceRow
+                  title="Direct connection (Iroh)"
+                  subtitle={
+                    status.irohNodeId
+                      ? `Node ID ${shortId(status.irohNodeId)}`
+                      : "Not started"
+                  }
+                />
+                <PreferenceRow
+                  title="Local address"
+                  subtitle={[
+                    status.loopbackUrl,
+                    snapshot.attested && "attested",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                />
+                <PreferenceRow
+                  title="Installed"
+                  subtitle={
+                    external
+                      ? `From a source checkout with deploy.sh${status.sourceRevision ? ` · ${status.sourceRevision}` : ""}`
+                      : `Release bundle managed by Buzz${status.version ? ` · v${status.version}` : ""}`
+                  }
+                />
+              </div>
+            ),
+          },
+        ]
+      : []),
+    ...(enabled && !external
+      ? [
+          {
+            value: "release-folder",
+            title: "Install from local folder",
+            triggerLabel: "Install from local folder",
+            content: (
+              <div className="grid gap-3">
+                <Field
+                  label="Release folder"
+                  description="A folder with buzz-host-<target>.tar.gz and SHA256SUMS, for offline or pre-release installs."
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={releaseDir}
+                      placeholder="~/Downloads/buzz-host-release"
+                      disabled={busy}
+                      onChange={(event) => setReleaseDir(event.target.value)}
+                    />
+                    <FieldButton
+                      dropdown={false}
+                      disabled={busy}
+                      onClick={() => void pickReleaseFolder()}
+                    >
+                      Choose…
+                    </FieldButton>
+                  </div>
+                </Field>
+                <div>
+                  <Button
+                    size="sm"
+                    disabled={busy || !folder}
+                    onClick={() =>
+                      void controller.start({ releaseDir: folder })
+                    }
+                  >
+                    Install from folder
+                  </Button>
+                </div>
+                {snapshot.logs.length > 0 && (
+                  <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words text-code text-secondary">
+                    {snapshot.logs.join("\n")}
+                  </pre>
+                )}
+              </div>
+            ),
+          },
+        ]
+      : []),
+  ];
+
   return (
     <section className="grid gap-3">
-      <InlineHeader title="This computer" />
+      <InlineHeader
+        title="This computer"
+        subtitle="Agents can also run on the computer you're using now."
+      />
       <SettingsGroup>
         <SwitchPreferenceRow
           icon={<MonitorIcon size={20} aria-hidden="true" />}
@@ -157,13 +295,7 @@ export function LocalBuzzHostSection({
           disabled={busy || unsupported}
           onCheckedChange={(next) => void controller.setEnabled(next)}
         />
-        <SettingsGroupExpand
-          open={
-            (enabled || external) &&
-            Boolean(status) &&
-            status?.installKind !== "none"
-          }
-        >
+        <SettingsGroupExpand open={showDetails}>
           {status && (
             <>
               {portable && running && (
@@ -182,34 +314,14 @@ export function LocalBuzzHostSection({
                   }
                 />
               )}
-              <SwitchPreferenceRow
+              <PreferenceRow
                 icon={<GlobeIcon size={20} aria-hidden="true" />}
-                label="Reachable from other devices"
-                description={[
-                  external
-                    ? "Tailscale Serve is managed outside Buzz"
-                    : !status.tailscaleAvailable && !status.tailscaleServeActive
-                      ? "Install Tailscale to publish this host on your tailnet"
-                      : status.tailscaleServeActive && status.publicGuestUrl
-                        ? `Tailscale Serve at ${status.publicGuestUrl}`
-                        : "Tailscale Serve publishes this host on your tailnet over HTTPS",
-                  status.irohNodeId
-                    ? "Iroh direct connection ready"
-                    : running
-                      ? "Iroh starting…"
-                      : undefined,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                checked={status.tailscaleServeActive}
-                disabled={
-                  busy ||
-                  snapshot.tailscalePending ||
-                  !portable ||
-                  (!status.tailscaleAvailable && !status.tailscaleServeActive)
-                }
-                onCheckedChange={(next) =>
-                  void controller.setTailscaleServe(next)
+                title="Reachable from your other devices"
+                subtitle={reachableSubtitle(status)}
+                trailing={
+                  status.irohNodeId ? (
+                    <Badge tone="success">Ready</Badge>
+                  ) : undefined
                 }
               />
               {portable && (
@@ -241,59 +353,8 @@ export function LocalBuzzHostSection({
             </>
           )}
         </SettingsGroupExpand>
-        {enabled && !external && (
-          <Accordion
-            variant="settings"
-            keepMounted
-            items={[
-              {
-                value: "release-folder",
-                title: "Install from local folder",
-                content: (
-                  <div className="grid gap-3">
-                    <Field
-                      label="Release folder"
-                      description="A folder with buzz-host-<target>.tar.gz and SHA256SUMS, for offline or pre-release installs."
-                    >
-                      <div className="flex items-center gap-2">
-                        <Input
-                          value={releaseDir}
-                          placeholder="~/Downloads/buzz-host-release"
-                          disabled={busy}
-                          onChange={(event) =>
-                            setReleaseDir(event.target.value)
-                          }
-                        />
-                        <FieldButton
-                          dropdown={false}
-                          disabled={busy}
-                          onClick={() => void pickReleaseFolder()}
-                        >
-                          Choose…
-                        </FieldButton>
-                      </div>
-                    </Field>
-                    <div>
-                      <Button
-                        size="sm"
-                        disabled={busy || !folder}
-                        onClick={() =>
-                          void controller.start({ releaseDir: folder })
-                        }
-                      >
-                        Install from folder
-                      </Button>
-                    </div>
-                    {snapshot.logs.length > 0 && (
-                      <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words text-code text-secondary">
-                        {snapshot.logs.join("\n")}
-                      </pre>
-                    )}
-                  </div>
-                ),
-              },
-            ]}
-          />
+        {accordionItems.length > 0 && (
+          <Accordion variant="settings" keepMounted items={accordionItems} />
         )}
       </SettingsGroup>
       {snapshot.error ? (

@@ -88,6 +88,9 @@ pub struct LocalHostStatus {
     pub install_kind: InstallKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Short git commit of a `deploy.sh` install, from its `.git-deploy` stamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<String>,
     pub running: bool,
     pub healthy: bool,
     pub guest_port: u16,
@@ -444,6 +447,13 @@ fn read_trimmed_file(path: &Path) -> Option<String> {
         .ok()
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+/// The short commit from a `deploy.sh` stamp (`git <sha>`), if it is one.
+fn parse_git_deploy_stamp(raw: &str) -> Option<String> {
+    let sha = raw.trim().strip_prefix("git ")?.trim();
+    (sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sha[..7].to_ascii_lowercase())
 }
 
 fn runtime_iroh_node_id() -> Option<String> {
@@ -1095,7 +1105,16 @@ async fn collect_status() -> Result<LocalHostStatus, String> {
     let has_up_token = read_up_token(&paths.up_token_file).is_some();
     let tailscale_available = find_on_path("tailscale", &effective_path).is_some();
 
-    let mut version = read_trimmed_file(&paths.runtime_dir.join("current/VERSION"));
+    // A deploy.sh install never runs the portable runtime, so its VERSION
+    // (left over from an older portable install) would be stale.
+    let mut version = (install_kind != InstallKind::External)
+        .then(|| read_trimmed_file(&paths.runtime_dir.join("current/VERSION")))
+        .flatten();
+    let source_revision = (install_kind == InstallKind::External)
+        .then(|| paths.lib_server.parent().map(|dir| dir.join(".git-deploy")))
+        .flatten()
+        .and_then(|stamp| std::fs::read_to_string(stamp).ok())
+        .and_then(|raw| parse_git_deploy_stamp(&raw));
     let mut running = false;
     let mut healthy = false;
     let mut url = public_guest_url.clone();
@@ -1186,6 +1205,7 @@ async fn collect_status() -> Result<LocalHostStatus, String> {
         target,
         install_kind,
         version,
+        source_revision,
         running,
         healthy,
         guest_port,
@@ -2033,6 +2053,17 @@ mod tests {
             .contains("No published buzz-host release"));
 
         server.abort();
+    }
+
+    #[test]
+    fn parse_git_deploy_stamp_reads_the_short_commit() {
+        assert_eq!(
+            parse_git_deploy_stamp("git a62d5ddb9ce8e1c1dc886f05b35d9b269229380a\n").as_deref(),
+            Some("a62d5dd")
+        );
+        assert_eq!(parse_git_deploy_stamp("0.1.1 linux-arm64 a62d5dd"), None);
+        assert_eq!(parse_git_deploy_stamp("git not-a-sha"), None);
+        assert_eq!(parse_git_deploy_stamp("git abc"), None);
     }
 
     #[test]

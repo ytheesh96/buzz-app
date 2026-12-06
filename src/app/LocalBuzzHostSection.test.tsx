@@ -126,11 +126,9 @@ it("is off by default, shows download progress when turned on, then the running 
   await waitFor(() => expect(status).toHaveBeenCalled());
   expect(up).not.toHaveBeenCalled();
   expect(
-    screen.getByText(/so agents keep running after Buzz closes/),
+    screen.getByText(/so they keep running after Buzz closes/),
   ).toBeInTheDocument();
-  expect(
-    screen.queryByRole("switch", { name: "Reachable from other devices" }),
-  ).toBeNull();
+  expect(screen.queryByText("Reachable from your other devices")).toBeNull();
 
   await user.click(host);
   expect(
@@ -140,21 +138,21 @@ it("is off by default, shows download progress when turned on, then the running 
   expect(host).toHaveAttribute("aria-disabled", "true");
 
   finishUp();
-  expect(
-    await screen.findByText(
-      "Running · v0.1.0 · ws://127.0.0.1:8467 · attested",
-    ),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Running · v0.1.0")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
-  expect(screen.getByText(/Iroh direct connection ready/)).toBeInTheDocument();
+  expect(screen.getByText(/connect to it directly/)).toBeInTheDocument();
   expect(screen.getByText("Install from local folder")).toBeInTheDocument();
 
+  // Tailscale is an optional extra, inside Connection details.
+  await user.click(screen.getByRole("button", { name: "Connection details" }));
   await user.click(
-    screen.getByRole("switch", { name: "Reachable from other devices" }),
+    screen.getByRole("switch", {
+      name: "Also publish on your Tailscale network",
+    }),
   );
   await waitFor(() => expect(setTailscaleServe).toHaveBeenCalledWith(true));
   expect(
-    await screen.findByText(/Tailscale Serve at wss:\/\/box\.example\.ts\.net/),
+    await screen.findByText("On · wss://box.example.ts.net/_buzz-host"),
   ).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "Copy pairing link" }));
@@ -166,32 +164,47 @@ it("is off by default, shows download progress when turned on, then the running 
   expect(screen.getByText("Copied")).toBeInTheDocument();
 });
 
-it("shows a deploy.sh install read-only, without restart or pairing", async () => {
+it("shows a deploy.sh install read-only, reachable, with its source commit", async () => {
+  const user = userEvent.setup();
   const controller = createLocalBuzzHostController({
     isTauri: () => true,
-    status: vi
-      .fn()
-      .mockResolvedValue(
-        makeStatus({ installKind: "external", version: undefined }),
-      ),
+    status: vi.fn().mockResolvedValue(
+      makeStatus({
+        installKind: "external",
+        version: undefined,
+        sourceRevision: "a62d5dd",
+        publicGuestUrl: "wss://box.example.ts.net/_buzz-host",
+        tailscaleServeActive: true,
+      }),
+    ),
   });
 
   render(<LocalBuzzHostSection controller={controller} />);
   expect(
     await screen.findByText(
-      "buzz-host deployed with deploy.sh is running here · Buzz connects to it but never restarts or stops it.",
+      "Running · from source (a62d5dd) · Set up outside Buzz, so Buzz doesn't start or stop it.",
     ),
   ).toBeInTheDocument();
-  const reachable = screen.getByRole("switch", {
-    name: "Reachable from other devices",
-  });
-  expect(reachable).toHaveAttribute("aria-disabled", "true");
-  expect(screen.getByText(/managed outside Buzz/)).toBeInTheDocument();
+  expect(screen.getByText(/connect to it directly/)).toBeInTheDocument();
+  expect(screen.getByText("Ready")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Copy pairing link" }),
   ).toBeNull();
   expect(screen.queryByText("Install from local folder")).toBeNull();
+
+  // Tailscale Serve is shown as a status line, not a dead switch.
+  await user.click(screen.getByRole("button", { name: "Connection details" }));
+  expect(
+    screen.queryByRole("switch", {
+      name: "Also publish on your Tailscale network",
+    }),
+  ).toBeNull();
+  expect(
+    screen.getByText(
+      "wss://box.example.ts.net/_buzz-host · set up outside Buzz",
+    ),
+  ).toBeInTheDocument();
 });
 
 it("shows a failed install with Retry", async () => {
