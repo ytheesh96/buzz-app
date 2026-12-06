@@ -39,6 +39,10 @@ const RESPOND_TO_OPTIONS = [
 		label: "Only me"
 	},
 	{
+		value: "owner-agents",
+		label: "Me and my agents"
+	},
+	{
 		value: "allowlist",
 		label: "Specific people"
 	},
@@ -47,6 +51,8 @@ const RESPOND_TO_OPTIONS = [
 		label: "Everyone in this community"
 	}
 ];
+/** True when people other than the owner can start this agent's turns. */
+const sharedWithPeople = (respondTo) => respondTo === "allowlist" || respondTo === "anyone";
 /** Shown wherever a host agent is shared: informational, it blocks nothing. */
 const HOST_SHARED_NOTE = "This agent runs on the host: people you share it with can run commands on this computer as you.";
 const DEFAULT_CONCURRENCY = 4;
@@ -64,18 +70,18 @@ const CONCURRENCY_OPTIONS = CONCURRENCY_VALUES.map((n) => ({
 	label: n === 1 ? "1 (sequential)" : n === 4 ? `${n} (default)` : `${n} parallel`
 }));
 const EMPTY_RECOVERY = {
-	autoResume: false,
+	autoResume: true,
 	backupRuntime: "",
 	backupModel: "",
 	backupProfile: ""
 };
-/** A draft's quota-recovery settings: off by default; a backup equal to the primary is cleared. */
+/** A draft's quota-recovery settings: auto-resume on unless explicitly false; a backup equal to the primary is cleared. */
 function normalizeRecoveryDraft(raw, primaryRuntime = "") {
 	const value = raw && typeof raw === "object" ? raw : {};
 	let backupRuntime = typeof value.backupRuntime === "string" ? value.backupRuntime : "";
 	if (backupRuntime && backupRuntime === primaryRuntime) backupRuntime = "";
 	return {
-		autoResume: value.autoResume === true,
+		autoResume: value.autoResume !== false,
 		backupRuntime,
 		backupModel: backupRuntime && typeof value.backupModel === "string" ? value.backupModel : "",
 		backupProfile: backupRuntime === "hermes" && typeof value.backupProfile === "string" ? value.backupProfile : ""
@@ -1894,6 +1900,8 @@ const NATIVE_RUNTIMES = Object.freeze([
 	"hermes",
 	"antigravity"
 ]);
+/** An agent's harness when the server doesn't name one: native for a native runtime, else acp (Codex). */
+const harnessFor = (agent) => agent?.harness || (NATIVE_RUNTIMES.includes(agent?.runtime) ? "native" : "acp");
 const POLL_MS = 15e3;
 const runtimeTitle = (id) => RUNTIMES.find((r) => r.id === id)?.title ?? id;
 function recoveryChanged(a, b) {
@@ -1994,7 +2002,7 @@ function summarizeRecoveryStatus(status, now = Date.now()) {
 	} else if (pending.length) {
 		tone = "info";
 		label = `Auto-resume queued (${pending.length})`;
-	} else if (!settings.autoResume && !settings.backupRuntime) {
+	} else if (settings.autoResume === false && !settings.backupRuntime) {
 		tone = "muted";
 		label = "Off";
 	}
@@ -2065,7 +2073,7 @@ function Switch({ h, on, label, disabled, onToggle }) {
 		"data-checked": on ? "" : void 0
 	}));
 }
-const HARNESS_HINT = "Quota recovery runs on the native harness (buzz-host harness set <agent> native). These settings are saved now and apply once the agent runs on it.";
+const HARNESS_HINT = "Quota recovery runs on the native harness; this agent is on the legacy acp harness (Codex, or rolled back with buzz-host harness set <agent> acp). These settings are saved now and apply once the agent runs on native.";
 const AUTO_SUBTITLE = "Automatically continue interrupted turns once the provider's usage window resets. Cancels if you send a message, run /stop, or switch models.";
 const BACKUP_SUBTITLE = "Temporarily route turns to another runtime while the primary is rate-limited, then switch back automatically after reset.";
 /**
@@ -2475,7 +2483,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			variant: "preference",
 			value: effective.runner || (canUseHost ? "host" : "docker"),
 			disabled: disabled || !canUseHost,
-			...!canUseHost ? { description: "Guest accounts always run agents in an isolated Docker sandbox." } : respondTo !== "owner-only" && (effective.runner || "host") === "host" ? { description: "This agent runs on the host: people you share it with can run commands on this computer as you." } : {},
+			...!canUseHost ? { description: "Guest accounts always run agents in an isolated Docker sandbox." } : sharedWithPeople(respondTo) && (effective.runner || "host") === "host" ? { description: "This agent runs on the host: people you share it with can run commands on this computer as you." } : {},
 			groups: one(runnerChoices),
 			onValueChange: (nextRunner) => onChange(applyRunnerChange(effective, nextRunner))
 		}));
@@ -2701,7 +2709,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			disabled
 		}), h(Row, {
 			label: "Sandbox runner",
-			hint: !canUseHost ? "Guest accounts always run agents in an isolated Docker sandbox." : (draft.respondTo || "owner-only") !== "owner-only" && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
+			hint: !canUseHost ? "Guest accounts always run agents in an isolated Docker sandbox." : sharedWithPeople(draft.respondTo) && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
 		}, h(Select, {
 			value: draft.runner || (canUseHost ? "host" : "docker"),
 			disabled: disabled || !canUseHost,
@@ -2740,7 +2748,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				respondTo: s.respondTo || "owner-only",
 				respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
 				allowlistText: formatAllowlistText(s.respondToAllowlist),
-				harness: s.harness || "acp",
+				harness: harnessFor(s),
 				quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
 				instructions: i.instructions,
 				status: s.status
@@ -3032,7 +3040,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 					respondTo: s.respondTo || "owner-only",
 					respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
 					allowlistText: formatAllowlistText(s.respondToAllowlist),
-					harness: s.harness || "acp",
+					harness: harnessFor(s),
 					quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
 					instructions: i.instructions,
 					status: s.status
@@ -3195,7 +3203,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			})
 		}), h(OwnRecoveryCard, { pubkey }), h(Row, {
 			label: "Sandbox runner",
-			hint: isGuest ? "Guest accounts always run agents in an isolated Docker sandbox." : (draft.respondTo || "owner-only") !== "owner-only" && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
+			hint: isGuest ? "Guest accounts always run agents in an isolated Docker sandbox." : sharedWithPeople(draft.respondTo) && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
 		}, h(Select, {
 			value: draft.runner || (isGuest ? "docker" : "host"),
 			disabled: !!busy || isGuest,
@@ -4188,12 +4196,12 @@ const HEX64$1 = /^[0-9a-f]{64}$/;
 const HOST_NOTE = HOST_SHARED_NOTE;
 const SAVE_NOTE = "Saving restarts the agent.";
 /** The settings.set params for a picked mode and people (owner and agent left out). */
-function shareParams(pubkey, respondTo, picked, { owner = "", agent = "" } = {}) {
+function shareParams(pubkey, respondTo, picked, { owner = "", agent = "", previous = "" } = {}) {
 	const drop = /* @__PURE__ */ new Set([String(owner).toLowerCase(), String(agent).toLowerCase()]);
 	const list = respondTo === "allowlist" ? [...new Set(picked.map((pk) => String(pk).toLowerCase()))].filter((pk) => HEX64$1.test(pk) && !drop.has(pk)) : [];
 	if (respondTo === "allowlist" && !list.length) return {
 		pubkey,
-		respondTo: "owner-only",
+		respondTo: previous === "owner-agents" ? "owner-agents" : "owner-only",
 		respondToAllowlist: []
 	};
 	return {
@@ -4220,9 +4228,11 @@ function createShareAccess({ client }) {
 		},
 		async write(agent, next) {
 			const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
+			const previous = respondTo === "allowlist" && !(next.people ?? []).length ? (await client.call("settings.get", { pubkey: agent.pubkey }).catch(() => null))?.respondTo ?? "" : "";
 			await client.call("settings.set", shareParams(agent.pubkey, respondTo, next.people ?? [], {
 				owner: agent.owner,
-				agent: agent.pubkey
+				agent: agent.pubkey,
+				previous
 			}));
 		}
 	} };
