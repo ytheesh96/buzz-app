@@ -171,9 +171,12 @@ export function machineAgentsFrom(raw: unknown): readonly MachineAgent[] {
 export const isRunning = (agent: MachineAgent) => agent.status === "active";
 
 /**
- * Check each listed machine that has no status yet, once. The app checks its
- * machines at startup only, so one added later (an accepted invite, a pairing
- * link) would otherwise read "Checking…" until someone clicks Check now.
+ * Check each listed machine once that has no status yet, or that is online
+ * with no route. The app checks its machines at startup only, so one added
+ * later (an accepted invite, a pairing link) would otherwise read "Checking…"
+ * until someone clicks Check now. A host's relay heartbeat also marks it
+ * online without a route (for example after the startup check failed), and
+ * only a check finds the route its line is drawn from.
  */
 export function useCheckNewMachines(
   machines: readonly RemoteMachine[],
@@ -183,7 +186,10 @@ export function useCheckNewMachines(
   const started = useRef(new Set<string>());
   useEffect(() => {
     for (const machine of machines) {
-      if (statuses[machine.id] || started.current.has(machine.id)) continue;
+      const status = statuses[machine.id];
+      const routed =
+        status && !(status.state === "online" && !status.activeRoute);
+      if (routed || started.current.has(machine.id)) continue;
       started.current.add(machine.id);
       void refresh(machine.id);
     }
