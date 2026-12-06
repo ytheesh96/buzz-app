@@ -105,3 +105,51 @@ it("auto-attests an admin machine after explicit SSH setup and save", async () =
   });
   expect(onSaved).not.toHaveBeenCalled();
 });
+
+it("shows the release install step when buzz-host is missing on the machine", async () => {
+  const user = userEvent.setup();
+  let finish: (() => void) | undefined;
+  deps.setupSshMachine.mockImplementation(
+    async (
+      _target: string,
+      _releaseDir: string,
+      onProgress: (event: unknown) => void,
+    ) => {
+      onProgress({ kind: "step", step: "connect" });
+      onProgress({ kind: "step", step: "release" });
+      onProgress({
+        kind: "log",
+        line: "buzz-host setup: install.sh matches SHA256SUMS",
+      });
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return {
+        version: "0.1.1",
+        url: savedMachine.url,
+        token: savedMachine.token,
+        previousVersion: null,
+        installed: true,
+        platform: "linux",
+        tunnelPort: null,
+      };
+    },
+  );
+  render(<SshMachineForm onCancel={vi.fn()} onSaved={vi.fn()} />);
+
+  await user.type(screen.getByRole("combobox", { name: "SSH host" }), "box");
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Set up and save" }));
+
+  expect(
+    await screen.findByText("Download, check and install the latest buzz-host"),
+  ).toBeVisible();
+  expect(
+    screen.getByText("buzz-host setup: install.sh matches SHA256SUMS"),
+  ).toBeVisible();
+  expect(screen.queryByText("Start buzz-host")).toBeNull();
+  finish?.();
+  expect(
+    await screen.findByText(/buzz-host 0\.1\.1 was installed on Mac Mini/),
+  ).toBeVisible();
+});
