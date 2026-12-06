@@ -81,7 +81,7 @@ function hostSubtitle(snapshot: LocalBuzzHostSnapshot): string {
  * in; Tailscale Serve only adds an extra address (see Connection details). */
 function reachableSubtitle(status: LocalHostStatus): string {
   if (status.irohNodeId)
-    return "Yes. Your other computers and your phone connect to it directly, wherever they are.";
+    return "Yes. Your other computers running Buzz connect to it directly, wherever they are.";
   if (status.running) return "Getting ready…";
   return "Not while the host is stopped.";
 }
