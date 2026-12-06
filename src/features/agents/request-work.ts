@@ -93,6 +93,7 @@ export function requestWork(
             records: [],
             turnIds: new Set<string>(),
             terminal: new Map<string, "ended" | "error">(),
+            reasons: new Map<string, string>(),
             uncertain: false,
           },
           working: chosen.state === "working",
@@ -124,7 +125,11 @@ export function requestWork(
       {
         agent,
         state,
-        reason: undefined,
+        // The runner's own words for a failed turn (e.g. how to sign in again).
+        reason:
+          state === "error"
+            ? selected.reasons.values().next().value
+            : undefined,
         lifecycle: false,
         selected,
         turns,

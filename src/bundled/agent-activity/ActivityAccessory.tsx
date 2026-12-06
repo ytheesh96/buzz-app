@@ -258,16 +258,23 @@ function MessageWork(
         agent: entry.agent,
         channelId,
       }).turns;
+      // A turn in a thread shows there. An outcome of a thread rooted at this
+      // request stays on it while there is no thread to open (it failed
+      // before replying), as for local work.
+      const threaded = (root: string | null | undefined) =>
+        !!root &&
+        !(outcome && root === message?.id && message.replyCount === 0);
       if (
         entry.turns.length
           ? entry.turns.every(
               (turn) =>
-                !!turn.threadRootId ||
+                threaded(turn.threadRootId) ||
                 turns.some(
-                  (raw) => raw.turnId === turn.turnId && !!raw.threadRootId,
+                  (raw) =>
+                    raw.turnId === turn.turnId && threaded(raw.threadRootId),
                 ),
             )
-          : turns.length && turns.every((turn) => !!turn.threadRootId)
+          : turns.length && turns.every((turn) => threaded(turn.threadRootId))
       )
         return false;
     }
