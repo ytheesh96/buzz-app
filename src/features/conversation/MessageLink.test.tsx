@@ -324,6 +324,34 @@ it.each([
   },
 );
 
+const note = "obsidian://open?vault=Notes&file=Inbox";
+
+it("opens an Obsidian note link in its app on desktop, not in the pane", () => {
+  const invoke = desktopOpener();
+  const { anchor, onOpenLink } = mount(note);
+  expect(anchor).toHaveAttribute("href", note);
+  expect(anchor).not.toHaveAttribute("data-panel-target");
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+  fireEvent(anchor, event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(invoke).toHaveBeenCalledExactlyOnceWith(
+    "plugin:opener|open_url",
+    { url: note },
+    undefined,
+  );
+  expect(onOpenLink).not.toHaveBeenCalled();
+});
+
+it("reports an Obsidian note link its app could not open", async () => {
+  const invoke = desktopOpener();
+  invoke.mockRejectedValueOnce("No handler");
+  const { anchor } = mount(note);
+  fireEvent.click(anchor);
+  expect(
+    await screen.findByText("Couldn’t open the link in its app."),
+  ).toBeInTheDocument();
+});
+
 it("keeps ordinary desktop clicks in the pane", () => {
   const invoke = desktopOpener();
   const { anchor, onOpenLink } = mount();
