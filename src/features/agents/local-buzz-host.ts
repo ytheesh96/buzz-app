@@ -50,6 +50,8 @@ export type LocalHostStatus = Readonly<{
   target?: string;
   installKind: LocalInstallKind;
   version?: string;
+  /** Short git commit of a deploy.sh install. */
+  sourceRevision?: string;
   running: boolean;
   healthy: boolean;
   guestPort: number;
