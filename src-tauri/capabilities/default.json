@@ -20,6 +20,7 @@
     "allow-iroh-tunnel-available",
     "allow-iroh-tunnel-endpoint",
     "allow-iroh-tunnel-disconnect",
+    "allow-iroh-tunnel-path",
     "allow-ssh-config-hosts",
     "allow-ssh-machine-setup",
     "allow-ssh-tunnel-open",

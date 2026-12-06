@@ -1,0 +1,271 @@
+/* The Machines map: a dot-grid canvas of machine cards joined by lines to This
+   computer, and an inspector for the selected card. Positions come from
+   machine-map-layout.ts. */
+
+.canvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100%;
+  background-color: var(--bg-app);
+  background-image: radial-gradient(
+    var(--texture-dots-color) 1px,
+    transparent 1.2px
+  );
+  background-size: 18px 18px;
+}
+
+.map {
+  position: relative;
+  transform-origin: top left;
+}
+
+.edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.edge {
+  fill: none;
+  stroke: var(--text-categorical-blue);
+  stroke-width: 1.6;
+}
+
+.edge[data-path="relay"] {
+  stroke-dasharray: 5 4;
+}
+
+.edge[data-path="offline"] {
+  stroke: var(--text-danger);
+  stroke-dasharray: 4 4;
+}
+
+.edge[data-path="checking"],
+.edge[data-path="add"] {
+  stroke: var(--text-subtle);
+  stroke-dasharray: 3 5;
+}
+
+.pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-half) var(--space-2);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-pill);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pill svg {
+  color: var(--text-categorical-blue);
+}
+
+.pill[data-path="offline"],
+.pill[data-path="offline"] svg {
+  color: var(--text-danger);
+}
+
+.pill[data-path="checking"],
+.pill[data-path="checking"] svg {
+  color: var(--text-subtle);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-card);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-card);
+  color: var(--text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.map .card {
+  position: absolute;
+}
+
+.card[data-this] {
+  border-color: var(--text-categorical-blue);
+}
+
+.card[aria-pressed="true"] {
+  border-color: var(--text-categorical-blue);
+  box-shadow:
+    0 0 0 4px var(--surface-categorical-blue),
+    var(--shadow-card);
+}
+
+.card[data-dim] {
+  opacity: 0.62;
+}
+
+.band {
+  padding: var(--space-half) 0 var(--space-1);
+  border-bottom: 1px solid var(--border-standard);
+  background: linear-gradient(
+    90deg,
+    var(--surface-categorical-blue) 0%,
+    var(--surface-categorical-purple) 100%
+  );
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.body {
+  display: grid;
+  align-content: start;
+  gap: var(--space-half);
+  padding: var(--space-3);
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+  margin: var(--space-1) 0 var(--space-1);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 22px;
+}
+
+.row > :first-child {
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+.row > :last-child > span {
+  flex: none;
+}
+
+.row > :last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+  overflow: hidden;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.tag {
+  flex: none;
+  padding: 0 var(--space-1h);
+  border-radius: var(--radius-pill);
+  background: var(--surface-categorical-blue);
+  color: var(--text-categorical-blue);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1h) 0 var(--space-half);
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+}
+
+.ghost {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-4) var(--space-4);
+  border: 1.5px dashed var(--border-prominent);
+  border-radius: var(--radius-card);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: center;
+  cursor: pointer;
+}
+
+.plus {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-bottom: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  color: var(--text-categorical-blue);
+}
+
+/* The narrow-window list: the same cards, stacked. */
+.list {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 28rem;
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-4);
+}
+
+.listPath {
+  justify-self: start;
+  position: static;
+  transform: none;
+}
+
+.inspector {
+  flex: none;
+  width: 304px;
+  overflow: auto;
+  border-left: 1px solid var(--border-standard);
+  background: var(--surface-panel);
+}
+
+/* In a narrow window the inspector replaces the list. */
+.inspector[data-narrow] {
+  flex: 1;
+  width: auto;
+  border-left: 0;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--status-online);
+}
+
+.dot[data-off] {
+  background: var(--text-danger);
+}
+
+.dot[data-checking] {
+  background: var(--text-subtle);
+}
+
+.agentButton {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 28px;
+  padding: var(--space-half) var(--space-1);
+  border-radius: var(--radius-row);
+  color: var(--text-primary);
+  text-align: start;
+}
+
+.agentButton:hover {
+  background: var(--affordance-row-hover);
+}

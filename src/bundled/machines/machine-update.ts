@@ -112,9 +112,17 @@ export const UPDATE_GIVE_UP_MS = 30 * 60 * 1000;
 const updates = new Map<string, MachineUpdate>();
 const listeners = new Set<() => void>();
 
+/** Every machine's update state, replaced on each change (for React). */
+let all: ReadonlyMap<string, MachineUpdate> = new Map();
+
+function emit() {
+  all = new Map(updates);
+  for (const listener of listeners) listener();
+}
+
 function set(machineId: string, next: MachineUpdate) {
   updates.set(machineId, next);
-  for (const listener of listeners) listener();
+  emit();
 }
 
 export function machineUpdateSnapshot(
@@ -126,7 +134,7 @@ export function machineUpdateSnapshot(
 /** For tests: forget every machine's update state. */
 export function resetMachineUpdates() {
   updates.clear();
-  for (const listener of listeners) listener();
+  emit();
 }
 
 function subscribe(listener: () => void) {
@@ -314,4 +322,14 @@ export function useMachineUpdate(
   // buzz-host restarts mid-update, so the machine reads offline for a moment:
   // a run and its outcome stay on screen while it does.
   return enabled || (update && update.phase !== "idle") ? update : undefined;
+}
+
+/** Every machine's update state, for a summary across machines. Each
+ * machine's own `useMachineUpdate` loads its state. */
+export function useMachineUpdates(): ReadonlyMap<string, MachineUpdate> {
+  return useSyncExternalStore(
+    subscribe,
+    () => all,
+    () => all,
+  );
 }

@@ -443,6 +443,70 @@ async fn open_stream(
     Err("Could not open an Iroh stream".into())
 }
 
+/// How a pooled connection currently carries data, for the Machines page.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelPath {
+    /// `"direct"`, `"relay"`, or `"none"` when there is no live connection.
+    path: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rtt_ms: Option<u64>,
+}
+
+impl TunnelPath {
+    const NONE: Self = Self {
+        path: "none",
+        rtt_ms: None,
+    };
+}
+
+/// One open path of a connection: (selected, direct IP, relay, round trip).
+type PathSample = (bool, bool, bool, Duration);
+
+/// Maps a connection's open paths to the selected one's kind and round trip.
+/// No selected path (still connecting, or closed) reads as `"none"`.
+fn tunnel_path(paths: impl IntoIterator<Item = PathSample>) -> TunnelPath {
+    paths
+        .into_iter()
+        .find(|(selected, ..)| *selected)
+        .and_then(|(_, ip, relay, rtt)| {
+            let path = if ip {
+                "direct"
+            } else if relay {
+                "relay"
+            } else {
+                return None;
+            };
+            Some(TunnelPath {
+                path,
+                rtt_ms: (!rtt.is_zero()).then(|| rtt.as_millis().try_into().unwrap_or(u64::MAX)),
+            })
+        })
+        .unwrap_or(TunnelPath::NONE)
+}
+
+impl Tunnel {
+    /// Reads the machine's pooled connection without dialing.
+    fn path(&self, machine_id: &str) -> TunnelPath {
+        let slot = match self.shared.machines.lock().unwrap().get(machine_id) {
+            Some(machine) => machine.connection.clone(),
+            None => return TunnelPath::NONE,
+        };
+        // A dial in progress holds the slot; that's not a measurement yet.
+        let Ok(slot) = slot.try_lock() else {
+            return TunnelPath::NONE;
+        };
+        match slot.as_ref().filter(|c| c.close_reason().is_none()) {
+            Some(conn) => tunnel_path(
+                conn.paths()
+                    .iter()
+                    .map(|p| (p.is_selected(), p.is_ip(), p.is_relay(), p.rtt())),
+            ),
+            None => TunnelPath::NONE,
+        }
+    }
+}
+
 /// Tauri state: the tunnel starts on first use.
 #[derive(Default)]
 pub struct IrohTunnelManager {
@@ -497,6 +561,20 @@ pub fn iroh_tunnel_disconnect(
     Ok(())
 }
 
+/// How the machine's pooled Iroh connection carries data right now. Read-only:
+/// never dials.
+#[tauri::command]
+pub fn iroh_tunnel_path(
+    tunnel: tauri::State<'_, IrohTunnelManager>,
+    machine_id: String,
+) -> Result<TunnelPath, String> {
+    validate_machine_id(&machine_id)?;
+    Ok(tunnel
+        .tunnel
+        .get()
+        .map_or(TunnelPath::NONE, |tunnel| tunnel.path(&machine_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +587,40 @@ mod tests {
         let mut addr = EndpointAddr::new(iroh::SecretKey::generate().public());
         addr.addrs.extend(transports);
         addr
+    }
+
+    #[test]
+    fn tunnel_path_reports_the_selected_path() {
+        let ms = Duration::from_millis;
+        let direct = (true, true, false, ms(12));
+        let relay = (true, false, true, ms(80));
+        let backup_relay = (false, false, true, ms(90));
+        assert_eq!(
+            tunnel_path([backup_relay, direct]),
+            TunnelPath {
+                path: "direct",
+                rtt_ms: Some(12)
+            }
+        );
+        assert_eq!(
+            tunnel_path([relay]),
+            TunnelPath {
+                path: "relay",
+                rtt_ms: Some(80)
+            }
+        );
+        // No selected path yet, or none at all: not measured.
+        assert_eq!(tunnel_path([backup_relay]), TunnelPath::NONE);
+        assert_eq!(tunnel_path([]), TunnelPath::NONE);
+        // A zero estimate means no sample yet, not 0 ms.
+        assert_eq!(
+            tunnel_path([(true, true, false, Duration::ZERO)]).rtt_ms,
+            None
+        );
+        assert_eq!(
+            serde_json::to_value(tunnel_path([direct])).unwrap(),
+            serde_json::json!({ "path": "direct", "rttMs": 12 })
+        );
     }
 
     #[test]

@@ -733,6 +733,7 @@ describe("remote-machines", () => {
     expect(remoteMachineStatusesSnapshot()[machine.id]).toMatchObject({
       state: "online",
       activeRoute: "ssh",
+      activePath: "direct",
     });
   });
 
@@ -743,6 +744,7 @@ describe("remote-machines", () => {
       if (cmd === "iroh_tunnel_endpoint") {
         return `ws://127.0.0.1:51234/t/secret123/${String(args?.machineId)}`;
       }
+      if (cmd === "iroh_tunnel_path") return { path: "relay", rttMs: 80 };
       return undefined;
     });
 
@@ -782,6 +784,16 @@ describe("remote-machines", () => {
       state: "online",
       agentCount: 1,
       activeRoute: "iroh",
+    });
+    // The path is read from the pooled connection after the check.
+    await vi.waitFor(() =>
+      expect(remoteMachineStatusesSnapshot()[machine.id]).toMatchObject({
+        activePath: "relay",
+        rttMs: 80,
+      }),
+    );
+    expect(tauriMock.invoke).toHaveBeenCalledWith("iroh_tunnel_path", {
+      machineId: machine.id,
     });
 
     removeRemoteMachine(machine.id);

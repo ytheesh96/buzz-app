@@ -103,8 +103,16 @@ function shortId(id: string): string {
  * app. */
 export function LocalBuzzHostSection({
   controller = localBuzzHost(),
+  title = "This computer",
+  subtitle = "Agents can also run on the computer you're using now.",
+  compact = false,
 }: {
   controller?: LocalBuzzHostController;
+  title?: string;
+  /** Empty for none. */
+  subtitle?: string;
+  /** Rows without icons, for a narrow panel. */
+  compact?: boolean;
 }) {
   const snapshot = useSyncExternalStore(
     controller.subscribe,
@@ -282,25 +290,47 @@ export function LocalBuzzHostSection({
 
   return (
     <section className="grid gap-3">
-      <InlineHeader
-        title="This computer"
-        subtitle="Agents can also run on the computer you're using now."
-      />
+      <InlineHeader title={title} subtitle={subtitle || undefined} />
       <SettingsGroup>
-        <SwitchPreferenceRow
-          icon={<MonitorIcon size={20} aria-hidden="true" />}
-          label="Host on this computer"
-          description={hostSubtitle(snapshot)}
-          checked={enabled}
-          disabled={busy || unsupported}
-          onCheckedChange={(next) => void controller.setEnabled(next)}
-        />
+        {external ? (
+          // Buzz never starts or stops a deploy.sh host, so a switch here
+          // would only show this profile's preference, not whether it runs.
+          <PreferenceRow
+            icon={
+              compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
+            }
+            title="Host on this computer"
+            subtitle={hostSubtitle(snapshot)}
+            trailing={
+              running ? (
+                <Badge tone="success">Running</Badge>
+              ) : (
+                <Badge>Stopped</Badge>
+              )
+            }
+          />
+        ) : (
+          <SwitchPreferenceRow
+            icon={
+              compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
+            }
+            label="Host on this computer"
+            description={hostSubtitle(snapshot)}
+            checked={enabled}
+            disabled={busy || unsupported}
+            onCheckedChange={(next) => void controller.setEnabled(next)}
+          />
+        )}
         <SettingsGroupExpand open={showDetails}>
           {status && (
             <>
               {portable && running && (
                 <PreferenceRow
-                  icon={<ArrowsClockwiseIcon size={20} aria-hidden="true" />}
+                  icon={
+                    compact ? undefined : (
+                      <ArrowsClockwiseIcon size={20} aria-hidden="true" />
+                    )
+                  }
                   title="Restart service"
                   subtitle="Restart buzz-host on this computer."
                   trailing={
@@ -315,7 +345,11 @@ export function LocalBuzzHostSection({
                 />
               )}
               <PreferenceRow
-                icon={<GlobeIcon size={20} aria-hidden="true" />}
+                icon={
+                  compact ? undefined : (
+                    <GlobeIcon size={20} aria-hidden="true" />
+                  )
+                }
                 title="Reachable from your other devices"
                 subtitle={reachableSubtitle(status)}
                 trailing={
@@ -326,7 +360,11 @@ export function LocalBuzzHostSection({
               />
               {portable && (
                 <PreferenceRow
-                  icon={<CopyIcon size={20} aria-hidden="true" />}
+                  icon={
+                    compact ? undefined : (
+                      <CopyIcon size={20} aria-hidden="true" />
+                    )
+                  }
                   title="Pairing link"
                   subtitle={
                     copyError ??
