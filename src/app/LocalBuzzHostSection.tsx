@@ -210,7 +210,7 @@ export function LocalBuzzHostSection({
                 <PreferenceRow
                   title="Local address"
                   subtitle={[
-                    status.url ?? status.loopbackUrl,
+                    status.loopbackUrl,
                     snapshot.attested && "attested",
                   ]
                     .filter(Boolean)
