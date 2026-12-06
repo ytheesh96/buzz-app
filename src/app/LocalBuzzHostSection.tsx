@@ -105,10 +105,14 @@ export function LocalBuzzHostSection({
   controller = localBuzzHost(),
   title = "This computer",
   subtitle = "Agents can also run on the computer you're using now.",
+  compact = false,
 }: {
   controller?: LocalBuzzHostController;
   title?: string;
-  subtitle?: string | undefined;
+  /** Empty for none. */
+  subtitle?: string;
+  /** Rows without icons, for a narrow panel. */
+  compact?: boolean;
 }) {
   const snapshot = useSyncExternalStore(
     controller.subscribe,
@@ -286,10 +290,12 @@ export function LocalBuzzHostSection({
 
   return (
     <section className="grid gap-3">
-      <InlineHeader title={title} subtitle={subtitle} />
+      <InlineHeader title={title} subtitle={subtitle || undefined} />
       <SettingsGroup>
         <SwitchPreferenceRow
-          icon={<MonitorIcon size={20} aria-hidden="true" />}
+          icon={
+            compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
+          }
           label="Host on this computer"
           description={hostSubtitle(snapshot)}
           checked={enabled}
@@ -301,7 +307,11 @@ export function LocalBuzzHostSection({
             <>
               {portable && running && (
                 <PreferenceRow
-                  icon={<ArrowsClockwiseIcon size={20} aria-hidden="true" />}
+                  icon={
+                    compact ? undefined : (
+                      <ArrowsClockwiseIcon size={20} aria-hidden="true" />
+                    )
+                  }
                   title="Restart service"
                   subtitle="Restart buzz-host on this computer."
                   trailing={
@@ -316,7 +326,11 @@ export function LocalBuzzHostSection({
                 />
               )}
               <PreferenceRow
-                icon={<GlobeIcon size={20} aria-hidden="true" />}
+                icon={
+                  compact ? undefined : (
+                    <GlobeIcon size={20} aria-hidden="true" />
+                  )
+                }
                 title="Reachable from your other devices"
                 subtitle={reachableSubtitle(status)}
                 trailing={
@@ -327,7 +341,11 @@ export function LocalBuzzHostSection({
               />
               {portable && (
                 <PreferenceRow
-                  icon={<CopyIcon size={20} aria-hidden="true" />}
+                  icon={
+                    compact ? undefined : (
+                      <CopyIcon size={20} aria-hidden="true" />
+                    )
+                  }
                   title="Pairing link"
                   subtitle={
                     copyError ??

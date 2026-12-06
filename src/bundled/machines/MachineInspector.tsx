@@ -1,7 +1,13 @@
 // The Machines page inspector: the selected machine's status, connection,
 // agents and sharing, with every action for it. This computer's inspector
 // also holds its hosting controls.
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   formatPlatformLabel,
   primaryWssUrl,
@@ -10,7 +16,10 @@ import {
   type RemoteMachine,
   type RemoteMachineStatus,
 } from "../../features/agents/remote-machines";
-import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
+import {
+  type LocalBuzzHostSnapshot,
+  localBuzzHost,
+} from "../../features/agents/local-buzz-host";
 import type { MachineRouteType } from "../../features/agents/iroh-tunnel";
 import type { OpenTarget } from "../../features/navigation/targets";
 import type { Profile } from "../../features/relay/contracts";
@@ -142,19 +151,24 @@ function useSharingState(
 ) {
   const { sharing } = useMachineServices();
   const [state, setState] = useState<MachineSharingState>();
+  const [failed, setFailed] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision re-reads after the Share dialog closes.
   useEffect(() => {
     if (!sharing || !online) return;
     const controller = new AbortController();
     sharing.read(machine, controller.signal).then(
       (next) => {
-        if (!controller.signal.aborted) setState(next);
+        if (controller.signal.aborted) return;
+        setState(next);
+        setFailed(false);
       },
-      () => {},
+      () => {
+        if (!controller.signal.aborted) setFailed(true);
+      },
     );
     return () => controller.abort();
   }, [sharing, machine, online, revision]);
-  return state;
+  return { sharing: state, sharingFailed: failed };
 }
 
 /** Everything the card and the inspector show for one machine, read once. */
@@ -162,6 +176,8 @@ export type MachineView = Readonly<{
   agents: readonly MachineAgent[] | undefined;
   agentsError: string;
   sharing: MachineSharingState | undefined;
+  /** Reading who it's shared with failed. */
+  sharingFailed: boolean;
   /** Re-read sharing, after the Share dialog closes. */
   reloadSharing(): void;
   update: MachineUpdate | undefined;
@@ -179,7 +195,7 @@ export function useMachineView(
   const online = status?.state === "online";
   const guest = machine.role === "guest";
   const [revision, setRevision] = useState(0);
-  const sharing = useSharingState(machine, online, revision);
+  const { sharing, sharingFailed } = useSharingState(machine, online, revision);
   const { agents, error } = useMachineAgents(machine, status, client);
   const update = useMachineUpdate(
     machine.id,
@@ -197,6 +213,7 @@ export function useMachineView(
     agents,
     agentsError: error,
     sharing,
+    sharingFailed,
     reloadSharing: () => setRevision((r) => r + 1),
     update,
     profiles,
@@ -341,7 +358,17 @@ export function MachineInspector({
   const shareButton = useRef<HTMLButtonElement>(null);
   const desktops = machine.capabilities?.desktop !== false;
   const canShare = !guest && online && !!adapter && sharing?.role === "admin";
-  const version = versionValue(update);
+  const local = localBuzzHost();
+  const here = useSyncExternalStore(
+    local.subscribe,
+    local.snapshot,
+    local.snapshot,
+  ).status;
+  // A deploy.sh install here knows its commit; buzz-host doesn't report it.
+  const version =
+    thisComputer && here?.installKind === "external" && here.sourceRevision
+      ? `From source (${here.sourceRevision})`
+      : versionValue(update);
   const running = agents?.filter(isRunning).length ?? 0;
   const Icon = thisComputer ? LaptopIcon : MonitorIcon;
   return (
@@ -385,7 +412,7 @@ export function MachineInspector({
       </Section>
 
       {thisComputer ? (
-        <LocalBuzzHostSection title="Hosting" subtitle={undefined} />
+        <LocalBuzzHostSection title="Hosting" subtitle="" compact />
       ) : (
         <Section title="Connection">
           <Row label="Path">{pathLabel(status)}</Row>
@@ -476,7 +503,7 @@ export function MachineInspector({
                       alt=""
                       fallback={agent.name}
                       shape="squircle"
-                      size="tiny"
+                      size="compact"
                     />
                     <span className="min-w-0 flex-1 truncate">
                       {agent.name}
@@ -525,7 +552,11 @@ export function MachineInspector({
           </p>
         ) : sharing?.role !== "admin" ? (
           <p className="m-0 text-caption text-subtle">
-            {online ? "Loading…" : "Shown when the machine is online."}
+            {!online
+              ? "Shown when the machine is online."
+              : view.sharingFailed
+                ? "Couldn't load who it's shared with."
+                : "Loading…"}
           </p>
         ) : sharing.people.length === 0 ? (
           <Row label="Shared with">{muted("No one")}</Row>
@@ -607,6 +638,7 @@ export function ThisComputerInspector({
         <LocalBuzzHostSection
           title="Hosting"
           subtitle="Run your agents on this computer too. They keep running after Buzz closes."
+          compact
         />
       ) : (
         <p className="m-0 text-caption text-subtle">

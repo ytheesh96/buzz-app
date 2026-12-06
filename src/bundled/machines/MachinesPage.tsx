@@ -153,7 +153,8 @@ function agentsValue(
 ) {
   const { agents, profiles } = view;
   if (!agents) {
-    if (status?.state === "online") return muted("Loading…");
+    if (status?.state === "online")
+      return muted(view.agentsError ? "Couldn't load" : "Loading…");
     return status?.agentCount === undefined
       ? muted("Unknown")
       : `${status.agentCount} ${status.agentCount === 1 ? "agent" : "agents"}`;
@@ -163,7 +164,6 @@ function agentsValue(
   return (
     <>
       <AvatarStack
-        size="mini"
         max={5}
         items={agents.map((agent) => ({
           id: agent.pubkey,
@@ -185,7 +185,8 @@ function sharedValue(view: MachineView, guest: boolean) {
   const { sharing, nameOf } = view;
   if (guest)
     return sharing?.sharedBy ? nameOf(sharing.sharedBy) : muted("Someone");
-  if (sharing?.role !== "admin") return muted("…");
+  if (sharing?.role !== "admin")
+    return muted(view.sharingFailed ? "Unknown" : "…");
   if (!sharing.people.length) return muted("No one");
   const people = sharing.people;
   return (
