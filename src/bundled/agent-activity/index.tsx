@@ -3,6 +3,7 @@ import type { RelaySession } from "../../features/relay/session";
 import {
   ActivityAccessory,
   ActivityTypingReplacement,
+  ThreadStepSummary,
 } from "./ActivityAccessory";
 export const inject = ["relay", "conversation", "agents"];
 export const apply: PluginModule["apply"] = (ctx) => {
@@ -31,6 +32,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
     title: "Agent Activity",
     component: (props) => <ActivityAccessory {...props} agents={ctx.agents} />,
     placement: "response",
+  });
+  ctx.conversation.registerAccessory({
+    id: "activity-thread-step",
+    title: "Agent step in thread summary",
+    component: ThreadStepSummary,
+    placement: "message",
+    decoratesMessageSummary: true,
   });
   ctx.conversation.registerAccessory({
     id: "typing-presentation",
