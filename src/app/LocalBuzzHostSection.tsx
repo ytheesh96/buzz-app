@@ -292,16 +292,35 @@ export function LocalBuzzHostSection({
     <section className="grid gap-3">
       <InlineHeader title={title} subtitle={subtitle || undefined} />
       <SettingsGroup>
-        <SwitchPreferenceRow
-          icon={
-            compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
-          }
-          label="Host on this computer"
-          description={hostSubtitle(snapshot)}
-          checked={enabled}
-          disabled={busy || unsupported}
-          onCheckedChange={(next) => void controller.setEnabled(next)}
-        />
+        {external ? (
+          // Buzz never starts or stops a deploy.sh host, so a switch here
+          // would only show this profile's preference, not whether it runs.
+          <PreferenceRow
+            icon={
+              compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
+            }
+            title="Host on this computer"
+            subtitle={hostSubtitle(snapshot)}
+            trailing={
+              running ? (
+                <Badge tone="success">Running</Badge>
+              ) : (
+                <Badge>Stopped</Badge>
+              )
+            }
+          />
+        ) : (
+          <SwitchPreferenceRow
+            icon={
+              compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
+            }
+            label="Host on this computer"
+            description={hostSubtitle(snapshot)}
+            checked={enabled}
+            disabled={busy || unsupported}
+            onCheckedChange={(next) => void controller.setEnabled(next)}
+          />
+        )}
         <SettingsGroupExpand open={showDetails}>
           {status && (
             <>

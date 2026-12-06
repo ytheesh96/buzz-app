@@ -187,6 +187,11 @@ it("shows a deploy.sh install read-only, reachable, with its source commit", asy
   ).toBeInTheDocument();
   expect(screen.getByText(/connect to it directly/)).toBeInTheDocument();
   expect(screen.getByText("Ready")).toBeInTheDocument();
+  // A running deploy.sh host shows its state, not this profile's switch.
+  expect(
+    screen.queryByRole("switch", { name: "Host on this computer" }),
+  ).toBeNull();
+  expect(screen.getByText("Running")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Copy pairing link" }),

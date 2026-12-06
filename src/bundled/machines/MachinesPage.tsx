@@ -164,7 +164,8 @@ function agentsValue(
   return (
     <>
       <AvatarStack
-        max={5}
+        // Three faces and a "+N" keep the count readable on a 216px card.
+        max={3}
         items={agents.map((agent) => ({
           id: agent.pubkey,
           name: agent.name,
