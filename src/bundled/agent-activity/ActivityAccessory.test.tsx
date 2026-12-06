@@ -239,7 +239,9 @@ it("keeps a stopped agent visible beside another agent's persistent failure", ()
   try {
     f.send(A, "failed", 1, "turn_started", { triggeringEventIds: [root] });
     f.send(B, "stopped", 1, "turn_started", { triggeringEventIds: [root] });
-    f.send(A, "failed", 2, "turn_completed", { outcome: "failed" });
+    f.send(A, "failed", 2, "turn_error", {
+      error: "Claude isn't signed in on box: run `claude auth login` there",
+    });
     f.send(B, "stopped", 2, "turn_completed", { outcome: "cancelled" });
     expect(screen.getByText("Couldn’t finish")).toBeInTheDocument();
     expect(screen.getByText("Stopped")).toBeInTheDocument();
@@ -249,8 +251,11 @@ it("keeps a stopped agent visible beside another agent's persistent failure", ()
       }),
     );
     expect(screen.getByText("Stopped")).toBeInTheDocument();
+    // The runner's reason says what to do, instead of the generic text.
     expect(
-      screen.getByText(/This request ended before it could finish/),
+      screen.getByText(
+        "Claude isn't signed in on box: run `claude auth login` there",
+      ),
     ).toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1232,6 +1237,28 @@ it("does not duplicate a replied thread failure on its channel request", () => {
     expect(screen.getByTestId("request")).toBeEmptyDOMElement();
     expect(screen.getByTestId("sibling")).toBeEmptyDOMElement();
     expect(f.props.open).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+it("keeps a failure on its channel request while its thread has no replies", () => {
+  // A top-level mention gets a session threaded at the request itself. A turn
+  // that fails before replying has no thread to open, so its outcome stays here.
+  const f = fixture();
+  const view = render(
+    <ActivityAccessory {...f.props} messageLayout="timeline" />,
+  );
+  try {
+    f.send(A, "own", 1, "turn_started", {
+      triggeringEventIds: [root],
+      threadRootEventId: root,
+    });
+    expect(
+      screen.queryByLabelText("Agent activity on this message"),
+    ).toBeNull();
+    f.send(A, "own", 2, "turn_error", { error: "Claude isn't signed in" });
+    expect(screen.getByText("Couldn’t finish")).toBeInTheDocument();
   } finally {
     view.unmount();
     f.dispose();
