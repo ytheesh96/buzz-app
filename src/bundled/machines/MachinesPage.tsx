@@ -133,7 +133,7 @@ function EdgePill({
 }: {
   state: EdgeState;
   at?: readonly [number, number];
-  className?: string;
+  className?: string | undefined;
 }) {
   return (
     <span
