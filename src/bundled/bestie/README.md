@@ -69,9 +69,17 @@ when they can't be read or saved, such as when they would pass the provider's
 length limit or you aren't signed in to it. Reading them never starts the
 provider's sign-in. A save replaces only the copy the tab shows: if they were
 changed elsewhere since, it saves nothing, says so and shows the newer copy.
-**Check-ins** stay unavailable for it, as hosted agents have no
-Attention timers; a hosted agent whose provider holds no instructions shows
-both rows as unavailable. A remote Bestie doesn't start with Remembers you
+**Check-ins** work for it when its provider also holds its Attention
+(`remote.attention`; self-hosted agents' buzz-host does): the switches read
+its Interests and timers through the provider when the tab opens and after
+each save, and save them there, timers delivered to your DM with it, where
+the provider runs them. A save changes only objects still as the tab read
+them; otherwise it saves nothing, says so and shows the newer copy. If the
+provider doesn't run Attention for it now, an On check-in says it is paused
+there. Without that hook, check-ins stay unavailable for it; a hosted agent
+whose provider holds no instructions shows both rows as unavailable. A
+hosted former Bestie's check-ins aren't stopped automatically: its Former
+Bestie tab turns them off. A remote Bestie doesn't start with Remembers you
 on. Once it is no longer Bestie, its provider is read once per connection if
 this device saw it as Bestie, and it shows **Former Bestie** while its memory
 section is on or it is in one of your private channels. If its latest read
