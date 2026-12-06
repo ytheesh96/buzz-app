@@ -19,7 +19,11 @@ import {
   readFormerHosted,
   startHostedRead,
 } from "./former";
-import { validateObject } from "../../features/agents/attention";
+import {
+  type AttentionObject,
+  type AttentionValue,
+  validateObject,
+} from "../../features/agents/attention";
 import { memory, notes, withFeature } from "./features";
 
 afterEach(() => {
@@ -450,6 +454,87 @@ it("turns a hosted Bestie's memory on and off through its provider, and never to
   expect(
     screen.getAllByText("Not available with remote agents yet."),
   ).toHaveLength(2);
+});
+
+it("turns a hosted Bestie's check-ins on and off through its provider, delivered to the owner's DM", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { remote, agents, save } = hostedBestie(
+    withFeature("Be brief.", memory, true),
+  );
+  // As a provider holding the agent's attention does: objects by slug,
+  // replaced only while they are as last read.
+  let held: Record<string, AttentionObject> = {};
+  let enabled = false;
+  const get = vi.fn(async (_signal?: AbortSignal) => ({
+    attention: held,
+    enabled,
+  }));
+  const set = vi.fn(
+    async (
+      attention: Readonly<Record<string, AttentionValue | null>>,
+      expected: Readonly<Record<string, AttentionObject | null>>,
+    ) => {
+      for (const [slug, object] of Object.entries(expected))
+        if (JSON.stringify(held[slug] ?? null) !== JSON.stringify(object))
+          throw new Error("Attention changed. Review it and try again.");
+      const next = { ...held };
+      for (const [slug, value] of Object.entries(attention))
+        if (value) next[slug] = { slug, value, modifiedAt: 1 };
+        else delete next[slug];
+      held = next;
+    },
+  );
+  const attending = { ...agents, hostedAttention: () => ({ get, set }) };
+  const Tab = bestieTab(relay, attending, navigation, settingsCards).component;
+  await act(async () => {
+    render(<Tab agent={remote} />);
+  });
+  const hourly = await screen.findByRole("switch", { name: "Hourly notes" });
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(hourly).not.toBeChecked();
+  await user.click(hourly);
+  await vi.waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Hourly notes" })).toBeChecked(),
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(held["watch/bestie-notes"]?.value).toMatchObject({
+    type: "timer",
+    interest_id: "bestie-notes",
+    channel: DM,
+    enabled: true,
+  });
+  for (const { slug, value } of Object.values(held))
+    expect(validateObject(slug, value)).toBeUndefined();
+  // Its provider doesn't run Attention for it now, and says where to turn it on.
+  expect(
+    screen.getByText(/^Paused: Attention is off for this agent where it runs/),
+  ).toBeVisible();
+
+  // Off from a stale copy is refused, then saves from the one read again.
+  enabled = true;
+  held = {
+    ...held,
+    "watch/bestie-notes": {
+      ...(held["watch/bestie-notes"] as AttentionObject),
+      modifiedAt: 2,
+    },
+  };
+  await user.click(screen.getByRole("switch", { name: "Hourly notes" }));
+  expect(
+    await screen.findByText("Attention changed. Review it and try again."),
+  ).toBeVisible();
+  expect(held["watch/bestie-notes"]).toBeDefined();
+  await vi.waitFor(() => expect(screen.queryByText(/^Paused/)).toBeNull());
+  await user.click(screen.getByRole("switch", { name: "Hourly notes" }));
+  await vi.waitFor(() =>
+    expect(
+      screen.getByRole("switch", { name: "Hourly notes" }),
+    ).not.toBeChecked(),
+  );
+  expect(held).toEqual({});
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("never replaces a hosted Bestie's instructions edited elsewhere since the tab read them", async () => {

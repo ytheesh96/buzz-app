@@ -16685,6 +16685,46 @@ it("offers no instructions for a hosted agent whose provider has none", async ()
   plugin.agents.register(cloud().type);
   await service.create({ type: "example/cloud", name: "Sky" });
   expect(service.hostedInstructions(hostedKey)).toBeUndefined();
+  expect(service.hostedAttention(hostedKey)).toBeUndefined();
+});
+
+it("reads and changes a hosted agent's attention through its provider", async () => {
+  const { service, plugin } = await setup();
+  const { type, remote } = cloud();
+  const held = {
+    attention: {
+      "interest/x": {
+        slug: "interest/x",
+        value: { type: "interest" as const, instructions: "Watch x." },
+        modifiedAt: 1,
+      },
+    },
+    enabled: true,
+  };
+  const attention = {
+    get: vi.fn(
+      async (_: { pubkey: string; community: string; signal: AbortSignal }) =>
+        held,
+    ),
+    set: vi.fn(async (_: unknown) => {}),
+  };
+  plugin.agents.register({ ...type, remote: { ...remote, attention } });
+  await service.create({ type: "example/cloud", name: "Sky" });
+  const hosted = service.hostedAttention(hostedKey);
+  await expect(hosted?.get()).resolves.toBe(held);
+  const change = { "interest/x": null };
+  const expected = { "interest/x": held.attention["interest/x"] };
+  await hosted?.set(change, expected);
+  expect(attention.set).toHaveBeenCalledWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    attention: change,
+    expected,
+    signal: expect.any(AbortSignal),
+  });
+  // An agent here keeps its attention in its own record.
+  await service.create({ type: "example/echo", name: "Echo" });
+  expect(service.hostedAttention(bot)).toBeUndefined();
 });
 
 it("refuses to stop a hosted agent whose provider cannot", async () => {

@@ -4,6 +4,7 @@ import type {
   Agent,
   AgentAddedTab,
   Agents,
+  HostedAttentionRecord,
 } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { SettingsCards } from "../../features/settings/service";
@@ -190,6 +191,89 @@ function useHostedInstructions(agents: FeatureAgents, agent: Agent) {
   };
 }
 
+/** A hosted agent's attention, as its provider holds it, read as its
+ * instructions are; `hosted` is absent for an agent that isn't hosted or
+ * whose provider offers none. */
+function useHostedAttention(agents: FeatureAgents, agent: Agent) {
+  const capable =
+    agent.place === "hosted" && !!agents.hostedAttention?.(agent.pubkey);
+  const [record, setRecord] = useState<
+    HostedAttentionRecord | { error: string }
+  >();
+  // Only the latest read started shows: an earlier one ending later is old.
+  const latest = useRef(0);
+  const read = async (signal?: AbortSignal) => {
+    const hosted = agents.hostedAttention?.(agent.pubkey);
+    if (!hosted) return;
+    const order = ++latest.current;
+    try {
+      const next = await hosted.get(signal);
+      if (order === latest.current) setRecord(next);
+    } catch (cause) {
+      if (signal?.aborted) return;
+      if (order === latest.current)
+        setRecord({
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+    }
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads again only for another agent
+  useEffect(() => {
+    if (!capable) return;
+    setRecord(undefined);
+    const controller = new AbortController();
+    void read(controller.signal);
+    return () => controller.abort();
+  }, [agent.pubkey, capable]);
+  if (!capable) return {};
+  const loaded = record && "attention" in record ? record : undefined;
+  return {
+    record: loaded,
+    hosted: {
+      loaded: !!loaded,
+      error: record && "error" in record ? record.error : undefined,
+      read,
+      retry() {
+        setRecord(undefined);
+        void read();
+      },
+    },
+  };
+}
+
+/** What a hosted agent's provider holds, its instructions and its
+ * attention, carried by `shown` as a local agent carries them, and read
+ * again together. */
+function useHosted(agents: FeatureAgents, agent: Agent) {
+  const instructions = useHostedInstructions(agents, agent);
+  const attention = useHostedAttention(agents, agent);
+  const parts = [instructions.hosted, attention.hosted].filter(
+    (part) => part !== undefined,
+  );
+  const shown: Agent = attention.record
+    ? {
+        ...instructions.shown,
+        attention: attention.record.attention,
+        attentionEnabled: attention.record.enabled,
+      }
+    : instructions.shown;
+  return {
+    shown,
+    hosted: parts.length
+      ? {
+          loaded: parts.every((part) => part.loaded),
+          error: parts.find((part) => part.error)?.error,
+          async read() {
+            await Promise.all(parts.map((part) => part.read()));
+          },
+          retry() {
+            for (const part of parts) if (!part.loaded) part.retry();
+          },
+        }
+      : undefined,
+  };
+}
+
 function BestieTab({
   relay,
   agents,
@@ -214,7 +298,7 @@ function BestieTab({
   );
   // One save at a time: each switch saves from the instructions it shows.
   const [saving, setSaving] = useState(false);
-  const { shown, hosted } = useHostedInstructions(agents, agent);
+  const { shown, hosted } = useHosted(agents, agent);
   const others = bestie.choices.selectable.filter(
     (choice) => choice.pubkey !== agent.pubkey,
   );
@@ -340,8 +424,9 @@ function FeatureSwitch({
 }: {
   agents: FeatureAgents;
   agent: Agent;
-  /** A hosted agent's instructions, which are read through its provider. */
-  hosted: ReturnType<typeof useHostedInstructions>["hosted"];
+  /** A hosted agent's instructions and attention, which are read through
+   * its provider. */
+  hosted: ReturnType<typeof useHosted>["hosted"];
   session: RelaySession;
   feature: Feature;
   former: boolean;
@@ -451,9 +536,11 @@ function FeatureSwitch({
                 checked && timer?.value.type === "timer" && !timer.value.enabled
                 ? `Paused in Attention. Turn ${feature.title} off and on again to restart it.`
                 : // Attention reads off while no plugin shows it, as when the
-                  // Watching plugin is off.
+                  // Watching plugin is off. A hosted agent's provider runs it.
                   checked && feature.timer && !agent.attentionEnabled
-                  ? "Paused: watches aren't running on this device. Turn on the Attention plugin."
+                  ? agent.place === "hosted"
+                    ? "Paused: Attention is off for this agent where it runs. Turn it on in its Attention tab."
+                    : "Paused: watches aren't running on this device. Turn on the Attention plugin."
                   : feature.description
         }
         checked={checked}
