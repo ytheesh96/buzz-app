@@ -4,6 +4,9 @@
 
 .canvas {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   min-height: 100%;
   background-color: var(--bg-app);
   background-image: radial-gradient(
@@ -218,7 +221,7 @@
 
 .inspector {
   flex: none;
-  width: 272px;
+  width: 304px;
   overflow: auto;
   border-left: 1px solid var(--border-standard);
   background: var(--surface-panel);
