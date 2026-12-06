@@ -120,3 +120,14 @@
     pointer-events: auto;
   }
 }
+
+/* A thread summary's live step: one line that ends in an ellipsis. */
+.threadStep {
+  margin-inline-start: var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: min(100%, 32rem);
+  color: var(--text-standard);
+}
