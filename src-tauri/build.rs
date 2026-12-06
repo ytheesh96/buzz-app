@@ -94,6 +94,7 @@ fn main() {
             "iroh_tunnel_available",
             "iroh_tunnel_endpoint",
             "iroh_tunnel_disconnect",
+            "iroh_tunnel_path",
             "ssh_config_hosts",
             "ssh_machine_setup",
             "ssh_tunnel_open",
