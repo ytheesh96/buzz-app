@@ -43,6 +43,38 @@ export async function irohTunnelDisconnect(machineId: string): Promise<void> {
   await invoke("iroh_tunnel_disconnect", { machineId }).catch(() => {});
 }
 
+/** How a connection carries data: straight between the computers, through a
+ * relay server, or not connected. */
+export type MachinePathKind = "direct" | "relay" | "none";
+
+export type IrohTunnelPath = Readonly<{
+  path: MachinePathKind;
+  rttMs?: number;
+}>;
+
+/**
+ * How the machine's pooled Iroh connection carries data right now, read
+ * without dialing. Null outside the desktop app or when the read fails.
+ */
+export async function irohTunnelPath(
+  machineId: string,
+): Promise<IrohTunnelPath | null> {
+  if (!isTauri()) return null;
+  try {
+    const raw = await invoke<{ path?: unknown; rttMs?: unknown }>(
+      "iroh_tunnel_path",
+      { machineId },
+    );
+    const path = raw?.path;
+    if (path !== "direct" && path !== "relay" && path !== "none") return null;
+    return typeof raw.rttMs === "number" && raw.rttMs >= 0
+      ? { path, rttMs: raw.rttMs }
+      : { path };
+  } catch {
+    return null;
+  }
+}
+
 function withPath(wssUrl: string, path: string | undefined): string {
   if (!path) return wssUrl;
   try {

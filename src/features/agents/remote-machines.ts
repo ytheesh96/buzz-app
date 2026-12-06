@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import {
   irohTunnelDisconnect,
+  irohTunnelPath,
+  type MachinePathKind,
   type MachineRouteType,
   resolveMachineWebSocketCandidates,
 } from "./iroh-tunnel";
@@ -69,6 +71,12 @@ export type RemoteMachineStatus = Readonly<{
   checkedAt?: number;
   /** The route the last successful check connected over. */
   activeRoute?: MachineRouteType;
+  /** How that connection carries data, once measured: `direct` for wss/ssh
+   * routes and for an Iroh connection on a direct IP path, `relay` for an
+   * Iroh connection through its relay server. Absent until measured. */
+  activePath?: MachinePathKind;
+  /** The Iroh connection's round-trip estimate, when measured. */
+  rttMs?: number;
 }>;
 
 export type RemoteMachineProbeResult = Readonly<{
@@ -1379,7 +1387,15 @@ export function updateDiscoveredMachineStatus(
               : {}),
             checkedAt: input.observedAt,
             ...(current?.state === "online" && current.activeRoute
-              ? { activeRoute: current.activeRoute }
+              ? {
+                  activeRoute: current.activeRoute,
+                  ...(current.activePath
+                    ? { activePath: current.activePath }
+                    : {}),
+                  ...(current.rttMs !== undefined
+                    ? { rttMs: current.rttMs }
+                    : {}),
+                }
               : {}),
           }
         : {
@@ -1398,7 +1414,9 @@ export function updateDiscoveredMachineStatus(
     current.error === next.error &&
     current.agentCount === next.agentCount &&
     current.checkedAt === next.checkedAt &&
-    current.activeRoute === next.activeRoute
+    current.activeRoute === next.activeRoute &&
+    current.activePath === next.activePath &&
+    current.rttMs === next.rttMs
   ) {
     return;
   }
@@ -1769,6 +1787,38 @@ function recordProbe(
     agentCount: result.agents.length,
     checkedAt: now,
     activeRoute,
+    // A wss or ssh route goes straight to the machine's server.
+    ...(activeRoute === "iroh" ? {} : { activePath: "direct" as const }),
+  });
+  if (activeRoute === "iroh") void measureMachinePath(id);
+}
+
+/**
+ * Reads how an online machine's Iroh connection carries data (direct or
+ * through the relay) into its status, without dialing. Iroh starts on the
+ * relay and moves to a direct path once hole punching works, so callers that
+ * show the path re-measure while it is on screen.
+ */
+export async function measureMachinePath(id: string): Promise<void> {
+  const before = statusMap[id];
+  if (before?.state !== "online" || before.activeRoute !== "iroh") return;
+  const measured = await irohTunnelPath(id);
+  const current = statusMap[id];
+  // Only the connection the status describes; a newer check owns the rest.
+  if (
+    !measured ||
+    current?.state !== "online" ||
+    current.activeRoute !== "iroh" ||
+    current.checkedAt !== before.checkedAt
+  )
+    return;
+  if (current.activePath === measured.path && current.rttMs === measured.rttMs)
+    return;
+  const { activePath: _path, rttMs: _rtt, ...rest } = current;
+  setMachineStatus(id, {
+    ...rest,
+    activePath: measured.path,
+    ...(measured.rttMs !== undefined ? { rttMs: measured.rttMs } : {}),
   });
 }
 

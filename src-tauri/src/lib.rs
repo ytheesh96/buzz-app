@@ -796,6 +796,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         iroh_tunnel::iroh_tunnel_available,
         iroh_tunnel::iroh_tunnel_endpoint,
         iroh_tunnel::iroh_tunnel_disconnect,
+        iroh_tunnel::iroh_tunnel_path,
         ssh_machines::ssh_config_hosts,
         ssh_machines::ssh_machine_setup,
         ssh_machines::ssh_tunnel_open,
