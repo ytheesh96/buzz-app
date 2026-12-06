@@ -20,9 +20,11 @@ import {
 } from "./features";
 
 /** What saving a feature needs. A caller of agents here only can leave out
- * `hostedInstructions`. */
+ * `hostedInstructions` and `hostedAttention`. */
 export type FeatureAgents = Pick<Agents, "save" | "types"> &
-  Partial<Pick<Agents, "hostedInstructions">>;
+  Partial<Pick<Agents, "hostedInstructions" | "hostedAttention">>;
+
+const REMOTE = "Not available with remote agents yet.";
 
 /** The agent's instructions, as its synced editor shows them. */
 export function instructionsOf(agent: Agent) {
@@ -31,8 +33,9 @@ export function instructionsOf(agent: Agent) {
 }
 
 /** Why the agent's instructions can't take a feature here, if they can't.
- * `feature` is the one to add, which a hosted agent's provider may take if it
- * has no timer; without it, only an agent here can be edited. */
+ * `feature` is the one to add, which a hosted agent's provider may take when
+ * it holds what the feature changes: its instructions for a section, its
+ * attention for a timer. Without it, only an agent here can be edited. */
 export function cannotEdit(
   agents: FeatureAgents,
   agent: Agent,
@@ -40,14 +43,15 @@ export function cannotEdit(
 ) {
   // A remote agent's instructions and timers aren't on this device: its
   // provider, or the device it runs on, holds them. A hosted agent's provider
-  // may let its instructions be edited, but its timers never run here.
+  // may let its instructions and its attention be edited; its timers then
+  // run there.
   if (agent.place !== "here")
     return agent.place === "hosted" &&
       feature &&
-      !feature.timer &&
-      agents.hostedInstructions?.(agent.pubkey)
+      (!feature.text || agents.hostedInstructions?.(agent.pubkey)) &&
+      (!feature.timer || agents.hostedAttention?.(agent.pubkey))
       ? undefined
-      : "Not available with remote agents yet.";
+      : REMOTE;
   // A type without `adopt` has no instructions, as `updateKind` says.
   if (!agents.types().find(({ key }) => key === agent.type)?.adopt)
     return "This agent's type has no instructions to add this to.";
@@ -175,7 +179,7 @@ export async function saveFeature(
   const attention = featureAttention(agent, feature, on, { channel, paused });
   const timer = on && feature.timer;
   if (Object.keys(attention).length)
-    await agents.save(agent.key, { attention });
+    await saveAttention(agents, agent, attention);
   if (timerOnly) return;
   const instructions = instructionsOf(agent);
   const next = on
@@ -190,20 +194,22 @@ export async function saveFeature(
     // A failed On undoes what it saved, so no timer runs behind a switch
     // that reads off.
     if (timer)
-      await agents
-        .save(agent.key, {
-          attention: Object.fromEntries(
-            Object.keys(attention).map((slug) => [
-              slug,
-              agent.attention[slug]?.value ?? null,
-            ]),
-          ),
-        })
-        .catch(() => {
-          throw new Error(
-            `${cause instanceof Error ? cause.message : String(cause)} Its timer may still be saved; remove it below.`,
-          );
-        });
+      await saveAttention(
+        agents,
+        agent,
+        Object.fromEntries(
+          Object.keys(attention).map((slug) => [
+            slug,
+            agent.attention[slug]?.value ?? null,
+          ]),
+        ),
+        // Over what this On just saved.
+        { undo: true },
+      ).catch(() => {
+        throw new Error(
+          `${cause instanceof Error ? cause.message : String(cause)} Its timer may still be saved; remove it below.`,
+        );
+      });
     throw cause;
   }
 }
@@ -257,7 +263,7 @@ export async function replaceCheckIn(
   );
   options.signal?.throwIfAborted();
   if (Object.keys(attention).length)
-    await agents.save(agent.key, { attention });
+    await saveAttention(agents, agent, attention);
   if (options.timerOnly) return;
   const next = upgradedFeature(
     old.reduce(
@@ -285,6 +291,33 @@ export async function restoreFeature(
   await saveInstructions(agents, agent, next);
 }
 
+/** Saves an Attention change to `agent`, or, for a hosted agent, through its
+ * provider, which refuses it if an object it changes is no longer as `agent`
+ * shows it, unless `undo` puts back what this device just replaced. */
+function saveAttention(
+  agents: FeatureAgents,
+  agent: Agent,
+  attention: Record<string, AttentionValue | null>,
+  { undo = false }: { undo?: boolean } = {},
+) {
+  if (agent.place === "hosted") {
+    const hosted = agents.hostedAttention?.(agent.pubkey);
+    if (!hosted) throw new Error(REMOTE);
+    return hosted.set(
+      attention,
+      undo
+        ? {}
+        : Object.fromEntries(
+            Object.keys(attention).map((slug) => [
+              slug,
+              agent.attention[slug] ?? null,
+            ]),
+          ),
+    );
+  }
+  return agents.save(agent.key, { attention });
+}
+
 /** Saves `instructions` as the next revision of the copy `agent` shows, or,
  * for a hosted agent, through its provider. */
 function saveInstructions(
@@ -294,7 +327,7 @@ function saveInstructions(
 ) {
   if (agent.place === "hosted") {
     const hosted = agents.hostedInstructions?.(agent.pubkey);
-    if (!hosted) throw new Error("Not available with remote agents yet.");
+    if (!hosted) throw new Error(REMOTE);
     // Its provider replaces the copy this switch shows, never a newer one.
     return hosted.set(instructions, instructionsOf(agent));
   }
