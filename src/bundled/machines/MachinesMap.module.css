@@ -151,6 +151,10 @@
   white-space: nowrap;
 }
 
+.row > :last-child > span {
+  flex: none;
+}
+
 .row > :last-child {
   display: inline-flex;
   align-items: center;
