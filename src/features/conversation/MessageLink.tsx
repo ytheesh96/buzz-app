@@ -33,7 +33,7 @@ import {
   type ComposerSession,
 } from "../messages/composer-session";
 import { parseBuzzLink, isBuzzLink } from "../navigation/buzz-links";
-import { safeLinkUrl } from "../relay/message-content";
+import { appLinkUrl, safeLinkUrl } from "../relay/message-content";
 import { canonicalDetailsName } from "../relay/channel-details-protocol";
 import {
   LinkChannelKindContext,
@@ -134,7 +134,10 @@ export function MessageLink({
   const trigger = useRef<HTMLAnchorElement>(null);
   // Entering the card hides the row's actions; keep its lift while it's open.
   const lift = useRef(previewGap);
-  const panelTarget = !safeLinkUrl(url) && !isBuzzLink(url) && !!canOpenLink;
+  // A desktop app's link (an Obsidian note) opens in that app, not a pane.
+  const appLink = !!appLinkUrl(url);
+  const panelTarget =
+    !safeLinkUrl(url) && !isBuzzLink(url) && !appLink && !!canOpenLink;
   const internal = isBuzzLink(url) || panelTarget;
   const parsed = internal ? parseBuzzLink(url) : null;
   const destination = parsed?.format === "legacy" ? parsed : undefined;
@@ -292,6 +295,18 @@ export function MessageLink({
       if (internal) {
         event.preventDefault();
         openInternal();
+        return;
+      }
+      // The webview cannot follow an app's scheme; the desktop opens it.
+      if (appLink && isTauri()) {
+        event.preventDefault();
+        setNotice(undefined);
+        void invoke("plugin:opener|open_url", { url }).catch(() => {
+          setNotice({
+            text: "Couldn’t open the link in its app.",
+            error: true,
+          });
+        });
         return;
       }
       // Tauri's automatic external-link opener skips Command-clicks.

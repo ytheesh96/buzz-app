@@ -292,6 +292,9 @@
         },
         {
           "url": "http://*"
+        },
+        {
+          "url": "obsidian://open[?]*"
         }
       ]
     }
