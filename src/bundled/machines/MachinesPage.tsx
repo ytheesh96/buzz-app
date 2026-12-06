@@ -364,8 +364,15 @@ function ThisComputerNode({
   inspector: HTMLElement | null;
   onSelect(): void;
 }) {
-  const hosting =
-    snapshot.enabled || snapshot.status?.installKind === "external";
+  const { status } = snapshot;
+  const hosting = !snapshot.desktop
+    ? "Desktop app only"
+    : status?.running
+      ? "On"
+      : snapshot.enabled
+        ? "Starting…"
+        : "Off";
+  const agents = status?.running ? status.agents.length : 0;
   return (
     <>
       <SurfaceButton
@@ -381,7 +388,7 @@ function ThisComputerNode({
             : undefined
         }
         aria-pressed={selected}
-        aria-label={`This computer, hosting ${hosting ? "starting" : "off"}`}
+        aria-label={`This computer, hosting ${hosting.toLowerCase()}`}
         data-this=""
         onClick={onSelect}
       >
@@ -392,13 +399,13 @@ function ThisComputerNode({
             Your computer
           </span>
           <Row label="Hosting">
-            {hosting
-              ? "Starting…"
-              : snapshot.desktop
-                ? "Off"
-                : muted("Desktop app only")}
+            {hosting === "Off" || !snapshot.desktop ? muted(hosting) : hosting}
           </Row>
-          <Row label="Agents">{muted(hosting ? "…" : "None here")}</Row>
+          <Row label="Agents">
+            {agents
+              ? `${agents} ${agents === 1 ? "agent" : "agents"}`
+              : muted("None here")}
+          </Row>
         </span>
       </SurfaceButton>
       {selected &&
