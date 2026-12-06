@@ -69,6 +69,8 @@ import {
   useMachineServices,
 } from "./machine-services";
 import { MachineShareDialog, personStatus } from "./MachineShareDialog";
+import { MachineCardUpdate, MachineVersionRow } from "./MachineUpdate";
+import { useMachineUpdate } from "./machine-update";
 
 export const MACHINES_PAGE_ID = "machines";
 
@@ -259,6 +261,12 @@ function MachineCard({
   const guest = machine.role === "guest";
   const platform = formatPlatformLabel(machine.platform);
   const canShare = !guest && online && !!adapter && sharing?.role === "admin";
+  const update = useMachineUpdate(
+    machine.id,
+    client,
+    !guest && online,
+    status?.checkedAt,
+  );
   return (
     <li className="grid content-start gap-3 rounded-[var(--radius-card,12px)] border border-[var(--border-standard)] p-4">
       <SurfaceButton
@@ -288,6 +296,12 @@ function MachineCard({
           {sharedLine(machine, sharing, nameOf)}
         </span>
       </SurfaceButton>
+      <MachineCardUpdate
+        machineId={machine.id}
+        machineName={machine.name}
+        update={update}
+        client={client}
+      />
       <div className="flex items-center justify-end gap-1">
         {canShare && (
           <Button
@@ -370,6 +384,12 @@ function MachineDetail({
   const shareButton = useRef<HTMLButtonElement>(null);
   const desktops = machine.capabilities?.desktop !== false;
   const canShare = !guest && online && !!adapter && sharing?.role === "admin";
+  const update = useMachineUpdate(
+    machine.id,
+    client,
+    !guest && online,
+    status?.checkedAt,
+  );
   return (
     <div className="grid gap-6">
       <div className="flex flex-wrap items-center gap-2">
@@ -533,6 +553,12 @@ function MachineDetail({
                 Check now
               </Button>
             }
+          />
+          <MachineVersionRow
+            machineId={machine.id}
+            machineName={machine.name}
+            update={update}
+            client={client}
           />
           {machine.platform && (
             <PreferenceRow

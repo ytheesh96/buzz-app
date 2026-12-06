@@ -1,0 +1,286 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+import type { MachineClient } from "./machine-services";
+import {
+  loadMachineUpdate,
+  machineUpdateSnapshot,
+  parseUpdateInfo,
+  resetMachineUpdates,
+  startMachineUpdate,
+  updateLine,
+} from "./machine-update";
+import { MachineCardUpdate, MachineVersionRow } from "./MachineUpdate";
+
+afterEach(() => {
+  cleanup();
+  resetMachineUpdates();
+});
+
+const available = {
+  managed: true,
+  installed: "0.1.0",
+  latest: "0.2.0",
+  available: true,
+  channel: "stable",
+  checkedAt: "2026-12-06T04:12:00.000Z",
+  inProgress: false,
+  state: "idle",
+  autoUpdate: true,
+};
+
+type Reply = unknown | Error;
+
+/** A client whose `host.update.status` answers come from `statuses`, in order (the last repeats). */
+function fakeClient(statuses: Reply[], start: Reply = { started: true }) {
+  let i = 0;
+  const call = vi.fn(async (method: string) => {
+    if (method === "host.update.start") {
+      if (start instanceof Error) throw start;
+      return start;
+    }
+    if (method !== "host.update.status")
+      throw new Error(`unexpected ${method}`);
+    const reply = statuses[Math.min(i++, statuses.length - 1)];
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
+  return { client: { call } as MachineClient, call };
+}
+
+const starts = (call: ReturnType<typeof fakeClient>["call"]) =>
+  call.mock.calls.filter(([method]) => method === "host.update.start").length;
+
+const instant = { sleep: () => Promise.resolve(), refresh: vi.fn() };
+
+it("parses the status buzz-host reports and ignores anything else", () => {
+  expect(parseUpdateInfo(available)).toMatchObject({
+    managed: true,
+    installed: "0.1.0",
+    latest: "0.2.0",
+    available: true,
+  });
+  expect(parseUpdateInfo(null)).toBeUndefined();
+  expect(parseUpdateInfo({ installed: "0.1.0" })).toBeUndefined();
+  const line = (raw: unknown) => {
+    const info = parseUpdateInfo(raw);
+    return updateLine(info ? { phase: "idle", info } : undefined);
+  };
+  expect(line(available)).toBe("Update available (v0.1.0 → v0.2.0)");
+  expect(line({ ...available, available: false })).toBe("");
+});
+
+it("updates, follows the run across buzz-host's restart and refreshes the machine", async () => {
+  const refresh = vi.fn();
+  const { client, call } = fakeClient([
+    available,
+    { ...available, inProgress: true, state: "downloading" },
+    new Error("connection closed"), // buzz-host restarting
+    {
+      ...available,
+      installed: "0.2.0",
+      available: false,
+      state: "done",
+      lastFinishedAt: "2026-12-06T05:00:00.000Z",
+    },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  await startMachineUpdate(client, "m1", { ...instant, refresh });
+  expect(starts(call)).toBe(1);
+  const update = machineUpdateSnapshot("m1");
+  expect(update?.phase).toBe("done");
+  expect(updateLine(update)).toBe("Updated to v0.2.0.");
+  expect(refresh).toHaveBeenCalledWith("m1");
+});
+
+it("does not mistake an earlier run's outcome for this one", async () => {
+  const before = {
+    ...available,
+    state: "rolled-back",
+    lastError: "old failure",
+    lastFinishedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const { client } = fakeClient([
+    before,
+    before, // the updater hasn't picked up the request yet
+    { ...available, inProgress: true, state: "installing" },
+    {
+      ...available,
+      installed: "0.2.0",
+      available: false,
+      state: "done",
+      lastFinishedAt: "2026-12-06T05:00:00.000Z",
+    },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  await startMachineUpdate(client, "m1", instant);
+  expect(machineUpdateSnapshot("m1")?.phase).toBe("done");
+});
+
+it("reports a rolled-back update with its reason", async () => {
+  const { client } = fakeClient([
+    available,
+    {
+      ...available,
+      state: "rolled-back",
+      failedVersion: "0.2.0",
+      lastError: "buzz-host was not healthy after the upgrade",
+      lastFinishedAt: "2026-12-06T05:00:00.000Z",
+    },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  await startMachineUpdate(client, "m1", instant);
+  const update = machineUpdateSnapshot("m1");
+  expect(update?.phase).toBe("failed");
+  expect(updateLine(update)).toBe(
+    "Update to v0.2.0 failed and was rolled back: buzz-host was not healthy after the upgrade",
+  );
+});
+
+it("shows why host.update.start refused", async () => {
+  const { client } = fakeClient(
+    [available],
+    new Error("An update is already running"),
+  );
+  await loadMachineUpdate(client, "m1");
+  await startMachineUpdate(client, "m1", instant);
+  expect(updateLine(machineUpdateSnapshot("m1"))).toBe(
+    "Update failed: An update is already running",
+  );
+});
+
+it("ignores a second click while an update runs", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { client, call } = fakeClient([
+    available,
+    { ...available, state: "done", lastFinishedAt: "2026-12-06T05:00Z" },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  const first = startMachineUpdate(client, "m1", {
+    ...instant,
+    sleep: () => gate,
+  });
+  await startMachineUpdate(client, "m1", instant);
+  await startMachineUpdate(client, "m1", instant);
+  release();
+  await first;
+  expect(starts(call)).toBe(1);
+});
+
+it("follows an update that is already running when the page opens", async () => {
+  const { client, call } = fakeClient([
+    { ...available, inProgress: true, state: "restarting" },
+    {
+      ...available,
+      installed: "0.2.0",
+      available: false,
+      state: "done",
+      lastFinishedAt: "2026-12-06T05:00:00.000Z",
+    },
+  ]);
+  let followed: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    followed = resolve;
+  });
+  await loadMachineUpdate(client, "m1", undefined, {
+    sleep: () => Promise.resolve(),
+    refresh: () => followed(),
+  });
+  await done;
+  expect(starts(call)).toBe(0);
+  expect(machineUpdateSnapshot("m1")?.phase).toBe("done");
+});
+
+it("shows nothing for a guest connection or an older buzz-host", async () => {
+  const { client } = fakeClient([new Error("not permitted")]);
+  await loadMachineUpdate(client, "m1");
+  expect(machineUpdateSnapshot("m1")).toBeUndefined();
+  const { container } = render(
+    <MachineCardUpdate
+      machineId="m1"
+      machineName="omarchy"
+      update={undefined}
+      client={client}
+    />,
+  );
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("shows a git-deployed machine's version with a note and no button", async () => {
+  const { client } = fakeClient([
+    {
+      managed: false,
+      reason:
+        "deployed from a git checkout (deploy.sh); update it with git instead",
+      installed: null,
+      latest: null,
+      available: false,
+      inProgress: false,
+      state: "idle",
+    },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  const update = machineUpdateSnapshot("m1");
+  const card = render(
+    <MachineCardUpdate
+      machineId="m1"
+      machineName="omarchy"
+      update={update}
+      client={client}
+    />,
+  );
+  expect(card.container).toBeEmptyDOMElement();
+  card.unmount();
+  render(
+    <MachineVersionRow
+      machineId="m1"
+      machineName="omarchy"
+      update={update}
+      client={client}
+    />,
+  );
+  expect(
+    screen.getByText("Not a release install, so it updates outside Buzz."),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("offers Update on the card and shows the run", async () => {
+  const { client, call } = fakeClient([
+    available,
+    { ...available, inProgress: true, state: "downloading" },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  const { rerender } = render(
+    <MachineCardUpdate
+      machineId="m1"
+      machineName="omarchy"
+      update={machineUpdateSnapshot("m1")}
+      client={client}
+    />,
+  );
+  expect(
+    screen.getByText("Update available (v0.1.0 → v0.2.0)"),
+  ).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Update omarchy" }));
+  expect(starts(call)).toBe(1);
+  await act(async () => {});
+  rerender(
+    <MachineCardUpdate
+      machineId="m1"
+      machineName="omarchy"
+      update={machineUpdateSnapshot("m1")}
+      client={client}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "Update omarchy" });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(button);
+  expect(starts(call)).toBe(1);
+  expect(screen.getByRole("status")).toHaveTextContent("Updating to v0.2.0…");
+});
