@@ -1501,7 +1501,9 @@ export type AgentType<Config = unknown> = {
     mode?: "forwarding" | "attribution";
   }>;
   /** Makes the type hosted: its provider runs each agent, so it has no `run`
-   * or `timeoutMs`, and its agents have no attention. A hosted type may offer
+   * or `timeoutMs`, and its agents have no attention here: a provider may
+   * hold their Interests and timers itself (`remote.attention`). A hosted
+   * type may offer
    * `models`, whose picks reach its provider as the message's model and
    * effort tags, and `sessionControls`, which act through its provider
    * rather than this app's runners. */
@@ -1580,9 +1582,53 @@ export type RemoteAgentType = Readonly<{
       }>,
     ): Promise<void>;
   }>;
+  /** Reads and changes the Interests, watches and timers its provider holds
+   * and runs for the agent, in this app's Attention shape, so a plugin can
+   * add a check-in as it would to a local agent. `get` also says whether its
+   * provider runs them now. `set` applies `attention` (slug to value, `null`
+   * deletes) whole or not at all, and rejects it if any object in `expected`
+   * (by slug, as last read; `null` when it was absent) changed since, or
+   * what the provider refuses, such as a limit. A timer with a
+   * `channel` wakes the agent in that conversation. Without it, a hosted
+   * agent's attention can only be edited in the provider's own settings. */
+  attention?: Readonly<{
+    get(
+      input: Readonly<{
+        pubkey: string;
+        community: string;
+        signal: AbortSignal;
+      }>,
+    ): Promise<HostedAttentionRecord>;
+    set(
+      input: Readonly<{
+        pubkey: string;
+        community: string;
+        attention: Readonly<Record<string, AttentionValue | null>>;
+        expected: Readonly<Record<string, AttentionObject | null>>;
+        signal: AbortSignal;
+      }>,
+    ): Promise<void>;
+  }>;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
+  ): Promise<void>;
+}>;
+/** A hosted agent's attention as its provider holds it: its objects by slug,
+ * and whether its provider runs them now. */
+export type HostedAttentionRecord = Readonly<{
+  attention: Readonly<Record<string, AttentionObject>>;
+  enabled: boolean;
+}>;
+/** A hosted agent's attention, read and changed through its provider. */
+export type HostedAttention = Readonly<{
+  get(signal?: AbortSignal): Promise<HostedAttentionRecord>;
+  /** Applies `attention` only while each slug in `expected` is still as
+   * read (`null`: still absent); otherwise it rejects and changes nothing. */
+  set(
+    attention: Readonly<Record<string, AttentionValue | null>>,
+    expected: Readonly<Record<string, AttentionObject | null>>,
+    signal?: AbortSignal,
   ): Promise<void>;
 }>;
 /** A hosted agent's instructions, read and replaced through its provider. */
@@ -2296,6 +2342,10 @@ export type Agents = {
    * the agent is hosted here and its provider offers them. Each call stops
    * with the agent's community connection. */
   hostedInstructions(agent: AgentKey): HostedInstructions | undefined;
+  /** A hosted agent's attention, through its provider; undefined unless the
+   * agent is hosted here and its provider offers it. Each call stops with
+   * the agent's community connection. */
+  hostedAttention(agent: AgentKey): HostedAttention | undefined;
   /** Session controls are available only in the copy holding this agent. */
   sessionState(agent: AgentKey, place: SessionPlace): SessionState;
   session(
@@ -7449,6 +7499,29 @@ export class AgentsService extends Service implements Agents {
           throw new Error(HOSTED_INSTRUCTIONS_CHANGED);
         await provider.set({ ...call(signal), instructions });
       },
+    };
+  }
+  hostedAttention(pubkey: AgentKey): HostedAttention | undefined {
+    const agent = this.state.agents.find(
+      (entry) => entry.pubkey === pubkey && entry.place === "hosted",
+    );
+    const provider = this.types().find((entry) => entry.key === agent?.type)
+      ?.remote?.attention;
+    if (!provider) return undefined;
+    const call = (signal?: AbortSignal) => {
+      const { agent, binding } = this.hosted(pubkey);
+      return {
+        pubkey,
+        community: agent.relay,
+        signal: signal
+          ? AbortSignal.any([signal, binding.controller.signal])
+          : binding.controller.signal,
+      };
+    };
+    return {
+      get: (signal) => provider.get(call(signal)),
+      set: (attention, expected, signal) =>
+        provider.set({ ...call(signal), attention, expected }),
     };
   }
   /** Stops the hosted agent's turn in `place`; false when none was running. */

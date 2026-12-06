@@ -46,7 +46,7 @@ const hosted = {
   attention: {},
 } as unknown as Agent;
 
-it("lets a hosted agent's provider take memory, not a timer, and no other remote agent", () => {
+it("lets a hosted agent's provider take what it holds, and no other remote agent", () => {
   const provider = { get: vi.fn(), set: vi.fn() };
   const agents = {
     save: vi.fn(),
@@ -54,10 +54,28 @@ it("lets a hosted agent's provider take memory, not a timer, and no other remote
     hostedInstructions: () => provider,
   };
   expect(cannotEdit(agents, hosted, memory)).toBeUndefined();
+  // A check-in's timer needs a provider that holds its attention.
   expect(cannotEdit(agents, hosted, notes)).toBe(
     "Not available with remote agents yet.",
   );
-  expect(cannotEdit(agents, hosted)).toBe(
+  const attending = { ...agents, hostedAttention: () => provider };
+  expect(cannotEdit(attending, hosted, notes)).toBeUndefined();
+  expect(cannotEdit(attending, hosted, dream)).toBeUndefined();
+  expect(
+    cannotEdit(
+      { ...attending, hostedInstructions: () => undefined },
+      hosted,
+      notes,
+    ),
+  ).toBeUndefined();
+  expect(
+    cannotEdit(
+      { ...attending, hostedInstructions: () => undefined },
+      hosted,
+      memory,
+    ),
+  ).toBe("Not available with remote agents yet.");
+  expect(cannotEdit(attending, hosted)).toBe(
     "Not available with remote agents yet.",
   );
   expect(
@@ -68,8 +86,75 @@ it("lets a hosted agent's provider take memory, not a timer, and no other remote
     ),
   ).toBe("Not available with remote agents yet.");
   expect(
-    cannotEdit(agents, { ...hosted, place: "elsewhere" } as Agent, memory),
+    cannotEdit(attending, { ...hosted, place: "elsewhere" } as Agent, notes),
   ).toBe("Not available with remote agents yet.");
+});
+
+it("saves a hosted agent's check-in through its provider, only over the objects it showed", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const set = vi.fn(async () => {});
+  const agents = {
+    save,
+    types: () => [],
+    hostedInstructions: () => ({ get: vi.fn(), set: vi.fn() }),
+    hostedAttention: () => ({ get: vi.fn(), set }),
+  };
+  const agent = {
+    ...hosted,
+    config: { instructions: remembering },
+  } as unknown as Agent;
+  await saveFeature(agents, agent, notes, true, { channel: DM });
+  expect(save).not.toHaveBeenCalled();
+  expect(set).toHaveBeenCalledTimes(1);
+  const [attention, expected] = set.mock.calls[0] as unknown as [
+    Record<string, unknown>,
+    Record<string, unknown>,
+  ];
+  expect(attention["watch/bestie-notes"]).toMatchObject({
+    type: "timer",
+    channel: DM,
+    interval_secs: 3600,
+  });
+  // Neither was there when the switch was shown.
+  expect(expected).toEqual({
+    "interest/bestie-notes": null,
+    "watch/bestie-notes": null,
+  });
+
+  // Off removes them only as they were read.
+  set.mockClear();
+  const objects = {
+    "interest/bestie-notes": {
+      slug: "interest/bestie-notes",
+      value: { type: "interest", instructions: "x" },
+      modifiedAt: 1,
+    },
+    "watch/bestie-notes": {
+      slug: "watch/bestie-notes",
+      value: { type: "timer", enabled: true },
+      modifiedAt: 1,
+    },
+  };
+  await saveFeature(
+    agents,
+    { ...agent, attention: objects } as unknown as Agent,
+    notes,
+    false,
+  );
+  expect(set.mock.calls).toEqual([
+    [{ "interest/bestie-notes": null, "watch/bestie-notes": null }, objects],
+  ]);
+  // Without a provider for its attention, nothing is saved.
+  await expect(
+    saveFeature(
+      { ...agents, hostedAttention: () => undefined },
+      agent,
+      notes,
+      true,
+      { channel: DM },
+    ),
+  ).rejects.toThrow("Not available with remote agents yet.");
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("saves a hosted agent's feature through its provider, not Agents", async () => {
