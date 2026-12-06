@@ -12,7 +12,12 @@ import {
   startMachineUpdate,
   updateLine,
 } from "./machine-update";
-import { MachineCardUpdate, MachineVersionRow } from "./MachineUpdate";
+import type { RemoteMachine } from "../../features/agents/remote-machines";
+import {
+  MachineCardUpdate,
+  MachinesUpdateAction,
+  MachineVersionRow,
+} from "./MachineUpdate";
 
 afterEach(() => {
   cleanup();
@@ -283,4 +288,50 @@ it("offers Update on the card and shows the run", async () => {
   await userEvent.click(button);
   expect(starts(call)).toBe(1);
   expect(screen.getByRole("status")).toHaveTextContent("Updating to v0.2.0…");
+});
+
+const machine = (id: string, name: string, role?: "guest") =>
+  ({
+    id,
+    name,
+    url: "",
+    token: "",
+    routes: [],
+    source: "manual",
+    ...(role ? { role } : {}),
+  }) as RemoteMachine;
+
+it("offers the page's Update button only for machines with a release ready", async () => {
+  const { client, call } = fakeClient([available]);
+  const fromSource = fakeClient([
+    { managed: false, installed: "0.1.0", latest: null, available: false },
+  ]);
+  const machines = [machine("m_m1", "m1"), machine("m_omarchy", "Omarchy")];
+  const view = render(
+    <MachinesUpdateAction machines={machines} client={client} />,
+  );
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+  await act(() => loadMachineUpdate(fromSource.client, "m_omarchy"));
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+  await act(() => loadMachineUpdate(client, "m_m1", undefined, instant));
+  const button = screen.getByRole("button", {
+    name: "Update ready for m1 (v0.1.0 → v0.2.0)",
+  });
+  expect(button).toHaveTextContent("Update");
+
+  // A guest can't update a machine shared with them.
+  view.rerender(
+    <MachinesUpdateAction
+      machines={[machine("m_m1", "m1", "guest")]}
+      client={client}
+    />,
+  );
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+  view.rerender(<MachinesUpdateAction machines={machines} client={client} />);
+  await userEvent.click(screen.getByRole("button", { name: /m1/ }));
+  expect(starts(call)).toBe(1);
+  expect(starts(fromSource.call)).toBe(0);
 });

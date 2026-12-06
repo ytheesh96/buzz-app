@@ -1,6 +1,8 @@
 // The Machines page's release update UI (buzz-host #51): a line plus an Update
-// button on the machine's card, and a Version row on its detail page. State
-// and wire calls live in machine-update.ts.
+// button for a machine, a Version row, and the page's Update button for every
+// machine with a release ready. State and wire calls live in machine-update.ts.
+import type { RemoteMachine } from "../../features/agents/remote-machines";
+import { DownloadIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import type { MachineClient } from "./machine-services";
@@ -10,6 +12,7 @@ import {
   type MachineUpdate,
   startMachineUpdate,
   updateLine,
+  useMachineUpdates,
   versionLabel,
 } from "./machine-update";
 
@@ -123,5 +126,46 @@ export function MachineVersionRow({
         ) : undefined
       }
     />
+  );
+}
+
+/** The app's Update button, for machines with a release update ready. */
+export function MachinesUpdateAction({
+  machines,
+  client,
+}: {
+  machines: readonly RemoteMachine[];
+  client: MachineClient | undefined;
+}) {
+  const updates = useMachineUpdates();
+  const ready = machines.flatMap((machine) => {
+    const update = updates.get(machine.id);
+    return machine.role !== "guest" && update && canOfferUpdate(update)
+      ? [{ machine, update }]
+      : [];
+  });
+  if (!client || !ready.length) return null;
+  const updating = ready.every(({ update }) => isUpdating(update));
+  const [first] = ready;
+  const label =
+    ready.length === 1 && first
+      ? `${updating ? "Updating" : "Update ready for"} ${first.machine.name} (${versionLabel(first.update.info?.installed)} → ${versionLabel(first.update.target ?? first.update.info?.latest)})`
+      : `${updating ? "Updating" : "Updates ready for"} ${ready.map(({ machine }) => machine.name).join(", ")}`;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="prominent"
+      aria-label={label}
+      title={label}
+      loading={updating}
+      onClick={() => {
+        for (const { machine, update } of ready)
+          if (!isUpdating(update)) void startMachineUpdate(client, machine.id);
+      }}
+    >
+      <DownloadIcon size={16} />
+      {ready.length === 1 ? "Update" : `Update ${ready.length} machines`}
+    </Button>
   );
 }

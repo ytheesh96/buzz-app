@@ -300,6 +300,8 @@ import TablerMoonIcon from "@tabler/icons-react/dist/esm/icons/IconMoon.mjs";
 export const MoonIcon = defineIcon("tabler", TablerMoonIcon);
 import TablerMonitorIcon from "@tabler/icons-react/dist/esm/icons/IconDeviceDesktop.mjs";
 export const MonitorIcon = defineIcon("tabler", TablerMonitorIcon);
+import TablerLaptopIcon from "@tabler/icons-react/dist/esm/icons/IconDeviceLaptop.mjs";
+export const LaptopIcon = defineIcon("tabler", TablerLaptopIcon);
 import TablerDeviceMobileIcon from "@tabler/icons-react/dist/esm/icons/IconDeviceMobile.mjs";
 export const DeviceMobileIcon = defineIcon("tabler", TablerDeviceMobileIcon);
 import TablerNoteIcon from "@tabler/icons-react/dist/esm/icons/IconNote.mjs";

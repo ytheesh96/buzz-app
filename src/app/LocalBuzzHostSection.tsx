@@ -103,8 +103,12 @@ function shortId(id: string): string {
  * app. */
 export function LocalBuzzHostSection({
   controller = localBuzzHost(),
+  title = "This computer",
+  subtitle = "Agents can also run on the computer you're using now.",
 }: {
   controller?: LocalBuzzHostController;
+  title?: string;
+  subtitle?: string | undefined;
 }) {
   const snapshot = useSyncExternalStore(
     controller.subscribe,
@@ -282,10 +286,7 @@ export function LocalBuzzHostSection({
 
   return (
     <section className="grid gap-3">
-      <InlineHeader
-        title="This computer"
-        subtitle="Agents can also run on the computer you're using now."
-      />
+      <InlineHeader title={title} subtitle={subtitle} />
       <SettingsGroup>
         <SwitchPreferenceRow
           icon={<MonitorIcon size={20} aria-hidden="true" />}
