@@ -288,17 +288,23 @@ export function pastedFiles(data: DataTransfer | null): File[] {
 
 /** Whether a paste lost its image: WebKitGTK can fire it before the clipboard
  * transfer lands, so on Wayland its image file is empty and on X11 the event
- * can carry nothing at all. `files` are the paste's `pastedFiles`. */
+ * can carry nothing at all. A browser's Copy Image puts an `<img>` in HTML
+ * beside the picture; WebKitGTK then hides plain text, since the clipboard
+ * holds an image, and can offer no file. A paste with no text in either flavor
+ * has nothing else to give. `files` are the paste's `pastedFiles`. */
 export function pasteLostImage(
   data: DataTransfer | null,
   files: readonly File[],
 ): boolean {
-  return files.length
-    ? files.every((file) => !file.size && file.type.startsWith("image/"))
-    : !data ||
-        (!data.types?.length &&
-          !data.getData("text/plain") &&
-          !data.getData("text/html"));
+  if (files.length)
+    return files.every((file) => !file.size && file.type.startsWith("image/"));
+  if (!data) return true;
+  if (data.getData("text/plain")) return false;
+  const html = data.getData("text/html");
+  return (
+    !html ||
+    !new DOMParser().parseFromString(html, "text/html").body.textContent?.trim()
+  );
 }
 
 const hiddenStylePattern =

@@ -2667,11 +2667,19 @@ it.each([
         getAsFile: () => new File([], "image.png", { type: "image/png" }),
       },
     ],
+    "",
   ],
-  ["nothing", [], []],
+  ["nothing", [], [], ""],
+  // A browser's Copy Image: an <img> beside the picture, and no file.
+  [
+    "only a browser's image markup",
+    ["Files", "text/html"],
+    [],
+    '<img src="https://example.com/a.png" alt="Image">',
+  ],
 ])(
   "attaches the app's clipboard image when WebKitGTK pastes %s",
-  async (_, types, items) => {
+  async (_, types, items, html) => {
     const png = Uint8Array.from(
       atob(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
@@ -2695,9 +2703,22 @@ it.each([
         getData: (type: string) => (type === "text/plain" ? "words" : ""),
       },
     });
+    // Markup with text is a text paste even when WebKitGTK hides plain text.
+    fireEvent.paste(h.input(), {
+      clipboardData: {
+        types: ["Files", "text/html"],
+        items: [],
+        getData: (type: string) =>
+          type === "text/html" ? "<p>Hello <img src=a.png></p>" : "",
+      },
+    });
     expect(reads()).toBe(0);
     fireEvent.paste(h.input(), {
-      clipboardData: { types, items, getData: () => "" },
+      clipboardData: {
+        types,
+        items,
+        getData: (type: string) => (type === "text/html" ? html : ""),
+      },
     });
     // WebKit's own empty file would be refused, so the chip is the app's image.
     expect(await within(h.form()).findByText("image.png")).toBeInTheDocument();
