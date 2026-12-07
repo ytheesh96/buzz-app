@@ -11,7 +11,13 @@ sha2 = "0.10"
 zeroize = "1.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+# Link the system libdbus, never a vendored copy. A vendored libdbus is compiled
+# into the Buzz binary and exports its dbus_* symbols, which override the
+# libdbus-1.so.3 that GTK's accessibility bridge (libatspi/atk-bridge) uses, for
+# every function except dbus_server_*. When an AT-SPI client (a screen reader or
+# a dictation app) opens a direct connection, atk-bridge accepts it in one copy
+# of libdbus and dispatches it in the other, and Buzz segfaults.
+keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
