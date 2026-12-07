@@ -38,6 +38,7 @@ import { createAgentDirectory } from "../identity-names/testing";
 import { bindNames } from "../identity-names/service";
 import {
   MAX_MARKDOWN_LENGTH,
+  appLinkUrl,
   safeLinkUrl,
   safeMessageUrl,
 } from "../relay/message-content";
@@ -339,6 +340,31 @@ second
     expect(unsafe).not.toContain("<a");
     expect(unsafe).toContain("bad");
     expect(unsafe).toContain("local");
+  });
+
+  it("links Obsidian notes and keeps other app schemes as text", () => {
+    const note =
+      "obsidian://open?vault=Notes&file=Meetings%2F2026-12-03-Weekly";
+    expect(appLinkUrl(note)).toBe(note);
+    expect(safeLinkUrl(note)).toBeUndefined();
+    for (const url of [
+      "obsidian://new?vault=Notes&content=x",
+      "obsidian://advanced-uri?commandid=x",
+      "obsidian://open",
+      "obsidian://open/?vault=x",
+      "obsidian://user:secret@open?vault=x",
+      "vscode://file/tmp/x",
+      "javascript:alert(1)",
+      "https://example.com",
+    ])
+      expect(appLinkUrl(url)).toBeUndefined();
+
+    const linked = render(`[Weekly](${note})`);
+    expect(linked).toContain(`href="${note.replaceAll("&", "&amp;")}"`);
+    expect(linked).toContain(">Weekly</a>");
+    const inert = render("[New](obsidian://new?vault=x&content=y)");
+    expect(inert).not.toContain("<a");
+    expect(inert).toContain("New");
   });
 
   it("links plain HTTP URLs with sentence punctuation left outside the anchor", () => {
