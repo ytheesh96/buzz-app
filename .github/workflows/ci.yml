@@ -152,7 +152,7 @@ jobs:
           # Keep the image's official HTTPS archive and security fallbacks.
           sudo sed -i '\|^http://azure\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y dbus-daemon libwebkit2gtk-4.1-dev build-essential libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+          sudo apt-get install --no-install-recommends -y dbus-daemon libdbus-1-dev libwebkit2gtk-4.1-dev build-essential libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
       - name: Install isolated pinned Rust toolchain
         # rust-cache hashes every installed toolchain. The hosted image's unused
         # stable compiler must not split caches for our pinned compiler.
