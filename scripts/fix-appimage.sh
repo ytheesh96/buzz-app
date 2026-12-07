@@ -127,6 +127,17 @@ if [[ -e "$APP_BIN.bin" ]]; then
   exit 1
 fi
 
+# A libdbus compiled into the app binary (a crate's `vendored` feature) exports
+# dbus_* symbols that override the bundled libdbus-1.so.3 for GTK's AT-SPI bridge,
+# for every function except dbus_server_*. Then any AT-SPI client that opens a
+# direct connection (a screen reader, a dictation app) makes Buzz segfault. Count
+# with awk, not `grep -q`: under pipefail an early grep exit fails nm with SIGPIPE.
+dbus_exports="$(nm -D --defined-only "$APP_BIN" | awk '$3 ~ /^dbus_/' | wc -l)"
+if [[ "$dbus_exports" -ne 0 ]]; then
+  echo "Error: usr/bin/Buzz exports $dbus_exports dbus_* symbols (a vendored libdbus) — they break GTK's AT-SPI bridge; link the system libdbus instead" >&2
+  exit 1
+fi
+
 # The real binary moves aside; Buzz becomes a shim AppRun.wrapped execs.
 mv "$APP_BIN" "$APP_BIN.bin"
 cat > "$APP_BIN" <<'SHIM'
