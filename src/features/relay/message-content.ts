@@ -22,6 +22,25 @@ export function safeLinkUrl(value: string): string | undefined {
   }
 }
 
+/** Desktop-app links that open in a local app. Only Obsidian's `open`
+ * action is admitted: it shows a note the reader already has, and never
+ * writes one or runs a command. Anything else stays text. */
+export function appLinkUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    return url.protocol === "obsidian:" &&
+      url.host === "open" &&
+      !url.pathname &&
+      url.search.length > 1 &&
+      !url.username &&
+      !url.password
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Projected attachments and imeta media stay HTTPS-only. */
 export function safeMessageUrl(value: string): string | undefined {
   const url = safeLinkUrl(value);

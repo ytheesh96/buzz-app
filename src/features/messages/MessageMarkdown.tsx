@@ -50,6 +50,7 @@ import {
   messageParts,
 } from "../relay/emoji";
 import {
+  appLinkUrl,
   safeLinkUrl,
   scanMarkdown,
   visibleHtmlSource,
@@ -730,7 +731,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             !/^(?:https?|buzz|nostr):/i.test(target) &&
             canOpenLink?.(target))
             ? target
-            : safeLinkUrl(target));
+            : (safeLinkUrl(target) ?? appLinkUrl(target)));
         if (href && profileKey(href)) {
           const label = labelText(children);
           return renderProfile(
