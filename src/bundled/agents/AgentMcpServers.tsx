@@ -64,11 +64,21 @@ export type McpBackend = Readonly<{
   /** The value names saved for the agent. */
   valueNames: () => Promise<readonly string[]>;
   /** The saved values by `envName`, which an edit copies to the server's
-   * new slot. Absent where values never come back: an edit then keeps the
-   * server's slot, so its saved values stay with it. */
+   * new slot. Absent where values never come back. */
   values?: () => Promise<Readonly<Record<string, string>>>;
-  /** Saves `next`, staging `values` first; nothing saves if they fail. */
-  save: (next: McpList, values: readonly McpValue[]) => Promise<void>;
+  /** Where values never come back but the backend copies them itself: an
+   * edit passes `save` the slot moves as `carry`, and the backend copies
+   * each old slot's saved values to the new one, for the names its server
+   * still lists, unless `values` sets them. Without this or `values`, an
+   * edited server's saved values aren't kept: the owner enters them again. */
+  carriesValues?: boolean;
+  /** Saves `next`, staging `values` first (and, with `carriesValues`, the
+   * values `carry` moves); nothing saves if they fail. */
+  save: (
+    next: McpList,
+    values: readonly McpValue[],
+    carry?: readonly McpCarry[],
+  ) => Promise<void>;
   /** Where the values stay, as the subtitle names it: "this device". */
   where: string;
   /** A save reaches the agent's next session, so offer a restart after one. */
@@ -76,6 +86,9 @@ export type McpBackend = Readonly<{
   /** Something to tell the owner about the list, shown above it. */
   notice?: string;
 }>;
+
+/** An edited server's move from its old value slot to its new one. */
+export type McpCarry = Readonly<{ from: string; to: string }>;
 
 type Props = Readonly<{
   agents?: Pick<Agents, "setMcp" | "currentMcp">;
@@ -226,11 +239,12 @@ export function AgentMcpServers({
     next: McpList,
     values: () => Promise<readonly Value[]> = async () => [],
     done = "Saved",
+    carry: readonly McpCarry[] = [],
   ) => {
     setPending(true);
     setError(undefined);
     try {
-      await backend.save(next, await values());
+      await backend.save(next, await values(), carry);
       if (backend.appliesNextSession) setUnapplied(true);
       setDraft(undefined);
       readSaved();
@@ -307,15 +321,20 @@ export function AgentMcpServers({
       JSON.stringify(serverOf(d, old.slot, old.enabled)) ===
         JSON.stringify(old);
     // An edit that changes anything moves the server to a new slot, so the
-    // published list never finds values meant for its old definition. A
-    // backend that never returns values keeps the slot, and its values.
+    // published list never finds values meant for its old definition. Its
+    // saved values follow it: read back and staged again, or, where they
+    // never come back, copied by the backend (`carry`).
     const slot =
-      old && ((same && !typed.length) || !backend.values)
+      same && !typed.length
         ? old.slot
         : newSlot(list.servers.map((s) => s.slot));
+    const moved = !!old && slot !== old.slot;
+    const carry =
+      moved && !backend.values && backend.carriesValues
+        ? [{ from: old.slot, to: slot }]
+        : [];
     const values = async () => {
-      const kept =
-        old && slot !== old.slot ? await backend.values?.() : undefined;
+      const kept = moved ? await backend.values?.() : undefined;
       return keys.flatMap((key) => {
         const value = d.values[key] || kept?.[envName(old?.slot ?? "", key)];
         return value ? [{ name: envName(slot, key), value }] : [];
@@ -330,6 +349,8 @@ export function AgentMcpServers({
           : [...list.servers, server],
       },
       values,
+      undefined,
+      carry,
     );
   };
   const toggle = (server: McpServer, enabled: boolean) =>
