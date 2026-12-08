@@ -567,6 +567,69 @@ it("refuses an everyone message over 128 words, or a brief over 50, on send but 
   expect(published).toHaveLength(3);
 });
 
+it("refuses invalid Mermaid diagrams before publishing and allows valid or quoted ones", async () => {
+  const { client, published } = fake(community);
+  const context = { channel: "chan", root };
+  const broken =
+    "```mermaid\nsequenceDiagram\n  Note over A: first; second\n```";
+  const valid =
+    "```mermaid\nsequenceDiagram\n  Note over A: first, second\n```";
+  const huge = `\`\`\`mermaid\nflowchart LR\n${Array.from({ length: 1000 }, (_, i) => `n${i}`).join("-->")}\n\`\`\``;
+
+  await expect(
+    callTool(client, context, "send", { text: broken, audience: "details" }),
+  ).rejects.toThrow(/Parse error on line 2[\s\S]*Nothing was published/);
+  await expect(
+    callTool(client, context, "send", {
+      text: "```mermaid\n\n```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Empty mermaid code block/);
+  await expect(
+    callTool(client, context, "send", { text: huge, audience: "details" }),
+  ).rejects.toThrow(/longer than the limit/);
+  // GFM footnote fences must match the client's GFM parser.
+  await expect(
+    callTool(client, context, "send", {
+      text: "See note[^1].\n\n[^1]:\n    ```mermaid\n    flowchart LR\n      A --> (\n    ```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "reply_in_subthread", {
+      parent: root,
+      text: broken,
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "edit", { id: root, text: broken }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "notes_set", {
+      name: "diagram-note",
+      title: "Diagram",
+      text: broken,
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "canvas_set", { content: broken }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  expect(published).toHaveLength(0);
+
+  // Valid diagrams and broken syntax quoted in non-mermaid fences publish normally.
+  await callTool(client, context, "send", { text: valid, audience: "details" });
+  await callTool(client, context, "send", {
+    text: `\`\`\`\`markdown\n${broken}\n\`\`\`\``,
+    audience: "details",
+  });
+  await callTool(client, context, "send", {
+    text: "```text\nsequenceDiagram\n  Note over A: first; second\n```",
+    audience: "details",
+  });
+  expect(published).toHaveLength(3);
+});
+
 it("stamps each message with its session's context size, when known", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root };
@@ -795,6 +858,18 @@ it("tags a member by the names the relay verified, ahead of names people gave th
       ["p", alice],
     ]);
   }
+  // A period ends a sentence but continues a handle.
+  await callTool(tagged, context, "send", {
+    audience: "everyone",
+    text: "Ask @asmith.",
+  });
+  expect(published.at(-1)?.tags).toContainEqual(["p", alice]);
+  await expect(
+    callTool(tagged, context, "send", {
+      audience: "everyone",
+      text: "Ask @asmith.lee",
+    }),
+  ).rejects.toThrow("No single channel member is @asmith.lee");
   for (const name of ["forged", "bobby", "bad"])
     await expect(
       callTool(tagged, context, "send", {
@@ -809,6 +884,143 @@ it("tags a member by the names the relay verified, ahead of names people gave th
     text: "@asmith hi",
   });
   expect(published.at(-1)?.tags).toContainEqual(["p", bob]);
+});
+
+it("mentions people by the handle a key lookup returns when the host learns the relay's key lazily", async () => {
+  const relay = keypair();
+  const { client, published } = fake([
+    members,
+    profile(alice, "Alice Canonical"),
+    // Bob, who has no verified username, displays Alice's handle.
+    profile(bob, "asmith"),
+    event({ id: root }),
+    eventDto(
+      signed(relay, {
+        kind: 30382,
+        content: "",
+        created_at: 100,
+        tags: [
+          ["d", alice],
+          ["p", alice],
+          ["active", "true"],
+          ["issuer_label", "Example"],
+          ["verified_at", "100"],
+          ["display_name", "Alice Canonical"],
+          ["username", "asmith"],
+        ],
+      }),
+    ),
+  ]);
+  const relayAuthorLookup = vi.fn(async () => relay.pubkey);
+  const lazy = { ...client, relayAuthorLookup };
+  expect(await callTool(lazy, {}, "users", { ids: [alice, bob] })).toBe(
+    [`${alice} "Alice Canonical" @asmith`, `${bob} "asmith"`].join("\n"),
+  );
+  const context = { channel: "chan", root };
+  const sent = async (args: Record<string, unknown>) => {
+    await callTool(lazy, context, "send", { audience: "everyone", ...args });
+    const last = published.at(-1);
+    return {
+      content: last?.content,
+      to: last?.tags.filter((t) => t[0] === "p").map((t) => t[1]),
+    };
+  };
+  relayAuthorLookup.mockClear();
+  expect(
+    await sent({ text: "@asmith please look", mentions: [alice] }),
+  ).toEqual({ content: "@asmith please look", to: [alice] });
+  // Verified names and the archive check share one lookup of the relay's key.
+  expect(relayAuthorLookup).toHaveBeenCalledOnce();
+  // An @ inside a word, as in an email address, names nobody and reads no
+  // verified names.
+  vi.mocked(client.query).mockClear();
+  expect(
+    await sent({ text: "mail alice@example.test", mentions: [alice] }),
+  ).toEqual({ content: "mail alice@example.test", to: [alice] });
+  expect(
+    vi
+      .mocked(client.query)
+      .mock.calls.flatMap(([filters]) => filters)
+      .some((filter) => (filter.kinds as number[]).includes(30382)),
+  ).toBe(false);
+  expect(await sent({ text: "@asmith please look" })).toEqual({
+    content: "@asmith please look",
+    to: [alice],
+  });
+  expect(
+    await sent({ text: "@asmith and Bob, please look", mentions: [bob] }),
+  ).toEqual({ content: "@asmith and Bob, please look", to: [bob, alice] });
+});
+
+it("sends with the names people gave themselves when the relay's key or verified names never arrive", async () => {
+  vi.useFakeTimers();
+  try {
+    const { client, published } = fake(community);
+    const never = () => new Promise<never>(() => {});
+    const query = client.query;
+    const stops: AbortSignal[] = [];
+    for (const stalled of [
+      { ...client, relayAuthorLookup: never },
+      {
+        ...client,
+        relayAuthorLookup: async () => keypair().pubkey,
+        query: vi.fn(
+          (filters: readonly Filter[], options?: { signal?: AbortSignal }) => {
+            if (!(filters[0]?.kinds as number[] | undefined)?.includes(30382))
+              return query(filters);
+            if (options?.signal) stops.push(options.signal);
+            return never();
+          },
+        ),
+      },
+    ]) {
+      let settled = false;
+      const sent = callTool(stalled, { channel: "chan", root }, "send", {
+        audience: "everyone",
+        text: "@Bob hi",
+      }).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(stops.some((stop) => stop.aborted)).toBe(false);
+      expect(settled).toBe(false);
+      // Names and the archive check share one deadline, not one each: the
+      // send ends just past it, not a second five seconds later.
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toBe(true);
+      expect(await sent).toMatch(/^sent /);
+      expect(published.at(-1)?.tags).toContainEqual(["p", bob]);
+    }
+    // The stalled verified read is stopped at the deadline, not left open.
+    expect(stops).toHaveLength(1);
+    expect(stops[0]?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("still refuses an archived recipient when the relay's key takes part of the send's deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = archivedPeople();
+    const slow = {
+      ...client,
+      relayAuthorLookup: () =>
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve(client.signingAuthority), 2_000),
+        ),
+    };
+    const sent = callTool(slow, { channel: "chan", root }, "send", {
+      audience: "everyone",
+      text: "@Bob hi",
+    });
+    const refused = expect(sent).rejects.toThrow("is archived");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await refused;
+    expect(client.publish).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("replies to a message inside a thread at the thread's root, and posts a file's text and attachments", async () => {
@@ -1554,6 +1766,76 @@ it("asks for newest first, and says when the community ranked anyway", async () 
   expect(await header()).toBe(`2 results for "x", newest first.`);
 });
 
+it("filters search to people only and carries people_only across pages", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+  const supported = { ...client, searchFrom: true };
+  const first = await search(supported, {
+    q: "deploy",
+    people_only: true,
+    limit: 1,
+  });
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 1, search: "deploy", search_from: "people" },
+  ]);
+  expect(first.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
+  expect(next(first)).toEqual({
+    q: "deploy",
+    people_only: true,
+    limit: 1,
+    page: 2,
+  });
+});
+
+it("rejects people_only search when the relay does not advertise buzz-search-from", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+
+  // Explicit false or unknown without lookup refuses without querying.
+  await expect(
+    search(
+      { ...client, searchFrom: false },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  await expect(
+    search(client, { q: "deploy", people_only: true }),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(client.query).not.toHaveBeenCalled();
+
+  // Lazy lookup rejects when unsupported, and queries when supported.
+  const unsupportedLookup = vi.fn(async () => false);
+  await expect(
+    search(
+      { ...client, searchFromLookup: unsupportedLookup },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(unsupportedLookup).toHaveBeenCalledOnce();
+  expect(client.query).not.toHaveBeenCalled();
+
+  const controller = new AbortController();
+  const supportedLookup = vi.fn(async () => true);
+  const out = await search(
+    {
+      ...client,
+      signal: controller.signal,
+      searchFromLookup: supportedLookup,
+    },
+    { q: "deploy", people_only: true },
+  );
+  expect(supportedLookup).toHaveBeenCalledOnce();
+  expect(supportedLookup).toHaveBeenCalledWith(controller.signal);
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 30, search: "deploy", search_from: "people" },
+  ]);
+  expect(out.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
+});
+
 it("keeps a span back from now fixed across pages", async () => {
   vi.useFakeTimers();
   try {
@@ -1616,6 +1898,8 @@ it("refuses search arguments it cannot apply, saying how to fix them", async () 
     [{}, "Give q, or from, in, after or before."],
     [{ q: " ", limit: 0, page: 0 }, "Give q, or from, in, after or before."],
     [{ q: "x", sort: "oldest" }, "sort must be relevance or newest."],
+    [{ people_only: true }, "people_only requires q."],
+    [{ q: "x", people_only: "yes" }, "people_only must be true or false."],
     [{ q: "x", page: -1 }, "page must be a whole number, 1 or more."],
     [{ q: "x", page: 1.5 }, "page must be a whole number, 1 or more."],
     [{ q: "x", after: "friday" }, "after must be a date (YYYY-MM-DD)"],
@@ -1649,7 +1933,7 @@ it("refuses search arguments it cannot apply, saying how to fix them", async () 
   expect(
     vi
       .mocked(client.query)
-      .mock.calls.flat(2)
+      .mock.calls.flatMap(([filters]) => filters)
       .some((filter) => (filter.kinds as number[]).includes(9)),
   ).toBe(false);
   await expect(search(client, { q: "zebra", in: "c3" })).resolves.toBe(
@@ -1703,6 +1987,13 @@ it("replaces memory only at the version it was shown, newer than the entry it re
     "Leave out the version line from mem_get; pass the version as expected.",
   );
   expect(client.remember).not.toHaveBeenCalled();
+  const wrote = (body: string, createdAt: number) => async () => {
+    vi.mocked(client.memories).mockResolvedValueOnce({
+      entries: [{ slug: "mem/notes", body, createdAt }],
+      partial: false,
+    });
+  };
+  vi.mocked(client.remember).mockImplementationOnce(wrote("new", 51));
   await expect(
     callTool(client, {}, "mem_set", {
       slug: "notes",
@@ -1711,13 +2002,67 @@ it("replaces memory only at the version it was shown, newer than the entry it re
     }),
   ).resolves.toBe(`saved; version ${await memoryVersion("new")}`);
   expect(client.remember).toHaveBeenCalledWith("mem/notes", "new", 50);
-  // Every read is of the one entry by its slug, not the whole listing.
+  // Every read is of the one entry by its slug, not the whole listing; the
+  // write is read back. The checks around a write read from the writer.
   expect(vi.mocked(client.memories).mock.calls).toEqual([
     ["mem/notes"],
-    ["mem/notes"],
-    ["mem/notes"],
-    ["mem/notes"],
+    ["mem/notes", true],
+    ["mem/notes", true],
+    ["mem/notes", true],
+    ["mem/notes", true],
   ]);
+  // Another session's write of the same version replaced this one.
+  vi.mocked(client.remember).mockImplementationOnce(async () => {
+    vi.mocked(client.memories).mockResolvedValue({
+      entries: [{ slug: "mem/notes", body: "theirs", createdAt: 51 }],
+      partial: false,
+    });
+  });
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      text: "new",
+      expected: version,
+    }),
+  ).rejects.toThrow(
+    "conflict: mem/notes was saved, but another session's write replaced it. Read it again with mem_get, merge your change into it, and pass the new version as expected.",
+  );
+  // Or one that restored the text this write replaced.
+  vi.mocked(client.memories).mockResolvedValue({
+    entries: [{ slug: "mem/notes", body: "old", createdAt: 50 }],
+    partial: false,
+  });
+  vi.mocked(client.remember).mockImplementationOnce(wrote("old", 52));
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      text: "new",
+      expected: version,
+    }),
+  ).rejects.toThrow(
+    "conflict: mem/notes was saved, but another session's write replaced it.",
+  );
+  // Or another session's delete of the same version did.
+  vi.mocked(client.memories).mockResolvedValue({
+    entries: [{ slug: "mem/notes", body: "old", createdAt: 50 }],
+    partial: false,
+  });
+  vi.mocked(client.remember).mockImplementationOnce(async () => {
+    vi.mocked(client.memories).mockResolvedValue({
+      entries: [],
+      deleted: [{ slug: "mem/notes", createdAt: 51 }],
+      partial: false,
+    });
+  });
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "notes",
+      text: "new",
+      expected: version,
+    }),
+  ).rejects.toThrow(
+    "conflict: mem/notes was saved, but another session deleted it. Check with mem_get whether it should exist before you write it again.",
+  );
   // Without an entry, expected names nothing to replace.
   vi.mocked(client.memories).mockResolvedValue({ entries: [], partial: false });
   await expect(
@@ -1751,8 +2096,9 @@ it("deletes memory only at the version it was shown, and never core", async () =
       expected: await memoryVersion("old"),
     }),
   ).resolves.toBe("deleted mem/notes");
-  // A tombstone, dated after the entry it deletes.
+  // A tombstone, dated after the entry it deletes, checked against the writer.
   expect(client.remember).toHaveBeenCalledWith("mem/notes", null, 50);
+  expect(client.memories).toHaveBeenLastCalledWith("mem/notes", true);
   vi.mocked(client.memories).mockResolvedValue({ entries: [], partial: true });
   await expect(
     callTool(client, {}, "mem_rm", { slug: "gone", expected: "0".repeat(16) }),
@@ -1779,6 +2125,9 @@ it("refuses to overwrite core that another session changed since this one read i
     partial: false,
   }));
   const first = await memoryVersion(core);
+  vi.mocked(client.remember).mockImplementation(async (_, body) => {
+    core = body as string;
+  });
   // Another session of the agent adds a line after this one read `core`.
   core = "I am Gander.\nShip on Fridays.";
   await expect(
@@ -2381,6 +2730,12 @@ const workspaces = (
   overrides: Partial<NonNullable<BuzzClient["workspaces"]>> = {},
 ): NonNullable<BuzzClient["workspaces"]> => ({
   list: async () => [],
+  conversations: async (id) => ({
+    workspace: { id, name: id },
+    complete: true,
+    conversations: [],
+  }),
+  locate: async () => null,
   prepare: async () => async () => ({ status: "filed" }),
   defaults: async () => ({ canvas: "", agents: [], skipped: [] }),
   move: async () => ({ status: "filed" }),
@@ -2417,6 +2772,36 @@ it("discovers local workspaces and files only after creating a Solo with explici
   expect(published[0]?.kind).toBe(9007);
 });
 
+it("bounds the serialized workspace inventory and reports omissions", async () => {
+  const { client } = fake();
+  const conversations = Array.from({ length: 500 }, (_, index) => ({
+    id: `chat-${index}`,
+    name: 'Trail map "北" '.repeat(8),
+    type: "solo",
+    archived: false,
+    url: `buzz://channel/chat-${index}`,
+  }));
+  const workspace = { id: "work", name: "North Trail" };
+  client.workspaces = workspaces({
+    conversations: async () => ({ workspace, complete: true, conversations }),
+  });
+  const reply = await callTool(client, {}, "workspace_conversations", {
+    workspace: "work",
+  });
+  if (typeof reply !== "string") throw new Error("Expected JSON text");
+  const inventory = JSON.parse(reply);
+  expect(new TextEncoder().encode(reply).byteLength).toBeLessThanOrEqual(
+    16_384,
+  );
+  expect(inventory.conversations.length).toBeGreaterThan(0);
+  expect(inventory.conversations.length).toBeLessThan(conversations.length);
+  expect(inventory).toEqual({
+    workspace,
+    complete: false,
+    conversations: conversations.slice(0, inventory.conversations.length),
+  });
+});
+
 it("rejects unsupported or invalid workspace placement before publication", async () => {
   const { client, published } = relay();
   const args = {
@@ -2429,6 +2814,12 @@ it("rejects unsupported or invalid workspace placement before publication", asyn
   await expect(callTool(client, {}, "workspace_list", {})).rejects.toThrow(
     "unavailable on this host",
   );
+  await expect(
+    callTool(client, {}, "workspace_conversations", { workspace: "work" }),
+  ).rejects.toThrow("unavailable on this host");
+  await expect(
+    callTool(client, { channel: room }, "conversation_workspace", {}),
+  ).rejects.toThrow("unavailable on this host");
   await expect(callTool(client, {}, "channel_create", args)).rejects.toThrow(
     "unavailable on this host",
   );
@@ -3125,6 +3516,30 @@ it("reports a canvas write the relay refused or another write overtook", async (
   );
 });
 
+it("reports a canvas write that a later edit built on as saved", async () => {
+  const saved = "e".repeat(64);
+  const edit = event({
+    kind: 40100,
+    id: "d".repeat(64),
+    tags: [["expected-revision", saved]],
+  });
+  const { client } = fake([event({ kind: 40100, id: nested })]);
+  const publish = client.publish;
+  client.publish = vi.fn(async (template) => {
+    const signed = await publish(template);
+    vi.mocked(client.query).mockResolvedValue([edit]);
+    return signed;
+  });
+  await expect(
+    callTool(client, { channel: "chan" }, "canvas_set", {
+      content: "# Mine",
+      expected: nested,
+    }),
+  ).resolves.toBe(
+    `saved as version ${saved}; it has since been edited as version ${edit.id}. Read canvas_get before you write again.`,
+  );
+});
+
 it("lists canvas revisions newest first, a page at a time", async () => {
   const rows = Array.from({ length: CANVAS_HISTORY_PAGE + 1 }, (_, i) =>
     event({
@@ -3402,6 +3817,31 @@ it("reports a restore that another canvas write overtook", async () => {
       }),
     ).rejects.toThrow(
       `conflict: the restore was received, but another canvas (${nested})`,
+    );
+    // A later edit written against the restore kept it.
+    const edit = event({
+      kind: 40100,
+      id: "c".repeat(64),
+      created_at: 999,
+      tags: [["expected-revision", "e".repeat(64)]],
+    });
+    const { client: built } = fake([
+      old,
+      event({ kind: 40100, id: "d".repeat(64), created_at: 200 }),
+    ]);
+    const builtPublish = built.publish;
+    built.publish = vi.fn(async (template) => {
+      const signed = await builtPublish(template);
+      (built.query as ReturnType<typeof vi.fn>).mockResolvedValue([edit]);
+      return signed;
+    });
+    await expect(
+      callTool(built, { channel: "chan" }, "canvas_restore", {
+        id: root,
+        expected: "d".repeat(64),
+      }),
+    ).resolves.toBe(
+      `restored ${root} as ${"e".repeat(64)}; it has since been edited as version ${edit.id}. Read canvas_history before you write again.`,
     );
   } finally {
     vi.useRealTimers();
@@ -3921,6 +4361,47 @@ it("changes each member once, however their key is written", async () => {
   expect(published.map((template) => template.kind)).toEqual([9000, 9001]);
 });
 
+it("refuses to change who is in the agent's own config and attention channels", async () => {
+  const own = (id: string, labels: string[]) =>
+    event({
+      kind: 39000,
+      tags: [
+        ["d", id],
+        ["name", id],
+        ["t", "system"],
+        ...labels.map((l) => ["t", l]),
+      ],
+    });
+  const config = "1e4c2f1a-8b3d-4c5e-9f60-718293a4b5c6";
+  const attention = "2e4c2f1a-8b3d-4c5e-9f60-718293a4b5c6";
+  const others = "3e4c2f1a-8b3d-4c5e-9f60-718293a4b5c6";
+  const { client, published } = fake([
+    own(config, ["agent-config", me]),
+    own(attention, ["agent-attention", me]),
+    own(others, ["agent-attention", alice]),
+  ]);
+  const refusal =
+    "This is your own config or Attention channel. Only your owner manages it.";
+  for (const channel of [config, attention]) {
+    await expect(
+      callTool(client, {}, "member_add", { channel, pubkeys: [bob] }),
+    ).rejects.toThrow(refusal);
+    await expect(
+      callTool(client, {}, "member_remove", { channel, pubkeys: [bob] }),
+    ).rejects.toThrow(refusal);
+    await expect(
+      callTool(client, {}, "channel_leave", { channel }),
+    ).rejects.toThrow(refusal);
+  }
+  expect(published).toEqual([]);
+  // Another agent's attention channel is not this agent's to refuse.
+  await callTool(client, {}, "member_add", {
+    channel: others,
+    pubkeys: [bob],
+  }).catch(() => undefined);
+  expect(published.map((template) => template.kind)).toEqual([9000]);
+});
+
 it("refuses member changes that do not fit, before publishing", async () => {
   const { client, published } = relay();
   const call = (name: string, args: Record<string, unknown>) =>
@@ -4291,9 +4772,13 @@ it("finds a user by a verified full name that differs from their profile name", 
   expect(client.searchProfiles).toHaveBeenCalledWith("jordan rivera", 100);
   expect(found).toBe(
     [
-      `${alice} "Alice Smith" (verified: Jordan Rivera)`,
-      `${carol} (verified: Casey Quinn)`,
+      `${alice} "Alice Smith" (verified: Jordan Rivera) @jrivera`,
+      `${carol} (verified: Casey Quinn) @cquinn`,
     ].join("\n"),
+  );
+  // Searching by the handle itself finds its holder's key and handle.
+  expect(await callTool(client, {}, "users", { q: "jrivera" })).toContain(
+    `${alice} "Alice Smith" (verified: Jordan Rivera) @jrivera`,
   );
 });
 
@@ -4307,8 +4792,8 @@ it("learns the relay's key only when a people search needs it", async () => {
   const found = await callTool(lazy, {}, "users", { q: "Jordan Rivera" });
   expect(found).toBe(
     [
-      `${alice} "Alice Smith" (verified: Jordan Rivera)`,
-      `${carol} (verified: Casey Quinn)`,
+      `${alice} "Alice Smith" (verified: Jordan Rivera) @jrivera`,
+      `${carol} (verified: Casey Quinn) @cquinn`,
     ].join("\n"),
   );
 });
@@ -4400,8 +4885,8 @@ it("keeps the people the search found when reading verified names fails, but nam
   const found = await callTool(client, {}, "users", { q: "Jordan Rivera" });
   expect(found).toBe(
     [
-      `${alice} "Alice Smith" (verified: Jordan Rivera)`,
-      `${carol} (verified: Casey Quinn)`,
+      `${alice} "Alice Smith" (verified: Jordan Rivera) @jrivera`,
+      `${carol} (verified: Casey Quinn) @cquinn`,
     ].join("\n"),
   );
   await expect(
@@ -4419,7 +4904,7 @@ it("keeps the community's order for a person it found with no profile", async ()
   ]);
   const found = await callTool(client, {}, "users", { q: "q" });
   expect(found).toBe(
-    `${carol} (verified: Casey Quinn)\n${alice} "Alice Smith" (verified: Jordan Rivera)`,
+    `${carol} (verified: Casey Quinn) @cquinn\n${alice} "Alice Smith" (verified: Jordan Rivera) @jrivera`,
   );
 });
 
@@ -4550,16 +5035,26 @@ it("reads no archive list signed by a contact key alone", async () => {
   ]);
 });
 
-it("goes on without an archive list held open", async () => {
+it("goes on without an archive list or verified names held open", async () => {
   vi.useFakeTimers();
   try {
-    const client = archivedPeople();
-    const query = client.query;
-    client.query = vi.fn((filters: readonly Filter[]) =>
-      (filters[0]?.kinds as number[] | undefined)?.includes(13535)
-        ? new Promise<never>(() => {})
-        : query(filters),
-    );
+    const base = archivedPeople();
+    const query = base.query;
+    const verifiedReads: AbortSignal[] = [];
+    const client = {
+      ...base,
+      relayAuthor: base.signingAuthority,
+      query: vi.fn(
+        (filters: readonly Filter[], options?: { signal?: AbortSignal }) => {
+          const kinds = filters[0]?.kinds as number[] | undefined;
+          if (kinds?.includes(30382) && options?.signal)
+            verifiedReads.push(options.signal);
+          return kinds?.some((kind) => kind === 13535 || kind === 30382)
+            ? new Promise<never>(() => {})
+            : query(filters);
+        },
+      ),
+    };
     const warning =
       "warning: the relay's archive list could not be read, so archived identities are not left out or marked.";
     const byId = callTool(client, {}, "users", { ids: [bob] });
@@ -4569,7 +5064,12 @@ it("goes on without an archive list held open", async () => {
     expect(client.query).toHaveBeenCalledWith([
       { kinds: [0], authors: [bob], limit: 1 },
     ]);
-    await vi.advanceTimersByTimeAsync(5000);
+    // Both lookups start a verified read, and each is stopped at the deadline.
+    expect(verifiedReads).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(verifiedReads.some((read) => read.aborted)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(verifiedReads.every((read) => read.aborted)).toBe(true);
     expect(await byId).toBe(`${bob} "Bob"\n${warning}`);
     expect(await search).toBe(
       `${alice} "Alice Smith"\n${bob} "Bob"\n${warning}`,
@@ -4653,6 +5153,67 @@ it("refuses a new DM with an archived identity, but opens an existing one", asyn
   });
   const existing = archivedPeople(false, [dm]);
   expect(await callTool(existing, {}, "dm", { to: [bob] })).toBe("dm-bob");
+});
+
+it("always includes the agent's owner in a DM it opens", async () => {
+  const dm = (id: string, ...people: string[]) =>
+    event({
+      kind: 39000,
+      tags: [["d", id], ["t", "dm"], ...[me, ...people].map((p) => ["p", p])],
+    });
+  // The DM with Bob alone is never reused: the owner would not see it.
+  const events = [...community, dm("dm-bob", bob)];
+  const { client: base, published } = fake(events);
+  const client = {
+    ...base,
+    owner: alice,
+    publish: vi.fn(async (template: Template) => {
+      events.push(dm("dm-bob-alice", bob, alice));
+      return base.publish(template);
+    }),
+  };
+  // @Bob names the older DM until the one with the owner exists, then that.
+  const searched = async () => {
+    const query = vi.mocked(client.query);
+    query.mockClear();
+    await search(client, { in: "@Bob" });
+    return query.mock.calls
+      .flatMap(([filters]) => filters)
+      .find((filter) => filter["#h"])?.["#h"];
+  };
+  expect(await searched()).toEqual(["dm-bob"]);
+  expect(await callTool(client, {}, "dm", { to: [bob] })).toMatch(
+    /^dm-bob-alice/,
+  );
+  expect(await searched()).toEqual(["dm-bob-alice"]);
+  expect(published[0]?.kind).toBe(41010);
+  expect(published[0]?.tags.filter((t) => t[0] === "p")).toEqual([
+    ["p", bob],
+    ["p", alice],
+  ]);
+  // Naming the owner too opens the same DM, and creates nothing.
+  expect(await callTool(client, {}, "dm", { to: [bob, alice] })).toMatch(
+    /^dm-bob-alice/,
+  );
+  expect(published).toHaveLength(1);
+});
+
+it("opens no DM with an agent", async () => {
+  const agent = keypair().pubkey;
+  const { client } = fake([
+    ...community,
+    event({
+      kind: 0,
+      pubkey: agent,
+      content: JSON.stringify({ name: "Helper" }),
+      tags: [["auth", bob, "", "0".repeat(128)]],
+    }),
+  ]);
+  const publish = vi.spyOn(client, "publish");
+  await expect(
+    callTool(client, {}, "dm", { to: [alice, agent] }),
+  ).rejects.toThrow(`Helper (${agent}) is an agent.`);
+  expect(publish).not.toHaveBeenCalled();
 });
 
 it("opens an existing DM with an archived identity past the first page", async () => {

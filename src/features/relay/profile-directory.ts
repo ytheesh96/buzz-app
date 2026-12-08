@@ -33,11 +33,15 @@ export interface ProfileQueries {
   snapshot(): ReadonlyMap<string, Profile>;
   subscribe(listener: () => void): () => void;
   /** Fetch missing profiles; optional enrichment can yield to conversation reads.
-   * A view that shows these people's statuses reads them beside the profiles. */
+   * A view that shows these people's statuses reads them beside the profiles.
+   * `live` marks a want that a live-delivered event raised: the first read of
+   * what is missing waits a random 0 to 2 s, and every such want in that wait
+   * shares one read, so a fleet that receives one event together does not
+   * query together. Any other ensure for a waiting identity reads at once. */
   ensure(
     ids: readonly string[],
     priority?: Priority,
-    options?: { withStatuses?: boolean },
+    options?: { withStatuses?: boolean; live?: boolean },
   ): Promise<void>;
   /** The winning signed kind 0 retained for one identity, for provenance checks. */
   event?(pubkey: string): RelayEvent | undefined;
@@ -68,6 +72,17 @@ export interface ProfileQueries {
   /** The community's current verified-profile authority, or undefined while
    * it advertises none. Subscribers are notified when it changes. */
   verifiedAuthority?(): VerifiedProfileAuthority | undefined;
+  /** Identities whose current verified-profile read completed, including an
+   * absent head. Published with the profile snapshot; cached heads alone do
+   * not establish that aliases are complete. */
+  verifiedChecked?(): ReadonlySet<string>;
+  /** Published alias evidence for a current discovery. Undefined means pending. */
+  verifiedEvidence?():
+    | {
+        authority: VerifiedProfileAuthority | undefined;
+        checked: ReadonlySet<string>;
+      }
+    | undefined;
   /** Whether the published shared snapshot holds a head for `pubkey`. Its
    * profile's `verified`, present or not, then outranks a search's answer:
    * a newer inactive or malformed head revokes an older name. */
@@ -85,6 +100,8 @@ export interface ProfileQueries {
 /** Authors per profile read, the reader's largest page. A page that fills it
  * may have left out authors who do have a profile. */
 const PROFILE_PAGE = 500;
+/** The longest a live-delivered want waits before its first read. */
+export const LIVE_READ_JITTER_MS = 2000;
 /** How long a released reservation holds the limit up. */
 const RELEASE_HOLD_MS = 30_000;
 
@@ -167,6 +184,7 @@ export function createProfileDirectory(
   const listeners = new Set<() => void>();
   let snapshot: ReadonlyMap<string, Profile> = new Map();
   let publishedVerifiedHeads: ReadonlySet<string> = new Set();
+  let publishedVerifiedChecked: ReadonlySet<string> = new Set();
   // Replaced, never mutated, so stores can compare it like `snapshot`.
   let unnamed: ReadonlySet<string> = new Set();
   // Absences this connection has read. Background enrichment does not
@@ -186,6 +204,7 @@ export function createProfileDirectory(
   // every profile. Coalesce them to one publish per macrotask so socket frames,
   // input and paint run between refolds instead of behind a burst.
   let verifiedFlush: ReturnType<typeof setTimeout> | undefined;
+  let verifiedReplaySettled = false;
   let verifiedRevision = 0;
   // The revision that published each subject's latest accepted head, oldest
   // first, so a search can tell a head the cache has already dropped.
@@ -196,7 +215,8 @@ export function createProfileDirectory(
     createVerifiedProfileDirectory(
       verification.authority,
       verification.subscribe,
-      () => {
+      (replaySettled = false) => {
+        verifiedReplaySettled ||= replaySettled;
         verifiedFlush ??= setTimeout(flushVerified);
       },
       verification.refresh,
@@ -253,6 +273,7 @@ export function createProfileDirectory(
   let preference: NamePreference | undefined;
   let publishedAuthority: VerifiedProfileAuthority | undefined;
   let publishedRevision = 0;
+  let publishedDiscoveryReady = !verified;
   /** Notifies on display changes, on winning-event changes for `event()`
    * readers, and on verified-authority and head changes for
    * `verifiedAuthority()`, `verifiedHeld()` and `verifiedRevision()`. */
@@ -266,7 +287,14 @@ export function createProfileDirectory(
   /** Publishes the snapshot; true when a verified collision wants archives. */
   function fold(headChanged = false): boolean {
     folded = false;
+    const replaySettled = verifiedReplaySettled;
+    verifiedReplaySettled = false;
     const authority = verified?.authority();
+    const discoveryReady = verified?.discoveryReady() ?? true;
+    const checked = verified?.checked() ?? new Set<string>();
+    const checkedChanged =
+      checked.size !== publishedVerifiedChecked.size ||
+      [...checked].some((key) => !publishedVerifiedChecked.has(key));
     const held = new Set(
       (verified?.heads(limit) ?? []).flatMap((event) => {
         const subject = authority && verifiedProfileSubject(event, authority);
@@ -395,13 +423,18 @@ export function createProfileDirectory(
         unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
     } else if (
       !headChanged &&
+      !replaySettled &&
       !headsChanged &&
-      publishedAuthority === verified?.authority() &&
+      !checkedChanged &&
+      publishedDiscoveryReady === discoveryReady &&
+      publishedAuthority === authority &&
       publishedRevision === verifiedRevision
     )
       return collision;
     publishedVerifiedHeads = held;
-    publishedAuthority = verified?.authority();
+    if (checkedChanged) publishedVerifiedChecked = checked;
+    publishedAuthority = authority;
+    publishedDiscoveryReady = discoveryReady;
     publishedRevision = verifiedRevision;
     for (const listener of listeners) notify(listener);
     return collision;
@@ -436,14 +469,108 @@ export function createProfileDirectory(
     if (fold) folded = true;
     else for (const listener of listeners) notify(listener);
   }
+  /** Identities live events want, waiting out one shared random delay. */
+  let liveWait:
+    | {
+        ids: Set<string>;
+        statusIds: Set<string>;
+        // Claims on their statuses, so a row mounting meanwhile does not read.
+        claims: { settle(): void }[];
+        timer: ReturnType<typeof setTimeout>;
+        done: Promise<void>;
+        resolve(): void;
+        reject(reason: unknown): void;
+      }
+    | undefined;
+  /** Ends the wait and reads every queued identity within the current budget. */
+  function startLive() {
+    const wait = liveWait;
+    if (!wait) return;
+    liveWait = undefined;
+    clearTimeout(wait.timer);
+    for (const claim of wait.claims) claim.settle();
+    const ids = [...wait.ids];
+    const budget = limit;
+    const reads: Promise<void>[] = [];
+    for (let offset = 0; offset < ids.length; offset += budget)
+      reads.push(
+        ensure(
+          ids.slice(offset, offset + budget),
+          "background",
+          false,
+          wait.statusIds,
+          false,
+        ),
+      );
+    Promise.all(reads).then(() => wait.resolve(), wait.reject);
+  }
+  function cancelLive() {
+    const wait = liveWait;
+    if (!wait) return;
+    liveWait = undefined;
+    clearTimeout(wait.timer);
+    for (const claim of wait.claims) claim.settle();
+    wait.reject(new DOMException("Session closed", "AbortError"));
+  }
+  async function ensureLive(ids: readonly string[], withStatuses: boolean) {
+    if (closed) throw new DOMException("Session closed", "AbortError");
+    const unique = [...new Set(ids)];
+    if (unique.length > limit)
+      throw new Error("Profile request exceeds the directory budget");
+    const claim = withStatuses ? statuses?.prefetch(unique) : undefined;
+    const wanted = unique.some(
+      (id) =>
+        !pending.has(id) &&
+        !loaded.has(id) &&
+        !events.peek(id) &&
+        !(absent.has(id) && unnamed.has(id)),
+    );
+    // Nothing would be read: join what is pending and mark the hits used.
+    if (!wanted && !claim)
+      return ensure(unique, "background", false, withStatuses, false);
+    const queued = liveWait?.ids;
+    if (
+      queued &&
+      queued.size + unique.filter((id) => !queued.has(id)).length > limit
+    )
+      startLive();
+    if (!liveWait) {
+      let resolve!: () => void;
+      let reject!: (reason: unknown) => void;
+      const done = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      liveWait = {
+        ids: new Set(),
+        statusIds: new Set(),
+        claims: [],
+        timer: setTimeout(startLive, Math.random() * LIVE_READ_JITTER_MS),
+        done,
+        resolve,
+        reject,
+      };
+    }
+    const wait = liveWait;
+    for (const id of unique) wait.ids.add(id);
+    if (claim) {
+      for (const id of claim.filter.authors ?? []) wait.statusIds.add(id);
+      wait.claims.push(claim);
+    }
+    return wait.done;
+  }
   async function ensure(
     ids: readonly string[],
     priority: Priority = "foreground",
     refresh = false,
-    withStatuses = false,
+    withStatuses: boolean | ReadonlySet<string> = false,
+    promote = true,
   ) {
     if (closed) throw new DOMException("Session closed", "AbortError");
     const unique = [...new Set(ids)];
+    // Someone asks for a waiting identity outside the delay: read now.
+    if (promote && liveWait && unique.some((id) => liveWait?.ids.has(id)))
+      startLive();
     if (!refresh && unique.length > limit)
       throw new Error("Profile request exceeds the directory budget");
     // A hit marks the profile recently used, so the budget evicts profiles
@@ -551,20 +678,32 @@ export function createProfileDirectory(
     // Its own request at the names' priority, so a status answer can never
     // cost the names; waited on so the caller can warm status images with
     // avatars.
-    const status = withStatuses ? statuses?.prefetch(unique) : undefined;
-    if (status)
+    const statusAuthors =
+      withStatuses === true
+        ? unique
+        : withStatuses
+          ? unique.filter((id) => withStatuses.has(id))
+          : [];
+    // Prefetch claims one bounded filter at a time. A live wait can have
+    // collected several such claims, so keep taking pages until all are read.
+    for (let claim = statuses?.prefetch(statusAuthors); claim; ) {
+      const status = claim;
       waiting.add(
         reader.read([status.filter], { signal, priority }).then(
           (events) => status.settle(events),
           () => status.settle(),
         ),
       );
+      claim =
+        withStatuses === true ? undefined : statuses?.prefetch(statusAuthors);
+    }
     await Promise.all(waiting);
     // Every caller sees its names published when its ensure resolves, also
     // one that joined another caller's read.
     flush();
   }
   function clear() {
+    cancelLive();
     controller.abort();
     controller = new AbortController();
     pending.clear();
@@ -647,8 +786,11 @@ export function createProfileDirectory(
     ensure: (
       ids: readonly string[],
       priority?: Priority,
-      options?: { withStatuses?: boolean },
-    ) => ensure(ids, priority, false, options?.withStatuses),
+      options?: { withStatuses?: boolean; live?: boolean },
+    ) =>
+      options?.live
+        ? ensureLive(ids, options.withStatuses === true)
+        : ensure(ids, priority, false, options?.withStatuses),
     event: (pubkey: string) => events.peek(pubkey),
     unnamed: () => unnamed,
     generation: () => generation,
@@ -656,6 +798,28 @@ export function createProfileDirectory(
     limit: () => opened,
     evictions: () => events.evictions + cancelled,
     verifiedAuthority: () => verified?.authority(),
+    verifiedChecked: () => publishedVerifiedChecked,
+    verifiedEvidence() {
+      if (
+        !publishedDiscoveryReady ||
+        verifiedReplaySettled ||
+        (verified &&
+          (!verified.discoveryReady() ||
+            verified.hasUnpublishedHeads() ||
+            verified.authority() !== publishedAuthority))
+      )
+        return undefined;
+      const current = verified?.checked();
+      if (
+        current &&
+        [...publishedVerifiedChecked].some((key) => !current.has(key))
+      )
+        return undefined;
+      return {
+        authority: publishedAuthority,
+        checked: publishedVerifiedChecked,
+      };
+    },
     // Held evidence and its projection become visible in the same publication.
     verifiedHeld: (pubkey: string) => publishedVerifiedHeads.has(pubkey),
     verifiedRevision: () => verifiedRevision,

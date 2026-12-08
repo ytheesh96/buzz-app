@@ -562,7 +562,7 @@ function MembershipContent({
   const open = method === "invite";
   const [linksVisited, setLinksVisited] = useState(false);
   if (method === "links" && !linksVisited) setLinksVisited(true);
-  const [ttl, setTtl] = useState(String(3 * DAY));
+  const [ttl, setTtl] = useState(String(30 * DAY));
   const [uses, setUses] = useState("");
   const [identity, setIdentity] = useState("");
   const [role, setRole] = useState<"admin" | "member">("member");

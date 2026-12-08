@@ -4,8 +4,10 @@ import type { Contribution, MatchOrder } from "../../plugins/contributions";
 import type { VoiceRecording } from "../relay/voice-media";
 import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import type { PageNavigation } from "../navigation/service";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
+import type { Panels } from "../panels/service";
 
 /**
  * Opens a target, such as a plugin panel URL, where the conversation host
@@ -55,11 +57,18 @@ export type ComposerToolProps = Readonly<{
   insertText(text: string): boolean;
   /** Atomically insert display text and explicit notification intent at the caret.
    * Prose never resolves to identities. Membership is checked by session delivery.
-   * Like insertText, this command is revoked with the tool/destination lifetime. */
-  insertMention(recipient: Readonly<{ pubkey: string; name: string }>): boolean;
+   * Like insertText, this command is revoked with the tool/destination lifetime.
+   * `agent` says the chooser offered the recipient as an agent. */
+  insertMention(
+    recipient: Readonly<{ pubkey: string; name: string; agent?: true }>,
+  ): boolean;
   /** All-or-nothing insertion of a saved selection as individual mentions. */
   insertMentions(
-    recipients: readonly Readonly<{ pubkey: string; name: string }>[],
+    recipients: readonly Readonly<{
+      pubkey: string;
+      name: string;
+      agent?: true;
+    }>[],
   ): boolean;
   /** Replace all selected mentions in one undoable edit, preserving prose and focus.
    * An empty selection clears mentions. Rejected while editing a sent message. */
@@ -146,6 +155,9 @@ export type InlineRenderer = Readonly<{
     }
   >;
 }>;
+/** How a link appeared in the message source. */
+export type LinkWritten = "bare" | "angle" | "labeled";
+
 /** Link presentation only. The host retains the anchor, destination and activation. */
 export type LinkRenderer = Readonly<{
   id: string;
@@ -154,7 +166,19 @@ export type LinkRenderer = Readonly<{
   /** Claim strength when several renderers match a URL; see `MatchOrder`. */
   order?: MatchOrder | undefined;
   className?: string | undefined;
-  component: ComponentType<{ url: string }>;
+  /** `written` is how the author wrote the link: bare, in angle brackets, or
+   * with a label. Angle brackets mean no preview was asked for, so draw the link
+   * inline with no card. `messageId` names the message holding the link, absent
+   * outside one. `interactive` is false for a composer decoration or preview.
+   * `dismiss` is present only when the viewer may edit that message and the
+   * link can be rewritten to angle brackets; it publishes that single edit. */
+  component: ComponentType<{
+    url: string;
+    written: LinkWritten;
+    messageId?: string | undefined;
+    interactive: boolean;
+    dismiss?: (() => Promise<void>) | undefined;
+  }>;
 }>;
 export type LinkPreviewProps = Readonly<{
   url: string;
@@ -166,20 +190,33 @@ export type LinkPreviewProps = Readonly<{
   /** The message's `TargetOpener`, for targets other than `url`, such as the
    * plugin's own panel. Absent on hosts that predate it. */
   opener?: TargetOpener | undefined;
+  /** Present only when the viewer may edit the message and the link that
+   * earned this card can be rewritten without losing anything the author wrote.
+   * Publishes one edit that rewrites that link to `<url>`, which asks for no
+   * preview, and rejects with an `Error` if the message has changed so that the
+   * link is no longer there as drawn. */
+  dismiss?: (() => Promise<void>) | undefined;
 }>;
+/** What a renderer that sets `drafts` gets: `messageId` is absent while the
+ * card previews a link in the composer's draft, which no message holds yet. */
+export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
+  Readonly<{ messageId?: string | undefined }>;
 /** Whether a link preview renderer can draw its cards. */
 export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing leaves the link without a card.
- * Links written `<url>`, in code, or naming an attachment get no card. */
+ * Links written `<url>`, in code, or naming an attachment get no card.
+ *
+ * With `drafts`, the card also previews the link while it is still in the
+ * composer, so the author can remove it before sending. A card for a link
+ * whose winning renderer doesn't set it waits until the message is sent. */
 export type LinkPreviewRenderer = Readonly<{
   id: string;
   title: string;
   matches(url: string): boolean;
   /** Claim strength when several renderers match a URL; see `MatchOrder`. */
   order?: MatchOrder | undefined;
-  component: ComponentType<LinkPreviewProps>;
   /** Side-effect free, like a decision provider's `status()`. While it is
    * `checking` the link has no card; while it is `needs-setup` the host draws
    * a card that opens `settings`. Absent means always `ready`. Needs
@@ -189,9 +226,23 @@ export type LinkPreviewRenderer = Readonly<{
   subscribe?: ((listener: () => void) => () => void) | undefined;
   /** The id of a Settings card this plugin registers, where setup happens. */
   settings?: string | undefined;
-}>;
+}> &
+  (
+    | Readonly<{
+        drafts?: false | undefined;
+        component: ComponentType<LinkPreviewProps>;
+      }>
+    | Readonly<{
+        drafts: true;
+        component: ComponentType<DraftLinkPreviewProps>;
+      }>
+  );
 /** Presentation for a fenced code block, chosen by its info-string language.
  * The host retains the frame and copy action; failure or removal restores the code. */
+/** Renders a language-tagged fenced code block in conversations. To also reject
+ * invalid blocks before `buzz-mcp` publishes them, pair with a
+ * `CodeBlockValidator` (`src/features/markdown/code-fences.ts`) and register it
+ * in `src/buzz-mcp/code-blocks.ts`. */
 export type CodeBlockRenderer = Readonly<{
   id: string;
   title: string;
@@ -271,15 +322,30 @@ export type MessageRenderer = Readonly<{
   ): boolean;
   component: ComponentType<TargetOpener & { message: ChannelMessage }>;
 }>;
+/** The message menu groups a message action can join. */
+export type MessageActionGroup = "primary" | "share" | "more";
 /** A message action. The host owns placement, focus and row lifetime. */
 export type MessageAction = Readonly<{
   id: string;
   title: string;
   icon?: ComponentType;
   matches(message: ChannelMessage, session: RelaySession): boolean;
+  /** Notifies rendered rows when `matches` may give a different answer for an
+   * already visible message, such as after an asynchronous check settles. */
+  subscribe?: (listener: () => void) => () => void;
   /** `menu` mounts inside the menu. `toolbar` uses a host icon button.
    * Without a placement, the host adds a menu entry that opens the component. */
   placement?: "menu" | "toolbar";
+  /** Where the action sits in the message menu, beside the host's items:
+   * `primary`, the first and most prominent group (mark as unread), `share`
+   * (reply, forward, copy) or `more` (follow thread, pin, view activity),
+   * shown in that order, with the host's edit and delete items between
+   * `share` and `more`. Defaults to `more`, as does a group the host does
+   * not know. */
+  group?: MessageActionGroup;
+  /** Sorts the action among the other plugin actions of its group, and among
+   * toolbar actions; lower first, then by contribution key. Defaults to 0. */
+  order?: number;
   /** Mounted on activation, or inside the menu for `menu`; call close() to dismiss. */
   component: ComponentType<
     TargetOpener & {
@@ -385,6 +451,7 @@ export type ConversationExtensions = Readonly<{
   inline: ContributionReader<InlineRenderer>;
   completions?: ContributionReader<ComposerCompletion>;
   links?: ContributionReader<LinkRenderer>;
+  linkPanels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
   linkPreviews?: ContributionReader<LinkPreviewRenderer>;
   /** Plugin Settings cards by `plugin/card` key, for a link preview's setup card. */
   settings?: LinkPreviewSettings | undefined;
@@ -558,6 +625,20 @@ export type ComposerCompletion = Readonly<{
   id: string;
   title: string;
   order?: number;
+  /** Typed keys that accept this provider's exact match (`spaceId`), as `:`
+   * closes `:tada:`. Each is Space or one punctuation or symbol character, as
+   * `KeyboardEvent.key` reports it; the host ignores any other entry. Absent,
+   * Space alone; empty, none, so only Enter, Tab or a click picks a row. Shift
+   * may type any of them; Alt (Option) may too when one is outside ASCII, as
+   * curly quotes are. A supplement's end keys are ignored.
+   *
+   * What becomes of the key depends on the picked row's edit. After a
+   * `mention` it takes the place of the space that follows the name, so
+   * `@Ann,` keeps its comma. A `text` or `mentions` edit replaces the query,
+   * followed by a space, and the key is dropped; when `:` picks a `text`
+   * edit, it is typed before the swap so Undo brings back what was typed.
+   * Inside Markdown code nothing is picked and the key is typed as usual. */
+  endKeys?: readonly string[];
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit
@@ -597,6 +678,17 @@ export type WorkspaceSlots = Readonly<{
   headerActions?: true;
   trailing?: true;
   aside?: true;
+  replyHold?: true;
+}>;
+/** The ordinary Solo New chat editor in a plugin-owned page. */
+export type NewChatProps = Readonly<{
+  visit: PageNavigation;
+  initialWorkspaceId?: string | undefined;
+  initialAgentPubkey?: string | undefined;
+  onCreated(result: {
+    channelId: string;
+    requestedWorkspaceId?: string | undefined;
+  }): void;
 }>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
@@ -650,6 +742,16 @@ export type ConversationWorkspaceProps = {
   actions?: readonly { label: string; run(): void }[];
   /** Select this panel on entry. Closing it keeps the main conversation. */
   detail?: { target: string; rootId?: string };
+  /** While true, the workspace shows as usual and its composers take typing,
+   * but nothing in it sends: Send is disabled, and Enter, commands, edits and
+   * queued follow-ups wait. Its messages offer no Send to channel, and its
+   * composers publish no typing and take no files or voice notes. Set it while the page confirms `target`; set the
+   * confirmed `target` in the same render that clears it. The main composer
+   * keeps text typed while held for this `id` only, apart from any target's
+   * draft. Clearing the hold adds that text to the confirmed target's draft,
+   * after any saved text. Until then, no other `id` or conversation shows it.
+   * Keep `id` the same through a hold and its release. */
+  replyHold?: boolean;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,
@@ -671,4 +773,9 @@ export type PageTabsProps = {
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */
   visits?: boolean | undefined;
+  /** The page's visit. While given, the tab in view, a chat or thread the
+   * viewer can read, is published as `conversationFocus` until the visit
+   * ends or another page, Settings for one, covers it. Without it the tabs
+   * publish nothing, as the host can't tell when the page leaves view. */
+  navigation?: PageNavigation | undefined;
 };

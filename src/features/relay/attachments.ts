@@ -8,6 +8,7 @@ import { IMETA_DIM, safeAttachmentName } from "./message-content.ts";
 
 import {
   mediaByteLimit,
+  oversizeRejection,
   relayRejection,
   UPLOAD_MAX_BYTES,
   UPLOAD_TIMEOUT_MS,
@@ -60,6 +61,8 @@ export const UPLOAD_FAILURES = {
     "This file needs metadata cleanup before it can be uploaded. Choose an exported copy without metadata, or remove it for now.",
   resolution:
     "This video is larger than 4K (3840×2160). Export it at a smaller size, then retry.",
+  dimensions:
+    "Images can be at most 25 megapixels. Export this one at a smaller size, then retry.",
   duration:
     "Videos can be at most 10 minutes long. Trim this recording, then retry.",
   codec:
@@ -267,41 +270,33 @@ export function hostUpload(
 
 /** One relay-status and bounded-body policy for raw and host-prepared uploads. */
 export async function readUploadResponse(response: Response): Promise<unknown> {
-  if ([401, 403, 413, 429].includes(response.status)) {
+  if ([401, 403, 429].includes(response.status)) {
     try {
       await response.body?.cancel();
     } catch {
       /* Keep the known failure. */
     }
+    throw new UploadError(response.status === 429 ? "capacity" : "denied");
+  }
+  if (response.status === 413) {
+    let text = "";
+    try {
+      text = await boundedText(response);
+    } catch (error) {
+      // A missing or oversized body is still a size refusal; aborts propagate.
+      if (!(error instanceof UploadError)) throw error;
+    }
+    let code: unknown;
+    try {
+      code = (JSON.parse(text) as { code?: unknown } | null)?.code;
+    } catch {
+      /* The relay's body is `{ error }`. */
+    }
     throw new UploadError(
-      response.status === 413
-        ? "size"
-        : response.status === 429
-          ? "capacity"
-          : "denied",
+      code === "dimensions" ? code : oversizeRejection(text),
     );
   }
-  let text = "";
-  const reader = response.body?.getReader();
-  if (!reader) throw new UploadError("invalid");
-  try {
-    const decoder = new TextDecoder();
-    let size = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 8192) throw new UploadError("invalid");
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-  } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      /* Do not replace a parsing failure. */
-    }
-  }
+  const text = await boundedText(response);
   if (!response.ok) {
     let code: unknown;
     try {
@@ -325,6 +320,31 @@ export async function readUploadResponse(response: Response): Promise<unknown> {
     throw new UploadError("invalid");
   }
   return body;
+}
+
+async function boundedText(response: Response): Promise<string> {
+  let text = "";
+  const reader = response.body?.getReader();
+  if (!reader) throw new UploadError("invalid");
+  try {
+    const decoder = new TextDecoder();
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 8192) throw new UploadError("invalid");
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* Do not replace a parsing failure. */
+    }
+  }
+  return text;
 }
 
 /** Only completed uploads enter the existing message/outbox contract. */

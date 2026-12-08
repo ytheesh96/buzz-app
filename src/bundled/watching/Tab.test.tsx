@@ -1141,6 +1141,24 @@ it.each([false, true])(
       changed();
     });
     expect(screen.queryByText(/can't run message filters/)).toBeNull();
+    // While relay attention is still being read nothing runs, and says why.
+    const reading = "Reading this agent's attention from its community";
+    act(() => {
+      snapshot = {
+        ...snapshot,
+        running: snapshot.running.map((agent) => ({
+          ...agent,
+          attentionEnabled: false,
+          attentionProblem: reading,
+        })),
+      };
+      changed();
+    });
+    expect(
+      screen.getByRole("button", { name: "Watch status for Release checks" })
+        .textContent,
+    ).toBe("Paused");
+    expect(screen.getByText(reading)).toBeTruthy();
   },
 );
 

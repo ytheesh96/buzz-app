@@ -5,8 +5,21 @@ import { createRelaySession } from "./session";
 import { connectBrokerTransport } from "./transport";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
-import { keypair, message, roster, signed } from "./testing";
-import { threadBinding, threadAuthority } from "./thread-window";
+import {
+  keypair,
+  message,
+  nativeSignatureChecks,
+  roster,
+  signed,
+} from "./testing";
+import { ReadError } from "./errors";
+import { ApiPaused } from "./http-admission";
+import {
+  threadBinding,
+  threadAuthority,
+  verifyThreadWindows,
+} from "./thread-window";
+import { selectThreadWindow } from "./thread-window-fixture";
 import { createThreadView, type ThreadResume } from "./threads";
 
 const channel = "00000000-0000-0000-0000-000000000000";
@@ -26,6 +39,8 @@ function bounds(
   patch: Record<string, unknown> = {},
   key = relay,
 ) {
+  const channelId = filter["#h"]?.[0] ?? "";
+  const rootId = filter["#e"]?.[0] ?? "";
   const digest = createHash("sha256")
     .update(
       JSON.stringify([
@@ -34,8 +49,8 @@ function bounds(
         "older",
         "relay.example:8443",
         viewer.pubkey,
-        channel,
-        root.id,
+        channelId,
+        rootId,
         filter.limit,
         filter.depth_limit ?? 100,
         [...new Set(filter.kinds)].sort((a, b) => a - b),
@@ -48,8 +63,8 @@ function bounds(
     kind: 39007,
     tags: [
       ["d", `tw:1:${digest}`],
-      ["h", channel],
-      ["e", root.id],
+      ["h", channelId],
+      ["e", rootId],
     ],
     content: JSON.stringify({
       version: 1,
@@ -60,6 +75,17 @@ function bounds(
     }),
   });
 }
+/** A relay holding `events`, served newest first in independently signed windows. */
+const serving =
+  (events: readonly RelayEvent[]) =>
+  (f: ReadFilter): readonly RelayEvent[] => {
+    if (f.ids) return [root];
+    if (!f.thread_window) return [];
+    const window = selectThreadWindow(f, [root, ...events]);
+    return window
+      ? [...window.rows, ...window.aux, bounds(f, window.cursor)]
+      : [];
+  };
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
@@ -78,6 +104,10 @@ async function setup(
         relayAuthor: relay.pubkey,
         relayUrl: origin,
       });
+    if (url.endsWith("/verify-signatures"))
+      return Response.json(
+        nativeSignatureChecks(JSON.parse(options?.body as string)),
+      );
     const filters = JSON.parse(options?.body as string) as ReadFilter[];
     requests.push(filters);
     return Response.json((await Promise.all(filters.map(answer))).flat());
@@ -123,6 +153,26 @@ it("matches the Rust binding vector and normalized authority, including IPv6 and
     "relay.example.:8443",
   );
   expect(threadAuthority("http://[::1]:3000")).toBe("[::1]:3000");
+  expect(() => threadAuthority("https://.")).toThrow(ReadError);
+  expect(() => threadAuthority("invalid origin")).toThrow(ReadError);
+});
+it.each([
+  [
+    "multiple channels",
+    { "#h": [channel, "another-channel"], "#e": [root.id] },
+  ],
+  ["malformed root", { "#h": [channel], "#e": ["A".repeat(64)] }],
+] as const)("rejects a signed window for a filter with %s", async (_, tags) => {
+  const filter = { thread_window: true, kinds: [9], limit: 10, ...tags };
+  await expect(
+    verifyThreadWindows(
+      [filter],
+      [bounds(filter)],
+      origin,
+      viewer.pubkey,
+      relay.pubkey,
+    ),
+  ).rejects.toMatchObject({ kind: "invalid-response" });
 });
 it("pages 303 tied replies newest-first, deduplicates live rows and repairs retained overlays", async () => {
   const rows = Array.from({ length: 303 }, (_, n) => reply(n));
@@ -138,30 +188,8 @@ it("pages 303 tied replies newest-first, deduplicates live rows and repairs reta
   assert.exists(latest);
   let overlays: RelayEvent[] = [];
   const h = await setup((f) => {
-    if (f.ids) return [root];
-    expect(f.thread_window).toBe(true);
-    expect(f.thread_cursor).toBeUndefined();
-    const eligible = newest.filter(
-      (e) =>
-        f.until === undefined ||
-        e.created_at < f.until ||
-        (e.created_at === f.until && e.id > (f.before_id ?? "")),
-    );
-    const page = eligible.slice(0, f.limit);
-    const last = page.at(-1);
-    assert.exists(last);
-    return [
-      ...page,
-      ...overlays.filter((e) =>
-        e.tags.some(([k, id]) => k === "e" && page.some((r) => r.id === id)),
-      ),
-      bounds(
-        f,
-        eligible.length > page.length
-          ? { created_at: last.created_at, id: last.id }
-          : null,
-      ),
-    ];
+    if (!f.ids) expect(f.thread_window).toBe(true);
+    return serving([...rows, ...overlays])(f);
   });
   await h.view.refresh();
   expect(h.view.snapshot()).toMatchObject({
@@ -227,30 +255,9 @@ it("pages 303 tied replies newest-first, deduplicates live rows and repairs reta
   ).toBe(oldest.content);
 });
 it("pages older to a read frontier in one read, revalidating the root once", async () => {
-  const newest = Array.from({ length: 303 }, (_, n) => reply(n)).sort(
-    (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+  const h = await setup(
+    serving(Array.from({ length: 303 }, (_, n) => reply(n))),
   );
-  const h = await setup((f) => {
-    if (f.ids) return [root];
-    const eligible = newest.filter(
-      (e) =>
-        f.until === undefined ||
-        e.created_at < f.until ||
-        (e.created_at === f.until && e.id > (f.before_id ?? "")),
-    );
-    const page = eligible.slice(0, f.limit);
-    const last = page.at(-1);
-    assert.exists(last);
-    return [
-      ...page,
-      bounds(
-        f,
-        eligible.length > page.length
-          ? { created_at: last.created_at, id: last.id }
-          : null,
-      ),
-    ];
-  });
   await h.view.refresh();
   const before = h.requests.length;
   await h.view.loadMore(() => 50);
@@ -263,29 +270,6 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
 });
-// A strict-window relay over `replies`, newest first.
-const pagedThread =
-  (replies: readonly RelayEvent[]) =>
-  (f: ReadFilter): readonly RelayEvent[] => {
-    if (f.ids) return [root];
-    const eligible = replies.filter(
-      (e) =>
-        f.until === undefined ||
-        e.created_at < f.until ||
-        (e.created_at === f.until && e.id > (f.before_id ?? "")),
-    );
-    const page = eligible.slice(0, f.limit);
-    const last = page.at(-1);
-    return [
-      ...page,
-      bounds(
-        f,
-        last && eligible.length > page.length
-          ? { created_at: last.created_at, id: last.id }
-          : null,
-      ),
-    ];
-  };
 it("reads a shallow frontier without loading large older replies", async () => {
   const large = "x".repeat(30 * 1024);
   const replies = Array.from({ length: 210 }, (_, n) =>
@@ -296,8 +280,8 @@ it("reads a shallow frontier without loading large older replies", async () => {
       : message(author, channel, `reply ${n}`, 10 + n, [
           ["e", root.id, "", "reply"],
         ]),
-  ).reverse();
-  const h = await setup(pagedThread(replies));
+  );
+  const h = await setup(serving(replies));
   await h.view.refresh();
   const before = h.requests.length;
   // Unread from the 40th newest reply: one 50-row continuation reaches it.
@@ -315,8 +299,8 @@ it("stops a frontier load when the frontier moves past the loaded replies", asyn
     message(author, channel, `reply ${n}`, 10 + n, [
       ["e", root.id, "", "reply"],
     ]),
-  ).reverse();
-  const relay = pagedThread(replies);
+  );
+  const relay = serving(replies);
   let frontier = 0;
   const h = await setup((f) => {
     // A read synced from another device while the first older page loads.
@@ -334,8 +318,8 @@ it("resumes a failed frontier load from the page that failed", async () => {
     message(author, channel, `reply ${n}`, 10 + n, [
       ["e", root.id, "", "reply"],
     ]),
-  ).reverse();
-  const relay = pagedThread(replies);
+  );
+  const relay = serving(replies);
   let windows = 0;
   let fail = true;
   const h = await setup((f) => {
@@ -385,37 +369,7 @@ it("uses raw scan progress across empty pages without deriving cursors from rows
     replies: [],
   });
 });
-it("discards an old relay's 200 probe and restarts legacy with clean state", async () => {
-  const old = reply(0),
-    probeOnly = reply(100);
-  const h = await setup((f) =>
-    f.ids
-      ? [root]
-      : f.thread_window
-        ? [probeOnly]
-        : f.thread_cursor === undefined
-          ? [old]
-          : [],
-  );
-  await h.view.refresh();
-  expect(h.view.snapshot()).toMatchObject({
-    status: "ready",
-    direction: "forward",
-    canLoadMore: true,
-  });
-  expect(h.view.snapshot().replies.map((r) => r.id)).toEqual([old.id]);
-  expect(h.requests.at(-1)).toHaveLength(2);
-  expect(h.requests.at(-1)?.[1]).not.toHaveProperty("thread_window");
-  expect(h.requests.at(-1)?.[1]).not.toHaveProperty("until");
-  expect(h.requests.at(-1)?.[1]?.kinds).toContain(40008);
-  await h.view.loadMore();
-  expect(h.requests.at(-1)?.[1]).toMatchObject({
-    thread_cursor: old.created_at,
-    thread_cursor_id: old.id,
-  });
-  expect(h.view.snapshot().canLoadMore).toBe(false);
-});
-it("does not downgrade a later missing bound or admit its rows", async () => {
+it("rejects a later page without bounds, admitting none of its rows", async () => {
   let calls = 0;
   const first = reply(200),
     untrusted = reply(0);
@@ -436,6 +390,7 @@ it("does not downgrade a later missing bound or admit its rows", async () => {
   expect(h.requests.every((fs) => fs.length === 1)).toBe(true);
 });
 it.each([
+  ["missing bounds", () => []],
   ["wrong signer", (f: ReadFilter) => [bounds(f, null, {}, author)]],
   ["duplicate bounds", (f: ReadFilter) => [bounds(f), bounds(f)]],
   [
@@ -480,14 +435,18 @@ it.each([
       { kinds: [9], "#h": [channel], limit: 50 },
     ]);
     await h.view.refresh();
-    expect(h.view.snapshot().status).toBe("error");
-    expect(h.view.snapshot().replies).toEqual([]);
+    expect(h.view.snapshot()).toMatchObject({
+      status: "error",
+      replies: [],
+      canLoadMore: false,
+    });
+    expect(h.view.snapshot().recovering).toBeUndefined();
     expect(observer.snapshot().events.some((e) => e.id === row.id)).toBe(false);
     expect(h.requests).toHaveLength(2);
     observer.dispose();
   },
 );
-it("keeps ambiguous empty access-scoped responses as errors, not fallback or exhaustion", async () => {
+it("keeps ambiguous empty access-scoped responses as errors, not exhaustion", async () => {
   const h = await setup((f) => (f.ids ? [root] : []));
   await h.view.refresh();
   expect(h.view.snapshot()).toMatchObject({
@@ -497,7 +456,7 @@ it("keeps ambiguous empty access-scoped responses as errors, not fallback or exh
   expect(h.requests).toHaveLength(2);
 });
 it.each([401, 403, 429, 500])(
-  "does not downgrade HTTP %s and can explicitly retry",
+  "fails on HTTP %s and can explicitly retry",
   async (status) => {
     const h = await setup((f) => (f.ids ? [root] : [bounds(f)]));
     const original = globalThis.fetch;
@@ -1175,34 +1134,6 @@ it("revalidates a missing strict root before repair and preserves tombstones on 
   expect(h.view.snapshot().missing).toBeUndefined();
 });
 
-it("marks a legacy read missing when an old relay's fallback answers without the root", async () => {
-  // The strict root read finds it; the window has no bounds, so the reader
-  // falls back to the legacy read, which no longer returns the root.
-  let rootReads = 0;
-  const h = await setup((f) =>
-    f.ids
-      ? ++rootReads === 1
-        ? [root]
-        : []
-      : f.thread_window
-        ? [reply(100)]
-        : [reply(0)],
-  );
-  await h.view.refresh();
-  expect(rootReads).toBe(2);
-  expect(h.requests.at(-1)).toHaveLength(2);
-  expect(h.requests.at(-1)?.[1]).not.toHaveProperty("thread_window");
-  expect(h.view.snapshot()).toMatchObject({
-    status: "error",
-    root: undefined,
-    canLoadMore: false,
-    missing: true,
-  });
-  expect(h.view.snapshot().error).toContain(
-    "original thread message is unavailable",
-  );
-});
-
 it.each([
   ["a root the opening named, which the relay answers without", "root", true],
   ["a reply whose root may still exist", "reply", undefined],
@@ -1440,30 +1371,6 @@ const nested = (text: string, at: number, parent: string) =>
     ["e", root.id, "", "root"],
     ["e", parent, "", "reply"],
   ]);
-/** A relay holding `rows`, served newest first in signed windows. */
-const serving = (rows: readonly RelayEvent[]) => (f: ReadFilter) => {
-  if (f.ids) return [root];
-  if (!f.thread_window) return [];
-  const eligible = [...rows]
-    .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
-    .filter(
-      (e) =>
-        f.until === undefined ||
-        e.created_at < f.until ||
-        (e.created_at === f.until && e.id > (f.before_id ?? "")),
-    );
-  const page = eligible.slice(0, f.limit);
-  const last = page.at(-1);
-  return [
-    ...page,
-    bounds(
-      f,
-      last && eligible.length > page.length
-        ? { created_at: last.created_at, id: last.id }
-        : null,
-    ),
-  ];
-};
 const windows = (requests: readonly ReadFilter[][]) =>
   requests.filter(([f]) => f?.thread_window).map(([f]) => f?.limit);
 
@@ -2269,5 +2176,479 @@ it("pages a 2,050-reply strict thread all the way to its oldest reply", async ()
     expect(snapshot.replies.at(-1)?.id).toBe(rows.at(-1)?.id);
   } finally {
     thread.view.dispose();
+  }
+});
+
+it("treats stream-drop read cancellation as transient without an error and recovers on reconnect", async () => {
+  const rows = [filler(0), filler(1)];
+  let held = false;
+  let release = () => {};
+  const h = await setup(async (f) => {
+    if (held && f.thread_window)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    return serving(rows)(f);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  const loaded = view.snapshot().replies;
+  expect(loaded).toHaveLength(2);
+  const statuses: string[] = [];
+  view.subscribe(() => statuses.push(view.snapshot().status));
+
+  vi.useFakeTimers();
+  try {
+    held = true;
+    rows.push(filler(2));
+    void view.refresh();
+    await vi.waitFor(() => expect(windows(h.requests)).toHaveLength(2), {
+      interval: 0,
+    });
+    // Dropping the live stream invalidates in-flight reads with AbortError.
+    h.traffic.state({ status: "retrying", routes: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    expect(view.snapshot().replies).toBe(loaded);
+    expect(statuses).not.toContain("error");
+
+    // While disconnected, recovery must not send timed HTTP retries.
+    const sentWhileDown = windows(h.requests).length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(windows(h.requests)).toHaveLength(sentWhileDown);
+
+    // Reconnecting + channel establishment recovers with one read, no user action.
+    held = false;
+    release();
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.established(channel);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+          error: undefined,
+        }),
+      { interval: 0 },
+    );
+    expect(view.snapshot().replies).toHaveLength(3);
+    expect(windows(h.requests)).toHaveLength(sentWhileDown + 1);
+    expect(statuses).not.toContain("error");
+  } finally {
+    vi.useRealTimers();
+    view.dispose();
+  }
+});
+
+it("classifies transient auth/pause failures apart from terminal denials and malformed responses", async () => {
+  let mode: "none" | "proxy401" | "paused" | "denied" | "malformed" = "none";
+  const h = await setup(serving([filler(0)]));
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) => {
+    if (String(sent?.body).includes("thread_window")) {
+      if (mode === "proxy401")
+        // Non-relay edge/proxy 401 (no denied marker) is transient.
+        return new Response("<html>VPN login</html>", {
+          status: 401,
+          headers: { "Content-Type": "text/html" },
+        });
+      if (mode === "paused") throw new ApiPaused(5_000);
+      if (mode === "denied")
+        return new Response(
+          JSON.stringify({
+            error: "auth-required: authentication required",
+            denied: true,
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        );
+      if (mode === "malformed")
+        return new Response(JSON.stringify("not-an-array"), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+    }
+    return answer(url, sent);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  const recovery = h.session.recovery;
+  assert.exists(recovery);
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  const view = h.session.thread(channel, root.id, { reading: true });
+  try {
+    // Edge/proxy 401 is transient and recovers automatically.
+    mode = "proxy401";
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    mode = "none";
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+        }),
+      { interval: 0 },
+    );
+
+    // ApiPaused respects its retryAfterMs pause before retrying.
+    mode = "paused";
+    const beforePause = h.fetcher.mock.calls.length;
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.snapshot()).toMatchObject({
+      recovering: true,
+      error: undefined,
+    });
+    const afterPauseFail = h.fetcher.mock.calls.length;
+    expect(afterPauseFail).toBeGreaterThan(beforePause);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.fetcher.mock.calls).toHaveLength(afterPauseFail);
+    mode = "none";
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+        }),
+      { interval: 0 },
+    );
+
+    // Malformed non-JSON HTTP 200 response throws a clean terminal error without leaking body text.
+    mode = "malformed";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    expect(view.snapshot().error).toBe("Relay response is not an event array");
+    const afterMalformed = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(afterMalformed);
+
+    // Relay denial revokes/purges the channel immediately with no retry loop.
+    mode = "denied";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("idle"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    expect(view.snapshot().error).toBe("This channel is no longer available.");
+    const afterDenied = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(afterDenied);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("retries a sign-in refusal automatically once credentials reauthorize", async () => {
+  let needsSignIn = true;
+  const h = await setup(serving([filler(0)]));
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) => {
+    if (needsSignIn && String(sent?.body).includes("thread_window"))
+      throw new Error("Federated sign-in is required");
+    return answer(url, sent);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  const recovery = h.session.recovery;
+  assert.exists(recovery);
+  vi.useFakeTimers();
+  const view = h.session.thread(channel, root.id, { reading: true });
+  try {
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().recovering).toBeUndefined();
+    const sent = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(sent);
+
+    needsSignIn = false;
+    recovery.retryAll();
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          error: undefined,
+        }),
+      { interval: 0 },
+    );
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("avoids retry storms across rapid reconnect flaps, verifies coalescing, and fences stale responses after navigating away", async () => {
+  const otherRoot = message(author, channel, "second root", 2);
+  const otherReply = message(author, channel, "second reply", 25, [
+    ["e", otherRoot.id, "", "reply"],
+  ]);
+  let releaseFirst: (() => void) | undefined;
+  let holdFirst = false;
+  const h = await setup(async (f) => {
+    if (f.ids?.includes(otherRoot.id)) return [otherRoot];
+    if (f.thread_window && f["#e"]?.[0] === otherRoot.id)
+      return [otherReply, bounds(f, null)];
+    if (holdFirst && f.thread_window && f["#e"]?.[0] === root.id) {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    }
+    return serving([filler(0)])(f);
+  });
+  h.view.dispose();
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const first = h.session.thread(channel, root.id, { reading: true });
+  await first.refresh();
+
+  vi.useFakeTimers();
+  try {
+    // Flap disconnect/reconnect repeatedly: 3 duplicate establishments coalesce
+    // into the in-flight refresh plus at most one follow-up refresh (not 3).
+    const beforeFlap = windows(h.requests).length;
+    holdFirst = true;
+    h.traffic.state({ status: "retrying", routes: [] });
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.established(channel);
+    h.traffic.established(channel);
+    h.traffic.established(channel);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined(), { interval: 0 });
+    expect(windows(h.requests)).toHaveLength(beforeFlap + 1);
+
+    // Release the held refresh and verify only ONE coalesced follow-up runs.
+    holdFirst = false;
+    (releaseFirst as (() => void) | undefined)?.();
+    releaseFirst = undefined;
+    await vi.waitFor(
+      () => expect(windows(h.requests)).toHaveLength(beforeFlap + 2),
+      { interval: 0 },
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(windows(h.requests)).toHaveLength(beforeFlap + 2);
+
+    // Now hold another refresh, navigate away mid-flight, and open a newer thread.
+    holdFirst = true;
+    void first.refresh();
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined(), { interval: 0 });
+    first.dispose();
+    const second = h.session.thread(channel, otherRoot.id, { reading: true });
+    await second.refresh();
+    expect(second.snapshot()).toMatchObject({
+      status: "ready",
+      root: { id: otherRoot.id },
+    });
+    expect(second.snapshot().replies.map((r) => r.id)).toEqual([otherReply.id]);
+
+    // Resolving the old request + advancing timers sends no more reads for `first`
+    // and never mutates `second`.
+    const afterSecond = windows(h.requests).length;
+    holdFirst = false;
+    (releaseFirst as (() => void) | undefined)?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(windows(h.requests)).toHaveLength(afterSecond);
+    expect(second.snapshot().root?.id).toBe(otherRoot.id);
+    expect(second.snapshot().replies.map((r) => r.id)).toEqual([otherReply.id]);
+    second.dispose();
+  } finally {
+    vi.useRealTimers();
+    first.dispose();
+  }
+});
+
+it("still recovers HTTP 503 thread reads when the live stream stays retrying, and stops retrying once disposed", async () => {
+  let failing = true;
+  const h = await setup(serving([filler(0)]));
+  h.view.dispose();
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) =>
+    failing && String(sent?.body).includes("thread_window")
+      ? new Response("{}", { status: 503 })
+      : answer(url, sent),
+  );
+  const recovery = h.session.recovery;
+  assert.exists(recovery);
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  // Enter retrying under fake timers so recovery arms its timer on the fake clock.
+  h.traffic.state({ status: "retrying", routes: [] });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  try {
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      error: undefined,
+    });
+    expect(recovery.snapshot().recovering).toBe(true);
+
+    // Server heals while live stream is still retrying: stepping through the
+    // recovery backoff recovers without waiting on live.
+    failing = false;
+    for (let step = 0; step < 30 && view.snapshot().status !== "ready"; step++)
+      await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(
+      () =>
+        expect(view.snapshot()).toMatchObject({
+          status: "ready",
+          recovering: undefined,
+          error: undefined,
+        }),
+      { interval: 0 },
+    );
+    expect(view.snapshot().replies).toHaveLength(1);
+
+    // Enter a pending recovery timer again, then dispose before it fires: zero further reads.
+    failing = true;
+    void view.refresh();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(view.snapshot().recovering).toBe(true);
+    expect(recovery.snapshot().recovering).toBe(true);
+    const beforeDispose = h.fetcher.mock.calls.length;
+    view.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    h.traffic.established(channel);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.fetcher.mock.calls).toHaveLength(beforeDispose);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("classifies transient retarget failures separately from terminal errors and masks non-JSON HTTP 200 bodies", async () => {
+  const target = filler(0);
+  let mode: "ok" | "503" | "404" | "html200" = "ok";
+  const h = await setup(serving([target]));
+  h.view.dispose();
+  const answer = h.fetcher.getMockImplementation();
+  assert.exists(answer);
+  h.fetcher.mockImplementation(async (url, sent) => {
+    if (mode === "503") return new Response("{}", { status: 503 });
+    if (mode === "404") return new Response("{}", { status: 404 });
+    if (mode === "html200")
+      return new Response("<html>captive portal secret-token</html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    return answer(url, sent);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    mode = "503";
+    const transientRetarget = view.retarget(
+      target.id,
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await transientRetarget).toBe("transient");
+
+    mode = "404";
+    const terminalRetarget = view.retarget(
+      target.id,
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await terminalRetarget).toBe("error");
+
+    // Non-JSON HTTP 200 body produces a clean invalid-response error without echoing body text.
+    mode = "html200";
+    void view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().status).toBe("error"), {
+      interval: 0,
+    });
+    expect(view.snapshot().error).toBe("Relay response is not valid JSON");
+    expect(view.snapshot().error).not.toContain("secret-token");
+    expect(view.snapshot().recovering).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("retries a stream-drop cancelled older-page read immediately on explicit loadMore even while disconnected", async () => {
+  const rows = Array.from({ length: 15 }, (_, n) => filler(n));
+  let cancelNext = false;
+  const h = await setup((f) => {
+    if (cancelNext && f.thread_window && f.until !== undefined) {
+      cancelNext = false;
+      throw Object.assign(new Error("Relay read cancelled"), {
+        name: "AbortError",
+      });
+    }
+    return serving(rows)(f);
+  });
+  h.view.dispose();
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(channel);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    canLoadMore: true,
+  });
+  const initialCount = view.snapshot().replies.length;
+
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    cancelNext = true;
+    h.traffic.state({ status: "retrying", routes: [] });
+    await view.loadMore();
+    expect(view.snapshot()).toMatchObject({
+      status: "loading",
+      recovering: true,
+      readKind: "older",
+      error: undefined,
+    });
+    // Disconnected timed retries stay quiet while stream is down.
+    const callsAfterDrop = h.requests.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.requests).toHaveLength(callsAfterDrop);
+
+    // Explicit "Refresh older replies" retries at once even before the stream reconnects.
+    await view.loadMore();
+    expect(view.snapshot()).toMatchObject({
+      status: "ready",
+      recovering: undefined,
+      error: undefined,
+      canLoadMore: false,
+    });
+    expect(view.snapshot().replies.length).toBeGreaterThan(initialCount);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
   }
 });

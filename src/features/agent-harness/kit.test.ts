@@ -7,6 +7,7 @@ import { eventDto, type EventData, type RelayEvent } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
 import { workspaceCanvas } from "../solo/workspace";
+import { ATTENTION_REVIEW } from "./attention-prompt";
 import { harnessKit } from "./kit";
 
 const self = "c".repeat(64);
@@ -256,6 +257,26 @@ describe("harnessKit.conversation", () => {
     ).toMatchObject({ key: `${channel}/${"1".repeat(64)}`, topLevel: false });
     expect(await kit.conversation(delivery(wake), "thread")).toBeUndefined();
   });
+});
+
+it("includes one Attention review for a delivered wake", async () => {
+  const { kit, agent, delivery } = setup();
+  Object.assign(agent, {
+    attention: { enabled: () => true, interests: () => [{}] },
+  });
+  const addressed = delivery({
+    type: "attention",
+    channel,
+    topLevel: true,
+    text: `Check the build\n\n${ATTENTION_REVIEW}`,
+    id: "w".repeat(64),
+    at: 200_000,
+  });
+  const conversation = await kit.conversation(addressed, "channel");
+  if (!conversation) throw new Error("Wake not admitted");
+  const { text } = await kit.turnPrompt(addressed, conversation);
+  expect(text).toContain("Check the build");
+  expect(text.match(/<attention>/g)).toHaveLength(1);
 });
 
 describe("a placed mention", () => {

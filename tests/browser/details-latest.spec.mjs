@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { open } from "./timeline.mjs";
+import { end, open } from "./timeline.mjs";
 
 // The viewer's own agent: only its latest details message opens on its own.
 test.use({
@@ -71,6 +71,170 @@ test("your agent's latest details message opens in place; a taller one shows fro
       brief.evaluate((element) => element.getBoundingClientRect().top),
     )
     .toBeCloseTo(top, 0);
+});
+
+test("a details message that shows as text past a parse limit folds to its brief's lines", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  // GFM pads the 60 one-cell rows to the header's 200 columns: 12,200 cells,
+  // past the table budget, so the chat shows the body as text.
+  const table = `|${"h|".repeat(200)}\n|${"-|".repeat(200)}\n${"|x|\n".repeat(60)}`;
+  const content = `Plain brief\n\n${table}Plain ending`;
+  const lines = (event, start = /^Plain brief/) =>
+    row(page, event)
+      .getByText(start)
+      .evaluate((element) => {
+        const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+        return {
+          shown: element.clientHeight / line,
+          whole: element.scrollHeight / line,
+        };
+      });
+  // Someone else's starts folded, at the brief's 4 lines.
+  const other = app.append(
+    "primary",
+    "alpha",
+    content,
+    true,
+    false,
+    undefined,
+    undefined,
+    [["audience", "details"]],
+    ++clock,
+  );
+  const more = row(page, other).getByRole("button", {
+    name: "Show more",
+    exact: true,
+  });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  const folded = await lines(other);
+  expect(folded.shown).toBeCloseTo(4, 0);
+  expect(folded.whole).toBeGreaterThan(60);
+  // The toggle sits at the timeline's bottom edge. Virtua holds the list's
+  // pointer events off for 150ms after every scroll, and Playwright's retry
+  // scrolls again, so a click can reach the scroller instead. This test is
+  // about the fold, not hit testing: toggle by keyboard.
+  await more.press("Enter");
+  const less = row(page, other).getByRole("button", {
+    name: "Show less",
+    exact: true,
+  });
+  await expect(less).toHaveAttribute("aria-expanded", "true");
+  const whole = await lines(other);
+  expect(whole.shown).toBeGreaterThan(60);
+  expect(whole.shown).toBeCloseTo(whole.whole, 0);
+  await less.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  expect((await lines(other)).shown).toBeCloseTo(4, 0);
+  // Show more is reading intent, so the timeline stopped following. Go back
+  // to the latest message, so the list draws each new message below.
+  await end(page);
+  // Past the depth limit: three lines of text, and the last one wraps.
+  const wrapped = `Plain brief [^1]\n\n[^1]: ${"- ".repeat(5_000)}x`;
+  const deep = app.append(
+    "primary",
+    "alpha",
+    wrapped,
+    true,
+    false,
+    undefined,
+    undefined,
+    [["audience", "details"]],
+    ++clock,
+  );
+  await expect(
+    row(page, deep).getByRole("button", { name: "Show more", exact: true }),
+  ).toHaveAttribute("aria-expanded", "false");
+  expect((await lines(deep)).shown).toBeCloseTo(4, 0);
+  // Text that fills the brief's 4 lines, and an edit that adds a fifth line
+  // at the same height: Show more comes for it. The first line can wrap, so
+  // an edit first fills the lines that it leaves.
+  const first = `${">".repeat(101)} x`;
+  const edited = app.append(
+    "primary",
+    "alpha",
+    first,
+    true,
+    true,
+    undefined,
+    undefined,
+    [["audience", "details"]],
+    ++clock,
+  );
+  const text = row(page, edited).getByText(/^>+ x/);
+  await expect(text).toBeVisible();
+  const wraps = Math.round((await lines(edited, /^>+ x/)).whole);
+  expect(wraps).toBeLessThan(4);
+  const four = `${first}${"\nmore".repeat(4 - wraps)}`;
+  app.edit("primary", "alpha", edited, four);
+  await expect(text).toContainText("more");
+  const filled = await lines(edited, /^>+ x/);
+  expect(filled.shown).toBeCloseTo(4, 1);
+  expect(filled.whole).toBeCloseTo(4, 1);
+  await expect(
+    row(page, edited).getByRole("button", { name: /^Show (more|less)$/ }),
+  ).toHaveCount(0);
+  // An edit takes its time from its target, so this one is a second later.
+  app.edit(
+    "primary",
+    "alpha",
+    { ...edited, created_at: edited.created_at + 1 },
+    `${four}\nfifth`,
+  );
+  clock += 2;
+  await expect(
+    row(page, edited).getByRole("button", { name: "Show more", exact: true }),
+  ).toHaveAttribute("aria-expanded", "false");
+  const hidden = await lines(edited, /^>+ x/);
+  expect(hidden.shown).toBeCloseTo(4, 1);
+  expect(hidden.whole).toBeCloseTo(5, 0);
+  // The latest from the viewer's agent opens whole, and offers Show less.
+  const own = post(app, content);
+  await expect(
+    row(page, own).getByRole("button", { name: "Show less", exact: true }),
+  ).toHaveAttribute("aria-expanded", "true");
+  expect((await lines(own)).shown).toBeGreaterThan(60);
+  // Taller than the view, it stopped the timeline at its start. Go back to
+  // the latest message again.
+  await end(page);
+  // So does one with few lines of text that wrap to many.
+  const ownWrapped = post(app, wrapped);
+  await expect(
+    row(page, ownWrapped).getByRole("button", {
+      name: "Show less",
+      exact: true,
+    }),
+  ).toHaveAttribute("aria-expanded", "true");
+  expect((await lines(ownWrapped)).shown).toBeGreaterThan(20);
+});
+
+test("an open details message offers Show less when a narrower pane wraps its text past the brief", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  // Past the depth limit: one line of text, which wraps at a narrow width. It
+  // stays clear of the brief at full width with any profile picture size.
+  const own = post(app, `${">".repeat(101)} ${"wrap ".repeat(24)}x`);
+  const text = row(page, own).getByText(/^>+ wrap/);
+  await expect(text).toBeVisible();
+  const lines = () =>
+    text.evaluate(
+      (element) =>
+        element.clientHeight /
+        Number.parseFloat(getComputedStyle(element).lineHeight),
+    );
+  expect(await lines()).toBeLessThan(4);
+  const less = row(page, own).getByRole("button", {
+    name: "Show less",
+    exact: true,
+  });
+  await expect(less).toHaveCount(0);
+  await page.setViewportSize({ width: 480, height: 950 });
+  await expect(less).toHaveAttribute("aria-expanded", "true");
+  expect(await lines()).toBeGreaterThan(5);
 });
 
 test.describe("In a long channel", () => {

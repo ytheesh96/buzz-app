@@ -7,6 +7,7 @@ import {
   REQUEST_TIMEOUT_MS,
   SAVED,
   STOP_TIMEOUT_MS,
+  TOOL_SERVER,
 } from "../../features/agent-harness/acp/process";
 import type {
   AcpSession,
@@ -16,6 +17,7 @@ import { codeOf, errorMessage } from "../../features/agent-harness/acp/steps";
 import type { HostProcessOptions } from "../../features/host/service";
 import type {
   AcpHooks,
+  InheritedServer,
   ServeMcp,
   Spawn,
 } from "../../features/agent-harness/acp/types";
@@ -56,7 +58,11 @@ const CONFIGURED = "goose";
 
 /** What every `goose-acp` runs with: tools run without asking, and no Buzz
  * identity reaches it from the app's environment. Nor does a provider or
- * model, which goose would prefer to each session's. */
+ * model, which goose would prefer to each session's.
+ *
+ * These win over the agent's Environment settings and goose's config, so a
+ * user can't change them. Keep this to what Buzz needs to work; never add a
+ * user tunable such as `GOOSE_MAX_TURNS` (#4550, reverted in #4882). */
 export const ENV: Readonly<Record<string, string | null>> = {
   GOOSE_MODE: "auto",
   GOOSE_TOOL_DEFERRAL: "lookup",
@@ -81,6 +87,109 @@ const databricks = (): Record<string, string> => {
   const host = import.meta.env.VITE_BUZZ_DATABRICKS_HOST;
   return host ? { DATABRICKS_HOST: host } : {};
 };
+
+/** goose's `name_to_key`: the key it gives an extension of this name. */
+const extensionKey = (name: string) =>
+  name
+    .replace(/\s/g, "")
+    .replace(/[^A-Za-z0-9_-]/g, "_")
+    .toLowerCase();
+
+/** Names goose gives its own built-in extensions (`PLATFORM_EXTENSIONS` and
+ * its default `developer` in v1.62.0), which an agent's server can't take. */
+export const GOOSE_RESERVED = [
+  "analyze",
+  "todo",
+  "apps",
+  "chatrecall",
+  "extensionmanager",
+  "scheduler",
+  "summon",
+  "summarize",
+  "code_execution",
+  "developer",
+  "tom",
+] as const;
+
+/** goose's own extensions an agent never gets turned on: `developer`
+ * always runs, and `extensionmanager` could start any extension of goose's
+ * config, whatever the agent's list says. */
+export const NOT_OFFERED: ReadonlySet<string> = new Set([
+  "developer",
+  "extensionmanager",
+]);
+
+/** The extensions in goose's own config, which `enabled` says it loads,
+ * with each one's definition as `session/new` takes it. */
+export async function configExtensions(
+  goose: Pick<AcpProcess, "request">,
+  untimed?: boolean,
+): Promise<
+  readonly Readonly<{
+    configKey: string;
+    enabled: boolean;
+    extension: unknown;
+  }>[]
+> {
+  const { extensions } = (await goose.request(
+    "_goose/unstable/config/extensions/list",
+    {},
+    untimed ? undefined : REQUEST_TIMEOUT_MS,
+  )) as {
+    extensions?: {
+      configKey?: unknown;
+      enabled?: unknown;
+      extension?: unknown;
+    }[];
+  };
+  return (extensions ?? []).flatMap((e) =>
+    typeof e.configKey === "string"
+      ? [
+          {
+            configKey: e.configKey,
+            enabled: e.enabled === true,
+            extension: e.extension,
+          },
+        ]
+      : [],
+  );
+}
+
+/** Whether `enabledExtensions` can carry the agent's servers and the
+ * extensions turned `on`: v1.62.0 refuses a stdio server's env there, ignores
+ * `mcpServers` beside it, and its list of an extension drops inline `envs`
+ * and `cwd`, which goose's config gives only when it loads the extension. */
+const selects = (
+  servers: readonly Readonly<Record<string, unknown>>[],
+  on: readonly InheritedServer[],
+) =>
+  !servers.some((s) => Array.isArray(s.env) && s.env.length) &&
+  !on.some((i) => i.local);
+
+/** The extensions in goose's config with inline `envs` or a `cwd`. */
+async function local(
+  goose: Pick<AcpProcess, "request">,
+  untimed?: boolean,
+): Promise<ReadonlySet<string>> {
+  const { value } = (await goose.request(
+    "_goose/unstable/config/read",
+    { key: "extensions", isSecret: false },
+    untimed ? undefined : REQUEST_TIMEOUT_MS,
+  )) as { value?: unknown };
+  const set = (v: unknown) =>
+    v !== undefined &&
+    v !== null &&
+    v !== "" &&
+    !(typeof v === "object" && !Object.keys(v).length);
+  return new Set(
+    Object.entries(value && typeof value === "object" ? value : {})
+      .filter(([, e]) => {
+        const x = (e ?? {}) as { envs?: unknown; cwd?: unknown };
+        return set(x.envs) || set(x.cwd);
+      })
+      .map(([key]) => extensionKey(key)),
+  );
+}
 
 export const GOOSE: AcpHooks = {
   label: "goose",
@@ -117,23 +226,112 @@ export const GOOSE: AcpHooks = {
         },
         () => true,
       ),
-  newSessionMeta: (buzz, { title, provider, platform, tags }) => ({
-    // The session's whole tool set: goose's developer tools and the Buzz
-    // tools, so extensions in the owner's goose config and plugins never load
-    // into a Buzz agent. The pinned Goose persists this list, including the
-    // Buzz MCP token; aaif-goose/goose#12908 is not in v1.61.0. Keep the entry
+  newSessionMeta: (
+    buzz,
+    { title, provider, platform, tags, strict, servers = [], inherited = [] },
+  ) => ({
+    // A strict session's whole tool set: goose's developer tools and the
+    // Buzz tools, so extensions in the owner's goose config and plugins never
+    // load into it. The pinned Goose persists this list, including the Buzz
+    // MCP token; aaif-goose/goose#12908 is not in v1.62.0. Keep the entry
     // until upstream supports client MCP servers alongside this allowlist.
     // The non-persistence acceptance test remains a known failure.
     // Mesh sessions pass a narrower `platform` set (see mesh-compute).
-    enabledExtensions: buzz
-      ? [...(platform ?? [DEVELOPER]), { type: "mcp", server: buzz }]
-      : [],
+    ...(strict || platform
+      ? {
+          enabledExtensions: buzz
+            ? [...(platform ?? [DEVELOPER]), { type: "mcp", server: buzz }]
+            : [],
+        }
+      : // Any other session's too, with the extensions of goose's config
+        // the owner turned on and the agent's servers. One whose stdio
+        // server has env, or an extension turned on has inline `envs` or a
+        // `cwd`, opens with goose's own instead, and `disableInherited`
+        // removes those not turned on.
+        selects(servers, inherited)
+        ? {
+            enabledExtensions: [
+              DEVELOPER,
+              ...inherited
+                // A reserved name alone, without goose's entry, isn't loaded.
+                .filter((e) => e.extension && !NOT_OFFERED.has(e.name))
+                .map((e) => e.extension),
+              ...servers.map((server) => ({ type: "mcp", server })),
+              ...(buzz ? [{ type: "mcp", server: buzz }] : []),
+            ],
+          }
+        : {}),
     ...(title ? { sessionTitle: title } : {}),
     // On the provider's default model, whatever goose's config holds.
     ...(provider ? { provider } : {}),
     // Indexed by goose, so `session/list` finds the session by them.
     ...(tags ? { tags } : {}),
   }),
+  inheritedServers: async (goose, untimed) => {
+    const [extensions, carried] = await Promise.all([
+      configExtensions(goose, untimed),
+      local(goose, untimed),
+    ]);
+    return [
+      ...GOOSE_RESERVED.map((name) => ({ name })),
+      // Only those `session/new` loads: one `enabled: false` leaves its name
+      // to the agent's servers.
+      ...extensions
+        .filter((e) => e.enabled)
+        .map((e) => ({
+          name: e.configKey,
+          extension: e.extension,
+          ...(carried.has(e.configKey) ? { local: true } : {}),
+        })),
+    ];
+  },
+  disableInherited: async (
+    goose,
+    sessionId,
+    { inherited, on, servers },
+    untimed,
+  ) => {
+    // A session `enabledExtensions` opened has only what it lists.
+    if (selects(servers, on)) return;
+    const kept = new Set(
+      [
+        ...on.map((i) => i.name),
+        ...servers.map((s) => s.name),
+        TOOL_SERVER,
+      ].map(extensionKey),
+    );
+    // No server's name, however written, keeps one goose never offers.
+    for (const name of NOT_OFFERED) kept.delete(name);
+    kept.add("developer");
+    // The session's own list also has goose's plugin MCP servers, which its
+    // config list doesn't.
+    const { extensions = [] } = (await goose.request(
+      "_goose/unstable/session/extensions/list",
+      { sessionId },
+      untimed ? undefined : REQUEST_TIMEOUT_MS,
+    )) as { extensions?: { extensionKey: string }[] };
+    const loaded = new Set([
+      ...inherited,
+      ...extensions.map((e) => e.extensionKey),
+    ]);
+    for (const extensionKey of [...loaded].filter((n) => !kept.has(n)))
+      await goose
+        .request(
+          "_goose/unstable/session/extensions/remove",
+          { sessionId, extensionKey },
+          untimed ? undefined : REQUEST_TIMEOUT_MS,
+        )
+        .catch((error: unknown) => {
+          // Exactly goose's refusal for one the session never loaded, as a
+          // reserved name absent from goose's config is: already off.
+          if (
+            codeOf(error) !== -32602 ||
+            (error as { data?: unknown }).data !==
+              `Extension '${extensionKey}' not found`
+          )
+            throw error;
+        });
+  },
   // Appended under goose's own prompt, which carries each extension's
   // instructions. `set` replaces that prompt and renders the text as a
   // template, so ours goes in raw.

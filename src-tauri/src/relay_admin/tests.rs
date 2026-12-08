@@ -230,41 +230,65 @@ async fn dns_failure_and_empty_answers_are_refused() {
     assert!(fixture.seen.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn system_proxy_settings_cannot_redirect_the_connection() {
-    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
-    let hits = Arc::new(Mutex::new(0));
-    let counter = hits.clone();
-    tokio::spawn(async move {
-        while proxy.accept().await.is_ok() {
-            *counter.lock().unwrap() += 1;
-        }
-    });
-    let fixture = fixture(vec![reply("200 OK", "application/json", PROBE)]).await;
-    let net = net(&fixture, vec![lo()]);
-    let host = IdentityHost::fixture();
-    let ctx = context(&host, &fixture).await;
-    // Proxy variables are read when a client is built; restore them at once.
-    let names = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
-    let saved: Vec<_> = names.iter().map(std::env::var_os).collect();
-    names.iter().for_each(|n| std::env::set_var(n, &proxy_url));
-    let client = net.client(&admin_origin(&ctx.origin).unwrap()).await;
-    for (name, value) in names.iter().zip(saved) {
-        match value {
-            Some(value) => std::env::set_var(name, value),
-            None => std::env::remove_var(name),
-        }
+#[test]
+fn system_proxy_settings_cannot_redirect_the_connection() {
+    const CHILD: &str = "BUZZ_ADMIN_PROXY_TEST_CHILD";
+    const CHECKED: &str = "ADMIN_PROXY_CHILD_CHECKED";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let fixture = fixture(vec![reply("200 OK", "application/json", PROBE)]).await;
+            let net = net(&fixture, vec![lo()]);
+            let host = IdentityHost::fixture();
+            let ctx = context(&host, &fixture).await;
+            let client = net
+                .client(&admin_origin(&ctx.origin).unwrap())
+                .await
+                .unwrap();
+            let response = client
+                .get(format!("{}/api/admin/v1/probe", ctx.origin))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(fixture.seen.lock().unwrap().len(), 1);
+        });
+        // Proof for the parent that the request was checked: a filter that
+        // matches no test also exits successfully.
+        println!("{CHECKED}");
+        return;
     }
-    let response = client
-        .unwrap()
-        .get(format!("{}/api/admin/v1/probe", ctx.origin))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(*hits.lock().unwrap(), 0);
-    assert_eq!(fixture.seen.lock().unwrap().len(), 1);
+
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    // Configure only the child: other tests may build proxy-aware clients at
+    // any time, including while this test's admin client is being built.
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--exact",
+        "relay_admin::tests::system_proxy_settings_cannot_redirect_the_connection",
+        "--nocapture",
+    ]);
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+        child.env_remove(name).env_remove(name.to_ascii_lowercase());
+    }
+    // CGI environments suppress automatic proxy discovery.
+    child.env_remove("REQUEST_METHOD");
+    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        child.env(name, &proxy_url);
+    }
+    let output = child.env(CHILD, "1").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(CHECKED),
+        "child failed or did not run the test:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Child completion is the barrier: no accept task can lag this assertion.
+    assert_eq!(
+        proxy.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]

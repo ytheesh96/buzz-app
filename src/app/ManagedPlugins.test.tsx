@@ -1051,7 +1051,7 @@ it("shows a packaged policy that is still loading", () => {
   expect(manager.refreshManaged).not.toHaveBeenCalled();
 });
 
-it("explains a failed first fetch, retries once on open and on request, then shows the recovered policy", async () => {
+it("explains a failed first fetch, retries on request, then shows the recovered policy", async () => {
   const { manager } = harness();
   const failed: Policy = {
     status: "unavailable",
@@ -1065,10 +1065,10 @@ it("explains a failed first fetch, retries once on open and on request, then sho
   expect(screen.getByRole("status")).toHaveTextContent(
     "Buzz couldn’t load the recommended plugin list from https://plugins.example/p.json. HTTP 503 Service Unavailable",
   );
-  await waitFor(() => expect(manager.refreshManaged).toHaveBeenCalledTimes(1));
+  expect(manager.refreshManaged).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(manager.refreshManaged).toHaveBeenCalledTimes(2);
+  expect(manager.refreshManaged).toHaveBeenCalledTimes(1);
 
   view.rerender(
     <StrictMode>
@@ -1084,7 +1084,7 @@ it("explains a failed first fetch, retries once on open and on request, then sho
     screen.getByRole("heading", { name: "Recommended by Example Org" }),
   ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(manager.refreshManaged).toHaveBeenCalledTimes(2);
+  expect(manager.refreshManaged).toHaveBeenCalledTimes(1);
 });
 
 it("disables Retry and waits to retry while plugin storage is busy", () => {

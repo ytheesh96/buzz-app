@@ -127,6 +127,57 @@ it("waits for existing work, survives lost evidence, and permits Send now", () =
   expect(entry.publish).toHaveBeenCalledOnce();
 });
 
+it("holds only a held chat's automatic release, until every hold ends", async () => {
+  const h = fixture(),
+    files = { ...h.entry("files"), beforeRelease: vi.fn(async () => {}) },
+    independent = h.entry("independent"),
+    entry = h.entry("next"),
+    later = h.entry("later");
+  const first = h.queue.hold("chat"),
+    second = h.queue.hold("chat");
+  // A confirmed view of the same chat still sends, also a send that
+  // revalidates its recipients first, as one with files does.
+  h.queue.submit(files);
+  await vi.waitFor(() => expect(files.publish).toHaveBeenCalledOnce());
+  h.work("files", "working");
+  h.work("files", "done");
+  expect(h.queue.submit(independent, true)).toBe("independent");
+  h.work("independent", "working");
+  h.queue.submit(entry);
+  h.queue.submit(later);
+  h.work("independent", "done");
+  first();
+  first();
+  expect(entry.publish).not.toHaveBeenCalled();
+  h.queue.sendNow(h.queue.snapshot()[0]?.id ?? "missing");
+  expect(entry.publish).toHaveBeenCalledOnce();
+  h.work("next", "working");
+  h.work("next", "done");
+  expect(later.publish).not.toHaveBeenCalled();
+  second();
+  expect(later.publish).toHaveBeenCalledOnce();
+});
+
+it("holds a revalidating send that a turn started during its check", async () => {
+  const h = fixture(),
+    entry = {
+      ...h.entry("files"),
+      beforeRelease: vi
+        .fn(async () => {})
+        .mockImplementationOnce(async () => h.work("turn", "working")),
+    };
+  const release = h.queue.hold("chat");
+  h.queue.submit(entry);
+  await vi.waitFor(() => expect(entry.beforeRelease).toHaveBeenCalledOnce());
+  await new Promise((done) => setTimeout(done));
+  expect(entry.publish).not.toHaveBeenCalled();
+  h.work("turn", "done");
+  await new Promise((done) => setTimeout(done));
+  expect(entry.publish).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(entry.publish).toHaveBeenCalledOnce());
+});
+
 it("uses explicit remote completion, never a stale unknown state", () => {
   const h = fixture(),
     entry = h.entry("next");

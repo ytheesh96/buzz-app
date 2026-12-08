@@ -61,4 +61,5 @@ export const unreadFirstSetting: DeviceSetting = {
         : "This choice is active, but could not be saved on this device.",
   }),
   write: (value) => setUnreadFirstPreference(value as boolean),
+  subscribe,
 };

@@ -56,7 +56,8 @@ export function ComposerAttachments({
   removeGif?(markdown: string): void;
   disabled: boolean;
   remove(id: string): void;
-  retry(id: string): void;
+  /** Without it, failed uploads offer no Retry. */
+  retry?: ((id: string) => void) | undefined;
   /** The section finished animating out after the last item was removed. */
   onExitComplete?: (() => void) | undefined;
 }) {
@@ -73,15 +74,21 @@ export function ComposerAttachments({
     document.documentElement.hasAttribute("data-keyboard-navigation");
   // Items present when the composer mounts are a returning draft, not new picks.
   const shown = items.length + gifs.length > 0;
+  const [mounted, setMounted] = useState(shown);
+  if (shown && !mounted) setMounted(true);
   const [restored, setRestored] = useState(shown);
   if (restored && !shown) setRestored(false);
   if (selected && (!active || !items.some((item) => item.id === selected)))
     setSelected(undefined);
+  if (!mounted && !selected) return null;
   return (
     <>
       <AnimatePresence
-        initial={false}
-        {...(onExitComplete ? { onExitComplete } : {})}
+        initial={!restored}
+        onExitComplete={() => {
+          setMounted(false);
+          onExitComplete?.();
+        }}
       >
         {shown && (
           <motion.section
@@ -247,7 +254,7 @@ function AttachmentItem({
   item: DraftAttachment;
   disabled: boolean;
   remove(id: string): void;
-  retry(id: string): void;
+  retry?: ((id: string) => void) | undefined;
 }) {
   const { instant, appearance } = useItemAppearance();
   const { source, image, video } = useDraftAttachmentSource(item, media);
@@ -270,11 +277,11 @@ function AttachmentItem({
     uploadFailed && item.missingEncoder ? (
       <FfmpegInstall
         file={item.file}
-        disabled={disabled}
+        disabled={disabled || !retry}
         focusAttachment={(button) => {
           (previewButton.current ?? button.closest("li"))?.focus();
         }}
-        retry={() => retry(item.id)}
+        retry={() => retry?.(item.id)}
       />
     ) : undefined;
   const status = {
@@ -336,8 +343,8 @@ function AttachmentItem({
               {!item.unsupported && (
                 <button
                   type="button"
-                  disabled={disabled}
-                  onClick={() => retry(item.id)}
+                  disabled={disabled || !retry}
+                  onClick={() => retry?.(item.id)}
                 >
                   Retry voice note upload
                 </button>
@@ -459,13 +466,13 @@ function AttachmentItem({
             {!item.unsupported && (
               <Button
                 size="sm"
-                disabled={disabled}
+                disabled={disabled || !retry}
                 aria-label={`Retry ${item.file.name}`}
                 onClick={(event) => {
                   // Retry replaces this control. Hand off only focus that it owns.
                   if (document.activeElement === event.currentTarget)
                     previewButton.current?.focus();
-                  retry(item.id);
+                  retry?.(item.id);
                 }}
               >
                 Retry

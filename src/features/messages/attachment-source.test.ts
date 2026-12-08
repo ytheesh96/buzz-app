@@ -11,6 +11,11 @@ it.each(["buzz-media://localhost", "http://buzz-media.localhost"])(
     expect(
       isNativeMediaSource(`${origin}/${encodeURIComponent(media)}?channel=c`),
     ).toBe(true);
+    expect(
+      isNativeMediaSource(
+        `${origin}/${encodeURIComponent(media)}?cache=no-store`,
+      ),
+    ).toBe(true);
   },
 );
 it.each([
@@ -20,6 +25,7 @@ it.each([
   `buzz-media://localhost:123/${encodeURIComponent(media)}`,
   `buzz-media://localhost/${encodeURIComponent(media)}?url=evil`,
   `buzz-media://localhost/${encodeURIComponent(media)}?channel=c&url=evil`,
+  `buzz-media://localhost/${encodeURIComponent(media)}?cache=reload`,
   `buzz-media://localhost/${encodeURIComponent(media)}#fragment`,
   `buzz-media://localhost/${encodeURIComponent("https://relay.test/other")}`,
   `buzz-media://localhost/${encodeURIComponent("https://evil.test/media/../../../secret")}`,

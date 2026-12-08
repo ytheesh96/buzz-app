@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { bytesToHex } from "nostr-tools/utils";
 import { keypair, signed } from "../features/relay/testing";
 import { LIVE_CANVAS_BYTES } from "../features/channel-templates/canvas-limits.ts";
-import { nodeClient, relayAuthority, relayAuthorityLookup } from "./node";
+import {
+  nodeClient,
+  relayAuthority,
+  relayAuthorityLookup,
+  relaySearchFromLookup,
+} from "./node";
 import { callTool, memoryVersion } from "./tools";
 
 const agent = keypair();
@@ -83,6 +88,14 @@ it("reads back its memory and rejects a tampered entry", async () => {
     entries: [{ slug: "mem/notes", body: "keep this" }],
     partial: false,
   });
+  // Only a check around a write asks for a read from the writer.
+  const consistency = () => {
+    const [, init] = vi.mocked(fetch).mock.lastCall ?? [];
+    return JSON.parse(String(init?.body))[0].consistency;
+  };
+  expect(consistency()).toBeUndefined();
+  await buzz.memories("mem/notes", true);
+  expect(consistency()).toBe("strong");
 
   // The newest head would win if its signature went unchecked.
   const entry = stored[0] as { created_at: number };
@@ -222,6 +235,22 @@ it("reports a media folder it cannot write as a tool error", async () => {
   await rm(dir, { recursive: true });
 });
 
+it("stops a query when its caller aborts", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  fetch.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        ),
+      ),
+  );
+  const stop = new AbortController();
+  const read = client().query([{ kinds: [30382] }], { signal: stop.signal });
+  stop.abort();
+  await expect(read).rejects.toThrow();
+});
+
 it("searches profile names, signed, and reports a community without the search", async () => {
   const wes = signed(owner, { kind: 0, content: '{"name":"Wes"}', tags: [] });
   const fetch = vi.mocked(globalThis.fetch);
@@ -314,6 +343,108 @@ describe("relayAuthority", () => {
     expect(await overlapping).toBe(key);
     expect(await lookup()).toBe(key);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads, coalesces, and caches buzz-search-from from NIP-11 with TTL and failure backoff", async () => {
+    let now = 1_000;
+    const clock = () => now;
+
+    // Concurrent calls share a single in-flight GET.
+    let release = (_: Response) => {};
+    const coalescedFetch = relay(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const lookup = relaySearchFromLookup("wss://relay.test", { now: clock });
+    const [a, b] = [lookup(), lookup()];
+    release(Response.json({ supported_extensions: ["buzz-search-from"] }));
+    expect(await a).toBe(true);
+    expect(await b).toBe(true);
+    expect(await lookup()).toBe(true);
+    expect(coalescedFetch).toHaveBeenCalledTimes(1);
+
+    // `false` is cached for its TTL; a failed refresh falls back to the known `false`
+    // while honoring backoff, then a later refresh picks up a relay upgrade.
+    const upgradeFetch = relay(async () =>
+      Response.json({ supported_extensions: ["buzz-search-sort"] }),
+    );
+    const lookupFalse = relaySearchFromLookup("wss://relay.test", {
+      now: clock,
+      falseTtlMs: 60_000,
+      failureBackoffMs: 15_000,
+    });
+    expect(await lookupFalse()).toBe(false);
+    expect(await lookupFalse()).toBe(false);
+    expect(upgradeFetch).toHaveBeenCalledTimes(1);
+    now += 60_001;
+    upgradeFetch.mockImplementation(
+      async () => new Response("err", { status: 500 }),
+    );
+    expect(await lookupFalse()).toBe(false);
+    expect(await lookupFalse()).toBe(false);
+    expect(upgradeFetch).toHaveBeenCalledTimes(2);
+    now += 15_001;
+    upgradeFetch.mockImplementation(async () =>
+      Response.json({ supported_extensions: ["buzz-search-from"] }),
+    );
+    expect(await lookupFalse()).toBe(true);
+    expect(upgradeFetch).toHaveBeenCalledTimes(3);
+
+    // Failures back off instead of hammering a degraded relay.
+    const failFetch = relay(async () => new Response("err", { status: 500 }));
+    const lookupFail = relaySearchFromLookup("wss://relay.test", {
+      now: clock,
+      failureBackoffMs: 15_000,
+    });
+    await expect(lookupFail()).rejects.toThrow("500");
+    await expect(lookupFail()).rejects.toThrow("500");
+    expect(failFetch).toHaveBeenCalledTimes(1);
+    now += 15_001;
+    failFetch.mockImplementation(async () =>
+      Response.json({ supported_extensions: ["buzz-search-from"] }),
+    );
+    expect(await lookupFail()).toBe(true);
+    expect(failFetch).toHaveBeenCalledTimes(2);
+
+    // Oversized NIP-11 bodies are rejected before parsing.
+    relay(
+      async () =>
+        new Response("x".repeat(65 * 1024), {
+          headers: { "content-type": "application/nostr+json" },
+        }),
+    );
+    await expect(
+      relaySearchFromLookup("wss://relay.test", { now: clock })(),
+    ).rejects.toThrow(/too large/i);
+
+    // Aborting one waiter mid-flight rejects only that waiter while the shared fetch resolves.
+    let releaseAbort = (_: Response) => {};
+    const abortFetch = relay(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseAbort = resolve;
+        }),
+    );
+    const lookupAbort = relaySearchFromLookup("wss://relay.test", {
+      now: clock,
+    });
+    const waiterController = new AbortController();
+    const abortedWaiter = lookupAbort(waiterController.signal);
+    const survivorWaiter = lookupAbort();
+    waiterController.abort(new Error("cancelled"));
+    await expect(abortedWaiter).rejects.toThrow("cancelled");
+    releaseAbort(Response.json({ supported_extensions: ["buzz-search-from"] }));
+    expect(await survivorWaiter).toBe(true);
+    expect(abortFetch).toHaveBeenCalledTimes(1);
+
+    // Pre-aborted signal rejects immediately.
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already cancelled"));
+    await expect(lookup(preAborted.signal)).rejects.toThrow(
+      "already cancelled",
+    );
   });
 });
 

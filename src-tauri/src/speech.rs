@@ -106,11 +106,13 @@ fn federated_sign_in(
 
 /// The sign-in server of the community (its relay URL) a call bills: a
 /// Builderlab customer's community has its own, and any other the build's.
+/// A community the build's relay policy blocks has none.
 pub(crate) fn community_server(
     fi: &FederatedIdentity,
     community: &str,
 ) -> Option<FederatedIdentity> {
     let relay = crate::federated_identity::config::canonical_relay(community).ok()?;
+    crate::relay_policy::allowed(&relay).ok()?;
     fi.server_for(&relay).ok()
 }
 

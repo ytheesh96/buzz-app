@@ -1,6 +1,7 @@
+import { cachedRoster } from "../../features/relay/testing";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
@@ -171,13 +172,7 @@ async function channelsPage({ root = true, cached = false } = {}) {
       prepared: true,
       cachedOnly: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: authority.pubkey,
-            events: channels,
-          },
-        }),
+        roster: cachedRoster(authority.pubkey, channels),
         read: async () => [
           {
             channelId: "alpha",
@@ -261,7 +256,7 @@ async function channelsPage({ root = true, cached = false } = {}) {
       savePosition() {},
       forSession: () => navigation,
       passThrough: () => () => {},
-      resolve: () => true,
+      resolve: vi.fn(() => true),
       complete: () => true,
     };
     attempts.set(navigation, lifetime);
@@ -282,7 +277,10 @@ async function channelsPage({ root = true, cached = false } = {}) {
   return {
     session: owner.session,
     held,
-    /** Open in channel from the thread's tab. */
+    /** A thread's channel link: its root in the channel, the thread closed. */
+    rootInChannel: () =>
+      target("alpha", { messageId: fixture.root.id, context: "channel" }),
+    /** A thread opened beside its root in the channel. */
     inChannel: (extra: Parameters<typeof target>[1] = {}) =>
       target("alpha", {
         messageId: reply.id,
@@ -358,6 +356,44 @@ it("holds the list from the visit's start, then reveals the root beside the thre
         focus: false,
       },
     }),
+  );
+});
+
+it("shows a thread's root in its channel with the thread closed, from the thread's channel link", async () => {
+  const h = await channelsPage();
+  const first = h.visit(h.rootInChannel(), "visit");
+  h.go(first);
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  try {
+    expect(renders("alpha").every((body) => body.holding)).toBe(true);
+    expect(timeline("alpha")).toBeNull();
+  } finally {
+    await h.release();
+  }
+  // The timeline reveals the root as it does any exact message: the visit is
+  // its own to settle, with no thread reader beside it.
+  await vi.waitFor(() =>
+    expect(latest("alpha")).toMatchObject({
+      holding: false,
+      navigation: first,
+    }),
+  );
+  expect(latest("alpha")?.inlineTarget).toBeUndefined();
+  expect(timeline("alpha")).not.toBeNull();
+  // The root has a reply, and still no thread opens: not inline, where the
+  // visit would be renamed, and not in a tab.
+  expect(first.resolve).not.toHaveBeenCalled();
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+});
+
+it("opens the channel alone when the root its link named is not in its history", async () => {
+  const h = await channelsPage({ root: false });
+  const first = h.visit(h.rootInChannel(), "visit");
+  h.go(first);
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  await h.release();
+  await vi.waitFor(() =>
+    expect(first.resolve).toHaveBeenLastCalledWith(h.target("alpha")),
   );
 });
 

@@ -30,6 +30,7 @@ import {
   documentEditorMarkdown,
 } from "./document-editor-markdown";
 import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
+import type { MarkdownImageOptions } from "../markdown/image-options";
 import markdownStyles from "../markdown/Markdown.module.css";
 import styles from "./DocumentEditor.module.css";
 
@@ -127,6 +128,8 @@ export type DocumentEditorProps = {
   ref?: Ref<DocumentEditorHandle>;
   value: string;
   editing: boolean;
+  /** Enables inline previews for image Markdown in formatted editing. */
+  images?: MarkdownImageOptions | undefined;
   children?: ReactNode;
   onChange(value: string): void;
   disabled?: boolean;
@@ -177,9 +180,13 @@ function DocumentFormattingToolbar({
   );
 }
 
-function documentContent(value: string, field: boolean) {
-  const draft = documentEditorDraft(value);
-  return { draft, literal: field && documentEditorMarkdown(draft) !== value };
+function documentContent(value: string, field: boolean, renderImages: boolean) {
+  const draft = documentEditorDraft(value, renderImages);
+  return {
+    draft,
+    renderImages,
+    literal: field && documentEditorMarkdown(draft) !== value,
+  };
 }
 
 /** A document body using the composer's editing engine, without chat behavior. */
@@ -187,6 +194,7 @@ export function DocumentEditor({
   ref,
   value,
   editing,
+  images,
   children,
   onChange,
   disabled = false,
@@ -205,8 +213,11 @@ export function DocumentEditor({
   onSourceChange,
 }: DocumentEditorProps) {
   const field = variant === "field";
-  const [content, setContent] = useState(() => documentContent(value, field));
+  const [content, setContent] = useState(() =>
+    documentContent(value, field, !!images),
+  );
   const { draft, literal } = content;
+  const renderImages = !!images;
   const source = sourceMode || literal;
   const [localLinkOpen, setLocalLinkOpen] = useState(false);
   const linkOpen = controlledLinkOpen ?? localLinkOpen;
@@ -276,6 +287,13 @@ export function DocumentEditor({
   useLayoutEffect(() => {
     syncing.current = false;
     if (sourceMode) return;
+    if (content.renderImages !== renderImages) {
+      accepted.current = undefined;
+      emitted.current = value;
+      syncing.current = true;
+      setContent(documentContent(value, field, renderImages));
+      return;
+    }
     if (value === emitted.current) {
       rememberAccepted();
       return;
@@ -287,8 +305,8 @@ export function DocumentEditor({
       // Restore the accepted document, selection and undo state without an edit
       // transaction that could normalize Markdown or notify the plugin again.
       previous.restore();
-      setContent({ draft: previous.draft, literal: false });
-    } else setContent(documentContent(value, field));
+      setContent({ ...content, draft: previous.draft, literal: false });
+    } else setContent(documentContent(value, field, renderImages));
   });
   useLayoutEffect(() => {
     // The engine emits native select events even when formatting is unchanged.
@@ -425,11 +443,12 @@ export function DocumentEditor({
                 aria-invalid={invalid || undefined}
                 maxLength={Math.min(maxLength, MAX_MARKDOWN_LENGTH)}
                 markdownMode="document"
+                images={editing ? images : undefined}
                 preservePlainTextLineBreaks={field}
                 decorationsFor={noDecorations}
                 onDraftChange={(next) => {
                   if (syncing.current) return;
-                  setContent({ draft: next, literal: false });
+                  setContent({ draft: next, literal: false, renderImages });
                   const markdown = documentEditorMarkdown(next);
                   if (markdown !== value) {
                     emitted.current = markdown;

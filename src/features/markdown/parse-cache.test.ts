@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { guardDocument } from "./guard";
 import {
   isMarkdownTooDeep,
+  MAX_MARKDOWN_DEPTH,
+  measureGfmWithoutAutolinks,
   parseCommonMark,
   parseGfm,
   parseGfmTable,
@@ -73,6 +75,14 @@ describe("markdown parse cache", () => {
     expect(first.tooDeep).toBe(true);
     expect(first.tableCells).toBe(0);
     expect(parseGfm(deep)).toBe(first);
+    // The line check rejects this nesting before the parse.
+    expect(fromMarkdown).toHaveBeenCalledTimes(0);
+
+    // Inline nesting passes the line check, so the parse runs once.
+    const inline = `${"*a ".repeat(150)}x${" a*".repeat(150)}`;
+    const parsed = parseGfm(inline);
+    expect(parsed.tooDeep).toBe(true);
+    expect(parseGfm(inline)).toBe(parsed);
     expect(fromMarkdown).toHaveBeenCalledTimes(1);
   });
 
@@ -134,7 +144,9 @@ describe("markdown parse cache", () => {
     // Too-deep CommonMark scans stop descending at MAX_MARKDOWN_DEPTH and must
     // never be cached, even when their unwalked subtree holds thousands of nodes
     // while source length stays well under the 64 KiB cache cap.
-    const deepDense = `${">".repeat(102)}${"*a* ".repeat(500)}`;
+    // 99 quotes pass the line check, and the paragraph's children are past
+    // the depth limit.
+    const deepDense = `${">".repeat(99)}${"*a* ".repeat(500)}`;
     expect(deepDense.length).toBeLessThan(4_000);
     const firstDeep = parseCommonMark(deepDense);
     expect(firstDeep.tooDeep).toBe(true);
@@ -144,5 +156,45 @@ describe("markdown parse cache", () => {
     const secondDeep = parseCommonMark(deepDense);
     expect(secondDeep).not.toBe(firstDeep);
     expect(fromMarkdown).toHaveBeenCalledTimes(1);
+  });
+
+  it("measures GFM without literal autolinks up to a depth", () => {
+    // Root, paragraph, text, delete and its text: no link.
+    expect(
+      measureGfmWithoutAutolinks("www.example.com ~~a~~", MAX_MARKDOWN_DEPTH),
+    ).toEqual({ tooDeep: false, tableCells: 0 });
+    // The short row is padded to the header's 2 cells.
+    expect(
+      measureGfmWithoutAutolinks("| h | i |\n|-|-|\n| b |", 100)?.tableCells,
+    ).toBe(4);
+    // The text is at depth 4.
+    expect(measureGfmWithoutAutolinks("> > x", 4)?.tooDeep).toBe(false);
+    expect(measureGfmWithoutAutolinks("> > x", 3)?.tooDeep).toBe(true);
+    // Tables count past the depth too.
+    expect(
+      measureGfmWithoutAutolinks("> > x\n\n| h | i |\n|-|-|\n| b |", 3),
+    ).toEqual({ tooDeep: true, tableCells: 4 });
+    // Too costly to parse.
+    expect(
+      measureGfmWithoutAutolinks(`${"> ".repeat(150)}x`, 1_000),
+    ).toBeUndefined();
+  });
+
+  it("parses multi-line and quoted GFM task-list boxes without taking the CommonMark fast path", () => {
+    for (const input of [
+      "- [\n  ] done",
+      "- [\r\n  ] done",
+      "> - [\n> ] done",
+    ]) {
+      const parsed = parseGfm(input);
+      expect(parsed.tooDeep).toBe(false);
+      const list =
+        parsed.tree.children[0]?.type === "blockquote"
+          ? parsed.tree.children[0].children[0]
+          : parsed.tree.children[0];
+      expect(list?.type).toBe("list");
+      const item = list?.type === "list" ? list.children[0] : undefined;
+      expect(item?.checked).toBe(false);
+    }
   });
 });

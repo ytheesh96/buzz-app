@@ -110,7 +110,7 @@ test.describe("Berd-style Solo project organization", () => {
   }) => {
     await page.goto(app.origin);
     await newChat(page);
-    const editor = page.locator('#new-chat-prompt [role="textbox"]');
+    const editor = page.locator('[data-new-chat-prompt] [role="textbox"]');
     await editor.fill("Keep this unsent idea");
     const original = await editor.elementHandle();
     await page
@@ -358,6 +358,7 @@ test("dragging a chat between a workspace and Solo saves and reloads like Move t
   await field.fill("Work");
   await expect(field).toHaveValue("Work");
   await dialog.getByRole("button", { name: "Create and move" }).click();
+  await expect(dialog).not.toBeVisible();
   await expect(inProject("Alpha")).toBeVisible();
   const work = (await published(1))[id];
 

@@ -1,8 +1,9 @@
 import { npubEncode } from "nostr-tools/nip19";
+import { generateSecretKey, getPublicKey } from "nostr-tools";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 
-test.use({ productionBroker: true });
+test.use({ productionBroker: true, video: "on" });
 
 // The timeline shows a raw message link under its channel's name, but only an
 // authored label copies.
@@ -483,6 +484,73 @@ test("a long paste keeps identity links as recipients", async ({
     "p",
     app.viewer,
   ]);
+});
+
+test("pasted release notes send member notification tags, while plain paste stays literal", async ({
+  page,
+  app,
+}) => {
+  const authorKey = generateSecretKey();
+  const author = getPublicKey(authorKey);
+  app.serveProfile(authorKey, { name: "ReleaseAuthor" });
+  app.serveMembers("alpha", [app.viewer, author]);
+  await open(page, app);
+  const input = page.getByRole("textbox", {
+    name: "Message #Alpha",
+    exact: true,
+  });
+  const text =
+    "**Changes**\n+++ [abc123](https://example.com/commit/abc123) Fix search @ReleaseAuthor (Tuesday)\n+++ Fix layout @ReleaseAuthor\nLiteral `@ReleaseAuthor` and unknown @Nobody";
+  await input.click();
+  await pasteInto(input, { text, html: "" });
+  await expect(
+    input.getByRole("img", { name: /^Resolving mention / }),
+  ).toHaveCount(0);
+  await expect(
+    input.locator(".inline-chip", { hasText: "@ReleaseAuthor" }),
+  ).toHaveCount(2);
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveJSProperty("value", "");
+  await input.press("ControlOrMeta+Shift+z");
+  await expect(
+    input.getByRole("img", { name: /^Resolving mention / }),
+  ).toHaveCount(0);
+  await expect(
+    input.locator(".inline-chip", { hasText: "@ReleaseAuthor" }),
+  ).toHaveCount(2);
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect
+    .poll(
+      () =>
+        app.report.publications.filter(({ event }) => event.kind === 9).length,
+    )
+    .toBe(1);
+  const sent = app.report.publications.find(
+    ({ event }) => event.kind === 9,
+  ).event;
+  expect(sent.content).toBe(text);
+  expect(sent.tags.filter(([tag]) => tag === "p")).toEqual([["p", author]]);
+
+  await input.click();
+  await input.evaluate((element) =>
+    element.dispatchEvent(new Event("buzz:paste-plain")),
+  );
+  await pasteInto(input, { text: "Plain @ReleaseAuthor", html: "" });
+  await expect(
+    input.locator(".inline-chip", { hasText: "@ReleaseAuthor" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect
+    .poll(
+      () =>
+        app.report.publications.filter(({ event }) => event.kind === 9).length,
+    )
+    .toBe(2);
+  const plain = app.report.publications.filter(
+    ({ event }) => event.kind === 9,
+  )[1].event;
+  expect(plain.content).toBe("Plain @ReleaseAuthor");
+  expect(plain.tags.filter(([tag]) => tag === "p")).toEqual([]);
 });
 
 // Chips still pending from a long paste stay out of the next edit's undo

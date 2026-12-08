@@ -39,6 +39,8 @@ export type FakeGoose = {
   /** Turns, in the order they began. */
   turns: FakeTurn[];
   closed: string[];
+  /** Each extension removed, as `sessionId key`. */
+  removed: string[];
   /** Sessions `session/load` resumed. */
   loaded: string[];
   /** Every `session/load` is answered with this error. */
@@ -94,6 +96,9 @@ export type FakeSession = Readonly<{
   cwd: string;
   updatedAt: string;
   conversation: readonly Record<string, unknown>[];
+  /** When its last message was, by which `session/list` orders; its
+   * `updatedAt` when not given. */
+  lastMessageAt?: string;
   /** The tags it was opened with, which `session/list` filters by. */
   tags?: Readonly<Record<string, string>>;
 }>;
@@ -121,6 +126,12 @@ export function fakeSpawn(
     ) => Promise<void>;
     /** Whether goose says it can reach HTTP MCP servers. */
     http?: boolean;
+    /** Extension keys goose's own config lists. */
+    extensions?: readonly string[];
+    /** Plugin MCP servers goose loads that its config doesn't list. */
+    plugins?: readonly string[];
+    /** Why each extension of this name fails as a session opens. */
+    extensionErrors?: Readonly<Record<string, string>>;
     /** Whether goose says it can resume a saved session. */
     load?: boolean;
     home?: string;
@@ -237,6 +248,7 @@ export function fakeSpawn(
       prompts: new Map(),
       turns: [],
       closed: [],
+      removed: [],
       loaded: [],
       holdExit: false,
       cancelled: [],
@@ -327,11 +339,23 @@ export function fakeSpawn(
           const extensions = (meta?.enabledExtensions ?? []) as {
             server?: { url?: string };
           }[];
-          const url = extensions.find((item) => item.server?.url)?.server?.url;
+          // Without the allowlist, goose takes client servers from mcpServers.
+          const url =
+            extensions.find((item) => item.server?.url)?.server?.url ??
+            (
+              (params.mcpServers ?? []) as { name?: string; url?: string }[]
+            ).find((item) => item.name === "buzz")?.url;
           if (url) declared.set(sessionId, url);
           return reply(id, {
             sessionId,
             configOptions: configOptions(sessionId),
+            ...(options.extensionErrors && {
+              _meta: {
+                extensionResults: Object.entries(options.extensionErrors).map(
+                  ([name, error]) => ({ name, success: false, error }),
+                ),
+              },
+            }),
           });
         }
         case "_goose/unstable/session/system-prompt/set": {
@@ -553,24 +577,28 @@ export function fakeSpawn(
           const tags = (params._meta as { tags?: Record<string, string> })
             ?.tags;
           // A session carries every tag asked for, as goose's index filters.
-          const listed = (options.history ?? []).filter(
-            (session) =>
-              session.cwd === params.cwd &&
-              Object.entries(tags ?? {}).every(
-                ([key, value]) => session.tags?.[key] === value,
-              ),
-          );
+          // Newest last message first, as goose orders its listing.
+          const last = (session: FakeSession) =>
+            session.lastMessageAt ?? session.updatedAt;
+          const listed = (options.history ?? [])
+            .filter(
+              (session) =>
+                session.cwd === params.cwd &&
+                Object.entries(tags ?? {}).every(
+                  ([key, value]) => session.tags?.[key] === value,
+                ),
+            )
+            .sort((a, b) => last(b).localeCompare(last(a)));
           const from = Number(params.cursor ?? 0);
           const to = from + (options.page ?? listed.length);
           return reply(id, {
-            sessions: listed
-              .slice(from, to)
-              .map(({ sessionId, title, cwd, updatedAt }) => ({
-                sessionId,
-                title,
-                cwd,
-                updatedAt,
-              })),
+            sessions: listed.slice(from, to).map((session) => ({
+              sessionId: session.sessionId,
+              title: session.title,
+              cwd: session.cwd,
+              updatedAt: session.updatedAt,
+              _meta: { lastMessageAt: last(session) },
+            })),
             nextCursor: to < listed.length ? String(to) : null,
           });
         }
@@ -593,6 +621,29 @@ export function fakeSpawn(
           return reply(id, {});
         case "session/close":
           fake.closed.push(sessionId);
+          return reply(id, {});
+        case "_goose/unstable/config/extensions/list":
+          return reply(id, {
+            extensions: (options.extensions ?? []).map((configKey) => ({
+              extension: { type: "stdio", name: configKey },
+              configKey,
+              enabled: true,
+            })),
+          });
+        case "_goose/unstable/session/extensions/list":
+          return reply(id, {
+            extensions: [
+              ...(options.extensions ?? []),
+              ...(options.plugins ?? []),
+            ]
+              .filter((key) => !fake.removed.includes(`${sessionId} ${key}`))
+              .map((extensionKey) => ({
+                extension: { type: "stdio", name: extensionKey },
+                extensionKey,
+              })),
+          });
+        case "_goose/unstable/session/extensions/remove":
+          fake.removed.push(`${sessionId} ${params.extensionKey}`);
           return reply(id, {});
         case "session/load":
           if (fake.loadError)

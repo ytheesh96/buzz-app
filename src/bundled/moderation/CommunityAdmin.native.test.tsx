@@ -421,7 +421,7 @@ it("still mints invite links natively", async () => {
       community: "https://primary.example",
       path: "/api/invites",
       method: "POST",
-      body: JSON.stringify({ ttl_secs: 3 * 24 * 60 * 60, max_uses: null }),
+      body: JSON.stringify({ ttl_secs: 30 * 24 * 60 * 60, max_uses: null }),
     });
     return {
       status: 200,

@@ -575,6 +575,7 @@
 /* Shared paint for anchored popups. Features retain layout and interaction. */
 @utility popover-surface {
   @apply floating-surface;
+  box-shadow: var(--shadow-popover);
   /* Selection must remain visible on the raised dark surface. */
   --affordance-selected: var(--affordance-popover-selected);
   color: var(--text-standard);

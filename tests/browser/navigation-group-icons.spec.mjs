@@ -247,9 +247,21 @@ test("section labels fade on overflow and recover when widened", async ({
     element.closest(".shell-sidebar").style.width = "220px";
   });
   await page.mouse.move(0, 0);
-  const boundsAtRest = await summary.boundingBox();
   await summary.hover();
-  expect(await summary.boundingBox()).toEqual(boundsAtRest);
+  // A long title makes room for the shown actions, so its caret stays
+  // beside it instead of under them.
+  await expect
+    .poll(() =>
+      summary.evaluate((element) => {
+        const caret = element.lastElementChild.getBoundingClientRect();
+        const first = element
+          .closest(".navigation-section-heading")
+          .querySelector(".navigation-section-heading-actions button")
+          .getBoundingClientRect();
+        return caret.right <= first.left + 0.5;
+      }),
+    )
+    .toBe(true);
   await expect
     .poll(() =>
       summary.evaluate((element) => {

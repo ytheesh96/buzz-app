@@ -3,6 +3,7 @@ import { sessionTools } from "../../buzz-mcp/session-tools";
 import { steerPrompt } from "../claude-code/prompt";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  GOOSE,
   GooseProcess,
   REQUEST_TIMEOUT_MS,
   stepLabel,
@@ -2470,4 +2471,37 @@ it("exposes identified ACP actions without refreshing queued work, replays or si
     activity.dispose();
     await goose.stop();
   }
+});
+
+it("removes Extension Manager whatever case an agent's server names it", async () => {
+  const removed: unknown[] = [];
+  const goose = {
+    request: vi.fn(async (method: string, params: unknown) => {
+      if (method.endsWith("/extensions/remove")) removed.push(params);
+      return { extensions: [{ extensionKey: "extensionmanager" }] };
+    }),
+  };
+  await GOOSE.disableInherited?.(
+    goose as never,
+    "s1",
+    {
+      inherited: [],
+      on: [],
+      servers: [
+        {
+          name: "ExtensionManager",
+          enabled: true,
+          slot: "0000000000000001",
+          transport: "stdio",
+          command: "x",
+          args: [],
+          env: [{ name: "A", value: "1" }],
+        },
+      ] as never,
+    },
+    false,
+  );
+  expect(removed).toEqual([
+    { sessionId: "s1", extensionKey: "extensionmanager" },
+  ]);
 });

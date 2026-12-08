@@ -54,7 +54,13 @@ vi.mock("virtua", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
   return {
     Virtualizer: forwardRef(function Virtualizer(
-      { children }: { children: ReactNode },
+      {
+        children,
+        data = [],
+      }: {
+        children: ReactNode | ((row: unknown, index: number) => ReactNode);
+        data?: readonly unknown[];
+      },
       ref,
     ) {
       useImperativeHandle(ref, () => ({
@@ -67,7 +73,11 @@ vi.mock("virtua", async () => {
         scrollTo() {},
         scrollToIndex() {},
       }));
-      return <div>{children}</div>;
+      return (
+        <div>
+          {typeof children === "function" ? data.map(children) : children}
+        </div>
+      );
     }),
   };
 });

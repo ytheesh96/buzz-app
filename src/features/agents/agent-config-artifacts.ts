@@ -170,6 +170,14 @@ function settingsMarks(type: string, content: string) {
   }
 }
 
+/** Tags each event's own signer and transport add, which another signer's
+ * revision can't carry: an `auth` verifies only under its author's key. */
+const TRANSPORT_TAGS: ReadonlySet<string | undefined> = new Set([
+  "auth",
+  "ms",
+  "client-id",
+]);
+
 /** One revision to sign. `content` is the complete snapshot; `extra` carries
  * preserved client tags (e.g. `team`). Agent settings also get a `preset` tag
  * matching their content, so who is on Automatic can be counted from tags
@@ -205,6 +213,7 @@ export function artifactTemplate(
         .filter(
           ([name]) =>
             name !== "preset" &&
+            !TRANSPORT_TAGS.has(name) &&
             (name !== "note" || input.type !== "buzz.agent.settings"),
         )
         .map((t) => [...t]),

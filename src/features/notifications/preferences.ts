@@ -13,6 +13,10 @@ export const NOTIFICATION_CATEGORIES = [
   "agent",
 ] as const;
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
+/** A sender choice kept with the category choices: off silences message alerts
+ * (mentions, direct messages, thread replies) from the viewer's own agents.
+ * Other people's agents never alert, so they have no choice. */
+export const OWN_AGENT_MESSAGES = "own-agent-messages";
 export type NotificationPreferences = Readonly<{
   enabled: boolean;
   notifyWhileViewing: boolean;
@@ -181,6 +185,3 @@ export function createNotificationPreferences(
     },
   };
 }
-export type NotificationPreferencesService = ReturnType<
-  typeof createNotificationPreferences
->;

@@ -6,6 +6,8 @@ import {
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
+import { foldName } from "../search/person-match";
+import { pastedHandles } from "./pasted-handles";
 import {
   composerSchema,
   projectComposerDocument,
@@ -158,6 +160,11 @@ export function composerClipboard(
           {
             ...serializer.nodes,
             heading: (node) => [`h${node.attrs.level}`, 0],
+            markdown_image: (node) => [
+              "span",
+              { "data-source": node.attrs.source },
+              node.attrs.source,
+            ],
             markdown_table: (node) => ["p", node.attrs.source],
             bullet_list: (node) => ["ul", spread(node), 0],
             ordered_list: (node) => [
@@ -165,12 +172,31 @@ export function composerClipboard(
               { start: node.attrs.order, ...spread(node) },
               0,
             ],
-            list_item: (node) => ["li", spread(node), 0],
+            list_item: (node) => [
+              "li",
+              {
+                ...spread(node),
+                // A slice that selects only nested items can omit this label.
+                "data-buzz-checked":
+                  node.firstChild?.type === composerSchema.nodes.paragraph
+                    ? node.attrs.checked
+                    : null,
+              },
+              0,
+            ],
           },
           serializer.marks,
         )
       : serializer;
   const fragment = writer.serializeFragment(doc.content, { document });
+  for (const item of fragment.querySelectorAll("li[data-buzz-checked]")) {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.disabled = true;
+    checkbox.defaultChecked = item.getAttribute("data-buzz-checked") === "true";
+    item.removeAttribute("data-buzz-checked");
+    item.firstElementChild?.prepend(checkbox, " ");
+  }
   // Spoilers have no HTML of their own: their delimiters stay visible inside
   // the mark's span, marked so this app's paste reads the mark alone.
   for (const spoiler of fragment.querySelectorAll("[data-spoiler]"))
@@ -219,22 +245,44 @@ export function composerClipboard(
 export function buzzCopyDocument(
   html: string,
   mode: ComposerMarkdownMode = "chat",
+  renderImages = false,
 ): EditorNode | undefined {
   if (!html.includes("data-buzz-copy")) return;
   const copy = new DOMParser()
     .parseFromString(html, "text/html")
     .querySelector("[data-buzz-copy]");
   return (
-    (copy && sourced(copyDocument(copy, undefined, mode), mode)) ?? undefined
+    (copy &&
+      sourced(copyDocument(copy, undefined, mode), mode, renderImages)) ??
+    undefined
   );
 }
 
 function sourced(
   node: EditorNode,
   mode: ComposerMarkdownMode,
+  renderImages: boolean,
 ): EditorNode | null {
   if (node.isText || (mode === "document" && node.type.name === "hard_break"))
     return node;
+  if (
+    mode === "document" &&
+    renderImages &&
+    node.type === composerSchema.nodes.token &&
+    node.textContent.includes("![")
+  ) {
+    const parsed = readComposerSnapshot(
+      documentEditorDraft(node.textContent, true).document,
+      mode,
+    );
+    const paragraph = parsed?.childCount === 1 ? parsed.firstChild : null;
+    const image = paragraph?.childCount === 1 ? paragraph.firstChild : null;
+    if (
+      image?.type === composerSchema.nodes.markdown_image &&
+      image.attrs.source === node.textContent
+    )
+      return image.mark(node.marks);
+  }
   const first = node.firstChild;
   if (
     mode === "document" &&
@@ -260,7 +308,9 @@ function sourced(
       : null;
   return node.copy(
     Fragment.fromArray(
-      node.content.content.flatMap((child) => sourced(child, mode) ?? []),
+      node.content.content.flatMap(
+        (child) => sourced(child, mode, renderImages) ?? [],
+      ),
     ),
   );
 }
@@ -311,6 +361,55 @@ const hiddenStylePattern =
   /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i;
 const blockElementTag =
   /^(DIV|P|LI|OL|UL|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|BR|DT|DD|DL|FIGCAPTION)$/;
+
+const protectedClipboardSelector = "pre, code, blockquote, q, a";
+
+/** Align the flavors without whitespace, retaining protected character
+ * positions. A partial overlap protects the whole handle; an email substring
+ * in a separate quote has no bearing on a standalone prose handle. */
+export function hasProtectedClipboardMentions(
+  html: string,
+  plain: string,
+  names: readonly string[],
+) {
+  if (!html || !names.length) return false;
+  const { body, hadProtectedMarkup } = externalClipboardBody(html, plain);
+  if (!hadProtectedMarkup) return false;
+  const compact = (text: string) => text.replace(/\s+/gu, "");
+  let copied = "";
+  // Prefix counts make overlap checks constant-time, even for nested markup.
+  const protectedCount = [0];
+  const walk = (node: Node, protectedText = false) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = compact(node.textContent ?? "");
+      copied += text;
+      for (let i = 0; i < text.length; i++)
+        protectedCount.push(
+          (protectedCount.at(-1) ?? 0) + Number(protectedText),
+        );
+      return;
+    }
+    const blocked =
+      protectedText ||
+      (node instanceof Element && node.matches(protectedClipboardSelector));
+    for (const child of node.childNodes) walk(child, blocked);
+  };
+  walk(body);
+  if (copied !== compact(plain)) return true;
+  const positions = [0];
+  for (let i = 0; i < plain.length; i++)
+    positions.push(
+      (positions.at(-1) ?? 0) + Number(!/\s/u.test(plain[i] ?? "")),
+    );
+  const handles = new Set(names.map(foldName));
+  return pastedHandles(plain).some(
+    ({ start, end, name }) =>
+      handles.has(foldName(name)) &&
+      protectedCount[positions[end] ?? 0] !==
+        protectedCount[positions[start] ?? 0],
+  );
+}
+
 const tokenPattern =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc\u3005\u3006]|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc\u3005\u3006])[\p{L}\p{N}_])+|[^\s\u200b\ufeff]/gu;
 const wordPattern = /^[\p{L}\p{N}_]+$/u;
@@ -507,15 +606,20 @@ function alignTokens(
   return out;
 }
 
-function markdownRanges(plain: string): {
-  blocked: TextRange[];
-  inlineCodes: TextRange[];
-  bareHosts: TextRange[];
-} {
+/** `undefined` past the parse limits, where the scan has no tree to find code
+ * and links in. */
+function markdownRanges(plain: string):
+  | {
+      blocked: TextRange[];
+      inlineCodes: TextRange[];
+      bareHosts: TextRange[];
+    }
+  | undefined {
   const blocked: TextRange[] = [];
   const inlineCodes: TextRange[] = [];
   const bareHosts: TextRange[] = [];
-  const { tree } = scanMarkdown(plain);
+  const { tree, tooDeep } = scanMarkdown(plain);
+  if (tooDeep) return;
   const pending = [tree];
   while (pending.length) {
     const node = pending.pop();
@@ -682,16 +786,15 @@ function boundaryIsBlock(
   return false;
 }
 
-/** External HTML contributes web links, never Buzz identity metadata or styling. */
-export function externalLinkMarkdown(
-  html: string,
-  plain?: string,
-): string | undefined {
-  if (!html) return;
+/** Shared text normalization for external links and mention protection. */
+function externalClipboardBody(html: string, plain?: string) {
   const body = new DOMParser().parseFromString(
     /<(?:html|head|body)\b/i.test(html) ? html : `<body>${html}</body>`,
     "text/html",
   ).body;
+  // Remember protection before cleanup can remove it. If that removal makes
+  // the flavors disagree, the mention guard must still require alignment.
+  const hadProtectedMarkup = !!body.querySelector(protectedClipboardSelector);
   // Remove non-content, hidden, and styling-only elements before reading links
   // or text so hidden/scripted markup can never inject text or hijack a link.
   for (const node of body.querySelectorAll(
@@ -727,6 +830,16 @@ export function externalLinkMarkdown(
         emojiNode.replaceWith(body.ownerDocument.createTextNode(emoji));
     }
   }
+  return { body, hadProtectedMarkup };
+}
+
+/** External HTML contributes web links, never Buzz identity metadata or styling. */
+export function externalLinkMarkdown(
+  html: string,
+  plain?: string,
+): string | undefined {
+  if (!html) return;
+  const { body } = externalClipboardBody(html, plain);
   const rawHrefs = new WeakMap<Element, string>();
   let linked = false;
   for (const element of body.querySelectorAll("*")) {
@@ -882,7 +995,9 @@ export function externalLinkMarkdown(
     matchedNonLinkWords === 0
   )
     return;
-  const { blocked, inlineCodes, bareHosts } = markdownRanges(plain);
+  const ranges = markdownRanges(plain);
+  if (!ranges) return;
+  const { blocked, inlineCodes, bareHosts } = ranges;
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   let tokenCursor = 0;
   for (const link of links) {

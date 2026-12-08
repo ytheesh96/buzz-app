@@ -15,6 +15,7 @@ import type { MessageComposerProps } from "../../../features/messages/MessageCom
 import type { RelaySession } from "../../../features/relay/session";
 import type { Contribution } from "../../../plugins/contributions";
 import { writeView } from "../../../shared/view-state";
+import { MENTION_END_KEYS } from "../../../features/messages/mention-draft";
 
 const empty = () => () => {};
 const alice = "a".repeat(64);
@@ -155,6 +156,7 @@ const completions: readonly Contribution<ComposerCompletion>[] = [
     id: "typeahead",
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "preview",
     title: "Mention",
     order: -10,

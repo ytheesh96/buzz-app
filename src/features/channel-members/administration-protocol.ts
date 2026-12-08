@@ -28,6 +28,8 @@ export type MemberAuthority = Readonly<{
   canManageSolo: boolean;
   canRemove: boolean;
   canRemoveOwnedAgent: boolean;
+  /** A person in a live DM, who may remove any agent from it. */
+  canRemoveDmAgent: boolean;
   /** A NIP-CL system channel, where administration may also add members. */
   system: boolean;
 }>;
@@ -101,7 +103,7 @@ export function memberAuthority(
     );
   const live = archived !== "true";
   // A DM is identified by its people: the relay lets no one remove another
-  // person, but lets an owner remove their own agent.
+  // person, but lets any person in it remove any agent.
   const activeChannel = type !== "dm" && live;
   const solo = !!soloLabels(channelIdentity(metadata).labels);
   return Object.freeze({
@@ -117,6 +119,12 @@ export function memberAuthority(
     canRemove: activeChannel && elevated.has(viewer),
     canRemoveOwnedAgent:
       live && !solo && !!roles[viewer] && roles[viewer] !== "unknown",
+    canRemoveDmAgent:
+      type === "dm" &&
+      live &&
+      !!roles[viewer] &&
+      roles[viewer] !== "unknown" &&
+      roles[viewer] !== "bot",
     system: type === "system",
   });
 }
@@ -142,7 +150,10 @@ export function canSetMemberRole(
   return current === "admin" || (current === "guest" && !!agentOwner);
 }
 
-/** Ownership permits removal only; it never grants role-edit authority. */
+/**
+ * Ownership permits removal only; it never grants role-edit authority. `owner`
+ * is the target's verified agent owner, so in a DM it marks an agent.
+ */
 export function canRemoveMember(
   state: MemberAuthority,
   viewer: string,
@@ -151,7 +162,9 @@ export function canRemoveMember(
 ) {
   const role = state.roles[key];
   return (
-    (state.canRemove || (state.canRemoveOwnedAgent && owner === viewer)) &&
+    (state.canRemove ||
+      (state.canRemoveDmAgent && !!owner) ||
+      (state.canRemoveOwnedAgent && owner === viewer)) &&
     key !== viewer &&
     !!role &&
     role !== "owner" &&

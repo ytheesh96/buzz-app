@@ -85,6 +85,7 @@ export const WorkspaceCompositionContext = createContext<
 
 export type RegionWorkspaceHost = Readonly<{
   sectionKey: string;
+  legacySectionKey?: string | undefined;
   collapsed: readonly string[];
   toggle(key: string, open: boolean): void;
 }>;
@@ -498,7 +499,17 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
     return null;
   const title = section.name;
   const collapseKey = `${host.sectionKey}:workspace:${section.id}`;
-  const open = !host.collapsed.includes(collapseKey);
+  const legacyCollapseKey = host.legacySectionKey
+    ? `${host.legacySectionKey}:workspace:${section.id}`
+    : undefined;
+  const open =
+    !host.collapsed.includes(collapseKey) &&
+    (!legacyCollapseKey || !host.collapsed.includes(legacyCollapseKey));
+  const toggleWorkspace = (nextOpen: boolean) => {
+    if (legacyCollapseKey && host.collapsed.includes(legacyCollapseKey))
+      host.toggle(legacyCollapseKey, true);
+    host.toggle(collapseKey, nextOpen);
+  };
   const leading = props.headerLeading
     ? {
         ...props.headerLeading,
@@ -587,7 +598,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
     setRemoveError("");
     try {
       await preferences.removeSection(section.id);
-      host.toggle(collapseKey, true);
+      toggleWorkspace(true);
       if (mounted.current) setRemoveOpen(false);
     } catch (error) {
       if (mounted.current)
@@ -723,7 +734,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
       summary=""
       expanded={open}
       controls={panelId}
-      onToggle={() => host.toggle(collapseKey, !open)}
+      onToggle={() => toggleWorkspace(!open)}
     />
   );
   const newTask = onNewTask && (

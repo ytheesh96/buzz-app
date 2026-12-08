@@ -58,6 +58,7 @@ import {
 import { DocTitle } from "./DocTitle";
 import readerStyles from "./DocsPage.module.css";
 import { DocMarkdown } from "./DocMarkdown";
+import { DocImageNotice, useDocImages } from "./doc-images";
 import styles from "./WorkingDocs.module.css";
 import type { DocumentView } from "./working-route";
 
@@ -73,6 +74,7 @@ export type CreatedDoc = {
   doc: Doc;
   focus: DocFocus | undefined;
   source: boolean;
+  imagesShown: boolean;
 };
 
 const nothing = () => {};
@@ -124,6 +126,13 @@ export function DocDocument({
   );
   const [localEditing, setLocalEditing] = useState(true);
   const [source, setSource] = useState(created?.source ?? false);
+  const { images, notice } = useDocImages({
+    session: workspace.session,
+    markdown,
+    channel: address.channel,
+    active,
+    initiallyShown: created?.imagesShown,
+  });
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const pendingFocus = useRef(created?.focus);
   const needsFocus = useRef(true);
@@ -160,7 +169,6 @@ export function DocDocument({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const [historySelection, setHistorySelection] = useState<{
     revision: string;
-    offset: number;
   }>();
   const shareTrigger = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -443,15 +451,10 @@ export function DocDocument({
     if (!deletedParent || retainedVersion) return;
     const controller = new AbortController();
     void workspace
-      .history(address, 0, controller.signal)
-      .then(({ revisions }) => {
+      .revision(address, deletedParent, controller.signal)
+      .then((revision) => {
         controller.signal.throwIfAborted();
-        setRetained(
-          revisions.find(
-            (revision) =>
-              revision.revision === deletedParent && !revision.deleted,
-          ),
-        );
+        if (!revision.deleted) setRetained(revision);
       })
       .catch(() => {
         if (!controller.signal.aborted) setRetainedReadFailed(true);
@@ -843,14 +846,13 @@ export function DocDocument({
                   <DocHistoryMenu
                     doc={doc}
                     workspace={workspace}
-                    onSelect={(revision, offset) => {
-                      setHistorySelection({ revision, offset });
+                    onSelect={(revision) => {
+                      setHistorySelection({ revision });
                       setLocalDialog("history");
                       presentation.current.onViewChange?.({
                         edit: editing,
                         dialog: "history",
                         revision,
-                        offset,
                       });
                     }}
                   />
@@ -885,8 +887,10 @@ export function DocDocument({
             ref={body}
             className={source && editing ? styles.sourceBody : styles.stack}
           >
+            {notice && !(source && editing) && <DocImageNotice {...notice} />}
             <DocEditor
               ref={editor}
+              images={images}
               source={source}
               onSourceChange={setSource}
               toolbarTarget={toolbarTarget}
@@ -905,6 +909,7 @@ export function DocDocument({
                 community={community}
                 onOpen={onOpen}
                 session={workspace.session}
+                images={images}
                 openLink={onOpenLink}
               />
             </DocEditor>
@@ -1035,6 +1040,7 @@ export function DocDocument({
             }
           >
             <DocRevisionPreview
+              key={conflict.revision}
               revision={conflict}
               workspace={workspace}
               label="Latest revision"

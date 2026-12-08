@@ -27,7 +27,6 @@ import {
 } from "../../features/relay/recovery";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
 import {
   EntityFailure,
   entityFailure,
@@ -54,7 +53,7 @@ import type {
   CodeBlockRenderer,
   ContributionReader,
 } from "../../features/conversation/contracts";
-import { guardDocument } from "../../features/markdown/guard";
+import { fitsDocumentRenderBudget } from "../../features/markdown/document-profile";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -691,10 +690,7 @@ export function Body({
   scope: NavigationScope;
 }) {
   const codeBlocks = useContext(RepoCodeBlocks);
-  const plain = useMemo(
-    () => !guardDocument(text, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
-    [text],
-  );
+  const plain = useMemo(() => !fitsDocumentRenderBudget(text, PROFILE), [text]);
   const urlTransform = useMemo(
     () => (url: string) => {
       if (isBuzzLink(url)) return buzzLinkTarget(url, scope) ? url : "";

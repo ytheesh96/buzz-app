@@ -66,6 +66,7 @@ import {
 import { directMessageRefusal } from "../src/features/relay/direct-message-policy.ts";
 import { SocketRequestError } from "../src/features/relay/socket-requests.ts";
 import { CANVAS_MAX_EVENT_BYTES } from "../src/features/channel-templates/canvas-limits.ts";
+import { artifactFrameLimit } from "../src/features/relay/artifact-event-limits.ts";
 import {
   ARTIFACT_SYNC_MAX_VIEWS,
   artifactSyncFilter,
@@ -120,6 +121,7 @@ import {
   SIDEBAR_UPLOAD_MS,
   SIDEBAR_UPLOAD_SLOTS,
 } from "./sidebar-preferences.mjs";
+import { createSignatureVerifierPool } from "./verify-signatures.mjs";
 import { createHostAdmission } from "../src/features/relay/host-admission.ts";
 import { relayKlipySearchPath } from "../src/features/relay/gif-capability.ts";
 import {
@@ -138,6 +140,9 @@ import {
 } from "../src/features/relay/live.ts";
 import {
   communityDestination,
+  parseRelayPolicy,
+  assertRelayAllowed,
+  assertRelayRemovable,
   parseCommunityAliases,
   relayOrigin,
 } from "../src/features/communities/destination.ts";
@@ -183,8 +188,47 @@ function validProfilePicture(value) {
 const MAX_FILTERS = 4,
   MAX_LIMIT = 500,
   MAX_INFLIGHT = 10,
+  MAX_VERIFY_CLAIMS = 4096,
+  MAX_VERIFY_BYTES = 2 * 1024 * 1024,
   UPSTREAM_TIMEOUT_MS = 20000,
   KEEPALIVE_MS = 60000;
+
+async function handleVerifySignatures(req, res, cancel, verifier) {
+  let raw = "";
+  let bytes = 0;
+  req.setEncoding("utf8");
+  for await (const part of req) {
+    bytes += Buffer.byteLength(part);
+    if (bytes > MAX_VERIFY_BYTES)
+      return json(res, 413, {
+        error: "Signature verification request is too large",
+      });
+    raw += part;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return json(res, 400, { error: "Invalid signature verification request" });
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.claims))
+    return json(res, 400, { error: "Invalid signature verification request" });
+  if (parsed.claims.length > MAX_VERIFY_CLAIMS)
+    return json(res, 413, {
+      error: "Signature verification request has too many claims",
+    });
+  cancel.signal.throwIfAborted();
+  let checked;
+  try {
+    checked = await verifier.verify(parsed.claims, cancel.signal);
+  } catch (error) {
+    if (error?.code === "VERIFY_BUSY")
+      return json(res, 503, { error: "Signature verifier is busy" });
+    throw error;
+  }
+  cancel.signal.throwIfAborted();
+  return json(res, 200, checked);
+}
 
 /** Warm, long-lived upstream connections. Node's default pool drops idle sockets after
  * four seconds, so every send after a short pause paid DNS + TCP + TLS again; a cold
@@ -352,8 +396,15 @@ async function relayAuthority(fetch, relay) {
     soloMemberRoleUpdates:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-solo-member-role"),
+    // kind:41011 `["history","agents"]`: agents join a DM in place, or
+    // nothing changes. Older relays ignore the tag and may start another DM.
+    directMessageAgents:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-dm-agents"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
+    artifactSummaries: nip11.artifacts?.summary?.version === 1,
+    artifactFrameBytes: artifactFrameLimit(nip11),
     artifactSupport:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-ar"),
@@ -361,6 +412,10 @@ async function relayAuthority(fetch, relay) {
     searchSort:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-search-sort"),
+    // Bridge search accepts `search_from: "people" | "agents"`.
+    searchFrom:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-search-from"),
     // NIP-PM is not advertised: a relay without it refuses the commands. Its
     // lists are verified by `self`, so without it no pin can be shown.
     pins: nip11.self === author,
@@ -905,6 +960,7 @@ export function relayBrokerPlugin({
   browserOrigin,
   relayUrl,
   communityAliases,
+  relayPolicy,
   identity = () => loadIdentity(authorizedViewer),
   authority = relayAuthority,
   upstreamFetch,
@@ -936,6 +992,7 @@ export function relayBrokerPlugin({
       "browserOrigin must be an HTTPS origin without credentials, path, query, or fragment.",
     );
   const aliases = parseCommunityAliases(communityAliases);
+  const trust = parseRelayPolicy(relayPolicy);
   const defaultRelay = relayUrl?.trim() ? relayOrigin(relayUrl) : undefined;
   return {
     name: "buzz-relay-broker",
@@ -1060,6 +1117,7 @@ export function relayBrokerPlugin({
       const sidebarMutations = new Map();
       const streams = new Map();
       const admissions = createHostAdmission();
+      const verifier = createSignatureVerifierPool();
       const builderlab = createBuilderlab({
         key: () => key,
         ...builderlabOptions,
@@ -1068,6 +1126,7 @@ export function relayBrokerPlugin({
         builderlab.signOut();
         for (const { close } of streams.values()) close();
         archive?.close();
+        verifier.close();
         key.fill(0);
 
         void upstream.close();
@@ -1244,7 +1303,7 @@ export function relayBrokerPlugin({
               const value = JSON.parse(raw).url;
               if (typeof value !== "string")
                 throw new Error("Enter a relay URL");
-              const destination = communityDestination(value, aliases);
+              const destination = communityDestination(value, aliases, trust);
               registered.set(destination.id, destination.url);
               return json(res, 200, destination);
             } catch (error) {
@@ -1305,12 +1364,21 @@ export function relayBrokerPlugin({
               });
             }
           }
+          if (
+            url.pathname === "/api/relay/verify-signatures" &&
+            req.method === "POST"
+          )
+            return await handleVerifySignatures(req, res, cancel, verifier);
           const parts = url.pathname.split("/").filter(Boolean);
           const scoped = parts.length === 4;
           let id;
           try {
             id = scoped
-              ? communityDestination(decodeURIComponent(parts[2]), aliases).id
+              ? communityDestination(
+                  decodeURIComponent(parts[2]),
+                  aliases,
+                  trust,
+                ).id
               : undefined;
           } catch {
             return json(res, 400, { error: "Invalid community" });
@@ -1322,6 +1390,11 @@ export function relayBrokerPlugin({
                 ? "Register this community first"
                 : "Select a community or configure BUZZ_RELAY_URL for unscoped requests",
             });
+          try {
+            assertRelayAllowed(relay, trust);
+          } catch (error) {
+            return json(res, 403, { error: error.message });
+          }
           const route = scoped ? `/api/relay/${parts[3]}` : url.pathname;
           if (route === "/api/relay/identity" && req.method === "GET")
             return json(res, 200, { viewer });
@@ -1792,6 +1865,8 @@ export function relayBrokerPlugin({
               sidebarMuteWrites: true,
               channelKit: true,
               channelIdentity: (await getAuthority(relay)).channelIdentity,
+              directMessageAgents: (await getAuthority(relay))
+                .directMessageAgents,
               readState: true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
@@ -2325,6 +2400,7 @@ export function relayBrokerPlugin({
                     interestRevision: stream.interestRevision,
                   }),
               },
+              (claims, signal) => verifier.verify(claims, signal),
               socketFactory,
               principal.live,
               undefined,
@@ -2496,7 +2572,10 @@ export function relayBrokerPlugin({
             }
             const headers = {
               "Content-Type": download ? "application/octet-stream" : mediaType,
-              "Cache-Control": "private, max-age=3600",
+              "Cache-Control":
+                url.searchParams.get("cache") === "no-store"
+                  ? "no-store"
+                  : "private, max-age=3600",
               "X-Content-Type-Options": "nosniff",
               ...(download ? { "Content-Disposition": "attachment" } : {}),
               ...(upstream.headers.get("content-length")
@@ -2907,6 +2986,7 @@ export function relayBrokerPlugin({
             if (!scoped)
               return json(res, 400, { error: "Select a community first" });
             try {
+              if (leave) assertRelayRemovable(relay, trust);
               // The viewer's own leave request has one shape; the body carries nothing.
               if (inviteList) invitePath = inviteListPath(filters);
               filters = invite
@@ -3292,7 +3372,17 @@ export function relayBrokerPlugin({
             !readPublishing &&
             !snapshot &&
             !channelActivity &&
-            !validFilters(filters)
+            !validFilters(filters) &&
+            !(
+              route === "/api/relay/query" &&
+              Array.isArray(filters) &&
+              filters.length === 1 &&
+              filters[0]?.artifact === "summary" &&
+              ["current", "head", "history"].includes(
+                filters[0].query?.artifact,
+              ) &&
+              validFilters([filters[0].query])
+            )
           )
             return json(res, 400, { error: "Read filter rejected" });
           if (publishing || readPublishing) {
@@ -3339,7 +3429,11 @@ export function relayBrokerPlugin({
                 failure?.sent === false &&
                 (failure.reason?.startsWith("invalid:") ||
                   ([40010, 40011].includes(filters.kind) &&
-                    failure.reason?.startsWith("restricted:"))) &&
+                    failure.reason?.startsWith("restricted:")) ||
+                  // A policy refusal of read state is not a lost send, so
+                  // the client must not resend it on its own.
+                  (readPublishing &&
+                    /^(blocked|restricted):/.test(failure.reason ?? ""))) &&
                 !(
                   readPublishing &&
                   failure.refusal === READ_STATE_TIMESTAMP_REFUSAL

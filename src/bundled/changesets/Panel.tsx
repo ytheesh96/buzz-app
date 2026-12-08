@@ -13,7 +13,7 @@ import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { Select } from "../../shared/design-system/ui/Select";
-import { DiffViewer } from "../diffs/DiffViewer";
+import { LazyDiffViewer as DiffViewer } from "../diffs/LazyDiffViewer";
 import { parsePatch } from "../diffs/parse";
 import type { ChangedFile } from "./git";
 import { parseTarget } from "./target";

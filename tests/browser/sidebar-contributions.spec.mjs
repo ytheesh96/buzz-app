@@ -177,6 +177,142 @@ test.describe("plugin sidebar contributions", () => {
     },
   );
 
+  appTest(
+    "moves a contributed card among Buzz's own sections",
+    async ({ page, app }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/work";
+      const before = await order();
+      // Team takes rows, which can't move in this host: cards still land by it.
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      const from = await source.locator("summary").boundingBox();
+      if (!from) throw new Error("The card header is unavailable");
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, from.y - 12, {
+        steps: 3,
+      });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
+      // Above the section's header middle lands before it.
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
+      await page.mouse.up();
+
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
+      // The move stays local: Buzz's own sections keep their order.
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect.poll(order).toEqual(after);
+    },
+  );
+
+  appTest(
+    "moves a card without a header by its body",
+    async ({ page, app }) => {
+      await page.addInitScript(() => {
+        window.fixtureHeaderlessCard = true;
+      });
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/agenda";
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const body = source.getByRole("group", { name: "Agenda" });
+      await expect(body).toBeVisible();
+      const before = await order();
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      await body.scrollIntoViewIfNeeded();
+      await expect(body).toBeInViewport({ ratio: 1 });
+      const header = await destination.locator("summary").boundingBox();
+      const tall = await body.boundingBox();
+      if (!header || !tall) throw new Error("The cards are unavailable");
+      // Tall enough that a preview the size of the body would show.
+      expect(tall.height).toBeGreaterThan(header.height * 4);
+
+      // Grab its text, well below the body's top edge.
+      const grab = await source.getByText("Retro").boundingBox();
+      if (!grab) throw new Error("The card's text is unavailable");
+      const x = grab.x + grab.width / 2;
+      const y = grab.y + grab.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 12, { steps: 3 });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // The preview is the card's header alone, under the pointer.
+      const preview = await page
+        .locator("[data-card-drag-preview]")
+        .boundingBox();
+      if (!preview) throw new Error("The drag preview is unavailable");
+      expect(preview.height).toBeLessThan(header.height * 2);
+      expect(preview.y).toBeLessThan(y - 12);
+      expect(preview.y + preview.height).toBeGreaterThan(y - 12);
+
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
+      await page.mouse.up();
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
+
+      // After the drag, the card's controls and fields take clicks again.
+      const prepared = source.getByRole("checkbox", { name: "Prepared" });
+      await prepared.click();
+      await expect(prepared).toBeChecked();
+      const note = source.getByRole("textbox", { name: "Agenda note" });
+      await note.click();
+      await page.keyboard.type("Bring slides");
+      await expect(note).toHaveValue("Bring slides");
+
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect.poll(order).toEqual(after);
+    },
+  );
+
   appTest.describe("failed section icon recovery", () => {
     appTest.use({ expectedSidebarIconFailure: true });
 

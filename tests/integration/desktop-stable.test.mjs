@@ -60,7 +60,7 @@ test("stable tags build from main history with the tag's version, never preview 
   const { on, jobs } = workflow("desktop-stable.yml");
   assert.deepEqual(on, { push: { tags: ["v[0-9]*", "!v*-preview.*"] } });
   assert.equal(jobs.source.if, "github.repository == 'block/buzz-app'");
-  assert.equal(jobs.desktop.uses, "./.github/workflows/desktop-build.yml");
+  assert.equal(jobs.desktop.uses, "$/.github/workflows/desktop-build.yml");
   assert.deepEqual(jobs.desktop.needs, "source");
   assert.equal(
     jobs.desktop.with.release_version,

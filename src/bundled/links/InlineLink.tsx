@@ -22,12 +22,7 @@ import {
   HashIcon,
   LockIcon,
 } from "../../shared/design-system/icons/index";
-import {
-  useContext,
-  useEffect,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useContext, useEffect, type ReactNode } from "react";
 import {
   LinkLabelContext,
   LinkContentContext,
@@ -161,24 +156,6 @@ const icons = {
   message: ThreadIcon,
   thread: ThreadIcon,
 };
-
-/** Anchor wrapper for the isolated lab; messages use LinkLabel in a host-owned anchor. */
-export function InlineLink({
-  href,
-  children,
-  ...props
-}: Omit<ComponentProps<"a">, "className" | "children"> & {
-  href: string;
-  children?: string;
-}) {
-  const kind = linkKind(href);
-  if (!kind) return <>{children ?? href}</>;
-  return (
-    <a {...props} href={href} className={styles.link} data-kind={kind}>
-      <LinkLabel href={href} label={children ?? href} />
-    </a>
-  );
-}
 
 export function LinkLabel({
   href,

@@ -204,7 +204,7 @@ it("mints a bounded invite and surfaces relay refusals", async () => {
     await screen.findByDisplayValue("https://primary.example/invite/abc"),
   ).toBeVisible();
   expect(calls.filter((c) => c.route === "invite")).toEqual([
-    { route: "invite", body: { ttl_secs: 3 * 24 * 60 * 60, max_uses: null } },
+    { route: "invite", body: { ttl_secs: 30 * 24 * 60 * 60, max_uses: null } },
   ]);
   // QR codes come from the native renderer; the browser host has none.
   expect(screen.queryByRole("img")).toBeNull();
@@ -231,7 +231,7 @@ it("mints a bounded invite and surfaces relay refusals", async () => {
     ),
   );
   expect(calls.filter((c) => c.route === "invite").at(-1)?.body).toEqual({
-    ttl_secs: 3 * 24 * 60 * 60,
+    ttl_secs: 30 * 24 * 60 * 60,
     max_uses: 1,
   });
   expect(
@@ -659,8 +659,8 @@ it("creates a fresh invite with unchanged limits after leaving the tab", async (
       .slice(-2)
       .map((call) => call.body),
   ).toEqual([
-    { ttl_secs: 3 * 24 * 60 * 60, max_uses: 1 },
-    { ttl_secs: 3 * 24 * 60 * 60, max_uses: 1 },
+    { ttl_secs: 30 * 24 * 60 * 60, max_uses: 1 },
+    { ttl_secs: 30 * 24 * 60 * 60, max_uses: 1 },
   ]);
 });
 

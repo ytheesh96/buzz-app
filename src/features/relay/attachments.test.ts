@@ -7,6 +7,7 @@ import {
   validateUploadResult,
 } from "./attachments";
 import { foldMessages, parseAttachments } from "./fold";
+import { jpegDimensions } from "./attachment-limits";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -453,6 +454,58 @@ it.each([
   await expect(
     readUploadResponse(Response.json({ error }, { status })),
   ).rejects.toMatchObject({ code });
+});
+
+it("reads JPEG size only from a well-formed frame header", () => {
+  // SOF0, 8-bit, height 5000, width 6000, one component.
+  const sof = [0xff, 0xc0, 0, 11, 8, 0x13, 0x88, 0x17, 0x70, 1, 1, 0x11, 0];
+  const jpeg = (...segments: number[][]) =>
+    new Uint8Array([0xff, 0xd8, ...segments.flat()]);
+  expect(jpegDimensions(jpeg(sof))).toEqual({ width: 6000, height: 5000 });
+  const app2 = [0xff, 0xe2, 0, 6, 73, 67, 67, 95];
+  expect(jpegDimensions(jpeg(app2, sof))).toEqual({
+    width: 6000,
+    height: 5000,
+  });
+  // Too short to hold a size, zero height, and a standalone EOI.
+  expect(
+    jpegDimensions(jpeg([0xff, 0xc0, 0, 2, 8, 0x17, 0x70, 0x13, 0x88])),
+  ).toBeUndefined();
+  expect(
+    jpegDimensions(jpeg([...sof.slice(0, 5), 0, 0, ...sof.slice(7)])),
+  ).toBeUndefined();
+  expect(jpegDimensions(jpeg([0xff, 0xd9, 0, 2], sof))).toBeUndefined();
+});
+
+it("tells an image over the relay's pixel limit from an oversized file", async () => {
+  await expect(
+    readUploadResponse(
+      Response.json({ error: "image dimensions too large" }, { status: 413 }),
+    ),
+  ).rejects.toMatchObject({ code: "dimensions" });
+  await expect(
+    readUploadResponse(Response.json({ code: "dimensions" }, { status: 413 })),
+  ).rejects.toMatchObject({ code: "dimensions" });
+  await expect(
+    readUploadResponse(
+      Response.json(
+        { error: "file too large: 9 bytes (max 8)" },
+        { status: 413 },
+      ),
+    ),
+  ).rejects.toMatchObject({ code: "size" });
+});
+
+it("lets a cancellation during a 413 body read propagate", async () => {
+  const abort = new DOMException("Cancelled", "AbortError");
+  const body = new ReadableStream({
+    pull() {
+      throw abort;
+    },
+  });
+  await expect(
+    readUploadResponse(new Response(body, { status: 413 })),
+  ).rejects.toBe(abort);
 });
 
 it("takes the broker's name for a refused type", async () => {

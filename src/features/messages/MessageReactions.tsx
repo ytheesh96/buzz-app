@@ -42,8 +42,6 @@ type Props = {
   inline: ContributionReader<InlineRenderer>;
 };
 const noSubscribe = () => () => {};
-const noOperations = Object.freeze([]);
-const empty = () => noOperations;
 
 function useReactionAction({ row, session, disabled }: Props) {
   const presented = useConversationPresentation();
@@ -58,15 +56,17 @@ function useReactionAction({ row, session, disabled }: Props) {
     },
     [],
   );
-  const operations = useSyncExternalStore(
-    session.outbox?.subscribe ?? noSubscribe,
-    session.outbox?.snapshot ?? empty,
-    session.outbox?.snapshot ?? empty,
-  );
   const blocksToggle = (item: OutgoingEvent) =>
-    ["sending", "failed", "unknown"].includes(item.delivery) &&
+    (item.delivery === "sending" ||
+      item.delivery === "failed" ||
+      item.delivery === "unknown") &&
     session.messages.reactionTarget(item.event) === row.id;
-  const busy = operations.some(blocksToggle);
+  const isBusy = () => session.outbox?.snapshot?.().some(blocksToggle) ?? false;
+  const busy = useSyncExternalStore(
+    session.outbox?.subscribe ?? noSubscribe,
+    isBusy,
+    isBusy,
+  );
   const mine = (content: string, emoji?: CustomEmoji) =>
     row.reactions
       .find(

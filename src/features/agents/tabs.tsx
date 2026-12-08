@@ -121,14 +121,11 @@ export function agentSections({
           recoveryProblem={history?.settingsProblem}
         >
           {(save) => {
-            const content = (
+            const tab = (
               <Component
                 agent={agent}
                 {...(role === "settings" && settingsSection
                   ? { settingsSection }
-                  : {})}
-                {...(role === "settings" && details
-                  ? { settingsContent: details }
                   : {})}
                 {...(conversation && { conversation })}
                 {...(role === "activity" &&
@@ -147,6 +144,19 @@ export function agentSections({
                   : {})}
               />
             );
+            // The host's rows go after the tab, never in it: they are forms,
+            // and one nested in the tab's form never submits its own.
+            const content =
+              role === "settings" &&
+              settingsSection !== "identity" &&
+              details ? (
+                <div className="grid gap-4">
+                  {tab}
+                  {details}
+                </div>
+              ) : (
+                tab
+              );
             return role === "settings" &&
               settingsSection !== "runtime" &&
               execution === "remote" ? (

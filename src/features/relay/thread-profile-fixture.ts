@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { setImmediate } from "node:timers/promises";
 import { getPublicKey } from "nostr-tools";
 import { createRelaySession } from "./session";
 import type { RelaySession } from "./session";
@@ -11,12 +12,21 @@ import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import type { SavedHead } from "./persistence";
 import type { ReadJournal } from "./read-state-storage";
-import { bounds, message, profile, roster } from "./testing";
+import {
+  bounds,
+  message,
+  nativeSignatureChecks,
+  profile,
+  roster,
+  threadWindowPage,
+} from "./testing";
 import { connectBrokerTransport } from "./transport";
 
+const scope = "https://relay.example";
+
 export const workload = {
-  version: 1,
-  scenario: "mounted-app-thread-open-reopen",
+  version: 2,
+  scenario: "mounted-app-thread-newest-10-open-reopen",
   replies: 128,
   newerHeadRows: 20,
   authors: 8,
@@ -29,7 +39,7 @@ export const workload = {
 } as const;
 
 /** Fixed PUBLIC test secrets; signing is setup, never measured processing. */
-export function threadData() {
+export async function threadData() {
   const key = (n: number) => {
     const secret = new Uint8Array(32);
     secret[31] = n;
@@ -72,6 +82,20 @@ export function threadData() {
     has_more: true,
     next_cursor: { created_at: oldestHead.created_at, id: oldestHead.id },
   });
+  const windowFilter: ReadFilter = {
+    thread_window: true,
+    kinds: [40002, 9],
+    "#h": ["a"],
+    "#e": [root.id],
+    depth_limit: 100,
+    limit: 10,
+    include_aux: true,
+  };
+  const window = await threadWindowPage(
+    { relay, viewer: viewer.pubkey, scope },
+    windowFilter,
+    [root, ...replies],
+  );
   // Event IDs commit to signed content; signature randomness is not workload drift.
   const hash = createHash("sha256")
     .update(
@@ -79,6 +103,7 @@ export function threadData() {
         [
           root,
           ...replies,
+          ...window,
           ...profiles,
           membership,
           ...headRows,
@@ -95,13 +120,15 @@ export function threadData() {
     replies,
     profiles,
     membership,
+    windowFilter,
+    window,
     headRows,
     headProfile,
     head,
     hash,
   };
 }
-export type ThreadData = ReturnType<typeof threadData>;
+export type ThreadData = Awaited<ReturnType<typeof threadData>>;
 
 type Request = {
   filters: ReadFilter[];
@@ -160,14 +187,19 @@ export async function threadSample(
           JSON.stringify({
             viewer: data.viewer.pubkey,
             relayAuthor: data.relay.pubkey,
+            relayUrl: scope,
           }),
         );
         return;
       }
       assert.equal(request.method, "POST");
-      assert.equal(request.url, "/api/relay/query");
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (request.url === "/api/relay/verify-signatures") {
+        response.end(JSON.stringify(nativeSignatureChecks(JSON.parse(body))));
+        return;
+      }
+      assert.equal(request.url, "/api/relay/query");
       const filters = JSON.parse(body) as ReadFilter[];
       const first = filters[0];
       let events: RelayEvent[];
@@ -204,35 +236,14 @@ export async function threadSample(
           if (filter.authors)
             assert.deepEqual(filter.authors, [data.viewer.pubkey]);
         events = [];
+      } else if (first?.thread_window) {
+        assert.deepEqual(filters, [data.windowFilter]);
+        events = data.window;
       } else {
-        assert.deepEqual(first, { ids: [data.root.id], "#h": ["a"], limit: 1 });
-        assert.ok(filters.length === 1 || filters.length === 2);
+        assert.deepEqual(filters, [
+          { ids: [data.root.id], "#h": ["a"], limit: 1 },
+        ]);
         events = [data.root];
-        const page = filters[1];
-        if (page) {
-          const cursor = data.replies.findIndex(
-            (r) => r.id === page.thread_cursor_id,
-          );
-          if (page.thread_cursor_id !== undefined) {
-            assert.ok(cursor >= 0);
-            assert.equal(page.thread_cursor, data.replies[cursor]?.created_at);
-          }
-          assert.deepEqual(page, {
-            kinds: [40002, 40008, 9],
-            "#h": ["a"],
-            "#e": [data.root.id],
-            depth_limit: 100,
-            limit: 50,
-            include_aux: true,
-            ...(cursor >= 0
-              ? {
-                  thread_cursor: data.replies[cursor]?.created_at,
-                  thread_cursor_id: data.replies[cursor]?.id,
-                }
-              : {}),
-          });
-          events.push(...data.replies.slice(cursor + 1, cursor + 51));
-        }
       }
       const payload = JSON.stringify(
         corrupt && events[0]?.id === data.root.id
@@ -350,6 +361,7 @@ export async function threadSample(
       const observe = () => {
         const snapshot = view.snapshot();
         if (
+          !snapshot.resumed &&
           snapshot.root &&
           snapshot.replies.length &&
           firstRowsMs === undefined
@@ -359,7 +371,8 @@ export async function threadSample(
           done.reject(fixtureError ?? new Error(snapshot.error));
         if (
           snapshot.status === "ready" &&
-          !snapshot.canLoadMore &&
+          !snapshot.resumed &&
+          snapshot.replies.length === 10 &&
           data.profiles.every((p) =>
             owner.session.profiles.snapshot().has(p.pubkey),
           )
@@ -378,6 +391,14 @@ export async function threadSample(
         observe();
         await deadline(done.promise);
         await deadline(mounted.settled());
+        // A byline can finish loading its profile before its status read settles.
+        const signal = AbortSignal.timeout(10_000);
+        while (
+          owner.session.profiling
+            .snapshot()
+            .some((span) => span.outcome === "pending")
+        )
+          await setImmediate(undefined, { signal });
         const completeMs = performance.now() - start;
         const cpuUsed = process.cpuUsage(cpu);
         await mounted.rendered();
@@ -387,7 +408,7 @@ export async function threadSample(
         assert.equal(snapshot.root?.id, data.root.id);
         assert.deepEqual(
           snapshot.replies.map((r) => r.id),
-          data.replies.map((r) => r.id),
+          data.replies.slice(-10).map((r) => r.id),
         );
         assertProjection(
           data,
@@ -395,6 +416,7 @@ export async function threadSample(
           snapshot.replies,
           owner.session.profiles.snapshot(),
         );
+        assert.equal(snapshot.canLoadMore, true);
         assert.equal(snapshot.limited, false);
         assert.equal(snapshot.error, undefined);
         const timings = owner.session.profiling.snapshot();
@@ -410,21 +432,25 @@ export async function threadSample(
           mode === "cold" ? 1 : 0,
         );
         assert.equal(
-          trace.filter((r) => r.filters.length === 2 && !lookup(r.filters))
-            .length,
-          4,
-          "three data pages plus empty continuation",
+          trace.filter((r) => r.filters[0]?.thread_window).length,
+          1,
+          "one newest window per opening",
         );
         assert.equal(
           trace.filter(
             (r) =>
               r.filters.length === 1 && r.filters[0]?.ids && !lookup(r.filters),
           ).length,
-          mode === "cold" ? 1 : 0,
+          mode === "cold" ? 2 : 1,
         );
-        assert.equal(
-          trace.filter((r) => r.filters[0]?.kinds?.includes(0)).length,
-          mode === "cold" ? 1 : 0,
+        const profileAuthors = trace.flatMap((r) =>
+          r.filters.flatMap((f) =>
+            f.kinds?.includes(0) ? (f.authors ?? []) : [],
+          ),
+        );
+        assert.deepEqual(
+          profileAuthors.sort(),
+          mode === "cold" ? data.profiles.map((p) => p.pubkey).sort() : [],
         );
         assert.equal(
           timings.filter((t) => t.stage === "read.verify").length,
@@ -504,7 +530,7 @@ export function assertProjection(
 ) {
   assert.ok(root);
   const rows = [root, ...replies];
-  const source = [data.root, ...data.replies];
+  const source = [data.root, ...data.replies.slice(-10)];
   assert.equal(rows.length, source.length);
   rows.forEach((row, i) => {
     const event = source[i];

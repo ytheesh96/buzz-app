@@ -49,3 +49,15 @@ export function publicMessageNeighbor(
   }
   return undefined;
 }
+
+/** The newest row passing `test`, without copying every row before it. */
+export function newestRow(
+  rows: readonly ChannelMessage[],
+  test: (row: ChannelMessage) => boolean,
+) {
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (row && test(row)) return row;
+  }
+  return undefined;
+}

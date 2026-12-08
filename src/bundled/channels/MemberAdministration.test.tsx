@@ -464,6 +464,7 @@ it("cancels an addition from the split menu and retains the search and keyboard 
   await t.user.click(
     screen.getByRole("button", { name: /^Add Morgan .* as$/ }),
   );
+  await screen.findByRole("menu");
   await t.user.keyboard("{Escape}");
   await vi.waitFor(() =>
     expect(
@@ -922,10 +923,10 @@ it("keeps removal in a View only Solo chat without showing role choices", async 
 });
 it.each([
   ["their own agent", true, "own", true],
-  ["another's agent", true, "other", false],
+  ["another's agent", true, "other", true],
   ["a person", false, undefined, false],
 ] as const)(
-  "in a DM, offers removal of %s only when the viewer owns it",
+  "in a DM, offers removal of %s only when it is an agent",
   async (_, agent, ownership, removable) => {
     const t = await setup(
       "member",

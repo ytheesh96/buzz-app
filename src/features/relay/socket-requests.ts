@@ -24,6 +24,8 @@ export class SocketRequestError extends Error {
 type Publication = {
   event: VerifiedEvent;
   sent: boolean;
+  /** Checked at dispatch: false holds the publication queued. */
+  ready?: (() => boolean) | undefined;
   finish(receipt?: string, error?: Error): void;
 };
 /** Correlation only. The live owner supplies auth, socket, cooldown and recovery;
@@ -31,7 +33,11 @@ type Publication = {
 export function createSocketPublications(wake: () => void) {
   const pending = new Map<string, Publication>();
   return {
-    async publish(input: VerifiedEvent, signal: AbortSignal): Promise<string> {
+    async publish(
+      input: VerifiedEvent,
+      signal: AbortSignal,
+      ready?: () => boolean,
+    ): Promise<string> {
       if (signal.aborted)
         throw new SocketRequestError("Publication cancelled", false);
       const event = eventDto(input);
@@ -69,6 +75,7 @@ export function createSocketPublications(wake: () => void) {
         const job: Publication = {
           event,
           sent: false,
+          ready,
           finish(receipt, error) {
             if (pending.get(event.id) !== job) return;
             pending.delete(event.id);
@@ -85,7 +92,9 @@ export function createSocketPublications(wake: () => void) {
       });
     },
     next() {
-      const jobs = [...pending.values()];
+      const jobs = [...pending.values()].filter(
+        (job) => job.sent || !job.ready || job.ready(),
+      );
       const sent = jobs.filter((job) => job.sent);
       if (sent.length >= 3) return;
       // Keep one in-flight slot available for conversation events under artifact load.

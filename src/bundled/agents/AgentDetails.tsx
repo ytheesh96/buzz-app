@@ -50,6 +50,10 @@ import {
   PopoverPopup,
 } from "../../shared/design-system/ui/Popover";
 import type { CommunityReader } from "../../features/communities/service";
+import {
+  communityDestination,
+  RelayPolicyError,
+} from "../../features/communities/destination";
 import { communityPresentation } from "../../features/communities/community-icon";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -78,6 +82,7 @@ import type { HistoryPresentation } from "../../features/agents/history-presenta
 import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
+import { AgentMcpServers } from "./AgentMcpServers";
 
 /** The bundled harnesses that start an agent with its own variables. */
 const OWN_ENV_TYPES = new Set([
@@ -667,6 +672,16 @@ export function AgentDetails({
                   )}
                   {agent.place === "here" &&
                     !agent.protection &&
+                    type?.mcpServers && (
+                      <AgentMcpServers
+                        agents={agents}
+                        agent={agent}
+                        capability={type.mcpServers}
+                        restartAgent={() => agents.restartAgent(agent.pubkey)}
+                      />
+                    )}
+                  {agent.place === "here" &&
+                    !agent.protection &&
                     type &&
                     OWN_ENV_TYPES.has(type.pluginId) && (
                       <AgentEnvironment
@@ -710,7 +725,16 @@ function SharedSettingsNotice({
   );
   const memberships = agents
     .memberships(agent.pubkey)
-    .filter((membership) => !membership.deleting)
+    .filter((membership) => {
+      if (membership.deleting) return false;
+      try {
+        communityDestination(membership.origin);
+        return true;
+      } catch (error) {
+        if (error instanceof RelayPolicyError) return false;
+        throw error;
+      }
+    })
     .sort((a, b) => Number(b.key === agent.key) - Number(a.key === agent.key));
   if (memberships.length < 2) return null;
   const items = memberships.map(({ origin }) => ({

@@ -193,6 +193,10 @@ test("expired QR refreshes automatically and leaving stops it", async ({
 
 test("pairing positions stay fixed across states", async ({ page, app }) => {
   await settings(page, app);
+  // Let the fixture's start() write its own QR before replacing it.
+  await expect(
+    page.getByAltText("Scan this QR code with Buzz on your phone"),
+  ).toBeVisible();
   for (const width of [1440, 800]) {
     await page.setViewportSize({ width, height: 1000 });
     await phone(page, { phase: "connecting" });
@@ -222,15 +226,19 @@ test("pairing positions stay fixed across states", async ({ page, app }) => {
 test("reduced motion removes QR animation styles", async ({ page, app }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await settings(page, app);
+  const qr = page.getByAltText("Scan this QR code with Buzz on your phone");
+  // Wait for the fixture's own start to publish its QR, or it replaces ours.
+  await expect(qr).toBeVisible();
   await phone(page, {
     phase: "qr",
     svg: '<svg xmlns="http://www.w3.org/2000/svg"><style>circle { animation: reveal 58ms; }</style><circle r="1"/></svg>',
     uri: "nostrpair://fixture",
   });
-  const qr = page.getByAltText("Scan this QR code with Buzz on your phone");
   await expect
     .poll(async () => decodeURIComponent(await qr.getAttribute("src")))
-    .not.toContain("<style>");
+    .toBe(
+      'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>',
+    );
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect
     .poll(async () => decodeURIComponent(await qr.getAttribute("src")))
