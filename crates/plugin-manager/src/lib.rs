@@ -942,6 +942,11 @@ const RETIRED_INSTALLS: &[(&str, &str)] = &[(
     "xyz.block.community-marketplace",
     "buzz.community-marketplace",
 )];
+/// Installed plugin ids retired with no replacement plugin: the install is
+/// dropped and its on/off choice is not carried anywhere. Connectors v1
+/// (`local.buzz-host.connectors`) called buzz-host `connectors.*` RPCs that
+/// no host serves; per-agent MCP servers in Self-hosted Agents replace it.
+const DROPPED_INSTALLS: &[&str] = &["local.buzz-host.connectors"];
 /// Host-owned features stay reserved even though they have no catalog entries.
 const BUILT_IN: &[&str] = &["buzz.emoji", "buzz.mentions", "buzz.plugin-requests"];
 fn is_bundled(id: &str) -> bool {
@@ -951,6 +956,7 @@ fn is_reserved(id: &str) -> bool {
     BUILT_IN.contains(&id)
         || is_bundled(id)
         || RETIRED_INSTALLS.iter().any(|(old_id, _)| *old_id == id)
+        || DROPPED_INSTALLS.contains(&id)
         || is_org_bundled(id)
 }
 
@@ -1553,6 +1559,9 @@ impl Manager {
             }
         }
         let mut retired = false;
+        for id in DROPPED_INSTALLS {
+            retired |= r.installed.remove(*id).is_some();
+        }
         for (old_id, bundled_id) in RETIRED_INSTALLS {
             if let Some(old) = r.installed.remove(*old_id) {
                 r.bundled_overrides
@@ -2580,7 +2589,8 @@ mod tests {
 
     #[test]
     fn retired_install_ids_are_reserved_so_they_cannot_be_installed_again() {
-        for (old_id, _) in super::RETIRED_INSTALLS {
+        let retired = super::RETIRED_INSTALLS.iter().map(|(old_id, _)| *old_id);
+        for old_id in retired.chain(super::DROPPED_INSTALLS.iter().copied()) {
             assert!(super::is_reserved(old_id));
             let release = Release {
                 bytes: serde_json::to_vec(&serde_json::json!({
@@ -4547,6 +4557,61 @@ mod tests {
                 .unwrap();
                 assert!(saved["installed"].get(*old_id).is_none());
                 assert_eq!(saved["bundledOverrides"]["buzz.usage"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn dropped_installs_are_removed_without_touching_other_settings() {
+        // The v1 Connectors manifest as it shipped from buzz-host's feat/connectors branch.
+        let v1_connectors = serde_json::json!({
+            "id": "local.buzz-host.connectors",
+            "name": "Connectors",
+            "apiVersion": 1,
+            "description": "Add MCP servers once per machine and give them to the self-hosted agents you choose.",
+            "updates": { "defaultEnabled": true },
+            "discovery": { "category": "agent-tools", "tags": ["mcp", "connectors", "self-hosted"] },
+        });
+        assert!(super::DROPPED_INSTALLS.contains(&"local.buzz-host.connectors"));
+        for old_id in super::DROPPED_INSTALLS {
+            for was_enabled in [true, false] {
+                let temp = tempfile::tempdir().unwrap();
+                let profile = temp.path().join("profiles").join("upgrade");
+                fs::create_dir_all(&profile).unwrap();
+                let mut old = v1_connectors.clone();
+                old["id"] = (*old_id).into();
+                let registry = serde_json::json!({
+                    "version": 2,
+                    "bundledEnabled": true,
+                    "bundledOverrides": { "buzz.usage": true, "local.buzz-host": false },
+                    "installed": { (*old_id): {
+                        "manifest": old,
+                        "current": "0".repeat(64),
+                        "previous": null,
+                        "enabled": was_enabled,
+                    } },
+                });
+                fs::write(profile.join("registry.json"), registry.to_string()).unwrap();
+                let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+                let catalog = manager.catalog().unwrap();
+                assert!(catalog.plugins.iter().all(|p| p.manifest.id != *old_id));
+                let core = catalog
+                    .plugins
+                    .iter()
+                    .find(|p| p.manifest.id == "local.buzz-host")
+                    .map(|p| p.enabled);
+                assert_eq!(core, Some(false), "Self-hosted Agents keeps its own choice");
+                let saved: serde_json::Value = serde_json::from_slice(
+                    &fs::read(manager.storage_root().join("registry.json")).unwrap(),
+                )
+                .unwrap();
+                assert!(
+                    saved["installed"].get(*old_id).is_none(),
+                    "the drop is saved"
+                );
+                assert!(saved["bundledOverrides"].get(*old_id).is_none());
+                assert_eq!(saved["bundledOverrides"]["buzz.usage"], true);
+                assert_eq!(saved["bundledOverrides"]["local.buzz-host"], false);
             }
         }
     }
