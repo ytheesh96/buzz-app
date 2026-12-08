@@ -44,6 +44,7 @@ import {
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { LocalBuzzHostSection } from "../../app/LocalBuzzHostSection";
+import { MachineSectionsSlot } from "../../features/machine-sections/MachineSectionsSlot";
 import { useProfiles } from "../agents/AgentShareAccess";
 import { agentTarget } from "../agents/routes";
 import {
@@ -541,6 +542,13 @@ export function MachineInspector({
           Open agents
         </Button>
       </Section>
+
+      {!guest && (
+        <MachineSectionsSlot
+          machine={{ id: machine.id, name: machine.name, online }}
+          section={Section}
+        />
+      )}
 
       <Section title="Sharing">
         {guest ? (

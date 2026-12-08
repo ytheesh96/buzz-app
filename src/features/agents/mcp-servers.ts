@@ -8,8 +8,16 @@
 // published list never finds values meant for another definition.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+/** Which of a server's tools the agent gets: only `names` ("allow"), or all
+ * but `names` ("deny"). A name may use `*` and `?` as wildcards. Without
+ * it, every tool. */
+export type McpTools = Readonly<{
+  mode: "allow" | "deny";
+  names: readonly string[];
+}>;
+
 export type McpServer = Readonly<
-  { name: string; enabled: boolean; slot: string } & (
+  { name: string; enabled: boolean; slot: string; tools?: McpTools } & (
     | { transport: "stdio"; command: string; args: string[]; env: string[] }
     | { transport: "http"; url: string; headers: string[] }
   )
@@ -51,6 +59,49 @@ export function isHttpUrl(url: string) {
   }
 }
 
+/** A tool name, or a pattern with `*`/`?`, in a server's `tools`. */
+export const TOOL = /^[A-Za-z0-9_.:*?/-]{1,128}$/;
+/** The most names one server's `tools` holds. */
+export const MAX_TOOLS = 256;
+
+/** Whether `v` is an absent or well-formed `tools`. */
+export function isTools(v: unknown): v is McpTools | undefined {
+  if (v === undefined) return true;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const t = v as Record<string, unknown>;
+  return (
+    (t.mode === "allow" || t.mode === "deny") &&
+    isStrings(t.names) &&
+    t.names.length <= MAX_TOOLS &&
+    t.names.every((n) => TOOL.test(n))
+  );
+}
+
+const patterns = new Map<string, RegExp>();
+/** Whether tool `name` matches `pattern`, where `*` is any run and `?` any
+ * one character. */
+export function toolMatches(pattern: string, name: string) {
+  let re = patterns.get(pattern);
+  if (!re) {
+    re = new RegExp(
+      `^${pattern
+        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*")
+        .replace(/\?/g, ".")}$`,
+    );
+    patterns.set(pattern, re);
+  }
+  return re.test(name);
+}
+
+/** Whether the server's `tools` lets the agent have tool `name`. */
+export function toolAllowed(server: Pick<McpServer, "tools">, name: string) {
+  const tools = server.tools;
+  if (!tools) return true;
+  const hit = tools.names.some((p) => toolMatches(p, name));
+  return tools.mode === "allow" ? hit : !hit;
+}
+
 /** Whether `v` is a server a list can hold: the one check the form and the
  * parser share, so the owner can't save what a launch refuses. */
 export function isServer(v: unknown): v is McpServer {
@@ -59,6 +110,7 @@ export function isServer(v: unknown): v is McpServer {
   if (typeof s.name !== "string" || !NAME.test(s.name)) return false;
   if (typeof s.enabled !== "boolean") return false;
   if (typeof s.slot !== "string" || !SLOT.test(s.slot)) return false;
+  if (!isTools(s.tools)) return false;
   return s.transport === "stdio"
     ? typeof s.command === "string" &&
         s.command.trim() !== "" &&
@@ -304,6 +356,173 @@ export function claudeServers(list: McpList) {
         : { type: "http", url: s.url, headers: ref(s) },
     ]),
   );
+}
+
+const TOOL_NAMES = "buzz.agents.mcp-tool-names.v1";
+type ToolNames = Readonly<Record<string, readonly string[]>>;
+
+// Kept here as well as in storage, so a harness without storage still uses
+// what this app session saw.
+const toolMemory = new Map<string, ToolNames>();
+
+function storedToolNames(): Record<string, Record<string, string[]>> {
+  try {
+    return JSON.parse(localStorage.getItem(TOOL_NAMES) ?? "{}") as Record<
+      string,
+      Record<string, string[]>
+    >;
+  } catch {
+    return {};
+  }
+}
+
+/** The tool names each of the agent's servers has reported here, by
+ * server name: what the Tools picker offers, and what an allow list turns
+ * off when a harness can only name the tools to drop. */
+export function mcpToolNames(agent: string): ToolNames {
+  return toolMemory.get(agent) ?? storedToolNames()[agent] ?? {};
+}
+
+/** The tool name a harness gives `tool` of server `server`, as Claude Code
+ * does: `mcp__<server>__<tool>`, with any other character an underscore. */
+export const claudeToolName = (server: string, tool: string) =>
+  `mcp__${server}__${tool.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+
+/** Adds the tools a session reported (`mcp__<server>__<tool>`) to those
+ * remembered for the agent's servers in `list`. Only adds: a session started
+ * without some tools doesn't report them, and they must stay known. */
+export function recordMcpTools(
+  agent: string,
+  list: McpList,
+  reported: readonly string[],
+) {
+  const known: Record<string, readonly string[]> = { ...mcpToolNames(agent) };
+  let changed = false;
+  const owned = reported.map((t) => claudeToolOwner(list, t));
+  for (const server of list.servers) {
+    const found = owned
+      .filter((o) => o?.server === server)
+      .map((o) => o?.tool ?? "")
+      .filter(Boolean);
+    const before = known[server.name] ?? [];
+    const next = [...new Set([...before, ...found])].sort();
+    if (next.length !== before.length) {
+      known[server.name] = next;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  toolMemory.set(agent, known);
+  try {
+    localStorage.setItem(
+      TOOL_NAMES,
+      JSON.stringify({ ...storedToolNames(), [agent]: known }),
+    );
+  } catch {
+    // Storage full or off: the picker falls back to typed names.
+  }
+}
+
+const isPattern = (name: string) => /[*?]/.test(name);
+
+/** Which of the list's servers a Claude tool name (`mcp__<server>__<tool>`)
+ * belongs to, and the tool's own name: the longest server name that fits,
+ * since names may hold `__` too. */
+export function claudeToolOwner(
+  list: McpList,
+  toolName: string,
+): { server: McpServer; tool: string } | undefined {
+  let best: { server: McpServer; tool: string } | undefined;
+  for (const server of list.servers) {
+    const prefix = `mcp__${server.name}__`;
+    if (
+      toolName.startsWith(prefix) &&
+      toolName.length > prefix.length &&
+      (!best || server.name.length > best.server.name.length)
+    )
+      best = { server, tool: toolName.slice(prefix.length) };
+  }
+  return best;
+}
+
+/** Why a Claude session may not call `toolName`, or undefined when it may:
+ * its server's `tools`, matched as Claude names tools (any character but
+ * letters, digits, `_` and `-` an underscore). A session's PreToolUse hook
+ * asks this, so an allow list holds for tools no session has reported. */
+export function claudeToolRefusal(
+  list: McpList,
+  toolName: string,
+): string | undefined {
+  const owner = claudeToolOwner(list, toolName);
+  const tools = owner?.server.tools;
+  if (!owner || !tools) return undefined;
+  const hit = tools.names.some((p) =>
+    toolMatches(p.replace(/[^A-Za-z0-9_*?-]/g, "_"), owner.tool),
+  );
+  if (tools.mode === "allow" ? hit : !hit) return undefined;
+  return `The agent's owner turned off ${owner.tool} of the ${owner.server.name} MCP server.`;
+}
+
+/** Whether any of the list's servers limits its tools. */
+export const limitsTools = (list: McpList) => list.servers.some((s) => s.tools);
+
+/** The names of `server`'s tools its `tools` turns off: every typed name of
+ * a deny list, plus each `known` tool either kind of list rules out. A
+ * pattern only reaches tools in `known`. */
+export function deniedTools(
+  server: McpServer,
+  known: readonly string[] = [],
+): string[] {
+  const tools = server.tools;
+  if (!tools) return [];
+  const exact =
+    tools.mode === "deny" ? tools.names.filter((n) => !isPattern(n)) : [];
+  return [
+    ...new Set([...exact, ...known.filter((t) => !toolAllowed(server, t))]),
+  ];
+}
+
+/** Claude Code's flags for the servers' `tools`. Launches bypass
+ * permissions, where `--allowedTools` turns nothing off, so each tool to
+ * drop is named in `--disallowedTools`: a deny list's names, and the tools
+ * a server reported (`known`) that an allow list leaves out. The allowed
+ * names go in `--allowedTools` too, for a launch that does ask. */
+export function claudeToolArgs(list: McpList, known: ToolNames = {}): string[] {
+  const denied: string[] = [];
+  const allowed: string[] = [];
+  for (const s of list.servers) {
+    if (!s.tools) continue;
+    for (const t of deniedTools(s, known[s.name]))
+      denied.push(claudeToolName(s.name, t));
+    if (s.tools.mode === "allow")
+      for (const t of s.tools.names)
+        if (!isPattern(t)) allowed.push(claudeToolName(s.name, t));
+  }
+  return [
+    ...(denied.length ? ["--disallowedTools", denied.join(",")] : []),
+    ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
+  ];
+}
+
+/** Codex's per-server `enabled_tools`/`disabled_tools`. Codex takes exact
+ * names, so a pattern reaches only the `known` tools it matches; an allow
+ * list of patterns with none known enables no tool. */
+export function codexTools(
+  server: McpServer,
+  known: readonly string[] = [],
+): { enabled_tools?: string[]; disabled_tools?: string[] } {
+  const tools = server.tools;
+  if (!tools) return {};
+  if (tools.mode === "deny")
+    return { disabled_tools: deniedTools(server, known) };
+  return {
+    enabled_tools: [
+      ...new Set([
+        ...tools.names.filter((n) => !isPattern(n)),
+        ...known.filter((t) => toolAllowed(server, t)),
+      ]),
+    ],
+  };
 }
 
 /** A server's values by name, from `mcpValues`; an unset one is empty. */
