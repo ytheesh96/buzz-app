@@ -132,6 +132,8 @@ if that desktop app is up and running.
     Owners delete an archived hosted community on the web: in Builderlab,
     open **Communities → Archived**, open the community's menu and pick
     **Delete on the web**.
+    Builderlab's **Connections** lists the apps your agents use for you, tells
+    you when one expires and reconnects it in your browser.
 - **Time zone**: **Settings → Profile** shows your local time on your profile
   in a time zone you choose. When this computer is in another time zone,
   Buzz updates the zone in the community you have open and tells you.
@@ -458,10 +460,16 @@ Huddles need the desktop app. The headphone button in a channel or DM header
 starts or joins one. Codex agents have voice, and Goose agents can too. Your
 running agent joins when it's a member of the huddle: starting a huddle in its
 DM adds it, and otherwise you add it from the huddle's members. Transcripts post
-in the huddle's room. Each Codex agent's **Huddle voice** setting picks its
+in the huddle's room. An agent answers a typed mention in the huddle's chat in
+that message's thread: select the reply count under the message to read it in
+the chat panel. Each Codex agent's **Huddle voice** setting picks its
 voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
+
+On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
+the huddle like the mute button, and both play the system's mute sounds. The
+stem works when the huddle uses the system's default microphone.
 
 Goose voice is optional and off by default on each device. In a huddle, Goose
 sends the voice provider your audio, the conversation's recent messages, and the
@@ -669,10 +677,12 @@ Keyring.
 
 ### Notifications aren't appearing (macOS)
 
-An enabled plugin can supply a number for the Dock badge. The plugin's
-description explains what the number counts. When no plugin supplies a positive
-count, the Dock shows a dot if you have unread activity. Buzz still owns badge
-permission.
+For the selected community, the Dock badge counts unread conversations in
+Activity: mentions, direct messages and replies in threads you follow. It
+hides the number while Buzz is offline. When Activity has none, other unread messages show a dot; turn that off with
+**Settings → Notifications → Show a dot for other unread messages**. An enabled
+plugin can replace the badge with its own number, and its description explains
+what the number counts. Buzz still owns badge permission.
 
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a
@@ -681,8 +691,10 @@ minute. If that prompt is declined, or left unanswered for a minute, those
 alerts are dropped, macOS reports notifications as off and Buzz cannot ask
 again: in **Settings → Notifications**, choose **Open System Settings** and
 turn on Buzz's notifications there. Buzz rechecks when you return to it.
-**Allow notifications** works only while macOS has never been asked. Windows and Linux have no permission prompt, and a
-browser asks only from Settings.
+**Allow notifications** works only while macOS has never been asked. When an
+alert can't be shown because notifications are off, Buzz reminds you, at most
+once a week, with a link to the settings that turn them back on. Windows and
+Linux have no permission prompt, and a browser asks only from Settings.
 
 ### Huddle voice isn't working
 
