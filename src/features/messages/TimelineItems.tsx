@@ -238,8 +238,16 @@ export function TimelineNotice({
     selection.snapshot,
   );
   last.current = profiles;
+  // A line with a part that may shorten keeps to one line.
+  const oneLine = parts.some(
+    (part) => typeof part !== "string" && part.truncate,
+  );
   return (
-    <div className={styles.membership} data-timeline-notice="">
+    <div
+      className={styles.membership}
+      data-timeline-notice=""
+      data-one-line={oneLine ? "" : undefined}
+    >
       {shown.length > 0 && (
         <span className={styles.membershipAvatars} aria-hidden="true">
           {shown.map((avatar, i) => {
@@ -264,21 +272,35 @@ export function TimelineNotice({
           })}
         </span>
       )}
-      <p title={title}>
+      <p
+        title={title}
+        className={oneLine ? styles.timelineNoticeOneLine : undefined}
+      >
         {parts.map((part, index) => {
           if (typeof part === "string")
-            // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
-            return <Fragment key={index}>{part}</Fragment>;
+            return oneLine ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
+              <span key={index}>{part}</span>
+            ) : (
+              // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
+              <Fragment key={index}>{part}</Fragment>
+            );
           const className =
-            part.tone === "danger"
-              ? styles.timelineNoticeDanger
-              : part.tone === "strong" || part.onClick
-                ? styles.membershipName
-                : undefined;
+            [
+              part.tone === "danger"
+                ? styles.timelineNoticeDanger
+                : part.tone === "strong" || part.onClick
+                  ? styles.membershipName
+                  : undefined,
+              part.truncate && styles.timelineNoticeTruncate,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined;
+          const full = part.truncate ? part.text : undefined;
           if (!part.onClick)
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
-              <span key={index} className={className}>
+              <span key={index} className={className} title={full}>
                 {part.text}
               </span>
             );
@@ -288,8 +310,11 @@ export function TimelineNotice({
               // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
               key={index}
               type="button"
-              className={`${referenceStyles.link} ${styles.membershipName}`}
+              className={`${referenceStyles.link} ${styles.membershipName}${
+                part.truncate ? ` ${styles.timelineNoticeTruncate}` : ""
+              }`}
               aria-label={part.label}
+              title={full}
               onClick={(event) => {
                 // WebKit skips focusing buttons on pointer click.
                 event.currentTarget.focus();

@@ -362,6 +362,10 @@ export type TimelineNoticePart =
       label?: string | undefined;
       /** `strong`: medium weight, like a name; `danger`: an error word. */
       tone?: "strong" | "danger" | undefined;
+      /** Shortened with an ellipsis when the line is too narrow, its full
+       * text on hover. A line with one stays on one line, and its other
+       * parts are never shortened. */
+      truncate?: boolean | undefined;
     }>;
 export type TimelineNoticeProps = Readonly<{
   session: RelaySession;

@@ -354,7 +354,9 @@ function ComposerModelsFor({
   const canReset =
     (resettable && pubkeys.some((pubkey) => hasPick(value[pubkey]))) ||
     choices.some(
-      (choice) => saves(choice) && hasPick(shownPick(choice, value)),
+      (choice) =>
+        saves(choice) &&
+        (hasPick(shownPick(choice, value)) || hasPick(choice.stale)),
     );
   const anyRuntimes = choices.some(
     (choice) => (choice.runtimes?.length ?? 0) > 1,
@@ -436,7 +438,9 @@ function ComposerModelsFor({
     );
     const choice = choices.find((item) => item.pubkey === pubkey);
     const change =
-      choice && saves(choice) && savedChange(shownPick(choice, value), next);
+      choice &&
+      saves(choice) &&
+      savedChange(shownPick(choice, value), next, choice.stale);
     if (choice && change) save(choice, change);
   };
   // Every agent offering a pick here keeps it for the chat, or the copy says
@@ -543,7 +547,11 @@ function ComposerModelsFor({
                   restoreComposerFocusAfterReset.current = true;
                   const addressed = new Set(pubkeys);
                   for (const choice of choices)
-                    if (saves(choice) && hasPick(shownPick(choice, value)))
+                    if (
+                      saves(choice) &&
+                      (hasPick(shownPick(choice, value)) ||
+                        hasPick(choice.stale))
+                    )
                       save(choice, null);
                   onChange(
                     Object.fromEntries(
@@ -619,15 +627,20 @@ function shownPick(choice: MentionModelChoice, value: DraftPicks): RunPick {
 }
 
 /** What a pick changes in the conversation's saved setting: each field it
- * names, and "default" for one it drops (back to what the chat inherits).
- * null when it changes nothing. */
-function savedChange(shown: RunPick, next: RunPick): ConversationPick | null {
+ * names, and "default" for one it drops (back to what the chat inherits),
+ * including a `stale` one the runtime doesn't offer. null when it changes
+ * nothing. */
+function savedChange(
+  shown: RunPick,
+  next: RunPick,
+  stale?: Readonly<{ model?: string; effort?: string }>,
+): ConversationPick | null {
   const change: Record<string, string> = {};
   if (next.runtime) change.runtime = next.runtime;
   for (const field of ["model", "effort"] as const) {
     const now = next[field];
     if (now) change[field] = now;
-    else if (shown[field]) change[field] = "default";
+    else if (shown[field] || stale?.[field]) change[field] = "default";
   }
   return Object.keys(change).length ? change : null;
 }

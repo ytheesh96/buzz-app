@@ -245,3 +245,88 @@ it("keeps next-run copy and saves nothing where the host doesn't save picks", as
   await waitFor(() => expect(trigger).toHaveAttribute("data-selected"));
   expect(savePick).not.toHaveBeenCalled();
 });
+
+/** A Claude Code chat whose saved model is a Hermes one (saved before the
+ * agent moved runtimes): buzz-host reports it as `stale`, not as current. */
+const staleCatalog: Models = {
+  current: "opus",
+  savesPicks: true,
+  stale: { model: "opencode-go:deepseek-v4.1-flash" },
+  models: [
+    { id: "opus", label: "Opus 5.5", effort: "high", efforts },
+    { id: "sonnet", label: "Sonnet", effort: "high", efforts },
+  ],
+};
+
+it("never shows a stale saved model, and picking the default model replaces it", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const savePick = vi.fn(async () => true);
+  render(<Harness catalog={staleCatalog} savePick={savePick} />);
+
+  const trigger = await screen.findByRole("button", {
+    name: "Model and effort for this chat",
+  });
+  await user.click(trigger);
+  const modelButton = await screen.findByRole("button", {
+    name: "Model for Haiku in this chat",
+  });
+  expect(modelButton).toHaveTextContent("Opus 5.5");
+  expect(document.body).not.toHaveTextContent("opencode-go");
+  await user.click(modelButton);
+  fireEvent.click(
+    await screen.findByRole("menuitemradio", { name: "Opus 5.5" }),
+  );
+
+  await waitFor(() =>
+    expect(savePick).toHaveBeenCalledWith(
+      `key-${pubkey.slice(0, 4)}`,
+      { channelId: "c1", root: "r1" },
+      { model: "opus" },
+    ),
+  );
+});
+
+it("clears a stale saved model when only the effort is picked", async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const savePick = vi.fn(async () => true);
+  render(<Harness catalog={staleCatalog} savePick={savePick} />);
+
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Model and effort for this chat",
+    }),
+  );
+  const slider = await screen.findByLabelText(/^Effort for Haiku/);
+  slider.focus();
+  await user.keyboard("{ArrowLeft}");
+
+  await waitFor(() =>
+    expect(savePick).toHaveBeenCalledWith(
+      `key-${pubkey.slice(0, 4)}`,
+      { channelId: "c1", root: "r1" },
+      { model: "default", effort: "low" },
+    ),
+  );
+});
+
+it("offers Reset for a stale saved model alone", async () => {
+  const user = userEvent.setup();
+  const savePick = vi.fn(async () => true);
+  render(<Harness catalog={staleCatalog} savePick={savePick} />);
+
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Model and effort for this chat",
+    }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Reset model and effort" }),
+  );
+  await waitFor(() =>
+    expect(savePick).toHaveBeenCalledWith(
+      `key-${pubkey.slice(0, 4)}`,
+      { channelId: "c1", root: "r1" },
+      null,
+    ),
+  );
+});
