@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
+import {
+  noAvatarSources,
+  stubAvatarBrowserApis,
+} from "../../features/agents/avatar-testing";
 stubAvatarBrowserApis();
 import {
   cleanup,
@@ -130,6 +133,7 @@ it("lets the user pick between This computer and configured remote machines and 
   const onCreate = vi.fn(async () => createdAgent);
   const onCreated = vi.fn();
   const agents = {
+    ...noAvatarSources,
     previewRetype: () => undefined,
     create: onCreate,
   } as unknown as Agents;
@@ -198,7 +202,10 @@ it("keeps Self-hosted out of Harness and hides Harness on a remote machine", asy
     id: "codex",
     title: "Codex",
   };
-  const agents = { previewRetype: () => undefined } as unknown as Agents;
+  const agents = {
+    ...noAvatarSources,
+    previewRetype: () => undefined,
+  } as unknown as Agents;
   const user = userEvent.setup();
   render(
     <AgentCreateDialog
@@ -246,7 +253,10 @@ it("hides Run on and leaves the active machine alone without the Remote Agents p
     platform: "darwin",
   });
   const before = activeMachineIdSnapshot();
-  const agents = { previewRetype: () => undefined } as unknown as Agents;
+  const agents = {
+    ...noAvatarSources,
+    previewRetype: () => undefined,
+  } as unknown as Agents;
 
   render(
     <AgentCreateDialog
