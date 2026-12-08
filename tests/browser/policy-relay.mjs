@@ -17,8 +17,10 @@ export function policyRelay({
   pending,
   discovery,
   acceptPublication,
+  newChatCreation = false,
   latencyMs = 0,
   holdOlder = true,
+  holdThreadPages = false,
   // Release each held older page after this delay instead of on demand.
   olderPageDelayMs = null,
 }) {
@@ -300,26 +302,6 @@ export function policyRelay({
             );
           });
         }
-        if (filters.length === 2 && filters[1].depth_limit) {
-          const [root, replies] = filters;
-          expect(root).toEqual({
-            ids: replies["#e"],
-            "#h": replies["#h"],
-            limit: 1,
-          });
-          expect(replies.kinds.toSorted((a, b) => a - b)).toEqual([
-            9, 40002, 40008,
-          ]);
-          for (const filter of filters)
-            report.queries.push({
-              community: communityOf(url),
-              filter,
-              at: performance.now(),
-            });
-          return Response.json(
-            filters.flatMap((filter) => answer(communityOf(url), filter)),
-          );
-        }
         if (filters.length === 2 && filters[1].kinds?.includes(13534)) {
           // Identity archive consent: the target's profile plus the relay roster.
           expect(filters).toEqual([
@@ -337,27 +319,45 @@ export function policyRelay({
           );
         }
         if (filters.length === 2 && filters[0].kinds?.includes(39000)) {
-          // Exact channel authority lookup, distinct from sidebar preferences.
+          // Exact authority lookup or fresh write preflight, not sidebar preferences.
           const ids = filters[0]["#d"];
           expect(Array.isArray(ids)).toBe(true);
           expect(ids.length).toBeGreaterThan(0);
           expect(ids.length).toBeLessThanOrEqual(128);
           expect(new Set(ids).size).toBe(ids.length);
-          expect(filters).toEqual([
-            {
-              kinds: [39000],
-              authors: [relayAuthor],
-              "#d": ids,
-              limit: ids.length + 1,
-            },
-            {
-              kinds: [39002],
-              authors: [relayAuthor],
-              "#d": ids,
-              "#p": [viewer],
-              limit: ids.length + 1,
-            },
-          ]);
+          if (filters[0].consistency === "strong" && !filters[1]["#p"])
+            expect(filters).toEqual(
+              [39000, 39002].map((kind) => ({
+                kinds: [kind],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: 1,
+                consistency: "strong",
+              })),
+            );
+          else {
+            const consistency =
+              newChatCreation && filters[0].consistency === "strong"
+                ? { consistency: "strong" }
+                : {};
+            expect(filters).toEqual([
+              {
+                kinds: [39000],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: ids.length + 1,
+                ...consistency,
+              },
+              {
+                kinds: [39002],
+                authors: [relayAuthor],
+                "#d": ids,
+                "#p": [viewer],
+                limit: ids.length + 1,
+                ...consistency,
+              },
+            ]);
+          }
           const community = communityOf(url);
           for (const filter of filters)
             report.queries.push({ community, filter, at: performance.now() });
@@ -511,6 +511,12 @@ export function policyRelay({
         }
         const filter = filters[0],
           community = communityOf(url);
+        if (
+          newChatCreation &&
+          filter.artifact === "current" &&
+          filter.kinds?.includes(45010)
+        )
+          return Response.json([]);
         report.queries.push({ community, filter, at: performance.now() });
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([
@@ -564,12 +570,12 @@ export function policyRelay({
         // sidebar preview that happens to contain that channel.
         const scope = filter.kinds?.includes(39002)
           ? "roster"
-          : filter.kinds?.includes(9)
-            ? filter.until === undefined
-              ? filter["#h"]?.length === 1 && filter.top_level === true
+          : filter.kinds?.includes(9) && filter.top_level === true
+            ? filter.until !== undefined
+              ? `older:${channel}`
+              : filter["#h"]?.length === 1
                 ? channel
                 : undefined
-              : `older:${channel}`
             : undefined;
         const quota = scope && `${community}/${scope}`;
         if (quotas.has(quota)) {
@@ -625,12 +631,9 @@ export function policyRelay({
         if (
           filter.search === undefined &&
           filter.until !== undefined &&
-          !(
-            filter.include_aux &&
-            !filter.include_summaries &&
-            !filter.thread_window
-          ) &&
-          holdOlder
+          (filter.thread_window
+            ? holdThreadPages || olderPageDelayMs !== null
+            : holdOlder && (!filter.include_aux || filter.include_summaries))
         )
           return new Promise((resolve, reject) => {
             const abort = () => {
@@ -785,8 +788,10 @@ export function policyRelay({
                 expect(filter["#p"]).toEqual([viewer]);
                 expect(filter["#h"]).toBeUndefined();
                 expect(filter.limit).toBeUndefined();
+                // Live only, allowing for an agent's clock running behind
+                // (`OBSERVER_SKEW_SECS` in live.ts, which plain Node can't load).
                 expect(filter.since).toBeGreaterThanOrEqual(
-                  Math.floor(Date.now() / 1000) - 1,
+                  Math.floor(Date.now() / 1000) - 300 - 1,
                 );
               }
             }

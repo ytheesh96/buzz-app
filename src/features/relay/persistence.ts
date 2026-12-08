@@ -1,12 +1,12 @@
+import { createCacheDatabase, type CacheThen } from "./cache-idb";
 import { byteSize } from "./budget";
+import {
+  createChannelRosterPersistence,
+  type LegacyRoster,
+} from "./channel-roster-persistence";
 import type { SidebarPreferences } from "./sidebar-preferences";
 /** Device-local resume data, never proof of current access or permission to write. */
-export type SavedStartup = {
-  discovery?: {
-    savedAt: number;
-    relayAuthor: string;
-    events: unknown[];
-  };
+export type SavedStartup = LegacyRoster & {
   /** The verified-profile authority last observed, `null` once disabled, so
    * a cached session can show saved verified names before discovery. */
   verifiedProfiles?: unknown;
@@ -30,6 +30,10 @@ export interface HeadPersistence {
   readStartup?(): Promise<SavedStartup | undefined>;
   writeStartup?(patch: SavedStartup): Promise<void>;
   restoreMissingPreferences?(preferences: SavedPreferences): Promise<void>;
+  roster?: Pick<
+    ReturnType<typeof createChannelRosterPersistence>,
+    "author" | "read" | "write" | "forgetBaseline"
+  >;
   /** Signed kind 0 and verified-profile (30382) events mirrored from the profile directory. */
   readProfiles?(): Promise<unknown[]>;
   /** Saves `events`, then the `optional` events that fit in the room the
@@ -94,8 +98,6 @@ function deleteHead(store: IDBObjectStore, key: string) {
   store.delete([key]);
 }
 
-/** `handler` must issue follow-up requests synchronously (IDB auto-commits). */
-type Then = <R>(request: IDBRequest<R>, handler: (result: R) => void) => void;
 function writeStartupBudget(store: IDBObjectStore, rows: StartupRow[]) {
   // Version 2 writers see an oversized mirror at the end of their eviction
   // order. They remove it without charging other rows for its bytes.
@@ -110,7 +112,7 @@ function writeStartupBudget(store: IDBObjectStore, rows: StartupRow[]) {
 
 function readStartupBudget(
   store: IDBObjectStore,
-  then: Then,
+  then: CacheThen,
   key: string,
   updated: StartupRow | undefined,
   ready: (rows: StartupRow[]) => void,
@@ -142,6 +144,10 @@ function readStartupBudget(
         rowKey !== STARTUP_BUDGET &&
         (rowKey !== key || updated !== undefined),
     );
+    if (updated && !liveKeys.includes(key)) {
+      liveKeys.push(key);
+      liveKeys.sort();
+    }
     const finish = () =>
       ready(liveKeys.flatMap((rowKey) => known.get(rowKey) ?? []));
     const missing = liveKeys.filter((rowKey) => !known.has(rowKey));
@@ -172,61 +178,40 @@ export function createHeadPersistence(
 ): HeadPersistence {
   const scope = `${viewer}:${relay}`;
   const profiles = `${scope}${MIRROR}`;
+  const startupLock = `buzz-channel-startup:${scope}`;
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   let startupCacheGeneration = 0;
-  let closed = false;
-  let opening: Promise<IDBDatabase> | undefined;
-  function database() {
-    if (closed || typeof indexedDB === "undefined")
-      return Promise.reject(new Error("Cache unavailable"));
-    opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(DB, 2);
-      let expired = false;
-      const timeout = setTimeout(() => {
-        expired = true;
-        reject(new Error("Cache open timed out"));
-      }, 1500);
-      request.onupgradeneeded = () => {
-        for (const name of [STORE, STARTUP])
-          if (!request.result.objectStoreNames.contains(name))
-            request.result.createObjectStore(name, { keyPath: "key" });
-      };
-      request.onerror = () => {
-        clearTimeout(timeout);
-        reject(request.error);
-      };
-      request.onblocked = () => {
-        expired = true;
-        clearTimeout(timeout);
-        reject(new Error("Cache blocked"));
-      };
-      request.onsuccess = () => {
-        clearTimeout(timeout);
-        if (closed || expired) {
-          request.result.close();
-          reject(new Error("Cache closed"));
-          return;
-        }
-        request.result.onversionchange = () => request.result.close();
-        resolve(request.result);
-      };
-    });
-    return opening;
-  }
-  /** Keep the startup store, across identities, within its byte budget.
-   * Optional profile mirrors give way before any saved roster. */
-  function evict(store: IDBObjectStore, rows: StartupRow[]) {
+  let pendingStartupClear: Promise<void> | undefined;
+  const database = createCacheDatabase(DB, 2, (db) => {
+    for (const name of [STORE, STARTUP])
+      if (!db.objectStoreNames.contains(name))
+        db.createObjectStore(name, { keyPath: "key" });
+  });
+  /** Keep the startup store, across identities, within its byte budget. */
+  function evict(
+    store: IDBObjectStore,
+    rows: StartupRow[],
+    required?: StartupRow,
+  ) {
     let total = 0;
     const kept: StartupRow[] = [];
+    const dropped: StartupRow[] = [];
     for (const row of rows.sort(
       (a, b) => mirror(a) - mirror(b) || b.savedAt - a.savedAt,
     )) {
       total += row.bytes;
-      if (total > MAX_BYTES) store.delete(row.key);
-      else kept.push(row);
+      (total > MAX_BYTES ? dropped : kept).push(row);
     }
+    if (required && !kept.includes(required)) return false;
+    for (const row of dropped) store.delete(row.key);
     writeStartupBudget(store, kept);
+    return true;
   }
-  function saveStartup(store: IDBObjectStore, then: Then, data: SavedStartup) {
+  function saveStartup(
+    store: IDBObjectStore,
+    then: CacheThen,
+    data: SavedStartup,
+  ) {
     const bytes = byteSize(data);
     if (bytes > MAX_BYTES) return;
     const updated: StartupRow = { key: scope, bytes, savedAt: Date.now() };
@@ -236,121 +221,114 @@ export function createHeadPersistence(
       evict(store, rows),
     );
   }
-  async function transact<T>(
+  function transact<T>(
     mode: IDBTransactionMode,
-    work: (store: IDBObjectStore, done: (value: T) => void, then: Then) => void,
+    work: (
+      store: IDBObjectStore,
+      done: (value: T) => void,
+      then: CacheThen,
+    ) => void,
     name = STORE,
-  ): Promise<T> {
-    const db = await database();
-    if (closed) throw new Error("Cache closed");
-    return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(name, mode);
-      let result: T;
-      let ended = false;
-      const timeout = setTimeout(() => {
-        ended = true;
-        try {
-          tx.abort();
-        } catch (error) {
-          // Native completion can precede its queued event. Let that event
-          // settle the operation when the transaction can no longer abort.
-          if (
-            !(
-              error instanceof DOMException &&
-              error.name === "InvalidStateError"
-            )
-          )
-            reject(error);
-        }
-      }, 2000);
-      tx.oncomplete = () => {
-        clearTimeout(timeout);
-        resolve(result);
-      };
-      tx.onabort = tx.onerror = () => {
-        ended = true;
-        clearTimeout(timeout);
-        reject(tx.error ?? new Error("Cache transaction aborted"));
-      };
-      work(
-        tx.objectStore(name),
-        (value) => {
-          result = value;
-        },
-        (request, handler) => {
-          request.onsuccess = () => {
-            if (ended) return;
-            try {
-              handler(request.result);
-            } catch (error) {
-              // WebKit delivers a queued success after a browser-initiated abort.
-              if (
-                !(
-                  error instanceof DOMException &&
-                  error.name === "TransactionInactiveError"
-                )
-              )
-                throw error;
-              ended = true;
-            }
-          };
-        },
-      );
-    });
+  ) {
+    return database.transact<T>(mode, name, (tx, done, then) =>
+      work(tx.objectStore(name), done, then),
+    );
   }
+  function writeStartupTransaction(
+    work: (
+      store: IDBObjectStore,
+      done: (value: undefined) => void,
+      then: CacheThen,
+    ) => void,
+  ) {
+    const write = () => transact<undefined>("readwrite", work, STARTUP);
+    // Queue behind clears from other connections while the roster lock is busy.
+    // Roster reconciliation uses raw transactions so it can finish under a clear.
+    return locks
+      ? locks.request(startupLock, { mode: "shared" }, write)
+      : pendingStartupClear
+        ? pendingStartupClear.then(write)
+        : write();
+  }
+  const readStartup = () =>
+    transact<SavedStartup | undefined>(
+      "readonly",
+      (store, done, then) => then(store.get(scope), (row) => done(row?.data)),
+      STARTUP,
+    );
+  const roster = createChannelRosterPersistence(scope, {
+    read: readStartup,
+    mark: (previous, rosterEpoch) =>
+      transact<boolean>(
+        "readwrite",
+        (store, done, then) =>
+          then(store.get(scope), (row) => {
+            const current: SavedStartup | undefined = row?.data;
+            if (
+              current?.rosterEpoch !== previous?.rosterEpoch ||
+              JSON.stringify(current?.discovery) !==
+                JSON.stringify(previous?.discovery)
+            ) {
+              done(false);
+              return;
+            }
+            const { discovery: _legacy, ...remaining } = current ?? {};
+            const data = { ...remaining, rosterEpoch };
+            const updated: StartupRow = {
+              key: scope,
+              bytes: byteSize(data),
+              savedAt: row?.savedAt ?? Date.now(),
+            };
+            if (data.preferences) updated.hasPreferences = true;
+            readStartupBudget(store, then, scope, updated, (rows) => {
+              // Keep the existing preferences if their row cannot fit the marker.
+              const fits = evict(store, rows, updated);
+              if (fits) store.put({ ...updated, data });
+              done(fits);
+            });
+          }),
+        STARTUP,
+      ),
+  });
   return {
     get startupCacheGeneration() {
       return startupCacheGeneration;
     },
-    readStartup: () =>
-      transact(
-        "readonly",
-        (store, done, then) => then(store.get(scope), (row) => done(row?.data)),
-        STARTUP,
-      ),
+    readStartup,
+    roster,
     writeStartup: (patch) =>
-      transact(
-        "readwrite",
-        (store, done, then) =>
-          then(store.get(scope), (row) => {
-            saveStartup(store, then, { ...row?.data, ...patch });
-            done(undefined);
-          }),
-        STARTUP,
+      writeStartupTransaction((store, done, then) =>
+        then(store.get(scope), (row) => {
+          saveStartup(store, then, { ...row?.data, ...patch });
+          done(undefined);
+        }),
       ),
     restoreMissingPreferences: (preferences) =>
-      transact(
-        "readwrite",
-        (store, done, then) => {
-          const key = store.getKey(scope);
-          then(
-            store.get(STARTUP_BUDGET),
-            (budget: StartupBudget | undefined) => {
-              if (key.result === undefined) {
-                saveStartup(store, then, { preferences });
-                done(undefined);
-                return;
-              }
-              if (
-                Array.isArray(budget?.rows) &&
-                budget.rows.some(
-                  (row) => row?.key === scope && row.hasPreferences === true,
-                )
-              ) {
-                done(undefined);
-                return;
-              }
-              // An older writer discards the budget. Check only this scope.
-              then(store.get(scope), (row: { data?: SavedStartup }) => {
-                if (!row.data?.preferences)
-                  saveStartup(store, then, { ...row.data, preferences });
-                done(undefined);
-              });
-            },
-          );
-        },
-        STARTUP,
-      ),
+      writeStartupTransaction((store, done, then) => {
+        const key = store.getKey(scope);
+        then(store.get(STARTUP_BUDGET), (budget: StartupBudget | undefined) => {
+          if (key.result === undefined) {
+            saveStartup(store, then, { preferences });
+            done(undefined);
+            return;
+          }
+          if (
+            Array.isArray(budget?.rows) &&
+            budget.rows.some(
+              (row) => row?.key === scope && row.hasPreferences === true,
+            )
+          ) {
+            done(undefined);
+            return;
+          }
+          // An older writer discards the budget. Check only this scope.
+          then(store.get(scope), (row: { data?: SavedStartup }) => {
+            if (!row.data?.preferences)
+              saveStartup(store, then, { ...row.data, preferences });
+            done(undefined);
+          });
+        });
+      }),
     readProfiles: () =>
       transact(
         "readonly",
@@ -359,34 +337,31 @@ export function createHeadPersistence(
         STARTUP,
       ),
     writeProfiles: (events, optional = []) =>
-      transact(
-        "readwrite",
-        (store, done, then) =>
-          readStartupBudget(store, then, profiles, undefined, (others) => {
-            // Rows outranking this newest mirror in `evict` keep their room.
-            const room =
-              MAX_BYTES -
-              others.reduce(
-                (sum, row) => (mirror(row) ? sum : sum + row.bytes),
-                0,
-              );
-            let bytes = byteSize(events);
-            const kept: unknown[] = [];
-            for (const event of [...optional].reverse()) {
-              // Its bytes, plus a comma once the list holds any.
-              const size = byteSize(event) + (bytes > 2 ? 1 : 0);
-              if (bytes + size > room) continue;
-              bytes += size;
-              kept.push(event);
-            }
-            if (bytes <= MAX_BYTES) {
-              const row = { key: profiles, bytes, savedAt: Date.now() };
-              store.put({ ...row, data: [...events, ...kept.reverse()] });
-              evict(store, [...others, row]);
-            }
-            done(undefined);
-          }),
-        STARTUP,
+      writeStartupTransaction((store, done, then) =>
+        readStartupBudget(store, then, profiles, undefined, (others) => {
+          // Rows outranking this newest mirror in `evict` keep their room.
+          const room =
+            MAX_BYTES -
+            others.reduce(
+              (sum, row) => (mirror(row) ? sum : sum + row.bytes),
+              0,
+            );
+          let bytes = byteSize(events);
+          const kept: unknown[] = [];
+          for (const event of [...optional].reverse()) {
+            // Its bytes, plus a comma once the list holds any.
+            const size = byteSize(event) + (bytes > 2 ? 1 : 0);
+            if (bytes + size > room) continue;
+            bytes += size;
+            kept.push(event);
+          }
+          if (bytes <= MAX_BYTES) {
+            const row = { key: profiles, bytes, savedAt: Date.now() };
+            store.put({ ...row, data: [...events, ...kept.reverse()] });
+            evict(store, [...others, row]);
+          }
+          done(undefined);
+        }),
       ),
     read: () =>
       transact("readonly", (store, done, then) =>
@@ -466,35 +441,49 @@ export function createHeadPersistence(
       }),
     clear: async () => {
       startupCacheGeneration++;
-      await transact(
-        "readwrite",
-        (store, done, then) => {
-          store.delete(scope);
-          store.delete(profiles);
-          then(
-            store.get(STARTUP_BUDGET),
-            (budget: StartupBudget | undefined) => {
-              if (Array.isArray(budget?.rows))
-                writeStartupBudget(
-                  store,
-                  budget.rows.filter(
-                    (row) => row?.key !== scope && row?.key !== profiles,
-                  ),
-                );
-              done(undefined);
+      const clearStartup = () =>
+        roster.clear(() =>
+          transact(
+            "readwrite",
+            (store, done, then) => {
+              store.delete(scope);
+              store.delete(profiles);
+              then(
+                store.get(STARTUP_BUDGET),
+                (budget: StartupBudget | undefined) => {
+                  if (Array.isArray(budget?.rows))
+                    writeStartupBudget(
+                      store,
+                      budget.rows.filter(
+                        (row) => row?.key !== scope && row?.key !== profiles,
+                      ),
+                    );
+                  done(undefined);
+                },
+              );
             },
-          );
-        },
-        STARTUP,
-      );
-      await transact("readwrite", (store, done, then) =>
-        // Include metadata left by a point delete on an older build.
-        then(store.getAll(), (rows: ScopedRow[]) => {
-          for (const row of rows)
-            if (row.scope === scope) store.delete(row.key);
-          done(undefined);
-        }),
-      );
+            STARTUP,
+          ),
+        );
+      const clearing = locks
+        ? locks.request(startupLock, clearStartup)
+        : clearStartup();
+      // A roster failure must reach the clear caller without blocking later saves.
+      const settled = locks ? undefined : clearing.catch(() => {});
+      pendingStartupClear = settled;
+      try {
+        await clearing;
+      } finally {
+        if (pendingStartupClear === settled) pendingStartupClear = undefined;
+        await transact("readwrite", (store, done, then) =>
+          // Include metadata left by a point delete on an older build.
+          then(store.getAll(), (rows: ScopedRow[]) => {
+            for (const row of rows)
+              if (row.scope === scope) store.delete(row.key);
+            done(undefined);
+          }),
+        );
+      }
     },
     usage: async () => {
       type Sized = { bytes: number } | undefined;
@@ -522,14 +511,11 @@ export function createHeadPersistence(
             ),
         ),
       );
-      return startup + heads;
+      return startup + heads + (await roster.usage());
     },
     close() {
-      closed = true;
-      void opening?.then(
-        (db) => db.close(),
-        () => {},
-      );
+      roster.close();
+      database.close();
     },
   };
 }

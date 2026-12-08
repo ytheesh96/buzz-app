@@ -1,6 +1,6 @@
 import type { VisibleEvent } from "../../features/relay/projection";
 import { threadReference } from "../../features/relay/thread-reference";
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 
 export type ReadEvent = VisibleEvent;
 export type Entry = {
@@ -8,6 +8,8 @@ export type Entry = {
   channelId: string;
   threadRootId?: string;
   subthreadId?: string;
+  /** A new direct message's draft: who it is to, with no channel yet. */
+  recipients?: readonly string[];
   text: string;
   /** Sent: relay time. Draft: when this device last saw it change. */
   createdAt?: number;

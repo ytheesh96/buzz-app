@@ -5,9 +5,10 @@ import { yieldToHost } from "./yield";
 import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { ReadTransport } from "./transport";
-import { byteSize } from "./budget";
+import { listByteSize } from "./budget";
 import { ReadError } from "./errors";
 import type { AgentLibrary } from "../agents/library";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** Reads running at once; at most one of them is background. Below the API
  * lane's `API_ACTIVE_LIMIT` of ten, so writes keep three slots. */
@@ -211,7 +212,7 @@ export function createRelayReader(
                 );
         void query
           .then(async (events) => {
-            if (byteSize(events) > RELAY_READ_BYTES)
+            if (listByteSize(events) > RELAY_READ_BYTES)
               throw new ReadError(
                 "invalid-response",
                 "Relay response exceeds the read budget",
@@ -223,7 +224,7 @@ export function createRelayReader(
               transport.viewer,
               transport.relayAuthor,
             );
-            finish(job, Object.freeze([...events]));
+            finish(job, freezeArray([...events]));
           })
           .catch((error) => failed(job, error));
       } catch (error) {

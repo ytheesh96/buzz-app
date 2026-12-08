@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import type { ReactNode, ComponentProps } from "react";
+import { node, oneOf, pluginProps } from "../plugin-props";
 
 /** Non-interactive metadata; counts retain the dedicated CountBadge semantics. */
 export function Badge({
@@ -21,3 +22,8 @@ export function Badge({
     </span>
   );
 }
+
+export const plugin = pluginProps<ComponentProps<typeof Badge>>()({
+  children: node,
+  tone: oneOf("neutral", "success").or("neutral"),
+});

@@ -16,6 +16,7 @@ import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { deviceEnvNames, ownEnvNames } from "../agents/agent-env";
 import { ENV, type Spawn } from "./claude";
+import type { ClaudeNative } from "./native";
 import { PROCESS_LIMIT } from "./sessions";
 import type { ClaudeSetup } from "./setup";
 
@@ -37,25 +38,6 @@ export type Step = (
   label: string,
 ) => Promise<void>;
 type Env = Readonly<Record<string, string | null>>;
-
-/** Runs a `claude.sh` step; its output, or throws what it printed. */
-async function output(spawn: Spawn, id: string) {
-  let stdout = "";
-  let stderr = "";
-  const process = await spawn(id, {
-    onStdout: (text) => {
-      stdout += text;
-    },
-    onStderr: (text) => {
-      stderr += text;
-    },
-  });
-  await process.end();
-  const code = await process.exited;
-  if (code !== 0)
-    throw new Error(stderr.trim() || `${id} ended (${code ?? "stopped"}).`);
-  return stdout;
-}
 
 /** How long `claude auth status` may take; it reads only local settings. */
 const STATUS_TIMEOUT_MS = 15_000;
@@ -140,7 +122,10 @@ export class ClaudeAuth {
 
   private readonly store;
 
-  constructor(private readonly spawn: Spawn | undefined) {
+  constructor(
+    private readonly spawn: Spawn | undefined,
+    private readonly native?: Pick<ClaudeNative, "reviewHome">,
+  ) {
     this.store = spawn ? nativeStore() : undefined;
   }
 
@@ -374,10 +359,10 @@ export class ClaudeAuth {
    * cannot write, and what they authenticate with: the key, which
    * `authorize` asks native code for. */
   async review(): Promise<Readonly<{ home: string; env: Env }>> {
-    const spawn = this.spawn;
-    if (!spawn) throw new Error("Claude reviews need the desktop app");
+    const native = this.native;
+    if (!native) throw new Error("Claude reviews need the desktop app");
     if (!(await this.has())) throw new Error(NO_KEY);
-    const home = (await output(spawn, "review")).trim();
+    const home = await native.reviewHome();
     if (!home.startsWith("/"))
       throw new Error("Claude's review folder is unreadable");
     return { home, env: {} };
@@ -392,6 +377,8 @@ export class ClaudeAuth {
    * Markdown: a missing or rejected key links to `settings`, where it is
    * added once for every Claude agent. */
   explainTurn(error: string, settings: string) {
+    if (/OAuth session expired\b[^\n]*could not be refreshed/i.test(error))
+      return "Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working, then try again.";
     // Claude's words don't say which credential failed. Beside the person's
     // own setup, a saved key is still what protected launches use.
     if (this.usesOwnSetup && (rejected(error) || /\/login\b/.test(error)))

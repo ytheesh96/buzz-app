@@ -61,4 +61,5 @@ export const autocorrectSetting: DeviceSetting = {
         : "This choice is active, but could not be saved on this device.",
   }),
   write: (value) => setMessageAutocorrectPreference(value as boolean),
+  subscribe,
 };

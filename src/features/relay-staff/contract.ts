@@ -253,8 +253,6 @@ export type StaffRequest =
   | { route: "getMember"; communityHost: string; pubkey: string }
   | { route: "getEvent"; communityHost: string; id: string };
 
-export type StaffRoute = StaffRequest["route"];
-
 export type StaffResults = {
   probe: ProbeDto;
   listReports: ReportDto[];

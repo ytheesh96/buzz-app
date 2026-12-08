@@ -1,7 +1,11 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { receiveAttachment } from "./attachment-file.mjs";
-import { mediaByteLimit } from "../src/features/relay/attachment-limits.ts";
+import {
+  fitPixels,
+  jpegDimensions,
+  mediaByteLimit,
+} from "../src/features/relay/attachment-limits.ts";
 import { join } from "node:path";
 import {
   videoDemuxer,
@@ -57,6 +61,27 @@ function run(args, signal, timeout = VIDEO_PREPARATION_MS) {
   });
 }
 
+/** The size a converted HEIC must be scaled to for the relay's pixel limit,
+ * or undefined when it fits. */
+async function jpegFit(path) {
+  const file = await open(path);
+  let header;
+  try {
+    // Room for an ICC profile segment ahead of the frame header.
+    header = new Uint8Array(1 << 20);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    header = header.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+  const size = jpegDimensions(header);
+  if (!size) throw new UploadError("image");
+  const fit = fitPixels(size.width, size.height);
+  return fit.width === size.width && fit.height === size.height
+    ? undefined
+    : fit;
+}
+
 /** Development host only: no signing, relay calls, source paths or shell input. */
 export async function prepareMedia(req, callerSignal, deliver) {
   // One host-owned deadline covers input, conversion AND a stalled output reader.
@@ -88,10 +113,7 @@ export async function prepareMedia(req, callerSignal, deliver) {
     const type = heic ? "image/jpeg" : "video/mp4";
     const limit = mediaByteLimit(type);
     const source = spool.path;
-    const output = join(
-      spool.directory,
-      heic ? "prepared.jpg" : "prepared.mp4",
-    );
+    let output = join(spool.directory, heic ? "prepared.jpg" : "prepared.mp4");
     // Fixed demuxers prevent playlist inputs; MOV external data references are disabled.
     const input =
       demuxer === "mov"
@@ -187,6 +209,42 @@ export async function prepareMedia(req, callerSignal, deliver) {
         bounded,
         heic ? 60_000 : VIDEO_PREPARATION_MS,
       );
+      // ffmpeg's automatic HEIC grid assembly can't take a -vf filter, so an
+      // image over the relay's pixel limit is scaled in a second pass.
+      const fit = heic && (await jpegFit(output));
+      if (fit) {
+        const source = output;
+        output = join(spool.directory, "scaled.jpg"); // The monitor follows it.
+        await run(
+          [
+            "-y",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            "jpeg_pipe",
+            "-i",
+            source,
+            "-map_metadata",
+            "-1",
+            "-frames:v",
+            "1",
+            "-vf",
+            `scale=${fit.width}:${fit.height}:flags=lanczos`,
+            "-fflags",
+            "+bitexact",
+            "-flags:v",
+            "+bitexact",
+            "-q:v",
+            "2",
+            output,
+          ],
+          bounded,
+          60_000,
+        );
+      }
     } catch (error) {
       signal.throwIfAborted();
       if (outputLimitExceeded) throw new UploadError("size", 413);

@@ -127,6 +127,8 @@ function communityRefusal(
   return { error: refusal.error, denied: true, admission: refusal.admission };
 }
 const MAX_ERROR_BYTES = 4096;
+export const LEGACY_ARTIFACT_VIEW_ERROR =
+  'artifact must be "current", "history" or "head"';
 /** Only a correlated relay quota reason becomes a shared API cooldown. Local
  * broker concurrency 429 and arbitrary response text must not impersonate it. */
 export function apiFailure(status: number, value: unknown): ApiFailure {
@@ -135,6 +137,8 @@ export function apiFailure(status: number, value: unknown): ApiFailure {
       ? (value as Record<string, unknown>)
       : {};
   const reason = typeof body.error === "string" ? body.error : "";
+  if (status === 400 && reason === LEGACY_ARTIFACT_VIEW_ERROR)
+    return { error: reason };
   if (status === 429 && /^rate-limited: quota exceeded(?:;|$)/.test(reason)) {
     const hint = /^rate-limited: quota exceeded; retry in (\d+)s$/.exec(reason);
     const seconds = hint ? Number(hint[1]) : 60;

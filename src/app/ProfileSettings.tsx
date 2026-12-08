@@ -1,3 +1,5 @@
+import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
+import { Select } from "../shared/design-system/ui/Select";
 import { useProfileGeneration } from "../features/relay/react";
 import { ProfileBackdrop } from "../features/profiles/ProfileBackdrop";
 import hero from "../features/profiles/ProfileHero.module.css";
@@ -40,6 +42,12 @@ import { communityName } from "../features/communities/names";
 import { profileTimeZone } from "../features/profiles/local-time";
 import { TimeZoneField } from "../features/profiles/TimeZoneField";
 import {
+  setTimeZonePromptPreference,
+  useTimeZonePromptPreference,
+} from "../features/profiles/time-zone-prompt-preference";
+import {
+  answerTimeZone,
+  forgetTimeZoneAnswers,
   deviceTimeZone,
   withDeviceTimeZone,
 } from "../features/profiles/share-time-zone";
@@ -134,6 +142,7 @@ export function ProfileSettings({
   >(community ? "idle" : "ready");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
+  const timeZonePreference = useTimeZonePromptPreference();
   const [draft, setDraft] = useState<PersonalProfile | null>(null);
   // Unset until the time zone is edited; null clears the shared zone.
   const [tzDraft, setTzDraft] = useState<string | null>();
@@ -389,6 +398,7 @@ export function ProfileSettings({
                       communities,
                       community?.id,
                     );
+                    const { scope } = communities.relay.snapshot();
                     const inspect = (id: string) =>
                       session
                         ? communityApi.inspectProfile(id, session)
@@ -443,6 +453,11 @@ export function ProfileSettings({
                             throw new Error(
                               "Your profile change is not current. Your edits are retained; save again to retry.",
                             );
+                          // A zone chosen here answers the change prompt
+                          // for the zone this device is in.
+                          const device = deviceTimeZone();
+                          if (tzChanged && tz && scope && device)
+                            answerTimeZone(scope, device);
                           setLoaded(confirmed);
                         }
                         if (isCurrentProfileSave(communities, saveGeneration))
@@ -543,6 +558,47 @@ export function ProfileSettings({
                   )}
                 </form>
               </SettingsGroup>
+              {community && (
+                <SettingsGroup>
+                  <PreferenceRow
+                    title="When this computer’s time zone differs from my profile"
+                    subtitle="Applies to every community on this computer."
+                    trailing={
+                      <Select
+                        variant="compact"
+                        label="When this computer’s time zone differs from my profile"
+                        value={timeZonePreference}
+                        groups={[
+                          {
+                            label: "Time zone",
+                            options: [
+                              { value: "always", label: "Always update" },
+                              { value: "ask", label: "Ask" },
+                              { value: "never", label: "Never" },
+                            ],
+                          },
+                        ]}
+                        onValueChange={(value) => {
+                          if (
+                            value !== "ask" &&
+                            value !== "always" &&
+                            value !== "never"
+                          )
+                            return;
+                          // An earlier Not now does not hold back Always update.
+                          if (value === "always")
+                            try {
+                              forgetTimeZoneAnswers();
+                            } catch {
+                              // Kept: the next move to another zone updates.
+                            }
+                          setTimeZonePromptPreference(value);
+                        }}
+                      />
+                    }
+                  />
+                </SettingsGroup>
+              )}
             </div>
           </LoadingRegion>
         )}

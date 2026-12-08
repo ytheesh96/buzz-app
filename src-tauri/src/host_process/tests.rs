@@ -473,14 +473,15 @@ fn a_bundled_program_runs_from_the_app_bin_never_path() {
         program_path(
             &process(true),
             || Some(PathBuf::from("/app/resources")),
-            path
+            path,
+            None
         )
         .unwrap(),
         PathBuf::from("/app/resources/bin/goose-acp")
     );
-    assert!(program_path(&process(true), || None, path).is_err());
+    assert!(program_path(&process(true), || None, path, None).is_err());
     // Only a bundled program asks for the resources.
-    assert!(program_path(&process(false), || unreachable!(), path).is_ok());
+    assert!(program_path(&process(false), || unreachable!(), path, None).is_ok());
 }
 
 #[cfg(target_os = "linux")]
@@ -497,7 +498,7 @@ async fn on_linux_the_plugins_path_picks_a_path_program() {
     let declared: HostProcess =
         serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
     let path = composed.path().as_os_str();
-    let mut command = Command::new(program_path(&declared, || unreachable!(), path).unwrap());
+    let mut command = Command::new(program_path(&declared, || unreachable!(), path, None).unwrap());
     set_environment(
         &mut command,
         &[],
@@ -659,6 +660,16 @@ fn protected_launch_refuses_path_programs_and_preserves_bundled_resolution() {
 }
 
 #[test]
+fn protected_launch_refuses_a_managed_copy() {
+    let store = tempfile::tempdir().unwrap();
+    let process: HostProcess = serde_json::from_value(serde_json::json!({
+        "id": "agent", "program": "agent", "managed": {"dir": "agent"}
+    }))
+    .unwrap();
+    assert!(protected_program_path(&process, || unreachable!(), store.path()).is_err());
+}
+
+#[test]
 #[cfg(unix)]
 fn artifact_program_requires_exact_executable_and_sibling_bytes() {
     use sha2::{Digest, Sha256};
@@ -680,20 +691,20 @@ fn artifact_program_requires_exact_executable_and_sibling_bytes() {
     }))
     .unwrap();
     assert_eq!(
-        program_path(&process, || unreachable!(), OsStr::new("")),
+        program_path(&process, || unreachable!(), OsStr::new(""), None),
         Ok(executable.clone())
     );
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(&sibling, "changed").unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
     std::fs::write(&sibling, "original").unwrap();
     std::fs::remove_file(&executable).unwrap();
     let target = root.join("actual");
     std::fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
     symlink(&target, &executable).unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
 }
 
 #[test]
@@ -1286,7 +1297,7 @@ async fn claude_child_key(
     if !own_setup {
         secrets.push(crate::claude_key::SECRET.to_owned());
     }
-    let agent_env = lists.for_process(Some(ADA)).await;
+    let agent_env = lists.for_process(Some(ADA), &[]).await;
     let removed = HashMap::from([("ANTHROPIC_API_KEY".to_owned(), None)]);
     let inherited = [("ANTHROPIC_API_KEY".into(), "sk-ant-inherited".into())];
     let mut command = Command::new("/usr/bin/printenv");
@@ -1303,7 +1314,7 @@ async fn claude_child_key(
         &mut command,
         &secrets,
         "buzz.claude-code",
-        "claude-sh",
+        "claude",
         &agent_env,
         &shared,
     )
@@ -1392,4 +1403,73 @@ fn host_programs_never_load_an_appimage_bundle() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn a_spawn_sees_its_own_environment_over_buzzs() {
+    // Buzz's own environment always has PATH; an unset name falls through.
+    let mut command = Command::new("agent");
+    assert_eq!(inherited(&command, "PATH"), std::env::var_os("PATH"));
+    assert_eq!(inherited(&command, "BUZZ_TEST_NEVER_SET"), None);
+    command.env("BUZZ_TEST_SET", "yes").env_remove("PATH");
+    assert_eq!(inherited(&command, "BUZZ_TEST_SET"), Some("yes".into()));
+    assert_eq!(inherited(&command, "PATH"), None, "a removed variable");
+    // Windows names variables without regard to case.
+    assert_eq!(
+        inherited(&command, "buzz_test_set").is_some(),
+        cfg!(windows)
+    );
+}
+
+#[test]
+fn env_presence_is_a_set_nonempty_value() {
+    let mut command = Command::new("agent");
+    command
+        .env("BUZZ_TEST_KEY", "secret")
+        .env("BUZZ_TEST_EMPTY", "");
+    assert!(env_present(&command, "BUZZ_TEST_KEY"));
+    assert!(!env_present(&command, "BUZZ_TEST_EMPTY"));
+    assert!(!env_present(&command, "BUZZ_TEST_NEVER_SET"));
+}
+
+#[test]
+fn proxy_environment_gives_the_lists_and_never_the_proxy() {
+    let mut command = Command::new("agent");
+    for name in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        command.env_remove(name);
+    }
+    assert_eq!(
+        proxy_environment(&command),
+        serde_json::json!({ "lists": ["", ""], "proxied": false })
+    );
+    command
+        .env("HTTPS_PROXY", "http://user:password@proxy:8080")
+        .env("NO_PROXY", "localhost,.internal");
+    let reported = proxy_environment(&command);
+    assert_eq!(reported["proxied"], true);
+    assert_eq!(reported["lists"][0], "localhost,.internal");
+    assert!(!reported.to_string().contains("password"));
+}
+
+#[test]
+fn env_folder_reads_only_declared_variables() {
+    let process: HostProcess = serde_json::from_value(serde_json::json!({
+        "id": "codex", "program": "codex",
+        "managed": {"dir": "codex", "envFolders": ["CODEX_HOME"]}
+    }))
+    .unwrap();
+    assert!(folder_declared(&process, "CODEX_HOME"));
+    assert!(!folder_declared(&process, "HOME"));
+    let bare: HostProcess =
+        serde_json::from_value(serde_json::json!({"id": "codex", "program": "codex"})).unwrap();
+    assert!(!folder_declared(&bare, "CODEX_HOME"));
 }

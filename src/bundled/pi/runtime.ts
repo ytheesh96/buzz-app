@@ -62,6 +62,15 @@ import {
   existingFolder,
   startingFolder,
 } from "../../features/agents/conversation-folders";
+import {
+  clearMcpFailures,
+  mcpFingerprint,
+  mcpGeneration,
+  mcpValues,
+  reportMcpFailures,
+  startList,
+  valuesOf,
+} from "../../features/agents/mcp-servers";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { withWakes } from "../../features/agents/session-usage";
@@ -107,6 +116,7 @@ import {
 import { DEFAULT_THINKING, PiSetup, runsAt } from "./setup";
 import { readTranscript } from "./transcript";
 import { readUsage } from "./usage";
+import { parseBinding } from "../../features/agents/gateway/contract";
 import { answerGateway, gatewayRoute, type GatewaySeam } from "./gateway";
 
 export type Config = Readonly<{
@@ -124,6 +134,8 @@ export type Config = Readonly<{
   /** The context size, in tokens, its conversations compact at; unset is
    * Pi's own. This device's only. */
   compactAt?: string;
+  /** The MCP server list, from a revision the owner published (`mcp-servers.ts`). */
+  mcpServers?: unknown;
 }>;
 export const DEFAULT_CONFIG: Config = Object.freeze({
   provider: "",
@@ -147,6 +159,30 @@ const CHAT = [9, 40002];
  * an earlier app left is known as a wake's. */
 const WAKE = "plugin/";
 
+/** An agent's MCP servers as Pi's host takes them: `key` changes with the
+ * list or the values, and a new one replaces the servers. */
+type PiMcp = Readonly<{
+  key: string;
+  /** The agent's workspace, where its local servers start, as in Claude
+   * Code. */
+  cwd?: string;
+  servers: readonly Readonly<
+    { name: string } & (
+      | {
+          transport: "stdio";
+          command: string;
+          args: readonly string[];
+          env: Readonly<Record<string, string>>;
+        }
+      | {
+          transport: "http";
+          url: string;
+          headers: Readonly<Record<string, string>>;
+        }
+    )
+  >[];
+}>;
+
 /** Where a mention's turn replies: its thread, or the top of a Solo chat. */
 type Where = Readonly<{ channel: string; root: string; topLevel: boolean }>;
 const replyTags = ({ channel, root, topLevel }: Where) => [
@@ -162,6 +198,8 @@ export type Place = Readonly<
     channelId: string;
     community?: true;
     root?: string;
+    /** The gateway/launcher session id saved beside this conversation, when present. */
+    launcherSessionId?: string;
     /** When the newest message it was shown was sent. */
     at: number;
   }
@@ -271,6 +309,13 @@ export class PiRuntime {
   private running = new Set<AgentKey>();
   /** Agents with a protection binding, which never use the shared host. */
   private bound = new Set<AgentKey>();
+  /** Each agent's MCP servers as last sent to Pi, values included, by the
+   * list and value saves they came from: read from the keychain only
+   * when either changes. */
+  private readonly mcpSent = new Map<AgentKey, PiMcp>();
+  /** Each agent's opens, one after another, so an older one's MCP list can't
+   * reach Pi after a newer one's. */
+  private readonly opening = new Map<AgentKey, Promise<void>>();
   /** Each agent's conversations as Pi's storage and this app run's
    * deliveries know them, by key; read from storage once, when first asked. */
   private readonly known = new Map<
@@ -381,6 +426,8 @@ export class PiRuntime {
       entry.closed = true;
     }
     this.agents.delete(pubkey);
+    this.mcpSent.delete(pubkey);
+    clearMcpFailures(pubkeyOf(pubkey));
     await this.pi.retire(pubkey);
   }
 
@@ -451,7 +498,12 @@ export class PiRuntime {
   /** The agent's Buzz conversations, most recently active first. */
   async places(agent: AgentKey): Promise<Place[]> {
     const { places } = await this.pi.request<{
-      places: { key: string; conversation: number; seen: number }[];
+      places: {
+        key: string;
+        conversation: number;
+        seen: number;
+        gateway?: unknown;
+      }[];
     }>("places", { agent });
     if (!this.known.has(agent)) this.known.set(agent, new Map());
     let changed = false;
@@ -459,18 +511,20 @@ export class PiRuntime {
       changed = this.remember(agent, key, conversation, seen) || changed;
     if (changed) this.notify();
     return places
-      .map(({ key, conversation, seen }) => {
+      .map(({ key, conversation, seen, gateway }) => {
         const { channelId, root, ...location } = sessionSource(
           this.storage,
           agent,
           key,
         );
+        const launcherSessionId = parseBinding(gateway)?.client_session_id;
         return {
           key,
           conversation,
           ...location,
           channelId,
           ...(root ? { root } : {}),
+          ...(launcherSessionId ? { launcherSessionId } : {}),
           at: seen * 1000,
         };
       })
@@ -690,6 +744,7 @@ export class PiRuntime {
       entry.closed = true;
     }
     this.agents.clear();
+    this.mcpSent.clear();
     void this.pi.dispose();
   }
 
@@ -1319,6 +1374,7 @@ export class PiRuntime {
           }),
         relayAuthor: this.reads(call.agent)?.relayAuthor?.(),
         signingAuthority: relayKeyOf(this.reads(call.agent)),
+        searchFrom: this.reads(call.agent)?.searchFrom?.(),
         read: (path) => {
           // Relative to where the asking run works: its conversation's latest
           // run here started there, or, for a run an earlier app left, the
@@ -1344,7 +1400,7 @@ export class PiRuntime {
               )
             : this.readFile(path, { cwd });
         },
-        memories: (slug) => this.memories(call.agent, slug),
+        memories: (slug, strong) => this.memories(call.agent, slug, strong),
         remembered: () => this.forgetMemory(call.agent),
         ...(signal ? { signal } : {}),
       });
@@ -1683,19 +1739,95 @@ export class PiRuntime {
     await this.adopted(entry, agent, { again: true });
   }
 
-  private async open(agent: AgentKey) {
+  private open(agent: AgentKey): Promise<void> {
+    const done = (this.opening.get(agent) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.openNow(agent));
+    this.opening.set(agent, done);
+    void done
+      .finally(() => {
+        if (this.opening.get(agent) === done) this.opening.delete(agent);
+      })
+      .catch(() => undefined);
+    return done;
+  }
+
+  private async openNow(agent: AgentKey) {
     const entry = this.agents.get(agent);
     const handle = entry?.handle ?? this.handle(agent);
     const tokens = compactAt(entry?.config.compactAt);
-    await this.pi.request("open", {
-      agent,
-      // Pi resumes an unfinished run with it, before any turn brings it.
-      ...(tokens && { compactAt: tokens }),
-      // Whichever host runs the agent fills in its tools' credential.
-      ...(handle && { as: { pubkey: handle.pubkey, relay: handle.relay } }),
-      tools: sessionTools(this.added()),
-      hint: sessionHint(this.added()),
-    });
+    const mcp = entry && handle && (await this.mcp(agent, entry, handle));
+    // Retired or disposed while its values were read: nothing opens it now.
+    if (entry?.closed) return;
+    const reply = await this.pi.request<{ mcpFailed?: Record<string, string> }>(
+      "open",
+      {
+        agent,
+        // Pi resumes an unfinished run with it, before any turn brings it.
+        ...(tokens && { compactAt: tokens }),
+        // Whichever host runs the agent fills in its tools' credential.
+        ...(handle && { as: { pubkey: handle.pubkey, relay: handle.relay } }),
+        tools: sessionTools(this.added()),
+        hint: sessionHint(this.added()),
+        ...(mcp && { mcp }),
+      },
+    );
+    if (handle && entry && !entry.closed)
+      reportMcpFailures(
+        handle.pubkey,
+        startList(entry.config),
+        reply?.mcpFailed ?? {},
+      );
+  }
+
+  /** The agent's MCP servers, which Pi's host starts and connects to as it
+   * opens the agent, each with its own values under their real names. A
+   * protected agent has none, nor does one whose list is paused or
+   * malformed. */
+  private async mcp(
+    agent: AgentKey,
+    entry: Entry,
+    handle: AgentHandle,
+  ): Promise<PiMcp> {
+    const { servers } = handle.protection
+      ? { servers: [] }
+      : startList(entry.config);
+    if (!servers.length) {
+      this.mcpSent.delete(agent);
+      return { key: "", servers: [] };
+    }
+    const cwd = entry.config.workspace;
+    const key = JSON.stringify([
+      mcpFingerprint(entry.config),
+      mcpGeneration(handle.pubkey),
+      cwd,
+    ]);
+    const sent = this.mcpSent.get(agent);
+    if (sent?.key === key) return sent;
+    const values = await mcpValues(handle.pubkey);
+    if (entry.closed) return { key: "", servers: [] };
+    const mcp = {
+      key,
+      cwd,
+      servers: servers.map((s) =>
+        s.transport === "stdio"
+          ? {
+              name: s.name,
+              transport: s.transport,
+              command: s.command,
+              args: s.args,
+              env: valuesOf(s, values),
+            }
+          : {
+              name: s.name,
+              transport: s.transport,
+              url: s.url,
+              headers: valuesOf(s, values),
+            },
+      ),
+    };
+    this.mcpSent.set(agent, mcp);
+    return mcp;
   }
 
   /** How a request settles. A host that stopped, or an agent whose storage
@@ -1988,7 +2120,7 @@ export class PiRuntime {
 
   /** The agent's memory, or only entry `slug`, as its community's reads give
    * it. */
-  private memories(agent: AgentKey, slug?: string) {
+  private memories(agent: AgentKey, slug?: string, strong?: boolean) {
     const reads = this.reads(agent);
     if (!reads) return Promise.reject(new Error("Buzz is not connected"));
     return this.memoryReads.read(
@@ -1996,6 +2128,7 @@ export class PiRuntime {
       pubkeyOf(agent),
       AbortSignal.timeout(READ_TIMEOUT_MS),
       slug,
+      strong,
     );
   }
   private forgetMemory(agent: AgentKey) {

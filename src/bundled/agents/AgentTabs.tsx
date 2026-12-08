@@ -60,6 +60,8 @@ export function AgentTabs(props: {
   const openVersionHistory = () => choose("agent:management", true);
   const supplied = agentSections({
     ...props,
+    // Its own Settings tab shows the host's rows, so this one doesn't.
+    settingsContent: null,
     openVersionHistory,
     versionHistoryDisabled: draft.saving,
     ...(split ? { settingsSection: "identity" as const } : {}),

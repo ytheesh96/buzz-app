@@ -63,11 +63,11 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
     await expect(sentSingleEmoji).toHaveCSS("margin-top", "0px");
     await expect(sentSingleEmoji.locator('img[alt=":party:"]')).toHaveCSS(
       "width",
-      "42px",
+      "48px",
     );
     await expect(sentSingleEmoji.locator('img[alt=":party:"]')).toHaveCSS(
       "height",
-      "42px",
+      "48px",
     );
     expect(
       await sentSingleEmoji.evaluate((message) => {
@@ -273,8 +273,9 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       "42px",
     );
     await expect(draft()).toHaveCSS("font-size", "14px");
-    const separator = draft().locator("img.ProseMirror-separator");
-    if (await separator.count()) {
+    // ProseMirror puts a separator on each side of a lone inline atom.
+    const separators = draft().locator("img.ProseMirror-separator");
+    for (const separator of await separators.all()) {
       const bounds = await separator.boundingBox();
       expect(bounds.width).toBeLessThanOrEqual(1);
       expect(bounds.height).toBeLessThanOrEqual(1);
@@ -295,10 +296,8 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       "width",
       "42px",
     );
-    await expect(draft().locator("img.ProseMirror-separator")).toHaveCSS(
-      "width",
-      "0px",
-    );
+    for (const separator of await separators.all())
+      await expect(separator).toHaveCSS("width", "0px");
     await draft().press("ControlOrMeta+a");
     await page.keyboard.press("ControlOrMeta+c");
     await draft().fill("");
@@ -580,7 +579,7 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       "rgba(255, 255, 255, 0.9)",
     );
     await expect(region).toHaveCSS("backdrop-filter", "blur(8px)");
-    await expect(region).toHaveCSS("border-radius", "24px");
+    await expect(region).toHaveCSS("border-radius", "16px");
     await expect(region).toHaveCSS("border-top-width", "1px");
     await expect(region).not.toHaveCSS("box-shadow", "none");
     await expect(
@@ -1112,7 +1111,7 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
     await draft().fill(":broken: :nosource:");
     await expect(draft()).toContainText(":broken: :nosource:");
     await expect(draft()).not.toHaveCSS("color", "rgba(0, 0, 0, 0)");
-    const longDraft = `:party: ${"long text ".repeat(160)}`;
+    const longDraft = `:party: ${"long text ".repeat(600)}`;
     await draft().fill(longDraft);
     await expect(draft()).toHaveJSProperty("value", longDraft);
     await expect(draft()).toContainText("long text long text");

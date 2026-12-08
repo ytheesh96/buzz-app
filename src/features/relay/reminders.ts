@@ -2,6 +2,7 @@
 // Encryption and signing stay in the host; this owner sees only decoded intent.
 import { retryRead } from "./read-retry";
 import type { ReadFilter, RelayEvent } from "./events";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const REMINDER_KIND = 30300;
 
@@ -180,7 +181,7 @@ export function createReminders(options: {
     state = Object.freeze({
       ...next,
       hydrated,
-      reminders: Object.freeze([...heads.values()]),
+      reminders: freezeArray([...heads.values()]),
     });
     for (const listener of listeners) listener();
   };

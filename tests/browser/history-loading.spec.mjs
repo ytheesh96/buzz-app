@@ -70,7 +70,8 @@ test("landed pages keep reading ahead of a reader who stops at the top", async (
   page,
   app,
 }) => {
-  await open(page, app, { cold: true });
+  // Hold the opening's read: the top is then a short scroll away.
+  await open(page, app, { cold: true, hold: true });
   await expect(
     page.getByRole("dialog", {
       name: "Buzz is having trouble connecting",
@@ -82,8 +83,22 @@ test("landed pages keep reading ahead of a reader who stops at the top", async (
   // still within reach of the top, then reading stops.
   const reads = [];
   for (;;) {
-    reads.push(app.pending.shift());
-    reads.at(-1).release();
+    const read = app.pending.shift();
+    reads.push(read);
+    read.release();
+    // Wait for the page to land, not only for the geometry to rest: a
+    // released page can still be on its way, showing "Loading older…".
+    // Its aux closure is read once it has landed.
+    await expect
+      .poll(() =>
+        app.report.queries.some(
+          ({ filter }) =>
+            filter.include_aux &&
+            !filter.include_summaries &&
+            filter.until === read.filter.until,
+        ),
+      )
+      .toBe(true);
     await settle(page);
     if (!(await history(page).getByText("Loading older…").count())) break;
     await expect.poll(() => app.pending.length).toBe(1);
@@ -162,7 +177,7 @@ test.describe("past the history budget", () => {
   });
 });
 
-test("returning to the top continues history loading on wheel without a button", async ({
+test("returning to a read in flight continues history loading on wheel without a button", async ({
   page,
   app,
 }) => {
@@ -173,10 +188,11 @@ test("returning to the top continues history loading on wheel without a button",
       exact: true,
     }),
   ).toHaveCount(0);
-  await toOlder(page, app);
+  // Take the reader's read where it starts: the top can be a long scroll away.
+  await toOlder(page, app, { top: false });
   await settle(page);
   // Navigate away while a real cursor request is in flight, then return to the
-  // saved top before releasing it; this must remain an ordinary scroll journey.
+  // saved place before releasing it; this must remain an ordinary scroll journey.
   await page.getByRole("button", { name: "Beta", exact: true }).click();
   await expect(
     page.getByRole("textbox", { name: "Message #Beta", exact: true }),
@@ -187,7 +203,7 @@ test("returning to the top continues history loading on wheel without a button",
   ).toBeVisible();
   app.pending.shift().release();
   await settle(page);
-  await toOlder(page, app);
+  await toOlder(page, app, { top: false });
   app.pending.shift().release();
 });
 

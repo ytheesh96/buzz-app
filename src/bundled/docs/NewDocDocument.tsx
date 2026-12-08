@@ -14,6 +14,7 @@ import { DocEditor, type DocEditorHandle } from "./DocEditor";
 import type { CreatedDoc, DocFocus } from "./DocDocument";
 import { DocSaveAction } from "./DocSaveAction";
 import { DocTitle } from "./DocTitle";
+import { DocImageNotice, useDocImages } from "./doc-images";
 import readerStyles from "./DocsPage.module.css";
 import styles from "./WorkingDocs.module.css";
 
@@ -50,6 +51,12 @@ export function NewDocDocument({
     doc: Doc;
     editAtStart: number;
   }>();
+  const { images, notice, temporarilyShown } = useDocImages({
+    session: workspace.session,
+    markdown,
+    channel: accepted?.doc.channel,
+    active,
+  });
   const pending = useRef(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -109,7 +116,12 @@ export function NewDocDocument({
           : selection
             ? { target: "body", ...selection }
             : undefined;
-      callbacks.current.onCreated({ doc, focus, source });
+      callbacks.current.onCreated({
+        doc,
+        focus,
+        source,
+        imagesShown: temporarilyShown,
+      });
     };
     // Creation replaces this editor. Wait again if typing resumed in flight.
     const remaining = AUTO_SAVE_IDLE_MS - (Date.now() - lastEditAt.current);
@@ -124,6 +136,7 @@ export function NewDocDocument({
     title,
     markdown,
     source,
+    temporarilyShown,
     workspace,
   ]);
   useEffect(() => {
@@ -283,8 +296,10 @@ export function NewDocDocument({
           <p role="alert">Auto-save is paused. Your draft is kept. {error}</p>
         )}
         <div ref={body} className={source ? styles.sourceBody : styles.stack}>
+          {notice && !source && <DocImageNotice {...notice} />}
           <DocEditor
             ref={editor}
+            images={images}
             value={markdown}
             editing
             disabled={false}

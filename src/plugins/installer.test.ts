@@ -1655,3 +1655,22 @@ it("advertises URL sources and admits a URL request for review", async () => {
   settleRequest(requests, "cancelled");
   await expect(outcome).resolves.toBe("cancelled");
 });
+
+it("returns from the Settings visit it opened after an install, not a cancel", async () => {
+  for (const [outcome, leaves] of [
+    ["installed", true],
+    ["updated", true],
+    ["cancelled", false],
+  ] as const) {
+    const leave = vi.fn();
+    const { requests, as } = setup({
+      open: vi.fn(async () => ({ status: "opened", leave })),
+    });
+    const result = (await as("example.market")).requestInstall(base);
+    await vi.waitFor(() => expect(requests.snapshot()).toBeDefined());
+    settleRequest(requests, outcome);
+    await expect(result).resolves.toBe(outcome);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(leave).toHaveBeenCalledTimes(leaves ? 1 : 0);
+  }
+});

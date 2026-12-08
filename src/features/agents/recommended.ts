@@ -1,3 +1,4 @@
+import { freezeArray } from "../../shared/freeze-array.ts";
 // A recommended agent setup: candidates in priority order, each a harness with
 // its provider, model and thinking level, compiled in from
 // `BUZZ_RECOMMENDED_AGENT` (docs/configuration.md). An agent on Recommended
@@ -79,7 +80,7 @@ export function parseRecommended(
   value: string,
   allowEmpty = false,
 ): RecommendedSetup {
-  if (!value.trim()) return Object.freeze({ candidates: Object.freeze([]) });
+  if (!value.trim()) return Object.freeze({ candidates: freezeArray([]) });
   const invalid = (problem: string) =>
     new Error(`BUZZ_RECOMMENDED_AGENT${problem}`);
   let parsed: unknown;
@@ -151,7 +152,7 @@ export function parseRecommended(
   return Object.freeze({
     ...(recommendedBy !== undefined ? { recommendedBy } : {}),
     ...(description !== undefined ? { description } : {}),
-    candidates: Object.freeze(candidates),
+    candidates: freezeArray(candidates),
   });
 }
 

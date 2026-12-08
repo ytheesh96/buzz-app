@@ -64,4 +64,5 @@ export const followUpBehaviorSetting: DeviceSetting = {
         : "This behavior is active, but could not be saved on this device.",
   }),
   write: (value) => setFollowUpBehaviorPreference(value as FollowUpBehavior),
+  subscribe,
 };

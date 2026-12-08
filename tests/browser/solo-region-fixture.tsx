@@ -362,6 +362,19 @@ export const soloRegionFixture: BundledPlugin = {
           );
         },
       });
+      const asCard = new URL(location.href).searchParams.has(
+        "solo-region-card",
+      );
+      if (asCard) {
+        const sections = ctx.reflect.get("sidebarSections");
+        if (sections?.soloRegionCards !== true || !sections.registerCard)
+          throw new Error("Solo region sidebar card capability unavailable");
+        sections.registerCard({
+          id: "work",
+          title: independentWorkspaces ? "Items" : "Solo",
+          soloRegion: handle,
+        });
+      }
       let disposeTransient = async () => {};
       window.fixtureSoloRegion = {
         state: () => handle.state(binding),

@@ -28,6 +28,9 @@ import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import {
   MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
   MenuSubmenu,
   MenuSubmenuTrigger,
   MenuSubmenuPopup,
@@ -35,17 +38,37 @@ import {
   MenuSeparator,
   MenuTrailing,
 } from "../shared/design-system/ui/Menu";
-import { SquaresFourIcon } from "../shared/design-system/icons";
+import {
+  DownloadIcon,
+  SquaresFourIcon,
+  XIcon,
+} from "../shared/design-system/icons";
+import { IconButton } from "../shared/design-system/ui/IconButton";
+import styles from "./PluginUpdates.module.css";
 import { RecommendationCount } from "./RecommendationCount";
 import { PluginImport } from "./PluginImport";
 import { pluginAccessIncreases } from "./PluginAccessReview";
 import { PluginMenu } from "./PluginMenu";
 
+/** An update the top bar offers, under its installed plugin's name. */
+type AvailableUpdate = {
+  update: PluginUpdate;
+  name: string;
+  /** Its permissions or publisher changed, so the review asks about them. */
+  review: boolean;
+};
 const Context = createContext<{
   updates: readonly PluginUpdate[];
+  available: readonly AvailableUpdate[];
+  /** The update whose click is being prepared into a review. */
+  preparing: string | undefined;
   recommended: readonly string[];
   busy: boolean;
   open(update: PluginUpdate, returnFocus?: () => HTMLElement | null): void;
+  /** Hides updates from the top bar until Buzz restarts or a newer release
+   * arrives. */
+  dismiss(updates: readonly PluginUpdate[]): void;
+  manage(): void;
   /** Plugins the owner asked to check again, while that check runs. */
   checking: readonly string[];
   checkAgain(id: string): Promise<void>;
@@ -248,13 +271,13 @@ export function PluginUpdates({
     }
     void continueNotificationAction(intent);
   };
-  const dismiss = (update: PluginUpdate) => {
+  const dismiss = (dismissed: readonly PluginUpdate[]) => {
     const intent = pendingAction.current;
-    if (intent?.update.id === update.id) {
+    if (intent && dismissed.some((update) => update.id === intent.update.id)) {
       clearPendingAction(intent);
       if (intent.queueId) intent.store.capability.cancelQueue(intent.queueId);
     }
-    store?.later(update);
+    for (const update of dismissed) store?.later(update);
   };
   useEffect(() => {
     if (
@@ -431,24 +454,44 @@ export function PluginUpdates({
       setChecking((ids) => ids.filter((item) => item !== id));
     }
   };
+  // A failed check stays on its Settings row. A dismissed update stays in the
+  // Profile menu and Settings. An update under review stays listed, so the
+  // top-bar action keeps its shape and can take focus back.
   const visibleUpdates = updates.filter(
     (update) =>
-      // A failed check stays on its Settings row.
       update.candidate &&
-      (!store?.hidden(update) || pendingUpdate?.id === update.id) &&
-      update.id !== action?.id,
+      (!store?.hidden(update) ||
+        update.id === pendingUpdate?.id ||
+        update.id === action?.id),
   );
-  const notices =
+  // A clicked update stays offered while it is prepared, even if a check
+  // retires its candidate meanwhile.
+  const offered =
     pendingUpdate &&
-    pendingUpdate.id !== action?.id &&
     !visibleUpdates.some((update) => update.id === pendingUpdate.id)
       ? [...visibleUpdates, pendingUpdate]
       : visibleUpdates;
+  const available = offered.map((update) => ({
+    update,
+    name:
+      catalog?.plugins.find((p) => p.manifest.id === update.id)?.manifest
+        .name ?? update.id,
+    review: needsReview(update),
+  }));
   return (
     <Context
       value={{
         updates,
+        available,
+        preparing: pendingUpdate?.id,
         open,
+        dismiss,
+        manage: () =>
+          void navigation.open({
+            version: 1,
+            kind: "settings",
+            section: "plugins",
+          }),
         checking,
         checkAgain,
         busy: state.busy || !!action || !!pendingUpdate,
@@ -486,44 +529,6 @@ export function PluginUpdates({
           }}
         />
       )}
-      {notices.map((update) => {
-        const plugin = catalog?.plugins.find(
-          (p) => p.manifest.id === update.id,
-        );
-        const name = plugin?.manifest.name ?? update.id;
-        const manage = {
-          label: `Manage ${name} update checks`,
-          open: () => openPluginSettings(update.id),
-        };
-        const review = needsReview(update);
-        return (
-          <ToastNotice
-            key={update.id}
-            title={`Update ${name}`}
-            description="Save unfinished forms and stop active plugin workers first. Updating an enabled plugin reloads it immediately."
-            tone="info"
-            onDismiss={() => dismiss(update)}
-            closeLabel="Dismiss plugin update notice"
-            navigation={manage}
-          >
-            <Button
-              size="sm"
-              disabled={state.busy || !!action || !!pendingUpdate}
-              focusableWhenDisabled={pendingUpdate?.id === update.id}
-              onClick={() => open(update)}
-            >
-              {pendingUpdate?.id === update.id
-                ? "Preparing update…"
-                : review
-                  ? "Review permissions"
-                  : "Update and reload"}
-            </Button>
-            <Button size="sm" onClick={() => dismiss(update)}>
-              Later
-            </Button>
-          </ToastNotice>
-        );
-      })}
       {validAction && catalog && (
         <PluginImport
           key={`${action.id}:${updateSourceKey(action.source)}:${action.token}`}
@@ -656,6 +661,158 @@ export function PluginUpdatesMenu({
       </MenuSubmenuPopup>
     </MenuSubmenu>
   );
+}
+
+/** Top-bar update action, beside Buzz's own, while plugin updates are
+ * available. One update opens its review; several share a menu so the top
+ * bar stays compact. Hover or focus reveals a dismiss button that hides the
+ * offered updates until Buzz restarts or a newer release; they stay in the
+ * Profile menu and Settings. */
+export function PluginUpdateAction() {
+  const context = useContext(Context);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLSpanElement>(null);
+  const returnFocus = () => trigger.current;
+  const available = context?.available ?? [];
+  if (!context || !available.length) return null;
+  const { busy, preparing, open } = context;
+  const [only] = available;
+  // The dismiss half follows the action half: inert while Buzz is busy with
+  // something else, and still offered while a click is being prepared.
+  const dismissButton = (label: string, pending: boolean) => (
+    <IconButton
+      data-dismiss-action=""
+      size="sm"
+      variant="prominent"
+      aria-label={label}
+      title={label}
+      disabled={busy && !pending}
+      icon={<XIcon size={16} />}
+      onClick={() => {
+        // The action unmounts once dismissed, so hand focus to a neighbour.
+        focusNextTopBarControl(root.current);
+        context.dismiss(available.map(({ update }) => update));
+      }}
+    />
+  );
+  if (available.length === 1 && only) {
+    const pending = preparing === only.update.id;
+    const label = pending
+      ? `Preparing ${only.name} update`
+      : only.review
+        ? `Review permissions to update ${only.name}`
+        : only.update.installedEnabled
+          ? `Update ${only.name}. ${only.name} reloads after you confirm.`
+          : `Update ${only.name}. You confirm before it installs.`;
+    return (
+      <span
+        ref={root}
+        data-buzz-ui=""
+        className={`buzz-split-button ${styles.action}`}
+        data-variant="prominent"
+        data-joined="reveal"
+      >
+        <Button
+          ref={trigger}
+          size="sm"
+          variant="prominent"
+          aria-label={label}
+          title={label}
+          disabled={busy}
+          loading={pending}
+          focusableWhenDisabled={pending}
+          onClick={() => open(only.update, returnFocus)}
+        >
+          <DownloadIcon size={16} />
+          <ActionLabel text={`Update ${only.name}`} />
+        </Button>
+        {dismissButton(`Dismiss ${only.name} update`, pending)}
+      </span>
+    );
+  }
+  const pending = available.find(({ update }) => update.id === preparing);
+  const action = `Update ${available.length} plugins`;
+  const label = pending ? `Preparing ${pending.name} update` : action;
+  return (
+    <span
+      ref={root}
+      data-buzz-ui=""
+      className={`buzz-split-button ${styles.action}`}
+      data-variant="prominent"
+      data-joined="reveal"
+    >
+      <MenuRoot>
+        <MenuTrigger
+          ref={trigger}
+          disabled={busy}
+          render={(props) => (
+            <Button
+              {...props}
+              size="sm"
+              variant="prominent"
+              aria-label={label}
+              title={label}
+              disabled={busy}
+              loading={!!pending}
+              focusableWhenDisabled={!!pending}
+            >
+              <DownloadIcon size={16} />
+              <ActionLabel text={action} />
+            </Button>
+          )}
+        />
+        <MenuPopup align="end">
+          {available.map(({ update, name }) => (
+            <MenuItem
+              key={update.id}
+              disabled={busy}
+              onClick={() => open(update, returnFocus)}
+            >
+              Update {name}
+            </MenuItem>
+          ))}
+          <MenuSeparator />
+          <MenuItem onClick={context.manage}>Manage plugins</MenuItem>
+        </MenuPopup>
+      </MenuRoot>
+      {dismissButton("Dismiss plugin updates", !!pending)}
+    </span>
+  );
+}
+
+/** The action's text. Its resting width is held by a hidden copy, so the
+ * revealed dismiss takes space from the text, which truncates, instead of
+ * widening the action. */
+function ActionLabel({ text }: { text: string }) {
+  return (
+    <span className={styles.label} data-text={text}>
+      <span>{text}</span>
+    </span>
+  );
+}
+
+/** Focuses the first control after `action` in the top bar that takes
+ * focus, or else the nearest one before it. */
+function focusNextTopBarControl(action: HTMLElement | null) {
+  const bar = action?.parentElement;
+  if (!action || !bar) return;
+  const controls = [
+    ...bar.querySelectorAll<HTMLElement>(
+      "button:not(:disabled), a[href], [tabindex]",
+    ),
+  ].filter((control) => !action.contains(control) && control.tabIndex >= 0);
+  const following = controls.filter(
+    (control) =>
+      action.compareDocumentPosition(control) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  const preceding = controls
+    .filter((control) => !following.includes(control))
+    .reverse();
+  for (const control of [...following, ...preceding]) {
+    control.focus();
+    if (document.activeElement === control) return;
+  }
 }
 
 /** A failed check, on its plugin's row in Settings → Plugins: what happened,

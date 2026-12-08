@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { PageTabs } from "../channels/PageTabs";
+import { createConversationFocus } from "../channels/conversation-focus";
 import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
 import { InboxPreview } from "./InboxPreview";
@@ -45,6 +46,7 @@ import {
   profile,
   roster,
   signed,
+  threadWindowPage,
 } from "../../features/relay/testing";
 import { mediaUrl } from "../../features/relay/transport";
 import {
@@ -54,6 +56,19 @@ import {
 } from "../../../browser-host/read-state.mjs";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
+// The page itself is the visit in view: nothing covers it.
+const activityEntry = {
+  entry: {
+    id: "visit",
+    target: {
+      version: 1,
+      kind: "page",
+      pluginId: "buzz.inbox",
+      pageId: "inbox",
+    },
+  },
+  attempt: {},
+};
 composerDOMFixture();
 beforeEach(() => localStorage.clear());
 stubAvatarBrowserApis();
@@ -1005,20 +1020,14 @@ function fixture(
   let auxGate: Promise<void> | undefined;
   let releaseAux = () => {};
   const historyFailures = new Set<string>();
-  const answer = (filter: ReadFilter): RelayEvent[] => {
+  const answer = async (filter: ReadFilter): Promise<RelayEvent[]> => {
+    if (filter.thread_window)
+      return threadWindowPage(
+        { relay: relayKey, scope: "https://relay.test", viewer: viewer.pubkey },
+        filter,
+        events,
+      );
     const result = events.filter((event) => matchesEvent(event, filter));
-    if (filter.depth_limit) {
-      return result
-        .filter(
-          (event) =>
-            filter.thread_cursor === undefined ||
-            event.created_at > filter.thread_cursor ||
-            (event.created_at === filter.thread_cursor &&
-              event.id > (filter.thread_cursor_id ?? "")),
-        )
-        .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))
-        .slice(0, filter.limit);
-    }
     if (filter.top_level && filter["#h"]?.[0]) {
       return [
         ...result,
@@ -1161,6 +1170,7 @@ function fixture(
     {
       viewer: viewer.pubkey,
       relayAuthor: relayKey.pubkey,
+      scope: "https://relay.test",
       ...(options.withMutes
         ? {
             decodeSidebarPreferences: async () => ({
@@ -1205,10 +1215,10 @@ function fixture(
         for (const filter of filters) {
           const channelId = filter["#h"]?.[0];
           if (filter.top_level && channelId) historyRequests.push(channelId);
-          if (filter.depth_limit && channelId) threadRequests.push(channelId);
+          if (filter.thread_window && channelId) threadRequests.push(channelId);
           if (filter.ids && channelId) exactRequests.push(...filter.ids);
           if (
-            (filter.top_level || filter.depth_limit || filter.ids) &&
+            (filter.top_level || filter.thread_window || filter.ids) &&
             channelId
           ) {
             await historyGates.get(channelId);
@@ -1216,7 +1226,7 @@ function fixture(
               throw new Error("history offline");
           }
         }
-        return unheld(filters.flatMap(answer));
+        return unheld((await Promise.all(filters.map(answer))).flat());
       },
       // The real sizing rewrite behind a pass-through proxy, so rows resolve
       // relay-hosted pictures to the variant they actually requested.
@@ -1382,9 +1392,14 @@ function fixture(
     clearCache: owner.clearCache,
   };
   const open = vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
+  const focus = createConversationFocus();
   const host = {
     relay,
-    navigation: { open },
+    navigation: {
+      open,
+      snapshot: () => activityEntry,
+      subscribe: () => () => {},
+    },
     panels: {
       subscribe: () => () => {},
       snapshot: () => emptyPanels,
@@ -1393,6 +1408,7 @@ function fixture(
   } as unknown as ConversationHostServices;
   return {
     owner,
+    focus: focus.service,
     session: observedSession,
     relay,
     retrySync,
@@ -1555,7 +1571,9 @@ function fixture(
     view: (
       <StrictMode>
         <InboxPage
-          tabs={(props) => <PageTabs {...props} host={host} />}
+          tabs={(props) => (
+            <PageTabs {...props} host={host} focus={focus.publish} />
+          )}
           relay={relay}
           navigator={{ open } as unknown as Navigation}
         />
@@ -3433,15 +3451,21 @@ it("cache clear shows explicit refresh instead of a spinner with no pending work
   // a spinner with nothing pending.
   await screen.findByText("Please review this");
   expect(h.owner.session.inboxFeed.snapshot().status).toBe("idle");
-  expect(screen.getByText("Check recent activity.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Refresh" })).toBeVisible();
   expect(
     screen.queryByText("Checking recent activity…"),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("button", reaction)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  // Refresh leaves while its read runs; focus returns to the toolbar.
+  const refresh = screen.getByRole("button", { name: "Refresh" });
+  refresh.focus();
+  fireEvent.click(refresh);
   await screen.findByRole("button", reaction);
   expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready");
   expect(h.retrySync).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /^From / })).toHaveFocus(),
+  );
 });
 
 it("does not accept a second row selection while its explicit read is pending", async () => {
@@ -5130,7 +5154,7 @@ it("shows All caught up only while the unread list is complete", async () => {
   stale = true;
   await chooseFilter("All", "Attention");
   await chooseFilter("Unread only", "Attention");
-  await screen.findByText("Showing retained activity.");
+  await screen.findByRole("button", { name: "Refresh" });
   expect(screen.queryByText("All caught up")).not.toBeInTheDocument();
 });
 
@@ -5357,6 +5381,12 @@ it("names all three reactors instead of saying one others", async () => {
   fireEvent.click(solo);
   expect(solo).toHaveAttribute("aria-current", "page");
   expect(row).not.toHaveAttribute("aria-current");
+  const detail = await findReader();
+  await waitFor(() =>
+    expect(
+      detail.querySelector(`[data-message-id="${h.root?.id}"]`),
+    ).toHaveFocus(),
+  );
   await chooseFilter("Agents", "Sender");
   expect(
     await screen.findByRole("button", { name: /Bob reacted with heart/ }),
@@ -5799,4 +5829,80 @@ it("moves solo emoji into a shared row and back after a live removal", async () 
   expect(screen.getAllByRole("button", { name: /reacted with/ })).toHaveLength(
     1,
   );
+});
+
+/** Activity's visit, ended by `leave`. */
+function liveVisit() {
+  const controller = new AbortController();
+  return {
+    navigation: { ...visit(), signal: controller.signal } as PageNavigation,
+    leave: () => act(() => controller.abort()),
+  };
+}
+const openRow = (text: string) => {
+  const row = rows().find((item) => item.textContent?.includes(text));
+  if (!row) throw Error(`Missing ${text} row`);
+  fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
+};
+
+it("tells plugins which Activity tab is in view, from the row selection until the tab closes or the visit ends", async () => {
+  const h = fixture({ withDm: true });
+  const { navigation, leave } = liveVisit();
+  render(viewAt(h, navigation));
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  // Nothing but the list is in view yet.
+  expect(h.focus.snapshot()).toBeUndefined();
+  const thread = (threadId: string) => ({
+    scope: h.scope,
+    channelId: "room",
+    threadId,
+    pane: "side",
+  });
+  // The row stays the focused control, yet its thread is what is in view.
+  openRow("A thread update");
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual(thread(h.root?.id as string)),
+  );
+  // Another thread of the channel replaces it.
+  openRow("Please review");
+  await waitFor(() => expect(h.focus.snapshot()).toEqual(thread(h.mention.id)));
+  fireEvent.click(screen.getByRole("button", { name: "Open Alice in DM" }));
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual({
+      scope: h.scope,
+      channelId: "dm-room",
+      pane: "side",
+    }),
+  );
+  // Closing the tab in view leaves nothing in view.
+  fireEvent.click(screen.getByRole("button", { name: "Close Alice tab" }));
+  await waitFor(() => expect(h.focus.snapshot()).toBeUndefined());
+  openRow("A thread update");
+  await waitFor(() => expect(h.focus.snapshot()).toBeDefined());
+  // Leaving Activity takes its tab out of view, though it stays open.
+  leave();
+  expect(h.focus.snapshot()).toBeUndefined();
+});
+
+it("tells plugins a DM thread opened from Activity is in view", async () => {
+  const h = fixture();
+  const root = message(h.viewer, "dm-room", "Our DM topic", 23);
+  const reply = message(h.alice, "dm-room", "A DM thread reply", 24, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const dm = seedDm(h, [root, reply]);
+  const { navigation } = liveVisit();
+  const view = render(viewAt(h, navigation));
+  await waitFor(() => expect(dm.row()?.threadOnly).toBe(true));
+  dm.open();
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual({
+      scope: h.scope,
+      channelId: "dm-room",
+      threadId: root.id,
+      pane: "side",
+    }),
+  );
+  view.unmount();
+  expect(h.focus.snapshot()).toBeUndefined();
 });

@@ -29,7 +29,7 @@ import {
   SECTION_TEXT_BYTES,
   textProblem,
 } from "../agent-harness/sections/choices";
-import { guardDocument } from "../markdown/guard";
+import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 import {
   MarkdownDocument,
   MarkdownSource,
@@ -75,7 +75,7 @@ const InstructionText = memo(function InstructionText({
   text: string;
 }) {
   const className = "min-w-0 select-text break-words text-message text-subtle";
-  if (!guardDocument(text, PROFILE, { chars: MAX_MARKDOWN_LENGTH }))
+  if (!fitsDocumentRenderBudget(text, PROFILE))
     return <MarkdownSource content={text} className={className} />;
   return (
     <MarkdownDocument

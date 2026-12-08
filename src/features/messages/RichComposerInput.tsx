@@ -7,6 +7,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { useNamesRevision } from "../identity-names/react";
 import { useListedChannel } from "../relay/listed-channel";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
+import { avatarMedia } from "../../shared/avatar-source";
 import type { ConversationExtensions } from "../conversation/contracts";
 import type { Profile } from "../relay/contracts";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
@@ -79,19 +80,29 @@ const TokenChip = memo(function TokenChip({
   kind,
   id,
   label,
+  avatar,
   qualifier,
   reveal,
+  muted,
 }: {
   kind: "agent" | "person";
   id: string;
   label: string;
+  avatar: string | undefined;
   qualifier: string | undefined;
   reveal: boolean;
+  /** Why the chip is muted, read after the name; absent when it is not. */
+  muted: string | undefined;
 }) {
   return (
     <InlineChip
       address={{ kind, id }}
-      face={{ label, loading: false, resolved: true }}
+      face={{
+        label,
+        avatarUrl: avatar ?? null,
+        loading: false,
+        resolved: true,
+      }}
       qualifier={
         qualifier
           ? {
@@ -101,6 +112,7 @@ const TokenChip = memo(function TokenChip({
             }
           : undefined
       }
+      muted={muted}
       interactive={false}
     />
   );
@@ -114,6 +126,8 @@ export function RichComposerInput({
   channelId,
   extensions,
   emoji,
+  muted,
+  mutedPlace = "channel",
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -122,6 +136,10 @@ export function RichComposerInput({
   channelId: string;
   extensions: ConversationExtensions | undefined;
   emoji: readonly CustomEmoji[];
+  /** Recipients outside the channel who would be sent as references. */
+  muted?: readonly string[] | undefined;
+  /** What those recipients are outside of. */
+  mutedPlace?: "channel" | "DM" | "chat" | undefined;
 }) {
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
@@ -400,8 +418,17 @@ export function RichComposerInput({
               }
               id={identity}
               label={faceLabel}
+              avatar={avatarMedia(
+                directory.profiles.get(identity)?.picture,
+                session.media,
+              )}
               qualifier={qualifier}
               reveal={!!mention && reveal.has(mention)}
+              muted={
+                mention && muted?.includes(mention)
+                  ? `not in this ${mutedPlace}, won't be notified`
+                  : undefined
+              }
             />
           ) : (
             <TokenMarkdown

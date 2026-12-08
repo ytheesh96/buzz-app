@@ -10,6 +10,7 @@ afterEach(() => {
   vi.useRealTimers();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 it("cancels Mart's pending theme update when the picker closes", async () => {
@@ -152,6 +153,122 @@ it("adds fuzzy shortcode matches after Mart's own results", async () => {
       // Mart's multi-word name match stays ahead of fuzzy fallbacks.
       if (query === "thumbs up") expect(results()[0]).toBe("Thumbs Up");
     }
+  } finally {
+    dispose();
+  }
+  expect(SearchIndex.search).toBe(martSearch);
+});
+
+it("ranks the reader's more chosen emoji first among equal matches", async () => {
+  const martSearch = SearchIndex.search;
+  for (const name of ["ResizeObserver", "IntersectionObserver"])
+    vi.stubGlobal(
+      name,
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  // More equal `sta` matches than Mart's 90-result limit sort ahead of stamp.
+  const crowd = Array.from(
+    { length: 95 },
+    (_, i) => `sta-${String(i).padStart(2, "0")}`,
+  );
+  localStorage.setItem(
+    "buzz.emoji-usage.v1",
+    JSON.stringify({
+      "buzz-custom/fixture/stamp": 10,
+      "buzz-custom/fixture/books-pile": 9,
+      "buzz-custom/fixture/stamp-books": 4,
+      "buzz-custom/fixture/stack-of-books-tall": 3,
+      "buzz-custom/fixture/stamp_books": 5,
+      smile: 10,
+      blush: 50,
+      "-1": 50,
+      studio_microphone: 7,
+    }),
+  );
+  const host = document.body.appendChild(document.createElement("div"));
+  const dispose = mountEmojiMart({
+    host,
+    autoFocus: false,
+    scope: "fixture",
+    perLine: 8,
+    emojiSize: 24,
+    emojiButtonSize: 36,
+    search: "",
+    searchSelection: { current: undefined },
+    searchChange() {},
+    entries: [
+      ...crowd,
+      "stack-of-books",
+      "stack-of-books-tall",
+      "stamp_books",
+      "stamp",
+      "stamp-books",
+      "books-pile",
+      "---",
+    ].map((shortcode) => ({
+      shortcode,
+      url: `https://a.test/${shortcode}.png`,
+    })),
+    media: (url) => url,
+    select() {},
+    close() {},
+  });
+  try {
+    const root = () => host.querySelector("em-emoji-picker")?.shadowRoot;
+    const results = () =>
+      [
+        ...(root()?.querySelectorAll(
+          ".category:not([data-id]) button[aria-posinset]",
+        ) ?? []),
+      ].map((button) => button.getAttribute("title"));
+    const input = await vi.waitFor(() => {
+      const element = root()?.querySelector<HTMLInputElement>("input");
+      if (!element) throw new Error("Search has not rendered");
+      return element;
+    });
+    const search = async (query: string, first: string) => {
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.waitFor(() => expect(results()).toEqual([]));
+      input.value = query;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.waitFor(() => expect(results()[0], query).toBe(first));
+    };
+    // A community name prefix ranks with Unicode ones such as Star, so the
+    // picked stamp leads unused standard and community `sta` prefixes alike.
+    await search("sta", ":stamp:");
+    expect(results()).toHaveLength(90);
+    // Unchosen equal matches keep Mart's A–Z order behind the chosen ones.
+    expect(results().slice(1, 4)).toEqual([
+      ":stamp_books:",
+      ":stamp-books:",
+      ":stack-of-books-tall:",
+    ]);
+    // An exact name still beats a more chosen prefix match.
+    await search("books", "Books");
+    // A multi-word query matches no name; picks lead its matches.
+    await search("books st", ":stamp_books:");
+    // A typed shortcode stays first even when a longer one, or one that
+    // differs only by separators, is picked more.
+    await search("stack-of-books", ":stack-of-books:");
+    await search("stamp-books", ":stamp-books:");
+    await search(":stamp-books:", ":stamp-books:");
+    // Among keyword matches, which Mart scores by offset, picks lead.
+    await search("happy", "Smiling Face with Smiling Eyes");
+    // But a name prefix beats a more chosen keyword match.
+    await search("sm", "Grinning Face with Smiling Eyes");
+    // Punctuation alone makes no name exact, so picks decide.
+    await search("-", "Thumbs Down");
+    // Fuzzy fallbacks, for queries Mart cannot match, are ordered by picks too.
+    await search("stmp", ":stamp:");
+    expect(results().slice(1, 3)).toEqual([
+      "Studio Microphone",
+      ":stamp_books:",
+    ]);
   } finally {
     dispose();
   }

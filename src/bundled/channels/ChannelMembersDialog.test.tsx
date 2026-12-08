@@ -1,3 +1,4 @@
+import { cachedRoster } from "../../features/relay/testing";
 // @vitest-environment jsdom
 import { SOLO_LABEL } from "../../features/solo/labels";
 import type { Agents } from "../../features/agents/service";
@@ -608,13 +609,7 @@ it("keeps the same focused search input when a cached roster is confirmed", asyn
     {
       prepared: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: relay.pubkey,
-            events: events.slice(0, 2),
-          },
-        }),
+        roster: cachedRoster(relay.pubkey, events.slice(0, 2)),
         writeStartup: async () => {},
         read: async () => [],
         write: async () => {},

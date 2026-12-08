@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -11,6 +12,7 @@ import {
   ContributionBoundary,
   contributionKey,
 } from "../conversation/ContributionBoundary";
+import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import type {
   ContributionReader,
   LinkPreviewRenderer,
@@ -20,6 +22,7 @@ import type {
 import { useTargetOpener } from "../conversation/opener";
 import { Button } from "../../shared/design-system/ui/Button";
 import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
+import type { PreviewLink } from "./preview-links";
 import styles from "./LinkPreviews.module.css";
 
 /** A message shows this many cards before the rest fold behind one button. */
@@ -37,18 +40,24 @@ function LinkPreviewCard({
   registry,
   renderer,
   open,
+  dismiss,
 }: {
   url: string;
-  messageId: string;
+  messageId: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer>;
   renderer: Contribution<LinkPreviewRenderer>;
   open(): boolean;
+  dismiss: (() => Promise<void>) | undefined;
 }) {
-  const opener = useTargetOpener(registry, renderer);
+  const opener = useTargetOpener<LinkPreviewRenderer>(registry, renderer);
+  const props = { url, open, opener, dismiss };
+  if (renderer.drafts) {
+    const Preview = renderer.component;
+    return <Preview {...props} messageId={messageId} />;
+  }
+  if (messageId === undefined) return null;
   const Preview = renderer.component;
-  return (
-    <Preview url={url} messageId={messageId} open={open} opener={opener} />
-  );
+  return <Preview {...props} messageId={messageId} />;
 }
 
 function hostOf(url: string) {
@@ -116,18 +125,22 @@ function shownWithin(element: HTMLElement, root: HTMLElement): boolean {
 }
 
 export function LinkPreviews({
-  urls,
+  links,
   messageId,
   registry,
   onOpenLink,
   settings,
+  className,
 }: {
-  urls: readonly string[];
-  messageId: string;
+  links: readonly PreviewLink[];
+  /** Absent for a draft's links, which draw only renderers that set `drafts`. */
+  messageId?: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer> | undefined;
   onOpenLink(url: string): boolean;
   /** Plugin Settings cards; without them, renderers that need setup draw no card. */
   settings?: LinkPreviewSettings | undefined;
+  /** Added to the group, for a host that bounds where the cards sit. */
+  className?: string | undefined;
 }) {
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? noSubscribe,
@@ -142,9 +155,14 @@ export function LinkPreviews({
       live.current = false;
     };
   }, []);
-  const matched = urls.flatMap((url) => {
+  const dismissLink = useContext(LinkDismissContext);
+  const matched = links.flatMap(({ url, at }) => {
+    // The draft shows the card the sent message will, or none: a renderer
+    // that skips drafts must not hand its link to a catch-all behind it.
     const renderer = resolveMatch(renderers, url);
-    return renderer ? [{ url, renderer }] : [];
+    return renderer && (messageId !== undefined || renderer.drafts)
+      ? [{ url, at, renderer }]
+      : [];
   });
   const distinct = [...new Set(matched.map(({ renderer }) => renderer))];
   const identity = distinct.map(contributionKey).join(",");
@@ -188,11 +206,11 @@ export function LinkPreviews({
       return section && available[index] === "1" ? [[renderer, section]] : [];
     }),
   );
-  const cards = matched.flatMap(({ url, renderer }) => {
+  const cards = matched.flatMap(({ url, at, renderer }) => {
     const status = statusOf.get(renderer) ?? "checking";
     if (status === "checking") return [];
     if (status === "needs-setup" && !sectionOf.has(renderer)) return [];
-    return [{ url, renderer, status }];
+    return [{ url, at, renderer, status }];
   });
   const container = useRef<HTMLDivElement>(null);
   const focusLost = useRef(false);
@@ -223,13 +241,15 @@ export function LinkPreviews({
     // biome-ignore lint/a11y/useSemanticElements: a labelled group, not a form fieldset, is where focus lands when a setup card goes away.
     <div
       ref={container}
-      className={styles.previews}
+      className={
+        className ? `${styles.previews} ${className}` : styles.previews
+      }
       role="group"
       aria-label="Link previews"
       tabIndex={-1}
       data-link-previews={cards.length ? "" : undefined}
     >
-      {shown.map(({ url, renderer, status }) => {
+      {shown.map(({ url, at, renderer, status }) => {
         const key = contributionKey(renderer);
         const section = sectionOf.get(renderer);
         if (status === "needs-setup" && settings && section) {
@@ -266,6 +286,11 @@ export function LinkPreviews({
                 live.current && registry.snapshot().includes(renderer)
                   ? onOpenLink(url)
                   : false
+              }
+              dismiss={
+                dismissLink && at !== undefined
+                  ? () => dismissLink({ url, at })
+                  : undefined
               }
             />
           </ContributionBoundary>

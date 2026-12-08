@@ -1,3 +1,4 @@
+import { freezeArray } from "../../shared/freeze-array";
 import {
   resolveMachineWebSocketCandidates,
   type MachineWebSocketCandidate,
@@ -335,7 +336,7 @@ function parseListResult(raw: unknown): RemoteFsListResult {
     parent: parent ?? null,
     parentDisplay: parentDisplay ?? null,
     truncated: result.truncated === true,
-    entries: Object.freeze(
+    entries: freezeArray(
       rawEntries
         .map(parseEntry)
         .filter((entry): entry is RemoteFsEntry => entry !== undefined),
@@ -791,7 +792,7 @@ export function browsableRemoteMachines(
     const state = statuses[machine.id]?.state;
     return state === "online" ? 0 : state === "offline" ? 2 : 1;
   };
-  return Object.freeze(
+  return freezeArray(
     machines
       .map((machine, index) => ({
         machine,

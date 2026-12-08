@@ -5,12 +5,32 @@ import styles from "./Messages.module.css";
 
 const HEADING = /^H[1-6]$/;
 
+/** The lines of the brief, from the style sheet. */
+const briefLines = (clip: HTMLElement) =>
+  Number.parseInt(
+    getComputedStyle(clip).getPropertyValue("--details-lines"),
+    10,
+  ) || 4;
+
 /** Whether the chat holds back any of the message: a later block, or a brief
  * longer than its lines. The brief follows a leading heading when an older
- * details message has one. */
+ * details message has one. Past a parse limit, the chat shows the body as one
+ * block of text, and the brief is its first lines. */
 function holdsBack(clip: HTMLElement) {
   const text = clip.firstElementChild;
   if (!text) return false;
+  if (text.classList.contains(styles.plainText ?? "")) {
+    const lines = briefLines(clip);
+    // Expanded, nothing clips it, so compare its height with the brief's
+    // lines, which also counts the lines that it wraps. Half a line more
+    // allows for inline content that makes a line taller.
+    const lineHeight = Number.parseFloat(getComputedStyle(text).lineHeight);
+    return (
+      text.scrollHeight > text.clientHeight + 1 ||
+      text.scrollHeight > (lines + 0.5) * lineHeight ||
+      (text.textContent ?? "").trimEnd().split("\n").length > lines
+    );
+  }
   const blocks = [...text.children];
   const shown = blocks[0] && HEADING.test(blocks[0].tagName) ? 2 : 1;
   return (
@@ -78,22 +98,34 @@ export function DetailsMessage({
   const clip = useRef<HTMLDivElement>(null);
   const [clipped, setClipped] = useState(false);
   // Expanded, nothing is held back; the toggle stays for Show less. One that
-  // starts expanded offers it when there is more than its brief.
+  // starts expanded offers it when there is more than its brief, also once a
+  // narrower pane wraps it past the brief.
   useLayoutEffect(() => {
     const element = clip.current;
     if (!element) return;
-    if (expanded) {
-      setClipped((was) => was || holdsBack(element));
-      return;
-    }
-    const measure = () => setClipped(holdsBack(element));
+    const measure = expanded
+      ? () => setClipped((was) => was || holdsBack(element))
+      : () => setClipped(holdsBack(element));
     measure();
-    const observer =
+    const resized =
       typeof ResizeObserver === "undefined"
         ? undefined
         : new ResizeObserver(measure);
-    observer?.observe(element);
-    return () => observer?.disconnect();
+    resized?.observe(element);
+    // An edit can add text that the brief's lines clip at the same height.
+    const changed =
+      typeof MutationObserver === "undefined"
+        ? undefined
+        : new MutationObserver(measure);
+    changed?.observe(element, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return () => {
+      resized?.disconnect();
+      changed?.disconnect();
+    };
   }, [expanded]);
   return (
     <div className={styles.detailsPreview} data-clipped={clipped || undefined}>

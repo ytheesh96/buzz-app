@@ -2,7 +2,7 @@ import type { Context, Fiber } from "@deepseek-ai/cordis";
 import type { PluginModule } from "./api";
 import type { PluginInfo } from "./types";
 import { withTimeout } from "./timeout.ts";
-import { bundledOwner } from "./provenance";
+import { bundledOwner, issuedOwner } from "./provenance";
 import type {} from "./status";
 
 export type PluginState = {
@@ -166,19 +166,24 @@ export class PluginRuntime {
         this.timeoutMs,
       );
       if (entry.cancelled) return;
-      const owner = Object.freeze({
-        id: entry.plugin.manifest.id,
-        revision: entry.plugin.revision,
-        agentHooks: Object.freeze([
-          ...(entry.plugin.manifest.host?.agentHooks ?? []),
-        ]),
-        agentExecution: Object.freeze([
-          ...(entry.plugin.manifest.host?.agentExecution ?? []),
-        ]),
-        agentPromptSections: Object.freeze([
-          ...(entry.plugin.manifest.host?.agentPromptSections ?? []),
-        ]),
-      });
+      const owner = issuedOwner(
+        Object.freeze({
+          id: entry.plugin.manifest.id,
+          revision: entry.plugin.revision,
+          agentHooks: Object.freeze([
+            ...(entry.plugin.manifest.host?.agentHooks ?? []),
+          ]),
+          agentExecution: Object.freeze([
+            ...(entry.plugin.manifest.host?.agentExecution ?? []),
+          ]),
+          agentPromptSections: Object.freeze([
+            ...(entry.plugin.manifest.host?.agentPromptSections ?? []),
+          ]),
+          webhookGateway: entry.plugin.manifest.host?.webhookGateway === true,
+          deviceSettingWrites:
+            entry.plugin.manifest.host?.deviceSettingWrites === true,
+        }),
+      );
       // The loader runs only the host's own module for a bundled source.
       const scope = this.root.extend({
         pluginOwner:

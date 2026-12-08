@@ -5,6 +5,7 @@ import {
   type GatewayRole,
   isBuzzUuid,
 } from "./contract.ts";
+import { freezeArray } from "../../../shared/freeze-array.ts";
 
 /** The deployment descriptor `BUZZ_AGENT_GATEWAY`: non-secret routing data
  * for one agent gateway. It names the gateway origin, the exact communities
@@ -250,13 +251,13 @@ export function parseGatewayDescriptor(raw: string): GatewayDescriptor | null {
   return Object.freeze({
     version: 2,
     gateway,
-    communities: Object.freeze(communities),
+    communities: freezeArray(communities),
     access_path: value.access_path as string,
     launcher_client: launcherClient as string,
     headers: Object.freeze(
       Object.fromEntries(GATEWAY_ROLES.map((role, i) => [role, names[i]])),
     ) as GatewayDescriptor["headers"],
-    reserved_prefixes: Object.freeze([...(prefixes as string[])]),
+    reserved_prefixes: freezeArray([...(prefixes as string[])]),
     upstreams: Object.freeze(
       Object.fromEntries(
         UPSTREAM_KEYS.flatMap((key) =>

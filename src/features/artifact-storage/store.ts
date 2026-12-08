@@ -579,6 +579,9 @@ export function createArtifactStore(viewer: string, relay: string) {
         items[at++]?.();
       };
     }
+    // Chooses only how a page reads its preferences. Every read still
+    // fetches them all in its own transaction.
+    let densePreferences = false;
     function hydratePage(
       tx: IDBTransaction,
       then: Then,
@@ -593,29 +596,78 @@ export function createArtifactStore(viewer: string, relay: string) {
         done({ entries: [] });
         return;
       }
-      const { id, order } = last;
-      const entries: ArtifactEntry[] = [];
+      const next = { id: last.id, order: last.order };
       const records = tx.objectStore("records");
       const preferences = tx.objectStore("preferences");
-      // Requests in one transaction return in queue order. Each preference
-      // callback can also read the preceding record result.
-      for (const row of rows) {
-        const entryKey = key(row.id);
-        const record: IDBRequest<Row | undefined> = records.get(entryKey);
-        then(
-          preferences.get(entryKey),
-          (pref: StoredPreference | undefined) => {
-            const saved = record.result;
-            if (!saved) throw new Error("Artifact index has no record");
-            entries.push({
-              record: saved.record,
-              ...(pref ? { preference: pref.value } : {}),
-            });
-            if (entries.length === rows.length)
-              done({ entries, ...(hasMore ? { next: { id, order } } : {}) });
-          },
-        );
+      // Requests in one transaction return in queue order, so every record
+      // result is ready when a later preference callback runs.
+      const saved = rows.map(
+        (row): IDBRequest<Row | undefined> => records.get(key(row.id)),
+      );
+      const values = new Map<string, JsonValue>();
+      const finish = () => {
+        const shown = new Set<string>();
+        done({
+          entries: rows.map((row, at) => {
+            const entry = saved[at]?.result;
+            if (!entry) throw new Error("Artifact index has no record");
+            if (!values.has(row.id)) return { record: entry.record };
+            const value = values.get(row.id) as JsonValue;
+            // An entry listed twice still gets its own copy, as from a get.
+            const preference = shown.has(row.id)
+              ? structuredClone(value)
+              : value;
+            shown.add(row.id);
+            return { record: entry.record, preference };
+          }),
+          ...(hasMore ? { next } : {}),
+        });
+      };
+      const ids = [...new Set(rows.map((row) => row.id))].sort((left, right) =>
+        indexedDB.cmp(left, right),
+      );
+      const readEach = (rest: string[]) => {
+        if (!rest.length) {
+          finish();
+          return;
+        }
+        let remaining = rest.length;
+        for (const id of rest)
+          then(
+            preferences.get(key(id)),
+            (pref: StoredPreference | undefined) => {
+              if (pref) values.set(id, pref.value);
+              if (--remaining === 0) finish();
+            },
+          );
+      };
+      if (densePreferences) {
+        readEach(ids);
+        return;
       }
+      // Most entries have no preference. One bounded read of the preferences
+      // between the page's lowest and highest ID usually finds all of them.
+      const lowest = ids[0] as string;
+      const highest = ids.at(-1) as string;
+      // A full batch includes at least one unselected ID. Bound the values
+      // we decode by the page size even when the selected IDs are far apart.
+      const batch = ids.length + 1;
+      then(
+        preferences.getAll(IDBKeyRange.bound(key(lowest), key(highest)), batch),
+        (found: (StoredPreference & { id: string })[]) => {
+          for (const pref of found) values.set(pref.id, pref.value);
+          const end = found.at(-1)?.id;
+          if (found.length < batch || end === undefined) {
+            finish();
+            return;
+          }
+          // A full batch proves presence only up to its last ID. Decoding
+          // full batches costs more than it saves, so later pages read
+          // each preference.
+          densePreferences = true;
+          readEach(ids.filter((id) => indexedDB.cmp(id, end) > 0));
+        },
+      );
     }
     function readPage(
       query: ArtifactPageQuery,

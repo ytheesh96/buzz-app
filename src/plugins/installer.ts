@@ -426,7 +426,8 @@ function displayName(name: string, fallback: string) {
 type InstallHost = Readonly<{
   plugins: Pick<PluginManager, "snapshot" | "subscribe" | "imports">;
   requests: PluginInstallRequests;
-  openPlugins(): Promise<{ status: string }>;
+  /** `leave` returns from the Settings visit this opened, if still shown. */
+  openPlugins(): Promise<{ status: string; leave?: () => void }>;
 }>;
 
 const invalidSource =
@@ -734,17 +735,23 @@ export function createPluginInstallCore({
         const request = requests.snapshot();
         if (!request || request.source !== checked) return await outcome;
         admitted = request.id;
-        void openPlugins().then(
-          ({ status }) => {
-            if (status !== "opened")
-              requests.settle(
-                request.id,
-                status === "failed" ? "unavailable" : "cancelled",
-              );
+        const opened = openPlugins().then(
+          ({ status, leave }) => {
+            if (status === "opened") return leave;
+            requests.settle(
+              request.id,
+              status === "failed" ? "unavailable" : "cancelled",
+            );
           },
-          () => requests.settle(request.id, "unavailable"),
+          () => {
+            requests.settle(request.id, "unavailable");
+          },
         );
-        return await outcome;
+        const result = await outcome;
+        // A cancel stays: "Open plugin" on a refused review ends it as cancelled.
+        if (result === "installed" || result === "updated")
+          void opened.then((leave) => leave?.());
+        return result;
       } finally {
         stopWatching();
       }

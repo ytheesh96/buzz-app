@@ -10,6 +10,7 @@ import {
   inlineToTab,
   layerDismissal,
   layerVisit,
+  linkedInline,
   routedInline,
 } from "./inline-address";
 
@@ -116,6 +117,52 @@ describe("inline address", () => {
       inline: reply,
       inlineMessage: reply,
     });
+  });
+
+  it("reads a linked thread of another conversation over the one the link was chosen in", () => {
+    const link = {
+      ...conversation,
+      channelId: "beta",
+      messageLink: true as const,
+    };
+    const linked = { ...inline, inlineChannel: "beta" };
+    // What the conversation's visit held (a tab beside it) is not carried.
+    const shown = { ...conversation, messageId: reply, threadRootId: reply };
+    expect(
+      linkedInline(shown, { ...link, messageId: reply, threadRootId: root }),
+    ).toEqual({ ...linked, inlineMessage: reply });
+    expect(
+      linkedInline(shown, { ...link, messageId: root, threadRootId: root }),
+    ).toEqual(linked);
+    // A link with no hint names its message until the reader reads it.
+    const bare = linkedInline(conversation, { ...link, messageId: reply });
+    expect(bare).toEqual({
+      ...conversation,
+      inline: reply,
+      inlineMessage: reply,
+      inlineChannel: "beta",
+    });
+    expect(parseOpenTarget(bare)).toEqual(bare);
+    // The conversation's own threads, and a link to no message, are not it.
+    expect(
+      linkedInline(conversation, { ...conversation, messageId: reply }),
+    ).toBeUndefined();
+    expect(linkedInline(conversation, link)).toBeUndefined();
+    // The verified root keeps the thread's conversation.
+    expect(canonicalInline(bare, reply, root)?.fallback).toEqual({
+      ...linked,
+      inlineMessage: reply,
+    });
+    // Its close leaves the conversation as it was. Its tab is beside this
+    // conversation, not its address, so moving it there, or finding it
+    // there already, leaves the conversation alone too.
+    expect(parseOpenTarget(inlineDismissal(linked, root)?.fallback)).toEqual(
+      conversation,
+    );
+    expect(inlineToTab(linked, root)?.fallback).toEqual(conversation);
+    expect(canonicalInline(bare, reply, root, true)?.fallback).toEqual(
+      conversation,
+    );
   });
 
   it("opens a layer over the view it came from and closes it to what was under it", () => {

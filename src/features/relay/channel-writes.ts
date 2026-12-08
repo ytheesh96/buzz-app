@@ -16,7 +16,7 @@ import { isMigrationSource } from "./migration";
 import { withdraw } from "./withdraw";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import type { RelayReader } from "./reader";
-import type { EventData } from "./events";
+import type { EventData, RelayEvent } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 
 export const DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -321,33 +321,89 @@ export function createChannelWrites(
     if (!settled) channels.refreshList?.({ consistency: "strong" });
     await wait;
   }
-  async function refreshMembership(id: string) {
+  type Roster = readonly RelayEvent[];
+  type RosterRead = {
+    next?: {
+      promise: Promise<Roster>;
+      settle: (read: Promise<Roster>) => void;
+      reject: (error: DOMException) => void;
+    };
+  };
+  /** Channels with a strong roster read in flight, each with the one read
+   * that the callers who arrived during it share once it ends. */
+  const rosterReads = new Map<string, RosterRead>();
+  /** A strong roster read that starts after this call. A read already in
+   * flight started too early to count, so callers that arrive during it
+   * share the next read instead of each starting their own. */
+  function strongRoster(id: string, author: string): Promise<Roster> {
+    const held = rosterReads.get(id);
+    if (!held) return startRoster(id, author);
+    if (!held.next) {
+      let settle!: (read: Promise<Roster>) => void;
+      let reject!: (error: DOMException) => void;
+      const promise = new Promise<Roster>((resolve, fail) => {
+        settle = resolve;
+        reject = fail;
+      });
+      held.next = { promise, settle, reject };
+    }
+    return held.next.promise;
+  }
+  function startRoster(id: string, author: string) {
+    const held: RosterRead = {};
+    rosterReads.set(id, held);
+    const running = readRoster(id, author, signal);
+    const ended = () => {
+      if (held.next) held.next.settle(startRoster(id, author));
+      else rosterReads.delete(id);
+    };
+    running.then(ended, ended);
+    return running;
+  }
+  async function readRoster(id: string, author: string, signal: AbortSignal) {
+    // Read metadata alongside the roster to catch missed archive or unarchive
+    // notifications before a write.
+    return reader.read(
+      [39000, 39002].map((kind) => ({
+        kinds: [kind],
+        authors: [author],
+        "#d": [id],
+        limit: 1,
+        consistency: "strong" as const,
+      })),
+      { signal, fresh: true, priority: "foreground" },
+    );
+  }
+  // These callers have not entered the relay reader, so its invalidation
+  // cannot reach them. Retire them with the reads already in the reader.
+  function cancelPendingRosterReads() {
+    for (const held of rosterReads.values()) {
+      held.next?.reject(new DOMException("Relay read cancelled", "AbortError"));
+      delete held.next;
+    }
+  }
+  async function refreshMembership(id: string, writeSignal?: AbortSignal) {
     if (signal.aborted || (!outbox?.supports(9007) && !outbox?.supports(9000)))
       throw new Error("Channel membership is unavailable.");
     if (!relayAuthor) throw new Error("Channel membership is unavailable.");
     // A chat this device is starting has no roster until its create lands.
     await starts.get(id);
-    const events = await reader.read(
-      [
-        {
-          kinds: [39002],
-          authors: [relayAuthor],
-          "#d": [id],
-          limit: 1,
-          consistency: "strong",
-        },
-      ],
-      { signal, fresh: true, priority: "foreground" },
-    );
+    // A write already spends its delivery deadline here. Start its fresh read
+    // immediately so it cannot spend that deadline waiting for a prior read.
+    const events = await (writeSignal
+      ? readRoster(id, relayAuthor, AbortSignal.any([signal, writeSignal]))
+      : strongRoster(id, relayAuthor));
     const channel =
       channels.list().channels.find((item) => item.id === id) ??
       channels.get?.(id);
     if (
-      !events.some(
-        (event) =>
-          event.kind === 39002 &&
-          event.pubkey === relayAuthor &&
-          event.tags.some(([name, value]) => name === "d" && value === id),
+      ![39000, 39002].every((kind) =>
+        events.some(
+          (event) =>
+            event.kind === kind &&
+            event.pubkey === relayAuthor &&
+            event.tags.some(([name, value]) => name === "d" && value === id),
+        ),
       ) ||
       !channel?.members ||
       channel.archived
@@ -739,6 +795,7 @@ export function createChannelWrites(
     available,
     addAgents,
     refreshMembership,
+    cancelPendingRosterReads,
     memberChannels,
     listsMember,
     prepareOpening,

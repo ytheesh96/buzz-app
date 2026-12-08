@@ -834,6 +834,10 @@ fn isolated_agent_ipc_probe() {
             serde_json::json!({"community": "https://relay.test", "event": {"id": "bad"}}),
         ),
         (
+            "relay_agent_control",
+            serde_json::json!({"community": "https://relay.test", "agent": public, "payload": {"type": "cancel_turn", "channelId": "c", "requestId": "bad"}}),
+        ),
+        (
             "relay_agent_log_proof",
             serde_json::json!({"community": "https://relay.test", "target": {"id": "bad", "pubkey": public, "relayUrl": "wss://relay.test", "nonce": "bad"}}),
         ),
@@ -2109,8 +2113,14 @@ fn native_downloads_only_accept_authenticated_media_urls() {
         format!("buzz-media://localhost/{encoded}"),
         format!("http://buzz-media.localhost/{encoded}"),
         format!("buzz-media://localhost/{encoded}?channel=c"),
+        format!("buzz-media://localhost/{encoded}?cache=no-store"),
+        format!("http://buzz-media.localhost/{encoded}?cache=no-store"),
     ] {
-        assert!(download_target(&url).is_some(), "{url}");
+        assert_eq!(
+            download_target(&url).as_ref().map(Url::as_str),
+            Some(target.as_str()),
+            "{url}"
+        );
     }
     for url in [
         format!("buzz-media://evil.test/{encoded}"),
@@ -2119,6 +2129,7 @@ fn native_downloads_only_accept_authenticated_media_urls() {
         format!("buzz-media://localhost:123/{encoded}"),
         format!("buzz-media://localhost/{encoded}?q=1"),
         format!("buzz-media://localhost/{encoded}?channel=c&q=1"),
+        format!("buzz-media://localhost/{encoded}?cache=reload"),
         format!("buzz-media://localhost/{encoded}#fragment"),
         format!("buzz-media://u:p@localhost/{encoded}"),
         format!(
@@ -2492,6 +2503,36 @@ fn media_requests_name_the_channel_that_shows_them() {
     assert_eq!(channel("?channel=a%2Fb").as_deref(), Some("a/b"));
     assert_eq!(channel("?channel="), None);
     assert_eq!(channel(""), None);
+}
+
+#[tokio::test]
+async fn draft_media_requests_bypass_the_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let (base, paths) = thumbnail_server("404 Not Found");
+    let url = base
+        .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
+        .unwrap();
+    cache
+        .put(&url, None, cache.ticket(), "image/webp", b"already cached")
+        .unwrap();
+    let target = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));
+    let encoded =
+        percent_encoding::utf8_percent_encode(&target, percent_encoding::NON_ALPHANUMERIC);
+    let request =
+        tauri::http::Request::get(format!("buzz-media://localhost/{encoded}?cache=no-store"))
+            .body(Vec::new())
+            .unwrap();
+    let mut request = media_request(&request).unwrap();
+    // Use the local server after validating the request against an HTTPS relay URL.
+    request.url = url;
+    let response = serve_media_request(&cache, &host, None, request)
+        .await
+        .unwrap();
+    assert_eq!(response.body(), b"jpeg");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(paths.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -5254,5 +5295,28 @@ async fn a_rejected_assertion_is_dropped_so_the_next_try_gets_a_fresh_one() {
             kept,
             "{body:?}"
         );
+    }
+}
+
+#[test]
+fn event_kind_refuses_aliases_the_relay_would_narrow_to_a_leave() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+    let leave = EventBuilder::new(Kind::Custom(28936), "")
+        .tags([Tag::parse(["-"]).unwrap()])
+        .finalize(&Keys::generate())
+        .unwrap();
+    let leave = serde_json::to_string(&leave).unwrap();
+    let kind = |json: &str| event_kind(&serde_json::from_str(json).unwrap());
+    assert_eq!(kind(&leave), Ok(28936));
+    for alias in ["94472", "4294996232"] {
+        let aliased = leave.replace(r#""kind":28936"#, &format!(r#""kind":{alias}"#));
+        // A parser that truncates the kind to 16 bits, as nostr 0.44 did, reads
+        // it back as this validly signed leave.
+        assert_eq!(alias.parse::<u64>().unwrap() as u16, 28936);
+        assert!(kind(&aliased).is_err());
+    }
+    for event in [r#"{"kind":-1}"#, r#"{"kind":1.0}"#, r#"{"kind":"1"}"#, "{}"] {
+        assert!(kind(event).is_err(), "{event}");
     }
 }

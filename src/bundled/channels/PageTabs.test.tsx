@@ -437,8 +437,7 @@ it("names a thread's conversation inside it, linking where the menu's Open in ch
     kind: "conversation",
     scope: { viewer: "viewer", communityOrigin: "origin" },
     channelId: "alpha",
-    messageId: "reply",
-    threadRootId: "root",
+    messageId: "root",
     context: "channel",
   });
   page.open({ channelId: "dm", threadId: "root" });
@@ -475,8 +474,7 @@ it("opens a tab's conversation in its channel from the tab's menu", async () => 
     kind: "conversation",
     scope,
     channelId: "alpha",
-    messageId: "reply",
-    threadRootId: "root",
+    messageId: "root",
     context: "channel",
   });
   page.open({ channelId: "beta" });

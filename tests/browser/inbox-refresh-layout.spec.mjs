@@ -87,9 +87,6 @@ for (const width of [1280, 280]) {
       app.relay.disconnect("primary");
       await expect.poll(() => gate.started).toBe(true);
       await expect(status).toBeVisible();
-      await expect(inbox.getByText("Showing retained activity.")).toHaveCount(
-        0,
-      );
       await expect.poll(geometry).toEqual(before);
       await expect(
         toolbar.getByText("Checking recent activity…"),

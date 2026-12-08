@@ -39,6 +39,7 @@ const empty: MemberAdministrationState = Object.freeze({
     canManageSolo: false,
     canRemove: false,
     canRemoveOwnedAgent: false,
+    canRemoveDmAgent: false,
     system: false,
   }),
 });

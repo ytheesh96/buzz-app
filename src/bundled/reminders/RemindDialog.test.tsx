@@ -15,10 +15,12 @@ import type { RelaySession } from "../../features/relay/session";
 import { keypair, signed } from "../../features/relay/testing";
 import userEvent from "@testing-library/user-event";
 import { RemindDialog } from "./RemindDialog";
+import { todayDateString } from "./model";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 it("redacts spoilers before handing the preview to reminder storage", async () => {
@@ -245,6 +247,8 @@ it("lets a preset and note be chosen before saving, and keeps the draft after fa
 });
 
 it("reveals labelled custom fields and saves a future time with the note", async () => {
+  // After 9am, so a default of today at 9am would open already past.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-06-20T15:00") });
   const user = userEvent.setup();
   const create = vi.fn(async () => {});
   dialog(create);
@@ -264,11 +268,55 @@ it("reveals labelled custom fields and saves a future time with the note", async
     ).toHaveFocus(),
   );
   await user.keyboard("{Enter}");
+  // Custom opens at the next 9am, valid and quiet.
+  expect(screen.getByLabelText("Reminder date")).toHaveValue("2030-06-21");
+  expect(screen.getByLabelText("Reminder time")).toHaveValue("09:00");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Set reminder" })).toBeEnabled();
   fireEvent.change(screen.getByLabelText("Reminder date"), {
     target: { value: "" },
   });
   expect(screen.getByRole("button", { name: "Set reminder" })).toBeDisabled();
-  expect(screen.getByRole("status")).toHaveTextContent("in the future");
+  expect(screen.getByRole("alert")).toHaveTextContent("Choose a date.");
+  expect(screen.getByLabelText("Reminder date")).toHaveAttribute(
+    "data-invalid",
+  );
+  expect(screen.getByLabelText("Reminder date")).toHaveAccessibleDescription(
+    "Choose a date.",
+  );
+  // Earlier today points at the time, the field to change.
+  fireEvent.change(screen.getByLabelText("Reminder date"), {
+    target: { value: todayDateString() },
+  });
+  fireEvent.change(screen.getByLabelText("Reminder time"), {
+    target: { value: "00:00" },
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("That time has passed");
+  expect(screen.getByLabelText("Reminder time")).toHaveAttribute(
+    "data-invalid",
+  );
+  expect(screen.getByLabelText("Reminder time")).toHaveAccessibleDescription(
+    "That time has passed. Choose a later time.",
+  );
+  expect(screen.getByLabelText("Reminder date")).not.toHaveAttribute(
+    "data-invalid",
+  );
+  const problems = [
+    ["2030-06-19", "09:00", "date", "That date has passed."],
+    ["20300-06-21", "09:00", "date", "Enter a valid date."],
+    ["2030-06-21", "", "time", "Choose a time."],
+  ] as const;
+  for (const [date, time, field, message] of problems) {
+    fireEvent.change(screen.getByLabelText("Reminder date"), {
+      target: { value: date },
+    });
+    fireEvent.change(screen.getByLabelText("Reminder time"), {
+      target: { value: time },
+    });
+    expect(
+      screen.getByLabelText(`Reminder ${field}`),
+    ).toHaveAccessibleDescription(expect.stringContaining(message));
+  }
   fireEvent.change(screen.getByLabelText("Reminder date"), {
     target: { value: "2099-06-20" },
   });

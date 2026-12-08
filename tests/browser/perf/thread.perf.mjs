@@ -17,7 +17,7 @@ const replyCount = 120;
 const channelDraft = "Keep this channel draft while reviewing the rich thread.";
 const threadDraft = "Keep this rich thread reply draft after closing.";
 const imagePath = fileURLToPath(
-  new URL("../../../public/shell-gradient.png", import.meta.url),
+  new URL("../../fixtures/attachment-media/portrait.png", import.meta.url),
 );
 const videoPath = fileURLToPath(
   new URL("../../fixtures/message-gallery/assets/sample.mp4", import.meta.url),
@@ -205,7 +205,8 @@ for (const phase of ["open", "close", "reopen"])
         await expect(
           history.getByRole("button", { name: /^View 1 reply/ }),
         ).toHaveCount(20);
-        // Every reply is unread, so each opening starts at the first unread one.
+        // Dwell observes visible replies. The thread-wide frontier stays behind
+        // the oldest reply, so reopening also pages back to the unread line.
         await expect(
           history.locator("[data-new-messages-boundary]"),
         ).toBeInViewport();

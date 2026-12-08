@@ -31,10 +31,12 @@ import {
 import {
   ActivityIndicatorPresentation,
   TypingPresentation,
+  useLatestMessageName,
 } from "../../features/conversation/typing-presentation";
 import { TypingIndicator } from "../../features/messages/TypingIndicator";
 import {
   claimProfileTranscript,
+  profileTranscriptInvocation,
   profileTranscriptRequest,
 } from "../../features/profiles/target";
 import { createAgentActivity } from "../../features/agents/activity";
@@ -1680,6 +1682,34 @@ it("says why a failed request could not be retried, keeping it to try again or d
   }
 });
 
+it("shows a long error's whole text under Details, and no Details for a short one", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const view = render(<ActivityAccessory {...f.props} />);
+  const begin = (agent: string) =>
+    local.begin({
+      scope: "test",
+      channelId: "c",
+      threadRootId: root,
+      messageId: root,
+      agent,
+    });
+  const long = `Provider unavailable: ${"x".repeat(500)} key=SENTINEL`;
+  try {
+    act(() => {
+      begin(A).finish({ ok: false, error: long });
+      begin(B).finish({ ok: false, error: "Provider unavailable" });
+    });
+    openBubble();
+    const details = screen.getAllByText("Details");
+    expect(details).toHaveLength(1);
+    expect(screen.getByText(long, { selector: "pre" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
 it("stops a hosted agent's turn through its provider in this thread", async () => {
   const f = fixture();
   const agents = hosted(true);
@@ -1687,12 +1717,15 @@ it("stops a hosted agent's turn through its provider in this thread", async () =
   try {
     f.send(A, "t", 1, "turn_started", { triggeringEventIds: [root] });
     openBubble();
-    expect(agents.interruptible).toHaveBeenCalledWith(A);
+    // Asked through this conversation's own session.
+    const conversation = f.props.session.agentActivity;
+    expect(agents.interruptible).toHaveBeenCalledWith(A, conversation);
     fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
-    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(A, {
-      channelId: "c",
-      threadRootId: root,
-    });
+    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(
+      A,
+      { channelId: "c", threadRootId: root },
+      conversation,
+    );
     // Its turn ends when the provider reports it, so it shows as stopping.
     await settle();
     expect(look().getByText("Stopping…")).toBeInTheDocument();
@@ -1724,10 +1757,50 @@ it("stops a hosted agent in the thread its message replies to", () => {
     f.send(A, "t", 1, "turn_started", { triggeringEventIds: [next] });
     openBubble();
     fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
-    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(A, {
-      channelId: "c",
-      threadRootId: root,
+    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(
+      A,
+      {
+        channelId: "c",
+        threadRootId: root,
+      },
+      expect.anything(),
+    );
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
+it("stops a turn confirmed at the channel's top level only where the channel can be stopped", () => {
+  const f = fixture();
+  // As in a DM: only a stop of the whole conversation reaches its agent.
+  const agents = {
+    interruptible: vi.fn(
+      (_: string, __: unknown, channelLevel?: string) => channelLevel === "c",
+    ),
+    interrupt: vi.fn(async () => true),
+  };
+  const view = render(<ActivityAccessory {...f.props} agents={agents} />);
+  try {
+    f.send(A, "t", 1, "turn_started", { triggeringEventIds: [root] });
+    f.send(A, "t", 2, "acp_write", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/prompt",
+      params: {
+        sessionId: "S",
+        prompt: [
+          { type: "text", text: "<context>\nScope: channel\n</context>\n\nGo" },
+        ],
+      },
     });
+    openBubble();
+    fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(
+      A,
+      { channelId: "c", threadRootId: null },
+      f.props.session.agentActivity,
+    );
   } finally {
     view.unmount();
     f.dispose();
@@ -1745,10 +1818,14 @@ it("opens a single agent directly and stops it without opening activity", async 
     expect(bubble).not.toHaveAttribute("aria-expanded");
     fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
     expect(f.props.open).not.toHaveBeenCalled();
-    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(A, {
-      channelId: "c",
-      threadRootId: root,
-    });
+    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(
+      A,
+      {
+        channelId: "c",
+        threadRootId: root,
+      },
+      expect.anything(),
+    );
     await settle();
     expect(bubble).toHaveTextContent("Stopping…");
     expect(bubble).toHaveAccessibleName(/Blossom, Stopping/);
@@ -1830,10 +1907,14 @@ it("offers each agent its own Stop in the activity popup", async () => {
       popup.getByRole("button", { name: "Stop Blossom" }),
     ).toHaveTextContent("Stop");
     fireEvent.click(popup.getByRole("button", { name: "Stop Bubbles" }));
-    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(B, {
-      channelId: "c",
-      threadRootId: root,
-    });
+    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(
+      B,
+      {
+        channelId: "c",
+        threadRootId: root,
+      },
+      expect.anything(),
+    );
     await settle();
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       "Stopping Bubbles",
@@ -2254,6 +2335,264 @@ it("lets a thread root's live bubble replace that thread's indicator", () => {
     f.dispose();
   }
 });
+
+it.each([true, false])(
+  "shows live subthread work with settled parent work and Stop enabled: %s",
+  async (stoppable) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const { session, accessory, dispose } = threadParts(f);
+    const begin = (messageId: string) =>
+      local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: root,
+        thread: true,
+      });
+    begin(root).finish({ ok: true });
+    const task = { ...f.props.message, id: next, threadRootId: root };
+    const work = begin(task.id);
+    work.routed({ root, parent: task.id });
+    work.step("Read", "notes.txt");
+    const stop = vi.fn(async () => {});
+    if (stoppable) work.interruptible(stop);
+    const tail = (threadRootId: string, canOpen = true) => (
+      <TypingIndicator
+        key={threadRootId}
+        session={session}
+        channelId="c"
+        threadRootId={threadRootId}
+        canOpenActivity={() => canOpen}
+        openActivity={f.props.open}
+        inFlow
+      />
+    );
+    const view = render(tail(root));
+    try {
+      for (const shownRoot of [root, task.id]) {
+        view.rerender(tail(shownRoot));
+        fireEvent.click(
+          screen.getByRole("button", { name: "Reading notes.txt" }),
+        );
+        expect(!!screen.queryByRole("button", { name: "Stop Blossom" })).toBe(
+          stoppable,
+        );
+        fireEvent.click(
+          screen.getByRole("button", { name: "View Blossom activity" }),
+        );
+        expect(f.props.open).toHaveBeenLastCalledWith(
+          `buzz:profile?agent=${A}&tab=activity`,
+          { rootId: task.id },
+        );
+        expect(
+          profileTranscriptInvocation(`buzz:profile?agent=${A}&tab=activity`),
+        ).toEqual({
+          channelId: "c",
+          rootId: task.id,
+        });
+      }
+      view.rerender(tail(task.id, false));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reading notes.txt" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open thread for Blossom" }),
+      );
+      expect(f.props.open).toHaveBeenLastCalledWith(
+        `buzz://message?channel=c&id=${root}&thread=${root}`,
+        undefined,
+      );
+      view.rerender(tail("3".repeat(64)));
+      expect(
+        screen.queryByRole("button", { name: "Reading notes.txt" }),
+      ).toBeNull();
+      view.rerender(accessory(task));
+      const activity = `buzz:profile?agent=${A}&tab=activity`;
+      claimProfileTranscript(activity);
+      expect(
+        screen.getByRole("button", {
+          name: "View agent activity: Blossom, Reading notes.txt",
+        }),
+      ).toBeVisible();
+      openBubble();
+      expect(f.props.open).toHaveBeenLastCalledWith(activity);
+      expect(profileTranscriptInvocation(activity)).toEqual({
+        channelId: "c",
+        rootId: task.id,
+      });
+      if (stoppable) {
+        fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+        await settle();
+        expect(stop).toHaveBeenCalledOnce();
+      }
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  },
+);
+
+it.each([undefined, next])(
+  "keeps Stop for a routed sibling when the first request's bubble is mounted (latest=%s)",
+  async (latestMessageId) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const { session, accessory, dispose } = threadParts(f);
+    const first = { ...f.props.message, id: next, threadRootId: root };
+    const siblingId = "3".repeat(64);
+    const stops = [vi.fn(async () => {}), vi.fn(async () => {})];
+    for (const [messageId, file, stop] of [
+      [first.id, "first.txt", stops[0]],
+      [siblingId, "sibling.txt", stops[1]],
+    ] as const) {
+      const work = local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: root,
+        thread: true,
+      });
+      work.routed({ root, parent: messageId });
+      work.step("Read", file);
+      if (stop) work.interruptible(stop);
+    }
+    const view = render(
+      <ActivityIndicatorPresentation>
+        <TypingPresentation active>
+          {accessory(first)}
+          <TypingIndicator
+            session={session}
+            channelId="c"
+            threadRootId={root}
+            latestMessageId={latestMessageId}
+            inFlow
+          />
+        </TypingPresentation>
+      </ActivityIndicatorPresentation>,
+    );
+    try {
+      expect(
+        screen.getByRole("button", {
+          name: "View agent activity: Blossom, Reading first.txt",
+        }),
+      ).toBeVisible();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reading sibling.txt" }),
+      );
+      const chooser = within(screen.getByLabelText("Agents working now"));
+      fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
+      await settle();
+      expect(stops[0]).not.toHaveBeenCalled();
+      expect(stops[1]).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  },
+);
+
+it.each(["remote", "local"] as const)(
+  "keeps the end cue, step and composer status steady as a %s request's bubble mounts above newer messages",
+  (source) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const typing: never[] = [];
+    const session = {
+      ...f.props.session,
+      typing: { snapshot: () => typing, subscribe: () => () => {} },
+      // The channel's indicator names threads from the loaded window, if any.
+      channels: {},
+    } as unknown as RelaySession;
+    const props = { ...f.props, session, threadRootId: undefined };
+    function Timeline({
+      latestMessageId,
+      mounted,
+    }: {
+      latestMessageId?: string | undefined;
+      mounted: boolean;
+    }) {
+      useLatestMessageName(session, "c", undefined, latestMessageId);
+      return (
+        <>
+          {mounted && <ActivityAccessory {...props} messageLayout="timeline" />}
+          <TypingIndicator
+            session={session}
+            channelId="c"
+            latestMessageId={latestMessageId}
+            audience="agents"
+            inFlow
+          />
+        </>
+      );
+    }
+    const ui = (latestMessageId?: string, mounted = true) => (
+      <ActivityIndicatorPresentation>
+        <Timeline latestMessageId={latestMessageId} mounted={mounted} />
+        <TypingIndicator session={session} channelId="c" audience="humans" />
+      </ActivityIndicatorPresentation>
+    );
+    const view = render(ui(root));
+    try {
+      if (source === "local") {
+        const work = local.begin({
+          scope: "test",
+          agent: A,
+          channelId: "c",
+          messageId: root,
+          threadRootId: root,
+        });
+        act(() => work.step("Read", "file.ts"));
+      } else {
+        f.send(A, "here", 1, "turn_started", { triggeringEventIds: [root] });
+        f.send(A, "here", 2, "acp_read", {
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "read",
+              title: "buzz-dev-mcp__read_file",
+              status: "in_progress",
+              rawInput: { path: "/project/file.ts" },
+            },
+          },
+        });
+      }
+      const bubble = () =>
+        screen.queryByRole("button", { name: /^View agent activity: Blossom/ });
+      const indicator = () =>
+        screen.queryByRole("button", {
+          name: /^(Activity: Blossom working|Reading file\.ts)$/,
+        });
+      const status = () =>
+        screen.getByRole("status", { name: "Conversation activity" });
+      // The latest message's bubble is the one indicator.
+      expect(bubble()).toBeVisible();
+      expect(indicator()).toBeNull();
+      expect(status()).toBeEmptyDOMElement();
+      // A newer message leaves the cue and its step visible, regardless of
+      // whether the virtualizer keeps the request's bubble mounted.
+      for (const mounted of [true, false, true]) {
+        view.rerender(ui(next, mounted));
+        expect(!!bubble()).toBe(mounted);
+        expect(indicator()).toHaveAccessibleName("Reading file.ts");
+        expect(status()).toHaveTextContent("Blossom is working");
+      }
+      view.rerender(ui(root));
+      expect(indicator()).toBeNull();
+      expect(status()).toBeEmptyDOMElement();
+      // Hosts without a latest message (such as threads) retain suppression.
+      view.rerender(ui());
+      expect(indicator()).toBeNull();
+      expect(status()).toBeEmptyDOMElement();
+    } finally {
+      view.unmount();
+      f.dispose();
+    }
+  },
+);
 
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {

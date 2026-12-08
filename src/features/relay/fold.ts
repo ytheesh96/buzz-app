@@ -33,6 +33,7 @@ import {
 } from "./membership";
 import { reactionTarget } from "./reaction-target";
 import { compareMessages, eventMs } from "./message-order";
+import { freezeArray } from "../../shared/freeze-array.ts";
 const HEX64 = /^[0-9a-f]{64}$/;
 
 function isLegacyVoiceNote(mime: string | undefined, name: string | undefined) {
@@ -179,13 +180,24 @@ export function parseAttachments(
   return result;
 }
 
+/** Whether `after` differs from `before` only by links rewritten to `<url>`,
+ * the edit a dismissed link preview publishes; it does not mark a message as
+ * edited. */
+function onlyPreviewsRemoved(before: string, after: string) {
+  const plain = (text: string) =>
+    text
+      .replace(/<([a-z][a-z\d+.-]*:[^\s<>]*)>/gi, "$1")
+      .replace(/\[([a-z][a-z\d+.-]*:[^\s\]]*)\]\(\1\)/gi, "$1");
+  return plain(before) === plain(after);
+}
+
 function parseSummary(
   event: EventData | undefined,
 ): Pick<ChannelMessage, "replyCount" | "participants"> {
-  if (!event) return { replyCount: 0, participants: Object.freeze([]) };
+  if (!event) return { replyCount: 0, participants: freezeArray([]) };
   try {
     const body = objectBody(event.content);
-    if (!body) return { replyCount: 0, participants: Object.freeze([]) };
+    if (!body) return { replyCount: 0, participants: freezeArray([]) };
     const replyCount =
       typeof body.descendant_count === "number" &&
       Number.isInteger(body.descendant_count) &&
@@ -204,10 +216,10 @@ function parseSummary(
       : [];
     return {
       replyCount,
-      participants: Object.freeze([...new Set(participants)]),
+      participants: freezeArray([...new Set(participants)]),
     };
   } catch {
-    return { replyCount: 0, participants: Object.freeze([]) };
+    return { replyCount: 0, participants: freezeArray([]) };
   }
 }
 
@@ -376,11 +388,11 @@ export function foldMessages(
             createdAtMs: eventMs(event),
             content: "",
             membership,
-            mentions: Object.freeze([]),
-            attachments: Object.freeze([]),
-            reactions: Object.freeze([]),
+            mentions: freezeArray([]),
+            attachments: freezeArray([]),
+            reactions: freezeArray([]),
             replyCount: 0,
-            participants: Object.freeze([]),
+            participants: freezeArray([]),
           }),
         );
       continue;
@@ -407,9 +419,9 @@ export function foldMessages(
         ? projectMarkdownAttachments(content, imetaUrls)
         : {
             content,
-            seams: Object.freeze([] as number[]),
-            urls: Object.freeze([] as string[]),
-            names: Object.freeze([]),
+            seams: freezeArray([] as number[]),
+            urls: freezeArray([] as string[]),
+            names: freezeArray([]),
           };
     const attachmentNames = new Map<string, string>();
     for (const { url, name } of projected.names)
@@ -509,6 +521,16 @@ export function foldMessages(
           ? { notice: "execution-failure" as const }
           : {}),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
+        ...(() => {
+          const source = edits[0] ?? event;
+          if (source.pubkey !== event.pubkey) return {};
+          const data = source.tags.filter(
+            (tag) => tag.length === 2 && tag[0] === "message-data",
+          );
+          return data.length === 1 && data[0]?.[1]
+            ? { messageData: data[0][1] }
+            : {};
+        })(),
         ...(event.kind === 40008
           ? {
               diff: Object.freeze({
@@ -524,9 +546,21 @@ export function foldMessages(
               }),
             }
           : {}),
-        ...(edits[0] ? { edited: true as const, editId: edits[0].id } : {}),
+        ...(edits.some((edit, index) => {
+          const shown = (item: EventData) => {
+            if (event.kind !== 40002) return item.content;
+            const body = objectBody(item.content)?.content;
+            return typeof body === "string" ? body : item.content;
+          };
+          const before = shown(edits[index + 1] ?? event);
+          const after = shown(edit);
+          return after === before || !onlyPreviewsRemoved(before, after);
+        })
+          ? { edited: true as const }
+          : {}),
+        ...(edits[0] ? { editId: edits[0].id } : {}),
         ...(projected.seams.length ? { attachmentSeams: projected.seams } : {}),
-        mentionReferences: Object.freeze([
+        mentionReferences: freezeArray([
           ...new Set(
             event.tags.flatMap((tag) =>
               tag.length === 2 &&
@@ -538,7 +572,7 @@ export function foldMessages(
             ),
           ),
         ]),
-        mentions: Object.freeze([
+        mentions: freezeArray([
           ...new Set(
             event.tags.flatMap(([name, value]) =>
               name === "p" && value && HEX64.test(value) ? [value] : [],
@@ -548,7 +582,7 @@ export function foldMessages(
         ...(attachmentEvent !== event
           ? { attachmentSourceId: attachmentEvent.id }
           : {}),
-        attachments: Object.freeze(
+        attachments: freezeArray(
           parseAttachments(attachmentEvent, projected.urls, attachmentNames),
         ),
         emoji: emojiTags(
@@ -561,7 +595,7 @@ export function foldMessages(
         replyCount: summary.replyCount + pending.length,
         // Pending repliers lead, returning ones included, so they stay within
         // the visible avatar stack.
-        participants: Object.freeze([
+        participants: freezeArray([
           ...new Set([...repliers, ...summary.participants]),
         ]),
       }),
@@ -613,7 +647,7 @@ export function groupReactions(
       );
     groups.set(key, group);
   }
-  return Object.freeze(
+  return freezeArray(
     [...groups.values()]
       .filter((group) => group.events.length > 0)
       .sort(
@@ -623,7 +657,7 @@ export function groupReactions(
         Object.freeze({
           content,
           ...(emoji ? { emoji } : {}),
-          events: Object.freeze(events),
+          events: freezeArray(events),
         }),
       ),
   );

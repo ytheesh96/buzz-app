@@ -151,7 +151,6 @@ export function turnInput(
   agent: AgentKey,
   event: EventData,
   conversation: Conversation,
-  text: string,
   steering = false,
   /** The Buzz tools' note for the end of the turn, if any. */
   note?: string,
@@ -163,7 +162,7 @@ export function turnInput(
   const section = steering
     ? "new-message-arrived-while-you-were-working"
     : "buzz-event";
-  const body = wake ? wakeSection(wake) : eventBody(event, text, names);
+  const body = wake ? wakeSection(wake) : eventBody(event, names);
   const replyTo = conversation.sourceRoot ? conversation.root : rootOf(event);
   const routing = conversation.topLevel
     ? { posting: "top-level" }

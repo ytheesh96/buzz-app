@@ -193,11 +193,11 @@ export function provideRelay(
     let cached: ReturnType<typeof createRelaySession> | undefined;
     let handedOff = false;
     try {
+      const relayAuthor = await persistence.roster?.author();
       const startup = await persistence.readStartup?.();
-      const saved = startup?.discovery;
       if (
-        !saved ||
-        !/^[0-9a-f]{64}$/.test(saved.relayAuthor) ||
+        !relayAuthor ||
+        !/^[0-9a-f]{64}$/.test(relayAuthor) ||
         disposed ||
         current !== generation ||
         signal.aborted
@@ -207,7 +207,7 @@ export function provideRelay(
         {
           viewer: resume.viewer,
           scope: resume.scope,
-          relayAuthor: saved.relayAuthor,
+          relayAuthor,
           verifiedProfiles: savedVerifiedProfileAuthority(
             startup?.verifiedProfiles,
           ),
@@ -220,12 +220,13 @@ export function provideRelay(
             ),
           // The same URLs the connection will use, so restored avatars show
           // their saved images at once instead of after it connects.
-          media: (url, size) =>
+          media: (url, size, channel) =>
             mediaUrl(
               url,
               nativeIdentityEnabled() ? nativeMediaUrl : undefined,
               resume.scope,
               size,
+              channel,
             ),
           ...(verifyStored ? { verifyStored } : {}),
         },

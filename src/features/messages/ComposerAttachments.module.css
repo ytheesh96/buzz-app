@@ -195,16 +195,6 @@ html[data-keyboard-navigation] .preview:focus-visible {
   margin-block: 0;
   border-radius: var(--radius-icon-button);
 }
-.fileIcon {
-  /* Expand into the chip padding without moving the text/waveform column. */
-  width: calc(36px + 2 * var(--space-1h));
-  height: calc(36px + 2 * var(--space-1h));
-  margin-block: calc(-1 * var(--space-1h));
-  margin-inline-start: calc(-1 * var(--space-2));
-  margin-inline-end: calc(-1 * var(--space-1));
-  border-radius: calc(var(--radius-icon-button) - var(--space-half) - 1px);
-  background: transparent;
-}
 .voiceItem {
   position: relative;
   flex: 0 1 21rem;

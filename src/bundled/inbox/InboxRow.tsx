@@ -9,6 +9,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { channelText } from "../../features/channels/channel-icon";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import {
+  hasUnread,
   senderKey,
   type InboxItem,
   type InboxSender,
@@ -50,8 +51,7 @@ const rowPreview = (content: string) => {
   return text;
 };
 
-export const hasUnread = (item: InboxItem) =>
-  item.unreadCount > 0 || item.manual;
+export { hasUnread };
 
 /** What a preview shows instead of a body whose stored edits or deletions are
  * not settled yet, or undefined when none of `ids` is incomplete. */
