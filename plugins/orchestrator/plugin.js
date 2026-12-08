@@ -1,5 +1,5 @@
 // GENERATED public bundle for buzz-host plugin mirror. Do not edit directly.
-//#region plugin/src/ui.js
+// plugin/src/ui.js
 function ui(React) {
 	const h = React.createElement;
 	const control = {
@@ -60,8 +60,7 @@ function ui(React) {
 	};
 }
 
-//#endregion
-//#region plugin/src/config.js
+// plugin/src/config.js
 const DEFAULT_CONCURRENCY = 4;
 const CONCURRENCY_VALUES = [
 	1,
@@ -84,8 +83,7 @@ function isSelfHostedAgent(agent) {
 	return type === "omarchy" || type === `${"local.buzz-host"}/${"omarchy"}` || typeof type === "string" && type.endsWith(`/${"omarchy"}`);
 }
 
-//#endregion
-//#region plugin/src/service.js
+// plugin/src/service.js
 const CLIENT_SERVICE = "buzzHostClient";
 /** Methods consumers may call. `close` is deliberately absent. */
 const CLIENT_FACADE_METHODS = Object.freeze([
@@ -113,8 +111,7 @@ function withBuzzHostClient(ctx, callback) {
 	});
 }
 
-//#endregion
-//#region plugins/orchestrator/src/orchestrator.js
+// plugins/orchestrator/src/orchestrator.js
 const ORCH_LIVE_STATUSES = /* @__PURE__ */ new Set([
 	"queued",
 	"starting",
@@ -780,8 +777,7 @@ function createOrchestrator({ React, client, uiKit, agentUi, openChat, canOpenCh
 	};
 }
 
-//#endregion
-//#region plugins/orchestrator/src/timeline.js
+// plugins/orchestrator/src/timeline.js
 /** Re-read a chat's tasks this often while one is live, and while none is. */
 const LINES_POLL_LIVE_MS = 4e3;
 const LINES_POLL_IDLE_MS = 15e3;
@@ -1291,8 +1287,7 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 	};
 }
 
-//#endregion
-//#region plugins/orchestrator/src/index.js
+// plugins/orchestrator/src/index.js
 const inject = [
 	"react",
 	"agents",
@@ -1304,7 +1299,7 @@ function apply(ctx) {
 	const agentUi = () => {
 		try {
 			const value = ctx.reflect?.get?.("agentUi");
-			return value?.version === 1 ? value : void 0;
+			return value?.version >= 1 ? value : void 0;
 		} catch {
 			return;
 		}
@@ -1360,5 +1355,4 @@ function apply(ctx) {
 	});
 }
 
-//#endregion
 export { ORCH_LIVE_STATUSES, apply, inject };

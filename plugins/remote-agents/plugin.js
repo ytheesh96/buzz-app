@@ -1,5 +1,5 @@
 // GENERATED public bundle for buzz-host plugin mirror. Do not edit directly.
-//#region plugin/src/config.js
+// plugin/src/config.js
 const URL_KEY = "local.buzz-host.url";
 const TOKEN_KEY = "local.buzz-host.token";
 const MACHINES_KEY = "local.buzz-host.machines.v1";
@@ -409,8 +409,7 @@ function machineForAgent(pubkey) {
 	return machineId ? machineById(machineId) : void 0;
 }
 
-//#endregion
-//#region plugin/src/client.js
+// plugin/src/client.js
 function createMachineSocket({ machine, onState }) {
 	const id = machine.id;
 	const wssUrl = machineWssUrl(machine);
@@ -898,8 +897,7 @@ function createClient() {
 	};
 }
 
-//#endregion
-//#region plugin/src/ui.js
+// plugin/src/ui.js
 function ui(React) {
 	const h = React.createElement;
 	const control = {
@@ -1327,8 +1325,7 @@ function ModelField({ React, client, runtime, profile, value, onChange, disabled
 	} }, body, error && h(Note, null, `Model list unavailable: ${error}`));
 }
 
-//#endregion
-//#region plugin/src/composer.js
+// plugin/src/composer.js
 const CATALOG_TTL = 3e5;
 const CATALOG_RETRY_MS = 15e3;
 const CHAT_CATALOG_REFRESH_MS = 2e3;
@@ -1575,8 +1572,7 @@ function createComposer({ client, ctx }) {
 	};
 }
 
-//#endregion
-//#region plugin/src/activity.js
+// plugin/src/activity.js
 function parseFrame(record) {
 	try {
 		const f = JSON.parse(record.plaintext);
@@ -1741,8 +1737,7 @@ function createActivity({ React, ctx, uiKit, relay = ctx.reflect?.get?.("relay")
 	};
 }
 
-//#endregion
-//#region plugin/src/attention.js
+// plugin/src/attention.js
 const relative = (at) => {
 	if (!at) return "";
 	const secs = Math.round(Date.now() / 1e3 - at);
@@ -1939,8 +1934,7 @@ function createAttention({ React, client, ctx, Icon }) {
 	};
 }
 
-//#endregion
-//#region plugin/src/recovery.js
+// plugin/src/recovery.js
 /** Runtimes the native runner drives: a backup must be one of these (whatever the harness). */
 const NATIVE_RUNTIMES = Object.freeze([
 	"claude",
@@ -2375,8 +2369,7 @@ function recoveryActions({ client, pubkey, recovery, setBusy, setError }) {
 	};
 }
 
-//#endregion
-//#region plugin/src/schedulers.js
+// plugin/src/schedulers.js
 const SCHEDULERS_TITLE = "Allow runtime schedulers";
 const SCHEDULERS_WARNING = "Off by default. When on, this agent may use its runtime's own scheduler (Claude CronCreate/ScheduleWakeup, Antigravity schedule, Hermes cronjob). Those schedules are invisible in Buzz and die with the runtime process; Attention is the visible alternative. Saving restarts the agent.";
 /** Whether the switch is offered: never to guests, and only for host agents (sandboxed agents always block). */
@@ -2428,8 +2421,146 @@ function OwnRuntimeSchedulerRows({ uiKit, draft, onChange, disabled, serverInfo,
 	}));
 }
 
-//#endregion
-//#region plugin/src/type.js
+// plugin/src/mcp.js
+const NONE = Object.freeze({});
+const noSubscribe = () => () => {};
+/** Whether `error` says the host has no mcp.* RPCs yet (a buzz-host before them). */
+const mcpUnsupported = (error) => /Unknown method mcp\./.test(String(error?.message ?? error ?? ""));
+/**
+* The `backend` AgentMcpServers takes, over one agent's `mcp.get` view.
+* `call(method, params)` reaches the agent's own machine; `onView` gets the
+* view a save returns.
+*/
+function hostedMcpBackend({ view, pubkey, call, where, onView }) {
+	const failures = view.failures && Object.keys(view.failures).length ? view.failures : NONE;
+	return {
+		status: () => ({
+			ok: true,
+			list: view.list
+		}),
+		failures: () => failures,
+		subscribeFailures: noSubscribe,
+		valueNames: async () => (await call("mcp.values.names", { pubkey })).names ?? [],
+		carriesValues: view.carriesValues === true,
+		save: async (list, values, carry = []) => {
+			onView(await call("mcp.set", {
+				pubkey,
+				list,
+				values: [...values],
+				carry: carry.map(({ from, to }) => ({
+					from,
+					to
+				})),
+				removeUnused: true
+			}));
+		},
+		where,
+		appliesNextSession: view.appliesTo === "next-session",
+		...view.sandboxed ? {} : { toolNames: async (server) => {
+			const probe = await call("mcp.test", {
+				pubkey,
+				name: server.name
+			});
+			if (probe.error && !probe.tools?.length) throw new Error(probe.error);
+			return probe.tools ?? [];
+		} },
+		...view.listError ? { notice: view.listError } : {}
+	};
+}
+/** `AgentType.mcpServers` for the view: transports, and the harness's own servers where the host offers them. */
+function hostedMcpCapability({ view, pubkey, call, label }) {
+	return {
+		transports: view.transports?.length ? view.transports : ["stdio", "http"],
+		label,
+		note: view.sandboxed ? "This agent runs in a sandbox: its stdio servers start inside it, and servers from the machine's own harness config aren't offered." : void 0,
+		...view.inheritedAllowed ? { inherited: async () => {
+			return { servers: ((await call("mcp.inherited", { pubkey })).servers ?? []).map(({ name, source }) => ({
+				name,
+				source: source || "From this machine's harness config"
+			})) };
+		} } : {}
+	};
+}
+function createMcpSection({ React, client }) {
+	const h = React.createElement;
+	/**
+	* The agent's MCP servers, or nothing on a Buzz without agentUi version 2
+	* or a host without mcp.*. `machineId` routes every call to the agent's
+	* machine; `where` names it in "Values stay on …".
+	*/
+	function McpServersSection({ ui, agent, machineId, where, label }) {
+		const pubkey = agent.pubkey;
+		const [view, setView] = React.useState();
+		const [error, setError] = React.useState("");
+		const [unsupported, setUnsupported] = React.useState(false);
+		const [revision, setRevision] = React.useState(0);
+		const call = React.useCallback((method, params) => client.call(method, params, machineId ? { machineId } : {}), [machineId]);
+		React.useEffect(() => {
+			let live = true;
+			setError("");
+			call("mcp.get", { pubkey }).then((next) => live && setView(next), (e) => {
+				if (!live) return;
+				if (mcpUnsupported(e)) setUnsupported(true);
+				else setError(String(e?.message ?? e));
+			});
+			return () => {
+				live = false;
+			};
+		}, [
+			pubkey,
+			call,
+			revision
+		]);
+		const backend = React.useMemo(() => view && hostedMcpBackend({
+			view,
+			pubkey,
+			call,
+			where: where || "the agent's machine",
+			onView: setView
+		}), [
+			view,
+			pubkey,
+			call,
+			where
+		]);
+		const capability = React.useMemo(() => view && hostedMcpCapability({
+			view,
+			pubkey,
+			call,
+			label: label || "harness"
+		}), [
+			view,
+			pubkey,
+			call,
+			label
+		]);
+		const restartAgent = React.useCallback(async () => {
+			await call("restart", { pubkey });
+			setRevision((r) => r + 1);
+		}, [call, pubkey]);
+		if (!ui?.AgentMcpServers || unsupported) return null;
+		if (error) return h("div", { className: "grid gap-2 justify-items-start" }, h("h3", { className: "m-0 text-body-sm font-medium text-secondary" }, "MCP servers"), h("p", {
+			role: "alert",
+			className: "buzz-field-error"
+		}, error), h(ui.Button, {
+			size: "sm",
+			onClick: () => setRevision((r) => r + 1)
+		}, "Retry"));
+		if (!view) return h("p", {
+			role: "status",
+			className: "m-0 text-body-sm text-secondary"
+		}, "Loading MCP servers…");
+		return h(ui.AgentMcpServers, {
+			agent,
+			capability,
+			backend,
+			restartAgent
+		});
+	}
+	return { McpServersSection };
+}
+
+// plugin/src/type.js
 /** What Settings sends for allowRuntimeSchedulers: nothing for guests; off whenever the agent can't use it. */
 const schedulersPatch = (draft, serverInfo) => serverInfo?.role === "guest" ? {} : { allowRuntimeSchedulers: schedulersOffered(draft, serverInfo) && draft.allowRuntimeSchedulers === true };
 const schedulersChanged = (draft, loaded) => draft.allowRuntimeSchedulers === true !== (loaded.allowRuntimeSchedulers === true);
@@ -2442,7 +2573,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 	const agentUi = () => {
 		try {
 			const value = ctx.reflect?.get?.("agentUi");
-			return value?.version === 1 ? value : void 0;
+			return value?.version >= 1 ? value : void 0;
 		} catch {
 			return;
 		}
@@ -2451,6 +2582,10 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		label: "",
 		options
 	}];
+	const { McpServersSection } = createMcpSection({
+		React,
+		client
+	});
 	function runtimeOptionsFor(serverInfo) {
 		if (serverInfo?.role !== "guest") return runtimeOptions;
 		const allowed = new Set(serverInfo.limits?.allowedRuntimes ?? []);
@@ -3069,7 +3204,13 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				saving: busy === "save",
 				dirty,
 				disabled: !dirty || !!busy
-			})), settingsContent);
+			})), h(McpServersSection, {
+				ui,
+				agent,
+				machineId,
+				where: machineLabel(agent) || host,
+				label: RUNTIMES.find((r) => r.id === loaded.runtime)?.title ?? loaded.runtime
+			}), settingsContent);
 		}
 		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || (draft.effort || "") !== (loaded.effort || "") || draft.profile !== loaded.profile;
 		const instructionsChanged = draft.instructions !== loaded.instructions;
@@ -3590,8 +3731,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 	};
 }
 
-//#endregion
-//#region plugin/src/invite.js
+// plugin/src/invite.js
 const INVITE_FENCE = "buzz-host-invite";
 const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
 const INVITE_MAX_AGE_SECS = 604800;
@@ -4117,8 +4257,7 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 	};
 }
 
-//#endregion
-//#region plugin/src/service.js
+// plugin/src/service.js
 const CLIENT_SERVICE = "buzzHostClient";
 /** Methods consumers may call. `close` is deliberately absent. */
 const CLIENT_FACADE_METHODS = Object.freeze([
@@ -4174,8 +4313,7 @@ function createClientService(client) {
 	};
 }
 
-//#endregion
-//#region plugin/src/agent-records.js
+// plugin/src/agent-records.js
 const HEX64$2 = /^[0-9a-f]{64}$/;
 const KIND_AGENT = 30177;
 const RECORD_INTERVAL_MS = 18e4;
@@ -4376,8 +4514,7 @@ function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTERVAL_MS,
 	};
 }
 
-//#endregion
-//#region plugin/src/share.js
+// plugin/src/share.js
 const HEX64$1 = /^[0-9a-f]{64}$/;
 const HOST_NOTE = HOST_SHARED_NOTE;
 const SAVE_NOTE = "Saving restarts the agent.";
@@ -4424,8 +4561,7 @@ function createShareAccess({ client }) {
 	} };
 }
 
-//#endregion
-//#region plugin/src/invite-send.js
+// plugin/src/invite-send.js
 function formatInviteMessage({ url, token, label, ownerPubkey }) {
 	const cleanUrl = normalizeWsUrl(url);
 	if (!cleanUrl) throw new Error("Guest invite requires a valid wss:// server URL.");
@@ -4467,8 +4603,7 @@ async function sendInviteDm(session, recipientPubkey, inviteMessage, signal) {
 	};
 }
 
-//#endregion
-//#region plugin/src/machine-share.js
+// plugin/src/machine-share.js
 const DEFAULT_LIMITS = Object.freeze({
 	maxAgents: 2,
 	maxConcurrency: 2,
@@ -4626,8 +4761,116 @@ function createMachineSharing({ client, relay, timeoutMs = 2e4 }) {
 	};
 }
 
-//#endregion
-//#region plugin/src/index.js
+// plugin/src/mcp-machine.js
+const MACHINE_SECTION_ID = "buzz-host.mcp-servers";
+/** "Ada, Bo" for `pubkeys`, by the agents' names, or `fallback`. */
+function agentNames(pubkeys, agents, fallback = "") {
+	const byKey = new Map((agents ?? []).map((a) => [a.pubkey, a.name || `${a.pubkey.slice(0, 8)}…`]));
+	const names = (pubkeys ?? []).map((pk) => byKey.get(pk) ?? `${pk.slice(0, 8)}…`);
+	return names.length ? names.join(", ") : fallback;
+}
+/** One agent's own servers as a line: "docs, files (only 2 tools), old (off)". */
+function serversLine(servers) {
+	return (servers ?? []).map((s) => {
+		const notes = [];
+		if (!s.enabled) notes.push("off");
+		if (s.tools) notes.push(s.tools.mode === "allow" ? `only ${s.tools.count} ${s.tools.count === 1 ? "tool" : "tools"}` : `${s.tools.count} ${s.tools.count === 1 ? "tool" : "tools"} off`);
+		return notes.length ? `${s.name} (${notes.join(", ")})` : s.name;
+	}).join(", ");
+}
+const RUNTIME_LABEL = {
+	claude: "Claude Code",
+	hermes: "Hermes",
+	antigravity: "Antigravity"
+};
+function createMcpMachineSection({ React, client }) {
+	const h = React.createElement;
+	const row = "flex items-start justify-between gap-3 py-1.5";
+	const caption = "m-0 text-caption text-subtle";
+	function Row({ title, subtitle, trailing, mono = true }) {
+		return h("div", {
+			className: row,
+			role: "listitem"
+		}, h("span", { className: "flex min-w-0 flex-col" }, h("span", {
+			className: `truncate text-body-sm${mono ? " font-mono" : ""}`,
+			title
+		}, title), subtitle ? h("span", { className: "text-caption text-subtle" }, subtitle) : null), trailing ? h("span", { className: "shrink-0 text-right text-caption text-subtle" }, trailing) : null);
+	}
+	function McpMachineSection({ machine }) {
+		const [state, setState] = React.useState({ loading: true });
+		const [revision, setRevision] = React.useState(0);
+		React.useEffect(() => {
+			if (!machine?.online) {
+				setState({ offline: true });
+				return;
+			}
+			let live = true;
+			setState({ loading: true });
+			client.call("mcp.machine", {}, machine.id ? { machineId: machine.id } : {}).then((view) => live && setState({ view }), (error) => live && setState(mcpUnsupported(error) ? { unsupported: true } : { error: String(error?.message ?? error) }));
+			return () => {
+				live = false;
+			};
+		}, [
+			machine?.id,
+			machine?.online,
+			revision
+		]);
+		if (state.offline) return h("p", { className: caption }, "Offline. Its MCP servers show when it's back.");
+		if (state.unsupported) return h("p", { className: caption }, "This machine's buzz-host doesn't list MCP servers yet. Update it to see them here.");
+		if (state.error) return h("div", { className: "flex items-center justify-between gap-3" }, h("p", {
+			role: "alert",
+			className: "m-0 text-body-sm"
+		}, `Couldn't read its MCP servers: ${state.error}`), h("button", {
+			type: "button",
+			className: "buzz-button",
+			"data-size": "sm",
+			onClick: () => setRevision((r) => r + 1)
+		}, "Retry"));
+		if (!state.view) return h("p", {
+			role: "status",
+			className: caption
+		}, "Loading MCP servers…");
+		const { inherited = [], agents = [] } = state.view;
+		const own = agents.filter((a) => a.servers?.length || a.listError);
+		return h("div", { className: "flex flex-col gap-3" }, h("div", { className: "flex flex-col" }, h("h4", { className: "m-0 text-body-sm font-medium" }, "From this machine's harness configs"), inherited.length ? h("div", {
+			role: "list",
+			"aria-label": "Harness config servers"
+		}, inherited.map((i) => h(Row, {
+			key: `${i.runtime}:${i.name}:${i.source}`,
+			title: i.name,
+			subtitle: `${RUNTIME_LABEL[i.runtime] ?? i.runtime} · ${i.source}`,
+			trailing: i.usedBy.length ? `On for ${agentNames(i.usedBy, agents)}` : "Off for every agent"
+		}))) : h("p", { className: caption }, "None. Servers in a harness's own config (like ~/.claude.json) show here.")), h("div", { className: "flex flex-col" }, h("h4", { className: "m-0 text-body-sm font-medium" }, "Agents' own servers"), own.length ? h("div", {
+			role: "list",
+			"aria-label": "Agents' own servers"
+		}, own.map((a) => h(Row, {
+			key: a.pubkey,
+			mono: false,
+			title: a.name || `${a.pubkey.slice(0, 8)}…`,
+			subtitle: a.listError ? a.listError : serversLine(a.servers),
+			trailing: [RUNTIME_LABEL[a.runtime] ?? a.runtime, a.sandboxed ? "sandboxed" : ""].filter(Boolean).join(" · ")
+		}))) : h("p", { className: caption }, "No agent here has MCP servers of its own.")), h("p", { className: caption }, "Add or change an agent's servers in its Settings."));
+	}
+	return { McpMachineSection };
+}
+/** Registers the section where Buzz offers machine sections; returns the remover. */
+function registerMcpMachineSection(ctx, component) {
+	let sections;
+	try {
+		sections = ctx.reflect?.get?.("machineSections");
+	} catch {
+		return;
+	}
+	if (sections?.version !== 1 || typeof sections.register !== "function") return void 0;
+	return sections.register({
+		id: MACHINE_SECTION_ID,
+		title: "MCP servers",
+		component,
+		order: 10
+	});
+}
+
+// plugin/src/index.js
 const inject = [
 	"react",
 	"agents",
@@ -4701,6 +4944,11 @@ function apply(ctx) {
 		when: (agent) => isSelfHostedAgent(agent) && attention.available(),
 		component: attention.AttentionTab
 	});
+	const { McpMachineSection } = createMcpMachineSection({
+		React,
+		client
+	});
+	ctx.effect(() => registerMcpMachineSection(ctx, McpMachineSection));
 	ctx.inject?.(["conversation"], (scope) => {
 		scope.conversation?.registerMessage?.({
 			id: "guest-invite",
@@ -4719,5 +4967,4 @@ function apply(ctx) {
 	});
 }
 
-//#endregion
 export { apply, catalogKey, catalogParams, chatPickParams, composerModels, inject };

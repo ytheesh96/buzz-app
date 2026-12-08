@@ -1,5 +1,5 @@
 // GENERATED public bundle for buzz-host plugin mirror. Do not edit directly.
-//#region plugin/src/service.js
+// plugin/src/service.js
 const CLIENT_SERVICE = "buzzHostClient";
 /** Methods consumers may call. `close` is deliberately absent. */
 const CLIENT_FACADE_METHODS = Object.freeze([
@@ -27,8 +27,7 @@ function withBuzzHostClient(ctx, callback) {
 	});
 }
 
-//#endregion
-//#region plugin/src/ui.js
+// plugin/src/ui.js
 function ui(React) {
 	const h = React.createElement;
 	const control = {
@@ -159,8 +158,7 @@ function createBuzzPrimitives(React) {
 	};
 }
 
-//#endregion
-//#region plugin/src/config.js
+// plugin/src/config.js
 const URL_KEY = "local.buzz-host.url";
 const DEFAULT_URL = "";
 const DEFAULT_CONCURRENCY = 4;
@@ -192,8 +190,7 @@ function storedUrl() {
 	}
 }
 
-//#endregion
-//#region plugin/src/activity.js
+// plugin/src/activity.js
 function parseFrame(record) {
 	try {
 		const f = JSON.parse(record.plaintext);
@@ -260,8 +257,7 @@ function buildTurns(records, agent) {
 	return [...turns.values()].sort((a, b) => b.at - a.at);
 }
 
-//#endregion
-//#region plugin/src/generated/novnc-client.js
+// plugin/src/generated/novnc-client.js
 function novncClient() {
 	return novncClient.loaded ??= (() => {
 		return (function(e) {
@@ -788,7 +784,7 @@ function novncClient() {
 			function A() {
 				for (var e, t = [], n = 0; n < 256; n++) {
 					e = n;
-					for (var r = 0; r < 8; r++) e = e & 1 ? 3988292384 ^ e >>> 1 : e >>> 1;
+					for (var r = 0; r < 8; r++) e = e & 1 ? 0xedb88320 ^ e >>> 1 : e >>> 1;
 					t[n] = e;
 				}
 				return t;
@@ -1444,7 +1440,7 @@ function novncClient() {
 								if (s === 0) break inf_leave;
 								s--, l += r[a++] << u, u += 8;
 							}
-							if (l !== (n.total & 4294967295)) {
+							if (l !== (n.total & 0xffffffff)) {
 								e.msg = `incorrect length check`, n.mode = j;
 								break;
 							}
@@ -1722,7 +1718,7 @@ function novncClient() {
 				bn(e, e.dyn_ltree, t - 1), bn(e, e.dyn_dtree, n - 1);
 			}
 			function Cn(e) {
-				for (var t = 4093624447, n = 0; n <= 31; n++, t >>>= 1) if (t & 1 && e.dyn_ltree[n * 2] !== 0) return yt;
+				for (var t = 0xf3ffc07f, n = 0; n <= 31; n++, t >>>= 1) if (t & 1 && e.dyn_ltree[n * 2] !== 0) return yt;
 				if (e.dyn_ltree[18] !== 0 || e.dyn_ltree[20] !== 0 || e.dyn_ltree[26] !== 0) return bt;
 				for (n = 32; n < kt; n++) if (e.dyn_ltree[n * 2] !== 0) return bt;
 				return yt;
@@ -1787,8 +1783,8 @@ function novncClient() {
 				do
 					if (i = t, l[i + o] === m && l[i + o - 1] === p && l[i] === l[r] && l[++i] === l[r + 1]) {
 						r += 2, i++;
-						do						;
-while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && r < f);
+						do;
+						while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && r < f);
 						if (a = zn - (f - r), r = f - zn, a > o) {
 							if (e.match_start = t, o = a, a >= s) break;
 							p = l[r + o - 1], m = l[r + o];
@@ -1873,8 +1869,8 @@ while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] ===
 					}
 					if (e.match_length = 0, e.lookahead >= N && e.strstart > 0 && (i = e.strstart - 1, r = o[i], r === o[++i] && r === o[++i] && r === o[++i])) {
 						a = e.strstart + zn;
-						do						;
-while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && i < a);
+						do;
+						while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && i < a);
 						e.match_length = zn - (a - i), e.match_length > e.lookahead && (e.match_length = e.lookahead);
 					}
 					if (e.match_length >= N ? (n = kn(e, 1, e.match_length - N), e.lookahead -= e.match_length, e.strstart += e.match_length, e.match_length = 0) : (n = kn(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++), n && (I(e, !1), e.strm.avail_out === 0)) return F;
@@ -2007,7 +2003,7 @@ while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[+
 					return this.strm.input = null, this.strm.avail_in = 0, this.strm.next_in = 0, n;
 				}
 			}, R = {
-				XK_VoidSymbol: 16777215,
+				XK_VoidSymbol: 0xffffff,
 				XK_BackSpace: 65288,
 				XK_Tab: 65289,
 				XK_Linefeed: 65290,
@@ -4266,8 +4262,8 @@ while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[+
 				pseudoEncodingExtendedMouseButtons: -316,
 				pseudoEncodingCompressLevel9: -247,
 				pseudoEncodingCompressLevel0: -256,
-				pseudoEncodingVMwareCursor: 1464686180,
-				pseudoEncodingExtendedClipboard: 3231835598
+				pseudoEncodingVMwareCursor: 0x574d5664,
+				pseudoEncodingExtendedClipboard: 0xc0a1e5ce
 			};
 			var Br = class e {
 				constructor() {
@@ -5029,18 +5025,18 @@ while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[+
 					}
 					for (let e = 0, t = 0, n = 0; e < 16; ++e) {
 						let e = r[t++], i = r[t++];
-						this.keys[n] = (e & 16515072) << 6, this.keys[n] |= (e & 4032) << 10, this.keys[n] |= (i & 16515072) >>> 10, this.keys[n] |= (i & 4032) >>> 6, ++n, this.keys[n] = (e & 258048) << 12, this.keys[n] |= (e & 63) << 16, this.keys[n] |= (i & 258048) >>> 4, this.keys[n] |= i & 63, ++n;
+						this.keys[n] = (e & 0xfc0000) << 6, this.keys[n] |= (e & 4032) << 10, this.keys[n] |= (i & 0xfc0000) >>> 10, this.keys[n] |= (i & 4032) >>> 6, ++n, this.keys[n] = (e & 258048) << 12, this.keys[n] |= (e & 63) << 16, this.keys[n] |= (i & 258048) >>> 4, this.keys[n] |= i & 63, ++n;
 					}
 				}
 				enc8(e) {
 					let t = e.slice(), n = 0, r, i, a;
-					r = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], i = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], a = (r >>> 4 ^ i) & 252645135, i ^= a, r ^= a << 4, a = (r >>> 16 ^ i) & 65535, i ^= a, r ^= a << 16, a = (i >>> 2 ^ r) & 858993459, r ^= a, i ^= a << 2, a = (i >>> 8 ^ r) & 16711935, r ^= a, i ^= a << 8, i = i << 1 | i >>> 31 & 1, a = (r ^ i) & 2863311530, r ^= a, i ^= a, r = r << 1 | r >>> 31 & 1;
+					r = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], i = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], a = (r >>> 4 ^ i) & 0xf0f0f0f, i ^= a, r ^= a << 4, a = (r >>> 16 ^ i) & 65535, i ^= a, r ^= a << 16, a = (i >>> 2 ^ r) & 858993459, r ^= a, i ^= a << 2, a = (i >>> 8 ^ r) & 0xff00ff, r ^= a, i ^= a << 8, i = i << 1 | i >>> 31 & 1, a = (r ^ i) & 0xaaaaaaaa, r ^= a, i ^= a, r = r << 1 | r >>> 31 & 1;
 					for (let e = 0, t = 0; e < 8; ++e) {
 						a = i << 28 | i >>> 4, a ^= this.keys[t++];
 						let e = Xr[a & 63];
 						e |= Jr[a >>> 8 & 63], e |= Kr[a >>> 16 & 63], e |= Wr[a >>> 24 & 63], a = i ^ this.keys[t++], e |= Zr[a & 63], e |= Yr[a >>> 8 & 63], e |= qr[a >>> 16 & 63], e |= Gr[a >>> 24 & 63], r ^= e, a = r << 28 | r >>> 4, a ^= this.keys[t++], e = Xr[a & 63], e |= Jr[a >>> 8 & 63], e |= Kr[a >>> 16 & 63], e |= Wr[a >>> 24 & 63], a = r ^ this.keys[t++], e |= Zr[a & 63], e |= Yr[a >>> 8 & 63], e |= qr[a >>> 16 & 63], e |= Gr[a >>> 24 & 63], i ^= e;
 					}
-					for (i = i << 31 | i >>> 1, a = (r ^ i) & 2863311530, r ^= a, i ^= a, r = r << 31 | r >>> 1, a = (r >>> 8 ^ i) & 16711935, i ^= a, r ^= a << 8, a = (r >>> 2 ^ i) & 858993459, i ^= a, r ^= a << 2, a = (i >>> 16 ^ r) & 65535, r ^= a, i ^= a << 16, a = (i >>> 4 ^ r) & 252645135, r ^= a, i ^= a << 4, a = [i, r], n = 0; n < 8; n++) t[n] = (a[n >>> 2] >>> 8 * (3 - n % 4)) % 256, t[n] < 0 && (t[n] += 256);
+					for (i = i << 31 | i >>> 1, a = (r ^ i) & 0xaaaaaaaa, r ^= a, i ^= a, r = r << 31 | r >>> 1, a = (r >>> 8 ^ i) & 0xff00ff, i ^= a, r ^= a << 8, a = (r >>> 2 ^ i) & 858993459, i ^= a, r ^= a << 2, a = (i >>> 16 ^ r) & 65535, r ^= a, i ^= a << 16, a = (i >>> 4 ^ r) & 0xf0f0f0f, r ^= a, i ^= a << 4, a = [i, r], n = 0; n < 8; n++) t[n] = (a[n >>> 2] >>> 8 * (3 - n % 4)) % 256, t[n] < 0 && (t[n] += 256);
 					return t;
 				}
 			}, $r = class e {
@@ -5224,10 +5220,10 @@ while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[+
 			}
 			function di(e, t) {
 				e[t >> 5] |= 128 << t % 32, e[14 + (t + 64 >>> 9 << 4)] = t;
-				let n = 1732584193, r = -271733879, i = -1732584194, a = 271733878;
+				let n = 0x67452301, r = -271733879, i = -0x67452302, a = 271733878;
 				for (let t = 0; t < e.length; t += 16) {
 					let o = n, s = r, c = i, l = a;
-					r = Z(r = Z(r = Z(r = Z(r = X(r = X(r = X(r = X(r = Y(r = Y(r = Y(r = Y(r = J(r = J(r = J(r = J(r, i = J(i, a = J(a, n = J(n, r, i, a, e[t + 0], 7, -680876936), r, i, e[t + 1], 12, -389564586), n, r, e[t + 2], 17, 606105819), a, n, e[t + 3], 22, -1044525330), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 4], 7, -176418897), r, i, e[t + 5], 12, 1200080426), n, r, e[t + 6], 17, -1473231341), a, n, e[t + 7], 22, -45705983), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 8], 7, 1770035416), r, i, e[t + 9], 12, -1958414417), n, r, e[t + 10], 17, -42063), a, n, e[t + 11], 22, -1990404162), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 12], 7, 1804603682), r, i, e[t + 13], 12, -40341101), n, r, e[t + 14], 17, -1502002290), a, n, e[t + 15], 22, 1236535329), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 1], 5, -165796510), r, i, e[t + 6], 9, -1069501632), n, r, e[t + 11], 14, 643717713), a, n, e[t + 0], 20, -373897302), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 5], 5, -701558691), r, i, e[t + 10], 9, 38016083), n, r, e[t + 15], 14, -660478335), a, n, e[t + 4], 20, -405537848), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 9], 5, 568446438), r, i, e[t + 14], 9, -1019803690), n, r, e[t + 3], 14, -187363961), a, n, e[t + 8], 20, 1163531501), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 13], 5, -1444681467), r, i, e[t + 2], 9, -51403784), n, r, e[t + 7], 14, 1735328473), a, n, e[t + 12], 20, -1926607734), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 5], 4, -378558), r, i, e[t + 8], 11, -2022574463), n, r, e[t + 11], 16, 1839030562), a, n, e[t + 14], 23, -35309556), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 1], 4, -1530992060), r, i, e[t + 4], 11, 1272893353), n, r, e[t + 7], 16, -155497632), a, n, e[t + 10], 23, -1094730640), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 13], 4, 681279174), r, i, e[t + 0], 11, -358537222), n, r, e[t + 3], 16, -722521979), a, n, e[t + 6], 23, 76029189), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 9], 4, -640364487), r, i, e[t + 12], 11, -421815835), n, r, e[t + 15], 16, 530742520), a, n, e[t + 2], 23, -995338651), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 0], 6, -198630844), r, i, e[t + 7], 10, 1126891415), n, r, e[t + 14], 15, -1416354905), a, n, e[t + 5], 21, -57434055), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 12], 6, 1700485571), r, i, e[t + 3], 10, -1894986606), n, r, e[t + 10], 15, -1051523), a, n, e[t + 1], 21, -2054922799), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 8], 6, 1873313359), r, i, e[t + 15], 10, -30611744), n, r, e[t + 6], 15, -1560198380), a, n, e[t + 13], 21, 1309151649), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 4], 6, -145523070), r, i, e[t + 11], 10, -1120210379), n, r, e[t + 2], 15, 718787259), a, n, e[t + 9], 21, -343485551), n = pi(n, o), r = pi(r, s), i = pi(i, c), a = pi(a, l);
+					r = Z(r = Z(r = Z(r = Z(r = X(r = X(r = X(r = X(r = Y(r = Y(r = Y(r = Y(r = J(r = J(r = J(r = J(r, i = J(i, a = J(a, n = J(n, r, i, a, e[t + 0], 7, -680876936), r, i, e[t + 1], 12, -389564586), n, r, e[t + 2], 17, 606105819), a, n, e[t + 3], 22, -0x3e423112), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 4], 7, -0xa83f051), r, i, e[t + 5], 12, 0x4787c62a), n, r, e[t + 6], 17, -0x57cfb9ed), a, n, e[t + 7], 22, -45705983), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 8], 7, 0x698098d8), r, i, e[t + 9], 12, -0x74bb0851), n, r, e[t + 10], 17, -42063), a, n, e[t + 11], 22, -0x76a32842), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 12], 7, 0x6b901122), r, i, e[t + 13], 12, -40341101), n, r, e[t + 14], 17, -0x5986bc72), a, n, e[t + 15], 22, 0x49b40821), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 1], 5, -0x9e1da9e), r, i, e[t + 6], 9, -0x3fbf4cc0), n, r, e[t + 11], 14, 643717713), a, n, e[t + 0], 20, -373897302), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 5], 5, -701558691), r, i, e[t + 10], 9, 38016083), n, r, e[t + 15], 14, -660478335), a, n, e[t + 4], 20, -405537848), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 9], 5, 568446438), r, i, e[t + 14], 9, -0x3cc8f82a), n, r, e[t + 3], 14, -0xb2af279), a, n, e[t + 8], 20, 0x455a14ed), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 13], 5, -0x561c16fb), r, i, e[t + 2], 9, -51403784), n, r, e[t + 7], 14, 0x676f02d9), a, n, e[t + 12], 20, -0x72d5b376), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 5], 4, -378558), r, i, e[t + 8], 11, -0x788e097f), n, r, e[t + 11], 16, 0x6d9d6122), a, n, e[t + 14], 23, -35309556), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 1], 4, -0x5b4115bc), r, i, e[t + 4], 11, 0x4bdecfa9), n, r, e[t + 7], 16, -0x944b4a0), a, n, e[t + 10], 23, -0x41404390), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 13], 4, 681279174), r, i, e[t + 0], 11, -358537222), n, r, e[t + 3], 16, -722521979), a, n, e[t + 6], 23, 76029189), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 9], 4, -640364487), r, i, e[t + 12], 11, -421815835), n, r, e[t + 15], 16, 530742520), a, n, e[t + 2], 23, -995338651), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 0], 6, -0xbd6ddbc), r, i, e[t + 7], 10, 0x432aff97), n, r, e[t + 14], 15, -0x546bdc59), a, n, e[t + 5], 21, -57434055), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 12], 6, 0x655b59c3), r, i, e[t + 3], 10, -0x70f3336e), n, r, e[t + 10], 15, -1051523), a, n, e[t + 1], 21, -0x7a7ba22f), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 8], 6, 0x6fa87e4f), r, i, e[t + 15], 10, -30611744), n, r, e[t + 6], 15, -0x5cfebcec), a, n, e[t + 13], 21, 0x4e0811a1), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 4], 6, -0x8ac817e), r, i, e[t + 11], 10, -0x42c50dcb), n, r, e[t + 2], 15, 718787259), a, n, e[t + 9], 21, -343485551), n = pi(n, o), r = pi(r, s), i = pi(i, c), a = pi(a, l);
 				}
 				return [
 					n,
@@ -6842,7 +6838,7 @@ while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[+
 						this.dispatchEvent(new CustomEvent(`clipboard`, { detail: { text: e } }));
 					} else {
 						t = Math.abs(t);
-						let n = this._sock.rQshift32(), r = n & 65535, i = n & 4278190080;
+						let n = this._sock.rQshift32(), r = n & 65535, i = n & 0xff000000;
 						if (i & ki) {
 							this._clipboardServerCapabilitiesFormats = {}, this._clipboardServerCapabilitiesActions = {};
 							for (let e = 0; e <= 15; e++) {
@@ -7226,8 +7222,7 @@ while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[+
 	})();
 }
 
-//#endregion
-//#region plugin/src/desktop.js
+// plugin/src/desktop.js
 const HEX_PUBKEY = /^[0-9a-f]{64}$/i;
 /** The removed Viewport page's id. A hidden page under it forwards old links to the popup. */
 const VIEWPORT_PAGE_ID = "desktops";
@@ -8349,8 +8344,7 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 	};
 }
 
-//#endregion
-//#region plugins/viewport/src/index.js
+// plugins/viewport/src/index.js
 const inject = [
 	"react",
 	"agents",
@@ -8365,7 +8359,7 @@ function apply(ctx) {
 	const agentUi = () => {
 		try {
 			const value = ctx.reflect?.get?.("agentUi");
-			return value?.version === 1 ? value : void 0;
+			return value?.version >= 1 ? value : void 0;
 		} catch {
 			return;
 		}
@@ -8434,5 +8428,4 @@ function apply(ctx) {
 	});
 }
 
-//#endregion
 export { VIEWPORT_PAGE_ID, apply, inject, parseViewportRoute, previewKeys, validateViewportRoute };
