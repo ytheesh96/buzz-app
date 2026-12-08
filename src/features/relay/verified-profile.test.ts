@@ -924,10 +924,17 @@ it("wires session profile demand, live updates, disconnection, and refreshed dis
     ).rejects.toThrow("budget");
     await Promise.resolve();
     expect(requests).toBe(0);
-    await owner.session.profiles.ensure([alice.pubkey]);
+    await owner.session.profiles.ensure([alice.pubkey, bob.pubkey]);
+    expect(owner.session.profiles.verifiedChecked?.().size).toBe(0);
     assert(sink);
-    sink.event(projection());
+    const before = owner.session.profiles.snapshot();
     sink.eose();
+    await tick();
+    expect(owner.session.profiles.snapshot()).toBe(before);
+    expect(owner.session.profiles.verifiedChecked?.()).toEqual(
+      new Set([alice.pubkey, bob.pubkey]),
+    );
+    sink.event(projection());
     await tick(); // Verified changes publish on the next macrotask.
     expect(owner.session.profiles.snapshot().get(alice.pubkey)?.name).toBe(
       "Alice",
@@ -940,6 +947,7 @@ it("wires session profile demand, live updates, disconnection, and refreshed dis
     expect(
       owner.session.profiles.snapshot().get(alice.pubkey)?.verified?.status,
     ).toBe("cached");
+    expect(owner.session.profiles.verifiedChecked?.().size).toBe(0);
     live.state({ status: "connected", routes: [] });
     await Promise.resolve();
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -1231,9 +1239,17 @@ it("re-sends a batch a replaced socket ended and keeps its check quiet while con
     await Promise.resolve();
     const third = active()[0];
     assert(third);
+    h.directory.takeAccepted();
+    expect(h.directory.hasUnpublishedHeads()).toBe(false);
     third.sink.event(projection(12));
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
+    h.directory.takeAccepted();
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
     third.sink.eose();
     expect(h.changed).toHaveBeenCalledTimes(1);
+    expect(h.directory.hasUnpublishedHeads()).toBe(true);
+    expect(h.directory.takeAccepted()).toEqual([bob.pubkey]);
+    expect(h.directory.hasUnpublishedHeads()).toBe(false);
     expect(h.directory.snapshot().get(alice.pubkey)?.verifiedAt).toBe(12);
     expect(h.directory.snapshot().has(bob.pubkey)).toBe(false);
     // Any other end still fails the batch without a retry.
@@ -1246,6 +1262,71 @@ it("re-sends a batch a replaced socket ended and keeps its check quiet while con
     h.directory.dispose();
   }
 });
+
+it.each(["removed alias", "unchanged profile"] as const)(
+  "publishes replay readiness to alias consumers after a %s",
+  async (outcome) => {
+    const { createProfileDirectory } = await import("./profile-directory");
+    let sink: VerifiedProfileSink | undefined;
+    const directory = createProfileDirectory(
+      { read: async () => [] },
+      undefined,
+      undefined,
+      {
+        authority,
+        subscribe(_filter, next) {
+          sink = next;
+          return () => {};
+        },
+      },
+    );
+    const { queries } = directory;
+    const removed = outcome === "removed alias";
+    try {
+      await directory.ensure([alice.pubkey]);
+      assert(sink);
+      const original = sink;
+      original.event(removed ? projection() : retract(10));
+      original.eose();
+      await tick();
+      expect(queries.verifiedEvidence?.()?.checked.has(alice.pubkey)).toBe(
+        true,
+      );
+      expect(queries.snapshot().get(alice.pubkey)?.verified?.username).toBe(
+        removed ? "alice" : undefined,
+      );
+      original.closed("disconnected: live connection lost");
+      await Promise.resolve();
+      assert(sink && sink !== original);
+      if (!removed) {
+        sink.event(retract(11));
+        directory.accept([
+          eventDto(
+            signed(bob, {
+              kind: 0,
+              tags: [],
+              content: JSON.stringify({ name: "Bob" }),
+            }),
+          ),
+        ]);
+      }
+      const before = queries.snapshot();
+      const readiness: boolean[] = [];
+      queries.subscribe(() => readiness.push(!!queries.verifiedEvidence?.()));
+      sink.eose();
+      expect(queries.verifiedEvidence?.()).toBeUndefined();
+      await tick();
+      expect(readiness).toEqual([true]);
+      expect(queries.verifiedEvidence?.()?.checked.has(alice.pubkey)).toBe(
+        true,
+      );
+      expect(queries.snapshot().get(alice.pubkey)?.verified).toBeUndefined();
+      if (!removed) expect(queries.snapshot()).toBe(before);
+    } finally {
+      directory.dispose();
+    }
+  },
+);
 
 it("publishes a pre-EOSE change after a second renewal", async () => {
   const h = harness();

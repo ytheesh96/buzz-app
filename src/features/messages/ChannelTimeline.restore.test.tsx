@@ -35,7 +35,15 @@ vi.mock("virtua", async () => {
   );
   return {
     Virtualizer: forwardRef(function Virtualizer(
-      { children, onResize }: { children: ReactNode; onResize?: () => void },
+      {
+        children,
+        data = [],
+        onResize,
+      }: {
+        children: ReactNode | ((row: unknown, index: number) => ReactNode);
+        data?: readonly unknown[];
+        onResize?: () => void;
+      },
       ref,
     ) {
       scroll.resized = onResize ?? (() => {});
@@ -54,9 +62,12 @@ vi.mock("virtua", async () => {
       }));
       return (
         <ol ref={list} style={{ height: 2000 }}>
-          {Children.map(children, (child) => (
-            <li>{child}</li>
-          ))}
+          {Children.map(
+            typeof children === "function" ? data.map(children) : children,
+            (child) => (
+              <li>{child}</li>
+            ),
+          )}
         </ol>
       );
     }),

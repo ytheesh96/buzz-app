@@ -1,9 +1,16 @@
 import type { EventData, ReadFilter } from "../../features/relay/events";
+import { plainText } from "../../features/markdown/plain-text";
+import type {
+  ArtifactSummary,
+  ArtifactSummaryReader,
+} from "../../features/relay/artifact-summaries";
 
 export const DOC_KIND = 45010;
 export const DOC_TYPE = "buzz.doc";
 export const DOC_LABEL = "buzz.docs";
 export const DOC_PAGE = 100;
+// Full revisions are larger than metadata rows. Bound response size separately.
+export const DOC_BODY_PAGE = 10;
 export const MAX_DOC_BYTES = 32_768;
 export const UUID =
   /^(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -17,6 +24,7 @@ const envelope = new Set([
   "op",
   "root",
   "prev",
+  "preview",
   "doc",
   "auth",
   "ms",
@@ -39,6 +47,16 @@ export type Doc = DocAddress &
     editable: boolean;
     event: DocEvent;
   }>;
+/** Collection entries can come from a compact relay response or a full read. */
+export type DocCard = Pick<
+  Doc,
+  "id" | "channel" | "revision" | "title" | "deleted"
+> &
+  Readonly<{
+    event: Pick<DocEvent, "id" | "pubkey" | "created_at" | "tags">;
+    markdown?: string;
+    preview?: string;
+  }>;
 export type DocDraft = Readonly<{
   title: string;
   markdown: string;
@@ -59,7 +77,7 @@ export type DocPublish = (
 ) => Promise<DocEvent>;
 
 /** Singleton envelope tags are exact: malformed records never become editable. */
-export function docTag(event: DocEvent, name: string) {
+export function docTag(event: Pick<DocEvent, "tags">, name: string) {
   const values = event.tags.filter(([key]) => key === name);
   return values.length === 1 && values[0]?.length === 2
     ? values[0][1]
@@ -210,6 +228,21 @@ export function docTemplate(
   };
   if (tags.length > 250 || bytes(JSON.stringify(template)) > 60_000)
     throw new Error("This doc and its metadata exceed the save limit.");
+  if (operation !== "delete" && tags.length < 250) {
+    const preview = new TextDecoder().decode(
+      new TextEncoder()
+        .encode(plainText(draft.markdown, { limit: 320, gfm: true }))
+        .subarray(0, 512),
+      { stream: true },
+    );
+    if (preview) {
+      const withPreview = {
+        ...template,
+        tags: [...tags, ["preview", preview, previous?.revision ?? ""]],
+      };
+      if (bytes(JSON.stringify(withPreview)) <= 60_000) return withPreview;
+    }
+  }
   return template;
 }
 
@@ -242,6 +275,93 @@ export async function readDoc(
     throw new Error("The relay returned an unsupported doc.");
   return doc;
 }
+
+/** A retained revision remains independently readable by its signed event ID. */
+export async function readDocRevision(
+  read: DocRead,
+  address: DocAddress,
+  revision: string,
+  signal?: AbortSignal,
+) {
+  docAddress(address);
+  if (!PUBKEY.test(revision)) throw new Error("Invalid doc revision.");
+  const events = await read(
+    [{ kinds: [DOC_KIND], ids: [revision], "#h": [address.channel], limit: 1 }],
+    signal,
+  );
+  signal?.throwIfAborted();
+  const doc =
+    events.length === 1 && events[0] ? parseDoc(events[0]) : undefined;
+  if (
+    !doc ||
+    doc.revision !== revision ||
+    doc.id !== address.id ||
+    doc.channel !== address.channel
+  )
+    throw new Error(
+      "This revision is unavailable or you no longer have access.",
+    );
+  return doc;
+}
+
+export function docCardFromSummary(row: ArtifactSummary): DocCard {
+  return {
+    id: row.artifactId,
+    channel: row.channelId,
+    revision: row.revision,
+    title: row.title ?? "Deleted doc",
+    deleted: row.deleted,
+    ...(row.preview ? { preview: row.preview } : {}),
+    event: {
+      id: row.revision,
+      pubkey: row.editor,
+      created_at: row.createdAt,
+      tags: row.previousRevision ? [["prev", row.previousRevision]] : [],
+    },
+  };
+}
+
+export async function readDocHistorySummaries(
+  read: ArtifactSummaryReader,
+  address: DocAddress,
+  cursor: string | undefined,
+  signal: AbortSignal,
+  limit = DOC_PAGE,
+) {
+  docAddress(address);
+  const rows = await read(
+    {
+      artifact: "summary",
+      query: {
+        artifact: "history",
+        kinds: [DOC_KIND],
+        "#h": [address.channel],
+        "#d": [address.id],
+        "#type": [DOC_TYPE],
+        limit,
+      },
+      ...(cursor === undefined ? {} : { cursor }),
+    },
+    signal,
+  );
+  if (
+    rows.some(
+      (row) =>
+        row.artifactId !== address.id ||
+        row.channelId !== address.channel ||
+        row.artifactType !== DOC_TYPE,
+    )
+  )
+    throw new Error("History contains an unsupported revision.");
+  const nextCursor = rows.length === limit ? rows.at(-1)?.cursor : undefined;
+  return {
+    revisions: rows.map(docCardFromSummary),
+    more: nextCursor !== undefined,
+    limited: false,
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+  };
+}
+
 export class DocConflict extends Error {
   constructor(readonly current: Doc) {
     super(
@@ -303,7 +423,7 @@ export async function readDocHistory(
         artifact: "history",
         "#h": [address.channel],
         "#d": [address.id],
-        limit: DOC_PAGE,
+        limit: DOC_BODY_PAGE,
         offset,
       },
     ],
@@ -318,7 +438,7 @@ export async function readDocHistory(
     throw new Error("History contains an unsupported revision.");
   return {
     revisions: docs as Doc[],
-    more: events.length === DOC_PAGE && offset < 10_000,
-    limited: events.length === DOC_PAGE && offset === 10_000,
+    more: events.length === DOC_BODY_PAGE && offset < 10_000,
+    limited: events.length === DOC_BODY_PAGE && offset === 10_000,
   };
 }

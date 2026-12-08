@@ -27,6 +27,7 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     config: State<'_, Option<Config>>,
     channel: String,
+    allow_older: Option<bool>,
 ) -> Result<Option<serde_json::Value>, String> {
     let config = config
         .inner()
@@ -43,7 +44,9 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
             url::Url::parse(&channel.endpoint).map_err(|e| e.to_string())?
         ])
         .map_err(|e| e.to_string())?
-        .version_comparator(|current, remote| remote.version > current)
+        .version_comparator(move |current, remote| {
+            remote.version > current || (allow_older == Some(true) && remote.version < current)
+        })
         .header("Cache-Control", "no-cache")
         .map_err(|e| e.to_string())?
         .timeout(Duration::from_secs(30))
@@ -52,9 +55,30 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Ok(None);
     };
+    let current = &webview.package_info().version;
+    let version = update
+        .version
+        .parse()
+        .map_err(|_| "Updater returned an invalid version")?;
+    let is_older = current.cmp(&version).is_gt();
+    // Release numbers do not establish which data the source can read. The
+    // selected feed must confirm this before an older build gets a handle.
+    if is_older
+        && update
+            .raw_json
+            .get("preservesCalendarTimerHistory")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        return Ok(Some(serde_json::json!({
+            "blocked": true,
+            "version": update.version,
+        })));
+    }
     let mut metadata = serde_json::json!({
         "currentVersion": update.current_version,
         "version": update.version,
+        "isOlder": is_older,
         "body": update.body,
         "rawJson": update.raw_json,
     });

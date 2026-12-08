@@ -64,4 +64,5 @@ export const markdownAsTypedSetting: DeviceSetting = {
         : "This choice is active, but could not be saved on this device.",
   }),
   write: (value) => setMarkdownAsTypedPreference(value as boolean),
+  subscribe,
 };

@@ -135,6 +135,39 @@ test("a focus between a keystroke and its read keeps the caret after the typed t
   await expect(input).toBeFocused();
 });
 
+// Switching to another app blurs the focused editor while it stays the active
+// element. Playwright can't deactivate the window, so this sends the blur and
+// focus events the engine sends, without focusout or focusin. Back in Buzz,
+// typing and clicking must both reach the editor.
+test("the composer keeps its caret across a switch to another app", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const input = page.getByRole("textbox", {
+    name: "Message #Alpha",
+    exact: true,
+  });
+  await input.click();
+  await page.keyboard.type("one");
+  await expect(input).toHaveText("one");
+  await input.evaluate((element) => {
+    element.dispatchEvent(new FocusEvent("blur"));
+    window.dispatchEvent(new FocusEvent("blur"));
+  });
+  await input.evaluate((element) => {
+    window.dispatchEvent(new FocusEvent("focus"));
+    element.dispatchEvent(new FocusEvent("focus"));
+  });
+  await page.keyboard.type(" two");
+  await expect(input).toHaveText("one two");
+  // Away from the first click, which would otherwise make a double click.
+  const box = await input.boundingBox();
+  await input.click({ position: { x: box.width - 4, y: box.height / 2 } });
+  await page.keyboard.type(" three");
+  await expect(input).toHaveText("one two three");
+});
+
 // Real Base UI menus close when focus leaves them. A conversation that mounts
 // while a menu is open, as at startup, must leave focus with that menu.
 test("a conversation mounting behind an open menu keeps the menu open", async ({

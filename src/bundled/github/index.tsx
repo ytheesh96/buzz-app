@@ -101,6 +101,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.panels.register({
     id: "object",
     title: "GitHub",
+    linkMenu: {
+      label: "Open in GitHub",
+      icon: () => <GithubLogoIcon size={16} />,
+    },
     channelLauncher: (props) => (
       <SoloPullLauncher {...props} relay={ctx.relay} pullsFor={pullsFor} />
     ),
@@ -512,6 +516,7 @@ function ObjectPanel({
             loaded.checklist.state === "merged"
               ? Number(reference.label.slice(1))
               : undefined,
+          id: loaded.checklist.id,
           diff,
         }
       : undefined;
@@ -658,6 +663,8 @@ function ObjectPanel({
             url={reference.url}
             pull={files}
             diff={files.diff}
+            review={gh && { gh, id: files.id }}
+            refresh={load}
             visible={showChanges}
           />
         </div>

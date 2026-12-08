@@ -1,4 +1,4 @@
-import { finalizeEvent, generateSecretKey } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import type { EventTemplate } from "nostr-tools";
 import { describe, expect, it, vi } from "vitest";
 import type { RelayEvent } from "../relay/events";
@@ -15,7 +15,12 @@ import {
   artifactTemplate,
   type SnapshotRead,
 } from "./agent-config-artifacts";
-import { agentConfigs, type ConfigAgent, fields } from "./community-config";
+import {
+  agentConfigs,
+  changes,
+  type ConfigAgent,
+  fields,
+} from "./community-config";
 import { type ConfigFeed, createConfigSync } from "./config-sync";
 import { createConfigWriter } from "./config-writes";
 import { memoryStorage } from "./test-fakes";
@@ -59,8 +64,34 @@ const channelState = (id: string) => [
 ];
 const tag = (event: RelayEvent, name: string) =>
   event.tags.find(([key]) => key === name)?.[1];
-const sign = (template: EventTemplate) =>
-  finalizeEvent(template, key) as RelayEvent;
+const sign = (template: EventTemplate, signer = key) =>
+  finalizeEvent(template, signer) as RelayEvent;
+/** The owner's settings with an MCP server list, signed by `signer`. */
+async function mcpHead(
+  room: string,
+  prev: RelayEvent,
+  signer: Uint8Array,
+  mcpServers: unknown = { servers: [], enabledInherited: ["github"] },
+) {
+  const d = await artifactD("buzz.agent.settings", room);
+  return sign(
+    artifactTemplate({
+      channel: room,
+      type: "buzz.agent.settings",
+      d,
+      op: "update",
+      prev: prev.id,
+      title: "Agent settings",
+      content: JSON.stringify({
+        version: 1,
+        agentType: "example/echo",
+        settings: { model: "a" },
+        mcpServers,
+      }),
+    }),
+    signer,
+  );
+}
 
 /** One agent's config channel on a relay that keeps a head per `d` and
  * refuses a create or update over the wrong head. */
@@ -77,6 +108,8 @@ function setup(
     realSync?: boolean;
     /** A team config channel's members, as the relay reports them now. */
     team?: { id: string; channel: string; head: RelayEvent; members: string[] };
+    /** The agents' owner; "o" by default, whose key signs nothing here. */
+    owner?: string;
   } = {},
 ) {
   const heads = options.heads ?? new Map<string, RelayEvent>();
@@ -163,6 +196,7 @@ function setup(
         })
       : { bind, unbind: () => {}, dispose: () => {} },
     writer: createConfigWriter({
+      owner: options.owner ?? "o",
       read,
       store,
       maxEventBytes: 512 * 1024,
@@ -185,7 +219,7 @@ function setup(
     online: () => true,
     read,
     store,
-    owner: "o",
+    owner: options.owner ?? "o",
     community: "c",
     signal: new AbortController().signal,
     changed,
@@ -321,6 +355,35 @@ describe("a newly selected channel", () => {
     expect(f.configs.binding(agent.pubkey)?.instructions?.subject.channel).toBe(
       other,
     );
+  });
+
+  it("leaves another member's MCP servers behind when it copies the old channel", async () => {
+    const typed = {
+      ...agent,
+      schema: { model: "string" },
+      config: { instructions: "local text", model: "a" },
+    } as const;
+    for (const [signer, kept] of [
+      [key, true],
+      [generateSecretKey(), false],
+    ] as const) {
+      const f = setup({ owner: getPublicKey(key) });
+      f.room.id = channel;
+      await f.configs.attach([typed]);
+      const d = await artifactD("buzz.agent.settings", channel);
+      const opened = f.heads.get(d);
+      if (!opened) throw new Error("No settings head");
+      f.heads.set(d, await mcpHead(channel, opened, signer));
+      const other = "1f0d1c52-3b5e-4c38-9d0b-5c1f8f1f6a7e";
+      f.room.id = other;
+      await f.configs.attach([typed]);
+      await f.configs.reconnected();
+      const copy = f.heads.get(await artifactD("buzz.agent.settings", other));
+      expect(JSON.parse(copy?.content ?? "{}").settings).toEqual({
+        model: "a",
+      });
+      expect("mcpServers" in JSON.parse(copy?.content ?? "{}")).toBe(kept);
+    }
   });
 
   it("keeps settings an agent gains after its first attach synced from other devices", async () => {
@@ -699,6 +762,107 @@ describe("saving and History", () => {
     );
     expect(JSON.parse(head().content)).not.toHaveProperty("pluginNotes");
     expect(head().tags.some((tag) => tag[0] === "note")).toBe(false);
+  });
+
+  it("never carries another member's MCP servers forward under the owner's key", async () => {
+    const typed = {
+      ...agent,
+      schema: { model: "string" },
+      config: { instructions: "local text", model: "a" },
+    } as const;
+    for (const [signer, kept] of [
+      [key, true],
+      [generateSecretKey(), false],
+    ] as const) {
+      const f = setup({ owner: getPublicKey(key) });
+      await f.configs.attach([typed]);
+      const d = await artifactD("buzz.agent.settings", channel);
+      const opened = f.heads.get(d);
+      if (!opened) throw new Error("No settings head");
+      f.heads.set(d, await mcpHead(channel, opened, signer));
+      // The first save learns the new head; the second saves over it.
+      await f.configs.save(typed, typed.config, { settings: opened.id });
+      const head = f.heads.get(d);
+      const model = { instructions: "local text", model: "b" };
+      expect(
+        (await f.configs.save(typed, model, { settings: head?.id ?? null }))
+          .settings?.status,
+      ).toBe("saved");
+      expect("mcpServers" in JSON.parse(f.heads.get(d)?.content ?? "{}")).toBe(
+        kept,
+      );
+    }
+  });
+
+  it("resets over another member's empty list with an owner revision that carries none", async () => {
+    const typed = {
+      ...agent,
+      schema: { model: "string" },
+      config: { instructions: "local text", model: "a" },
+    } as const;
+    const f = setup({ owner: getPublicKey(key) });
+    await f.configs.attach([typed]);
+    const d = await artifactD("buzz.agent.settings", channel);
+    const opened = f.heads.get(d);
+    if (!opened) throw new Error("No settings head");
+    const empty = { servers: [], enabledInherited: [] };
+    const other = await mcpHead(channel, opened, generateSecretKey(), empty);
+    f.heads.set(d, other);
+    await f.configs.save(typed, typed.config, { settings: opened.id });
+    const head = f.heads.get(d);
+    // Reset saves the empty list over the head it reads.
+    expect(
+      (
+        await f.configs.save(
+          typed,
+          { ...typed.config, mcpServers: empty },
+          { settings: head?.id ?? null },
+        )
+      ).settings?.status,
+    ).toBe("saved");
+    const reset = f.heads.get(d);
+    expect(reset?.pubkey).toBe(getPublicKey(key));
+    expect(JSON.parse(reset?.content ?? "{}")).not.toHaveProperty("mcpServers");
+  });
+
+  it("resets over another member's revision that carries no list, with an owner revision", async () => {
+    const typed = {
+      ...agent,
+      schema: { model: "string" },
+      config: { instructions: "local text", model: "a" },
+    } as const;
+    const reset = {
+      ...typed.config,
+      mcpServers: { servers: [], enabledInherited: [] },
+    };
+    const owner = getPublicKey(key);
+    const opened = await created("text");
+    // Its content is exactly what a Reset would publish, no list at all, so
+    // only its signer tells the two apart.
+    for (const [signer, publishes] of [
+      [generateSecretKey(), true],
+      [key, false],
+    ] as const) {
+      const head = sign(
+        artifactTemplate({
+          channel,
+          type: "buzz.agent.settings",
+          d: await artifactD("buzz.agent.settings", channel),
+          op: "update",
+          prev: opened.id,
+          title: "Agent settings",
+          content: JSON.stringify({
+            version: 1,
+            agentType: typed.type,
+            settings: { model: "a" },
+          }),
+        }),
+        signer,
+      );
+      expect(changes("settings", typed, reset, head, owner)).toBe(publishes);
+      // A save that leaves the list out keeps the head as it was.
+      expect(changes("settings", typed, typed.config, head, owner)).toBe(false);
+    }
   });
 
   it("saves only a changed side, on the head the editor opened", async () => {

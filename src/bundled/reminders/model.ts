@@ -116,11 +116,16 @@ export const TIME_PRESETS: readonly TimePreset[] = [
   },
 ];
 
+const localDateString = (day: Date) =>
+  `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+
 /** Today as local `YYYY-MM-DD`, for the custom date input. */
-export function todayDateString() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
+export const todayDateString = () => localDateString(new Date());
+
+/** The custom fields start at the next 9am, so they open valid. */
+export const CUSTOM_DEFAULT_TIME = "09:00";
+export const customDefaultDate = () =>
+  localDateString(new Date(nextDayAt9am(0) * 1000));
 
 /** A strictly future local date and time in unix seconds, or null. */
 export function parseCustomDateTime(date: string, time: string) {

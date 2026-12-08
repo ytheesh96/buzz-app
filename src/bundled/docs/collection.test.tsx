@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { workspaceFixture, gate } from "./ui-testing";
-import { useDocsCollection } from "./collection";
-import { DOC_KIND, docTemplate, docUrl } from "./model";
+import { advance, workspaceFixture, gate } from "./ui-testing";
+import { useDocBodyMatches, useDocsCollection } from "./collection";
+import { DOC_KIND, docKey, docTemplate, docUrl } from "./model";
 import { signed } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
 
@@ -245,4 +245,47 @@ it("discards a changed head whose fresh read finishes after revocation", async (
     f.mine.id,
     extra.id,
   ]);
+});
+
+it("keeps checked body matches visible and searches only new cards when Browse reopens", async () => {
+  const requested: string[][] = [];
+  const f = await workspaceFixture(
+    { artifactReadMode: "compact" },
+    (session) => ({
+      ...session,
+      artifactSummaries: (filter, signal, priority) => {
+        if (filter.bodyContains)
+          requested.push([...(filter.query["#d"] ?? [])]);
+        if (!session.artifactSummaries)
+          throw new Error("Missing fixture summaries");
+        return session.artifactSummaries(filter, signal, priority);
+      },
+    }),
+  );
+  const first = f.seed("Plan", "Bring a radio");
+  const second = f.seed("Checklist", "Pack the radio");
+  const { docs } = await f.workspace.list();
+  vi.useFakeTimers();
+  try {
+    const a = docs.filter((doc) => doc.id === first.id);
+    const view = renderHook(
+      ({ entries, browsing }) =>
+        useDocBodyMatches(f.workspace, entries, "radio", browsing),
+      { initialProps: { entries: a, browsing: true } },
+    );
+    await advance(201);
+    expect(view.result.current.keys).toEqual(new Set([docKey(first)]));
+    view.rerender({ entries: docs, browsing: false });
+    await advance(201);
+    expect(requested).toEqual([[first.id]]);
+    view.rerender({ entries: docs, browsing: true });
+    expect(view.result.current.keys).toEqual(new Set([docKey(first)]));
+    await advance(201);
+    expect(requested).toEqual([[first.id], [second.id]]);
+    expect(view.result.current.keys).toEqual(
+      new Set([docKey(first), docKey(second)]),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

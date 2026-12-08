@@ -563,6 +563,7 @@ it.each(["ack", "lost", "read"])(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       },
       operation: { change, status: "uncertain" },
@@ -605,6 +606,7 @@ it.each(["access", "invalid ID"])(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       },
       error:
@@ -633,6 +635,7 @@ it.each(["clear", "dispose"] as const)(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       },
     });
@@ -822,6 +825,7 @@ it.each(["cache", "access"] as const)(
           canManageSolo: false,
           canRemove: false,
           canRemoveOwnedAgent: false,
+          canRemoveDmAgent: false,
           system: false,
         },
         operation: { change, status: "uncertain" },
@@ -838,6 +842,7 @@ it.each(["cache", "access"] as const)(
         canManageSolo: false,
         canRemove: false,
         canRemoveOwnedAgent: false,
+        canRemoveDmAgent: false,
         system: false,
       });
       await recoverAccess();
@@ -1096,10 +1101,17 @@ it.each(["member", "owner"])(
     });
   },
 );
-it("lets no one remove another's agent or a person from a DM", async () => {
-  const notMine = ownedAgentInDm("owner");
-  notMine.setProfiles([]);
-  await notMine.owner.capability.run(id, removeAgent);
+it("lets a DM member remove someone else's verified agent", async () => {
+  const h = ownedAgentInDm();
+  h.setProfiles([agentProfile(new Uint8Array(32).fill(3))]);
+  await h.owner.capability.run(id, removeAgent);
+  expect(h.owner.capability.snapshot(id).operation?.status).toBe("confirmed");
+  expect(h.publish).toHaveBeenCalledOnce();
+});
+it("lets no one remove an unverified agent or a person from a DM", async () => {
+  const unverified = ownedAgentInDm("owner");
+  unverified.setProfiles([]);
+  await unverified.owner.capability.run(id, removeAgent);
   const person = ownedAgentInDm("owner");
   person.setRoles("owner", "member");
   person.setProfiles([]);
@@ -1108,7 +1120,7 @@ it("lets no one remove another's agent or a person from a DM", async () => {
     expectedRole: "member",
     role: "remove",
   });
-  expect(notMine.sign).not.toHaveBeenCalled();
+  expect(unverified.sign).not.toHaveBeenCalled();
   expect(person.sign).not.toHaveBeenCalled();
 });
 it.each(["actor left", "target promoted", "access lost"])(
@@ -1422,6 +1434,7 @@ it("never offers a transfer to a co-owner", () => {
     canManageSolo: false,
     canRemove: true,
     canRemoveOwnedAgent: false,
+    canRemoveDmAgent: false,
     system: false,
   };
   expect(canTransferOwnership(state, viewer, target, false)).toBe(false);
@@ -1452,6 +1465,7 @@ it("authorizes a system-channel add only for a non-member other than the viewer 
     canManageSolo: false,
     canRemove: true,
     canRemoveOwnedAgent: false,
+    canRemoveDmAgent: false,
     system: true,
   };
   const add = (change: Partial<MemberChange>) => () =>

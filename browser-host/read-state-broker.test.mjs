@@ -15,6 +15,10 @@ import { createRelayReader } from "../src/features/relay/reader.ts";
 import { createReadState } from "../src/features/relay/read-state.ts";
 import { readJournal } from "../src/features/relay/read-state-storage.ts";
 import {
+  PublishNotSent,
+  PublishRejected,
+} from "../src/features/relay/outbox.ts";
+import {
   ReadStateTimestampRejected,
   READ_STATE_TIMESTAMP_REFUSAL,
 } from "../src/features/relay/read-state-host.ts";
@@ -29,7 +33,7 @@ const community = "01234567-89ab-cdef-0123-456789abcdef";
 async function harness(discovered = true) {
   const key = generateSecretKey(),
     viewer = getPublicKey(key);
-  let handler, response, published;
+  let handler, response, published, refusal;
   const calls = [];
   const socket = brokerSocket((event) => {
     published = event;
@@ -51,17 +55,15 @@ async function harness(discovered = true) {
         const [type, event] = JSON.parse(text);
         if (
           type === "EVENT" &&
-          Math.abs(event.created_at - Math.floor(Date.now() / 1000)) > 900
+          (refusal ||
+            Math.abs(event.created_at - Math.floor(Date.now() / 1000)) > 900)
         ) {
           socket.publications.push(event);
+          const reason = refusal ?? READ_STATE_TIMESTAMP_REFUSAL;
+          refusal = undefined;
           queueMicrotask(() =>
             connection.onmessage?.({
-              data: JSON.stringify([
-                "OK",
-                event.id,
-                false,
-                READ_STATE_TIMESTAMP_REFUSAL,
-              ]),
+              data: JSON.stringify(["OK", event.id, false, reason]),
             }),
           );
           return;
@@ -161,6 +163,9 @@ async function harness(discovered = true) {
     reply(value) {
       response = value;
     },
+    refuseNext(reason) {
+      refusal = reason;
+    },
     post(route, value, headers) {
       return fetch(`${base}/api/relay/${route}`, {
         method: "POST",
@@ -186,6 +191,11 @@ it("real broker discovery -> reader snapshot and scoped encrypted signing/public
     { eventId: event.id, blob },
   ]);
   await h.start();
+  // A policy refusal is a definite rejection, never a send to repeat.
+  h.refuseNext("blocked: writes are fenced");
+  const refused = h.transport.readState.publish(event, signal);
+  await expect(refused).rejects.toBeInstanceOf(PublishRejected);
+  await expect(refused).rejects.not.toBeInstanceOf(PublishNotSent);
   await h.transport.readState.publish(event, signal);
   expect(await h.reader.readStateSnapshot({ fresh: true })).toEqual([event]);
   expect(h.calls.map((call) => new URL(call.url).pathname)).toEqual([

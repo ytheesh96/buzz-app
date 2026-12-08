@@ -7,6 +7,7 @@ import { createElement, StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
+import type { ChannelMessage } from "../relay/contracts";
 
 const dispose: (() => Promise<unknown>)[] = [];
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
@@ -149,4 +150,97 @@ it("gives plugins the host image viewer for an image outside any message", async
     "src",
     `/api/relay/media?url=${encodeURIComponent(relayed)}`,
   );
+});
+
+it("draws a message body with plugin renderers and no row chrome", async () => {
+  const host = new Context();
+  const plugin = {
+    manifest: { id: "test.cards", name: "Cards", apiVersion: 1 as const },
+    enabled: true,
+    source: "external" as const,
+    revision: "one",
+    previous: null,
+    reloadable: true,
+    error: null,
+  };
+  const runtime = new PluginRuntime(host, async () => ({
+    apply(ctx: Context) {
+      ctx.conversation.registerInline({
+        id: "tada",
+        title: "Tada",
+        matches: ({ text }) => {
+          const start = text.indexOf("tada");
+          return start < 0 ? [] : [{ start, end: start + 4 }];
+        },
+        component: () => createElement("span", null, "🎉"),
+      });
+      ctx.conversation.registerMessage({
+        id: "card",
+        title: "Card",
+        matches: (message) => message.content.startsWith("card:"),
+        component: ({ message }) =>
+          createElement("output", null, `Card ${message.content.slice(5)}`),
+      });
+      ctx.conversation.registerMessage({
+        id: "broken",
+        title: "Broken",
+        matches: (message) => message.content.startsWith("broken:"),
+        component: () => {
+          throw new Error("broken card");
+        },
+      });
+    },
+  }));
+  const conversation = new ConversationService(host);
+  dispose.push(async () => {
+    await runtime.dispose();
+    await host.fiber.dispose();
+  });
+  runtime.reconcile([plugin]);
+  await waitFor(() => expect(conversation.messages.snapshot()).toHaveLength(2));
+
+  const opened: string[] = [];
+  const row = (id: string, content: string) =>
+    ({
+      id,
+      channelId: "general",
+      authorId: "author",
+      createdAt: 1,
+      content,
+      mentions: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+      participants: [],
+    }) as ChannelMessage;
+  const body = (content: string) =>
+    createElement(conversation.ui.MessageBody, {
+      row: row(content, content),
+      media: () => undefined,
+      onOpenLink: (url) => {
+        opened.push(url);
+        return true;
+      },
+      lines: 2,
+    });
+
+  const user = userEvent.setup();
+  const text = render(
+    body(
+      "tada **notes** at https://example.com/notes\n\n```sh\npnpm test\n```",
+    ),
+  );
+  expect(screen.getByText("🎉")).toBeInTheDocument();
+  expect(screen.getByText("notes").tagName).toBe("STRONG");
+  expect(screen.getByText("pnpm test").closest("pre")).not.toBeNull();
+  expect(screen.queryByRole("group", { name: "Message actions" })).toBeNull();
+  await user.click(screen.getByRole("link", { name: /example\.com\/notes/ }));
+  expect(opened).toEqual(["https://example.com/notes"]);
+  text.unmount();
+
+  // A plugin card replaces the Markdown, and a failing one falls back to it.
+  render(body("card:launch"));
+  expect(screen.getByText("Card launch")).toBeInTheDocument();
+  render(body("broken:launch"));
+  expect(await screen.findByText("broken:launch")).toBeInTheDocument();
 });

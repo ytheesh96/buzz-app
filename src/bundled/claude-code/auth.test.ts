@@ -54,8 +54,10 @@ function store(saved = true) {
 }
 beforeEach(() => void store());
 
-/** A host whose `claude.sh review` prints a review folder, and whose
- * `claude auth status` reports `own`, the person's own setup (signed out
+/** The host's review folder. */
+const REVIEWS = { reviewHome: async () => "/Users/me/review" };
+
+/** A host whose `claude auth status` reports `own`, the person's own setup (signed out
  * unless set); every start but that check is recorded. */
 function host(own: Record<string, unknown> = { loggedIn: false }) {
   const started: { id: string; options: HostProcessOptions | undefined }[] = [];
@@ -75,8 +77,6 @@ function host(own: Record<string, unknown> = { loggedIn: false }) {
       };
     }
     started.push({ id, options });
-    if (id === "review")
-      queueMicrotask(() => options?.onStdout?.("/Users/me/review\n"));
     return {
       write: async () => undefined,
       end: async () => undefined,
@@ -252,19 +252,19 @@ it("saves the key with native code alone and tells listeners, but not of a refus
 
 it("gives a review its own folder, the key coming from native code", async () => {
   const { spawn } = host();
-  await expect(new ClaudeAuth(spawn).review()).resolves.toEqual({
+  await expect(new ClaudeAuth(spawn, REVIEWS).review()).resolves.toEqual({
     home: "/Users/me/review",
     env: {},
   });
   store(false);
-  await expect(new ClaudeAuth(spawn).review()).rejects.toThrow(
+  await expect(new ClaudeAuth(spawn, REVIEWS).review()).rejects.toThrow(
     "Claude needs an Anthropic API key.",
   );
 });
 
 it("clears the native key, invalidates cached authorization, and notifies sessions", async () => {
   const { spawn, started } = host();
-  const auth = new ClaudeAuth(spawn);
+  const auth = new ClaudeAuth(spawn, REVIEWS);
   const told = vi.fn();
   auth.subscribe(told);
   await auth.authorize(spawn, true)("claude");
@@ -383,7 +383,7 @@ it("needs no key while the person's own setup works", async () => {
 
 it("still gives security reviews the key, in their own folder", async () => {
   const { spawn, started } = host(SIGNED_IN);
-  const auth = new ClaudeAuth(spawn);
+  const auth = new ClaudeAuth(spawn, REVIEWS);
   await auth.check();
   const review = await auth.review();
   const env = { ...ENV, CLAUDE_CONFIG_DIR: review.home };
@@ -483,6 +483,12 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",
   );
+  // A sign-in that expired and could not be refreshed points at the CLI.
+  const expired =
+    "Failed to authenticate: OAuth session expired and could not be refreshed";
+  const explained = auth.explainTurn(expired, settings);
+  expect(explained).not.toContain(expired);
+  expect(explained).toContain("Claude CLI");
 });
 
 it("keeps the person's own setup with a device-list key: no key is asked for", async () => {

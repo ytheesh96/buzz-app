@@ -1,4 +1,53 @@
 import { test, expect } from "./source-fixture.mjs";
+import { pauseClock } from "./clock.mjs";
+import { fileURLToPath } from "node:url";
+
+const portraitPath = fileURLToPath(
+  new URL("../../public/bestie.png", import.meta.url),
+);
+const transparent = "rgba(0, 0, 0, 0)";
+
+test("custom agent portraits reveal loaded artwork without clearing fallback surfaces", async ({
+  page,
+}) => {
+  const load = Promise.withResolvers();
+  await page.clock.install();
+  await pauseClock(page);
+  await page.route(
+    "https://images.example/custom-agent-portrait.png",
+    async (route) => {
+      await load.promise;
+      await route.fulfill({ path: portraitPath, contentType: "image/png" });
+    },
+  );
+  await page.route(
+    "https://images.example/broken-agent-portrait.png",
+    (route) => route.abort(),
+  );
+  await page.goto("/tests/fixtures/agent-portrait-surface.html");
+  const surface = page
+    .getByRole("region", { name: "Custom agent portrait" })
+    .locator(".buzz-avatar");
+  const fallback = surface.locator("[data-avatar-fallback]");
+
+  await expect(surface).toHaveAttribute("data-artwork-surface", "transparent");
+  await expect(fallback).toHaveCount(0);
+  await expect(surface).toHaveCSS("background-color", transparent);
+  await page.clock.runFor(149);
+  await expect(fallback).toHaveCount(0);
+  await page.clock.runFor(1);
+  await expect(fallback).toHaveText("K");
+  await expect(surface).not.toHaveCSS("background-color", transparent);
+
+  load.resolve();
+  await expect(surface.locator('img[data-loaded="true"]')).toHaveCount(1);
+  await expect(fallback).toHaveCount(0);
+  await expect(surface).toHaveCSS("background-color", transparent);
+
+  await page.getByRole("button", { name: "Use broken portrait" }).click();
+  await expect(fallback).toHaveText("K");
+  await expect(surface).not.toHaveCSS("background-color", transparent);
+});
 
 // Real browser image readiness and computed visibility cannot be proved in jsdom.
 test("cached agent artwork is visible immediately when avatars remount", async ({

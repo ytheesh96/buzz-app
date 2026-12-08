@@ -171,6 +171,7 @@ export function HuddleDiscussionView({
                 day={false}
                 retry={undefined}
                 layout="thread"
+                smallAvatar
               />
               {["failed", "unknown"].includes(row.delivery) && (
                 <p role="status" className="text-secondary">

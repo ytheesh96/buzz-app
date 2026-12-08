@@ -28,21 +28,25 @@ afterEach(async () => {
 });
 function setup(initial: IndicatorPermission) {
   const permission = vi.fn(async (): Promise<IndicatorPermission> => initial);
+  const openSettings = vi.fn(async () => {});
   const dock = createUnreadIndicator({
     permission,
     set: vi.fn(async () => {}),
+    openSettings,
   });
   cleanups.push(dock.dispose);
   render(<UnreadIndicatorSettings indicator={dock} />, {
     wrapper: ToastProvider,
   });
-  return { permission, dock };
+  return { permission, openSettings, dock };
 }
 it("requests permission only through the explicit Settings button and updates status", async () => {
   const h = setup("default");
   await act(() => h.dock.refresh());
   expect(h.permission.mock.calls).toEqual([[false]]);
-  expect(screen.getByText(/doesn’t show a message count/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/plugin can replace it with its own attention count/),
+  ).toBeInTheDocument();
   let resolve!: (permission: IndicatorPermission) => void;
   h.permission.mockImplementationOnce(
     () =>
@@ -70,16 +74,21 @@ it("requests permission only through the explicit Settings button and updates st
   ).not.toBeInTheDocument();
 });
 it.each(["disabled", "denied"] as const)(
-  "offers only a permission refresh over %s",
+  "sends %s to System Settings instead of asking again",
   async (permission) => {
     const h = setup(permission);
     await act(() => h.dock.refresh());
     expect(
       screen.queryByRole("button", { name: "Allow notifications and badges" }),
     ).not.toBeInTheDocument();
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Check Dock permission" }));
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Open System Settings" }),
+    );
+    expect(h.openSettings).toHaveBeenCalledOnce();
+    await user.click(
+      screen.getByRole("button", { name: "Check Dock permission" }),
+    );
     expect(h.permission.mock.calls).toEqual([[false], [false]]);
   },
 );
@@ -156,7 +165,7 @@ it.each([
 );
 
 it("shows a Dock write error and retries through the existing permission check", async () => {
-  const set = vi.fn(async (_unread: boolean) => {});
+  const set = vi.fn(async (_label: string | null) => {});
   const indicator = createUnreadIndicator({
     permission: async () => "enabled",
     set,
@@ -176,6 +185,6 @@ it("shows a Dock write error and retries through the existing permission check",
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "Check Dock permission" }));
-  expect(set).toHaveBeenLastCalledWith(true);
+  expect(set).toHaveBeenLastCalledWith("•");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

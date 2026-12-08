@@ -10,6 +10,7 @@ import type { IncomingListener } from "../relay/incoming";
 import { relayPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
 import type { NotificationsService } from "./service";
+import { OWN_AGENT_MESSAGES } from "./preferences";
 import { messageNotificationText } from "./content";
 
 const labels = {
@@ -52,6 +53,39 @@ export function localSoloAgentReply(
   )
     return "reply";
   if (candidates.some((item) => item.publishing)) return "pending";
+}
+export type MessageSender = "person" | "own-agent" | "other-agent";
+/** Who sent a message, for its alert. "Agent" is the profile's `isAgent`; an
+ * agent is the viewer's when its signed profile's verified owner is the
+ * viewer. A claimed but not yet verified owner waits for verification. An
+ * author whose profile is not held is read once, and the alert waits for that
+ * read; an author still unknown after it is a person, so a person is never
+ * silenced. */
+export function messageSender(
+  profiles: Pick<RelaySession["profiles"], "snapshot" | "ensure" | "owner">,
+  author: string,
+  viewer: string,
+  /** The read finished without a profile, so nothing else reports it. */
+  settled: () => void,
+) {
+  let read: "none" | "reading" | "done" = "none";
+  return (): MessageSender | "wait" => {
+    const profile = profiles.snapshot().get(author);
+    if (profile) {
+      if (!profile.isAgent) return "person";
+      if (profiles.owner?.(author) === viewer) return "own-agent";
+      return profile.ownerPubkey === viewer ? "wait" : "other-agent";
+    }
+    if (read === "none") {
+      read = "reading";
+      const done = () => {
+        read = "done";
+        settled();
+      };
+      profiles.ensure([author], "background").then(done, done);
+    }
+    return read === "done" ? "person" : "wait";
+  };
 }
 /** No new subscriptions: this first adapter covers only the selected community. */
 export function notificationAuthorized(
@@ -117,6 +151,7 @@ export function bindMessageNotifications(
     stopPreferences();
     stopActivity();
     notifications.revalidate();
+    notifications.revalidateDockBadge();
     session = relay.session;
     identity = next;
     if (
@@ -162,6 +197,12 @@ export function bindMessageNotifications(
           soloReply === "reply"
         )
           continue;
+        // Workflow output is the community's, not an agent's.
+        const sender = message.workflowOwnerId
+          ? () => "person" as const
+          : messageSender(owned.profiles, message.authorId, viewer, () =>
+              notifications.revalidate(),
+            );
         void notifications.admit(
           category,
           labels[category],
@@ -189,6 +230,18 @@ export function bindMessageNotifications(
               if (current === "reply") return false;
               if (current === "pending") return "wait";
             }
+            // Other people's agents never alert; the viewer's own agents
+            // alert unless "Messages from your agents" is off.
+            const from = sender();
+            if (from === "wait") return "wait";
+            if (
+              from === "other-agent" ||
+              (from === "own-agent" &&
+                notifications.snapshot().preferences.categories[
+                  OWN_AGENT_MESSAGES
+                ] === false)
+            )
+              return false;
             const attention = owned.unread.attention(
               message.channelId,
               message.messageId,
@@ -265,13 +318,23 @@ export function bindMessageNotifications(
       if (owned.sidebarPreferences.snapshot().status === "idle")
         void owned.sidebarPreferences.ensure();
     };
-    stopPreferences = owned.sidebarPreferences.subscribe(preferencesChanged);
+    const stopSidebar = owned.sidebarPreferences.subscribe(preferencesChanged);
+    // A sender's profile or verified owner arriving releases or drops the
+    // alerts waiting on it.
+    const stopProfiles = owned.profiles.subscribe(() =>
+      notifications.revalidate(),
+    );
+    stopPreferences = () => {
+      stopSidebar();
+      stopProfiles();
+    };
     preferencesChanged();
     // App-global ownership: Channels may not be mounted. Start its shared
     // observation only after discovery, so an empty startup roster cannot
     // consume the unread owner's one-shot evidence repair.
     const accessChanged = () => {
       notifications.revalidate();
+      notifications.revalidateDockBadge();
       if (
         owned.channels.list().status === "ready" &&
         owned.unread.sync().capability !== "unsupported"

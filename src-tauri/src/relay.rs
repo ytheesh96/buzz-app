@@ -7,8 +7,8 @@ use crate::federated_identity::{
 };
 use crate::identity::{EventTemplate, IdentityHost};
 pub(crate) use agent::{
-    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
-    relay_agent_resolve,
+    relay_agent_control, relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
+    relay_agent_observer, relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub(crate) use huddle::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
@@ -64,6 +64,12 @@ fn template(event: &serde_json::Value, error: &str) -> Result<EventTemplate> {
 }
 
 pub(crate) fn origin(value: &str) -> Result<Url> {
+    crate::relay_policy::allowed(value)?;
+    parse_origin(value)
+}
+
+// Advertised admin hosts are subordinate endpoints, not community destinations.
+pub(crate) fn parse_origin(value: &str) -> Result<Url> {
     let url = Url::parse(value).map_err(|_| "Invalid relay origin")?;
     if value.len() > 2048
         || url.scheme() != "https"
@@ -397,6 +403,7 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
             return Err("Malformed Canvas save".into());
         }
     } else if event.kind == 28936 {
+        crate::relay_policy::removable(community)?;
         // A NIP-43 leave request revokes the signer's own membership: empty
         // content and exactly the NIP-70 protected tag, nothing else.
         if !event.content.is_empty() || event.tags != vec![vec!["-".to_string()]] {
@@ -1016,6 +1023,16 @@ fn read_cancels() -> &'static Uploads {
     CANCELS.get_or_init(Uploads::default)
 }
 
+/// The relay narrows `kind` to `u16`, so 94472 would alias 28936 there:
+/// refuse anything that is not an integer in range instead of comparing raw.
+pub(crate) fn event_kind(event: &serde_json::Value) -> Result<u16> {
+    event
+        .get("kind")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|kind| u16::try_from(kind).ok())
+        .ok_or_else(|| "Invalid event kind".into())
+}
+
 #[tauri::command]
 pub(crate) async fn relay_http(
     host: tauri::State<'_, IdentityHost>,
@@ -1037,7 +1054,10 @@ pub(crate) async fn relay_http(
         let event: serde_json::Value =
             serde_json::from_str(body.as_deref().ok_or("Invalid relay request body")?)
                 .map_err(|_| "Invalid relay request body")?;
-        let kind = event.get("kind").and_then(serde_json::Value::as_u64);
+        let kind = Some(u64::from(event_kind(&event)?));
+        if kind == Some(28936) {
+            crate::relay_policy::removable(&community)?;
+        }
         if matches!(kind, Some(41010 | 41011)) {
             return Err("Choose between one and eight other people.".into());
         }
@@ -1903,14 +1923,7 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
     let cache = ctx.app_handle().state::<MediaCache>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let response = match media_request(&request) {
-            Ok(MediaRequest {
-                url,
-                channel,
-                range: None,
-            }) => cached_media(&cache, &host, Some(&fi), url, channel).await,
-            Ok(MediaRequest { url, range, .. }) => serve_media(&host, Some(&fi), url, range)
-                .await
-                .map(|(_, response)| response),
+            Ok(request) => serve_media_request(&cache, &host, Some(&fi), request).await,
             Err(status) => Err(status),
         };
         let mut response = response.unwrap_or_else(|status| {
@@ -1926,6 +1939,31 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
         }
         responder.respond(response);
     });
+}
+
+async fn serve_media_request(
+    cache: &MediaCache,
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    request: MediaRequest,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let MediaRequest {
+        url,
+        channel,
+        range,
+        cacheable,
+    } = request;
+    if cacheable && range.is_none() {
+        return cached_media(cache, host, fi, url, channel).await;
+    }
+    let (_, mut response) = serve_media(host, fi, url, range).await?;
+    if !cacheable {
+        response.headers_mut().insert(
+            tauri::http::header::CACHE_CONTROL,
+            tauri::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    Ok(response)
 }
 
 /// A whole image from disk, or from the relay and then saved to disk, with
@@ -2032,7 +2070,7 @@ fn window_origin(url: &Url) -> Option<tauri::http::HeaderValue> {
 }
 
 /// Decode only the custom scheme URLs emitted by convertFileSrc, optionally
-/// with the `channel` that shows the image. The media URL is independently
+/// with the image's cache policy. The media URL is independently
 /// checked before any authenticated request is made.
 pub(crate) fn download_target(source: &str) -> Option<Url> {
     let url = Url::parse(source).ok()?;
@@ -2045,7 +2083,9 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query_pairs().any(|(key, _)| key != "channel")
+        || url
+            .query_pairs()
+            .any(|(key, value)| key != "channel" && (key != "cache" || value != "no-store"))
         || url.fragment().is_some()
     {
         return None;
@@ -2539,6 +2579,8 @@ struct MediaRequest {
     /// The channel whose message shows the image (`?channel=`).
     channel: Option<String>,
     range: Option<(u64, u64)>,
+    /// Draft previews have no channel to evict from (`?cache=no-store`).
+    cacheable: bool,
 }
 
 fn media_request(
@@ -2556,7 +2598,9 @@ fn media_request(
         None => None,
         Some(value) => Some(media_range(value.to_str().map_err(|_| 416u16)?).ok_or(416u16)?),
     };
-    let channel = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+    let mut query = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes());
+    let channel = query
+        .clone()
         .find(|(key, _)| key == "channel")
         .map(|(_, value)| value.into_owned())
         .filter(|channel| !channel.is_empty());
@@ -2564,6 +2608,7 @@ fn media_request(
         url,
         channel,
         range,
+        cacheable: !query.any(|(key, value)| key == "cache" && value == "no-store"),
     })
 }
 

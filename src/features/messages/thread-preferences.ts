@@ -75,4 +75,5 @@ export const threadPlacementSetting: DeviceSetting = {
         : "This placement is active, but could not be saved on this device.",
   }),
   write: (value) => setThreadPlacementPreference(value as ThreadPlacement),
+  subscribe,
 };

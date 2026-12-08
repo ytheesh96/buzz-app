@@ -11,6 +11,7 @@ export type FixtureChoice = {
   agent?: boolean;
   elsewhere?: string;
   owned?: boolean;
+  attested?: boolean;
   managed?: boolean;
 };
 export type MentionConformance = {
@@ -88,6 +89,7 @@ export function fixtureChoice(choice: FixtureChoice): MentionChoice {
     agent: !!choice.agent,
     ...(choice.elsewhere ? { elsewhere: choice.elsewhere } : {}),
     owned: !!choice.owned,
+    ...(choice.attested ? { attested: true as const } : {}),
     managed: !!choice.managed,
   };
 }

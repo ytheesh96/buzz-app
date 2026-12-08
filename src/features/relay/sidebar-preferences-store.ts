@@ -1,6 +1,7 @@
 import type { HeadPersistence } from "./persistence";
 import { isTransientFailure } from "./errors";
 import { projectSidebarPreferences } from "./sidebar-preferences";
+import { defaultSidebarSort } from "./sidebar-sort";
 import type {
   SidebarAssignmentMutator,
   SidebarAssignmentIntent,
@@ -20,6 +21,7 @@ import type {
   SidebarFilterMutator,
   SidebarFilterSettings,
 } from "./sidebar-preferences";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 type MoveDestination =
   | { starred: boolean }
@@ -228,7 +230,7 @@ export function createSidebarPreferencesStore({
     mode: SidebarSortMode,
   ) => {
     const next = { ...sort };
-    if (mode === "alpha") delete next[group];
+    if (mode === defaultSidebarSort(group)) delete next[group];
     else next[group] = mode;
     return next;
   };
@@ -283,23 +285,23 @@ export function createSidebarPreferencesStore({
 
   const retained = (data: SidebarPreferences): SidebarPreferences =>
     Object.freeze({
-      sections: Object.freeze(
+      sections: freezeArray(
         data.sections.map((section) => Object.freeze({ ...section })),
       ),
       assignments: Object.freeze({ ...data.assignments }),
       ...(data.sectionOrder
-        ? { sectionOrder: Object.freeze([...data.sectionOrder]) }
+        ? { sectionOrder: freezeArray([...data.sectionOrder]) }
         : {}),
       ...(data.legacyTemplates
         ? { legacyTemplates: Object.freeze({ ...data.legacyTemplates }) }
         : {}),
-      starred: Object.freeze([...data.starred]),
-      muted: Object.freeze([...data.muted]),
+      starred: freezeArray([...data.starred]),
+      muted: freezeArray([...data.muted]),
       ...(data.workspaceMigrationPending
         ? { workspaceMigrationPending: true as const }
         : {}),
       ...(data.soloWorkspaces
-        ? { soloWorkspaces: Object.freeze([...data.soloWorkspaces]) }
+        ? { soloWorkspaces: freezeArray([...data.soloWorkspaces]) }
         : {}),
       ...(data.sort ? { sort: Object.freeze({ ...data.sort }) } : {}),
       ...(data.filters ? { filters: Object.freeze({ ...data.filters }) } : {}),
@@ -330,12 +332,12 @@ export function createSidebarPreferencesStore({
     snapshot = Object.freeze({
       ...state,
       ...(failedSorts.size
-        ? { sortErrors: Object.freeze([...failedSorts.values()]) }
+        ? { sortErrors: freezeArray([...failedSorts.values()]) }
         : {}),
       ...(failedFilters.size
-        ? { filterErrors: Object.freeze([...failedFilters.values()]) }
+        ? { filterErrors: freezeArray([...failedFilters.values()]) }
         : {}),
-      ...(moves.length ? { moves: Object.freeze(moves) } : {}),
+      ...(moves.length ? { moves: freezeArray(moves) } : {}),
       ...(failedOrder ? { orderError: failedOrder } : {}),
     });
     for (const listener of listeners) notify(listener);
@@ -618,12 +620,12 @@ export function createSidebarPreferencesStore({
         if (!confirmed?.sections.some(({ id }) => id === sectionId))
           throw new Error("Sidebar section no longer exists");
         const group = `section:${sectionId}`;
-        // Local Alpha can be stale while another device has saved an override.
+        // A local default can be stale while another device has saved an override.
         // Reset while the section is live, so a failed write leaves removal
         // retryable and cannot strand a live override beyond the decoder cap.
         const sort = await writeSort(
           group,
-          "alpha",
+          defaultSidebarSort(group),
           confirmed.sections.map(({ id }) => id),
           writeSignal,
         );

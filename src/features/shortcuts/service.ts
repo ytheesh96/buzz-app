@@ -107,25 +107,40 @@ export class ShortcutsService extends Service implements Shortcuts {
         event.getModifierState("AltGraph")
       )
         return;
+      // Match registered bindings before inspecting the DOM: ordinary typing
+      // rarely matches a chord, so avoid full-document modal queries,
+      // composedPath scans and contribution sorting on every keystroke.
+      let reserved: HostShortcut | undefined;
+      for (const shortcut of this.hostBindings.values()) {
+        if (
+          shortcut.local ||
+          !matches(bindingsFor(shortcut, shortcut.id), event, apple)
+        )
+          continue;
+        if (!reserved) reserved = shortcut;
+        if (isBindingList(overrides?.resolve(shortcut.id))) {
+          reserved = shortcut;
+          break;
+        }
+      }
+      let matchingContributions:
+        | ReturnType<typeof this.contributions.snapshot>[number][]
+        | undefined;
+      if (!reserved) {
+        for (const shortcut of this.contributions.snapshot()) {
+          if (matches(bindingsFor(shortcut, shortcut.key), event, apple)) {
+            if (!matchingContributions) matchingContributions = [shortcut];
+            else matchingContributions.push(shortcut);
+          }
+        }
+        if (!matchingContributions) return;
+      }
       const editable = inEditable(event);
       const modal =
         modalOpen() ||
         event
           .composedPath()
           .some((target) => (target as Element).matches?.(MODAL));
-      const eligible = (shortcut: Shortcut) =>
-        eligibleIn(shortcut, editable, modal);
-      // Host chords are reserved even while unavailable (e.g. Settings behind a modal).
-      // A chord the user assigned outranks a default that later claims it.
-      const hostMatches = [...this.hostBindings.values()].filter(
-        (shortcut) =>
-          !shortcut.local &&
-          matches(bindingsFor(shortcut, shortcut.id), event, apple),
-      );
-      const reserved =
-        hostMatches.find((shortcut) =>
-          isBindingList(overrides?.resolve(shortcut.id)),
-        ) ?? hostMatches[0];
       const shortcut = reserved
         ? eligibleIn(
             reserved,
@@ -135,13 +150,9 @@ export class ShortcutsService extends Service implements Shortcuts {
           )
           ? reserved
           : undefined
-        : [...this.contributions.snapshot()]
-            .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-            .find(
-              (shortcut) =>
-                matches(bindingsFor(shortcut, shortcut.key), event, apple) &&
-                eligible(shortcut),
-            );
+        : matchingContributions
+            ?.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+            .find((candidate) => eligibleIn(candidate, editable, modal));
       if (!shortcut) return;
       event.preventDefault();
       if (event.repeat && !shortcut.repeat) return;

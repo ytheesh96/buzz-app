@@ -15,6 +15,7 @@ import {
   metadata,
   roster,
   profile,
+  threadWindowQuery,
 } from "../../src/features/relay/testing";
 import type { RelayEvent } from "../../src/features/relay/events";
 import type { OutgoingEvent } from "../../src/features/relay/outbox";
@@ -95,6 +96,12 @@ const owner = createRelaySession(
         }
       : {}),
     async query(filters) {
+      const window = threadWindowQuery(
+        { relay, scope: attachmentOrigin, viewer: viewer.pubkey },
+        filters,
+        confirmed,
+      );
+      if (window) return window;
       const filter = filters[0];
       if (!filter) throw new Error("Missing fixture query filter");
       if (filter.kinds?.includes(39002) || filter.kinds?.includes(39000))

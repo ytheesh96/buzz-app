@@ -99,6 +99,24 @@ it.each([
   },
 );
 it.each([
+  [undefined, undefined],
+  [["buzz-search-sort"], undefined],
+  [["buzz-search-from"], true],
+])(
+  "propagates searchFrom through the relay broker only with buzz-search-from: %j",
+  async (supported_extensions, expected) => {
+    const h = await harness(() =>
+      Response.json({ self, supported_extensions }),
+    );
+    try {
+      const transport = await h.connect();
+      expect(transport.searchFrom).toBe(expected);
+    } finally {
+      await h.close();
+    }
+  },
+);
+it.each([
   ["explicit self", { self, pubkey: contact }, self, self],
   ["self without contact", { self }, self, self],
   ["contact only", { pubkey: contact }, contact, undefined],

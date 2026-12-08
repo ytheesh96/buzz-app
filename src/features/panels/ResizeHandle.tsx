@@ -49,6 +49,12 @@ export function ResizeHandle({
     const active = drag.current;
     if (!active) return;
     active.moved ||= event.clientX !== active.startX;
+    if (
+      Math.abs(event.clientX - active.startX) >= 3 &&
+      document.documentElement.dataset.sidebarResizing !== "dragging"
+    ) {
+      document.documentElement.dataset.sidebarResizing = "dragging";
+    }
     const { min, max, direction } = resize.current;
     active.next = Math.min(
       max,
@@ -111,8 +117,13 @@ export function ResizeHandle({
         ? handle.current?.previousElementSibling
         : handle.current?.parentElement;
     if (!(panel instanceof HTMLElement)) return;
-    const observer = new ResizeObserver(() => {
-      const next = Math.round(panel.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const inlineSize = entries?.[0]?.borderBoxSize?.[0]?.inlineSize;
+      const next = Math.round(
+        typeof inlineSize === "number" && inlineSize > 0
+          ? inlineSize
+          : panel.getBoundingClientRect().width,
+      );
       setRenderedWidth((current) => (current === next ? current : next));
     });
     observer.observe(panel);

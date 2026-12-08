@@ -3,6 +3,10 @@ import type { PagesReader } from "./service";
 
 type ConversationTarget = Extract<OpenTarget, { kind: "conversation" }>;
 
+/** Whether a page may claim a message link when it is offered one. */
+export const claimsMessageLinks = (pages: PagesReader) =>
+  pages.snapshot().some((page) => page.route?.resolveMessageLink);
+
 export async function offerMessageLink(
   pages: PagesReader,
   target: ConversationTarget,

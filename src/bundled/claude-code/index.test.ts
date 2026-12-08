@@ -15,8 +15,25 @@ import { createMemoryHistory } from "../../features/navigation/history";
 import type { ClaudeConnection } from "./ClaudeSettings";
 import { ClaudeDefaults } from "./defaults";
 import { recommendedRun } from "../../features/agents/recommended";
+import { invoke } from "@tauri-apps/api/core";
+import { HostService, type Host } from "../../features/host/service";
+import { bundledOwner } from "../../plugins/provenance";
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => true,
+  invoke: vi.fn(),
+}));
+const runtimeHosts = vi.hoisted(() => [] as unknown[]);
+vi.mock("./runtime", async (original) => {
+  const actual = await original<typeof import("./runtime")>();
+  class Recorded extends actual.ClaudeRuntime {
+    constructor(...args: ConstructorParameters<typeof actual.ClaudeRuntime>) {
+      super(...args);
+      runtimeHosts.push(args[0]);
+    }
+  }
+  return { ...actual, ClaudeRuntime: Recorded };
+});
 afterEach(() => vi.restoreAllMocks());
 
 it.each([true, false])(
@@ -495,4 +512,105 @@ it("finds what an agent on Recommended runs on before its first run here", async
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("lets its runtime read Claude's own config, to leave out a server of the same name", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const config = new TextEncoder().encode('{"mcpServers":{"docs":{}}}');
+  const readFile = vi.fn(async () => config);
+  apply({
+    settingsCards: { register: vi.fn() },
+    agentProtection: { registerModels: vi.fn() },
+    pluginOwner: { id: "buzz.claude-code", revision: "r1" },
+    host: { request: vi.fn(), readFile },
+    agents: { register: vi.fn(), relay: () => undefined },
+    effect: vi.fn(),
+  } as never);
+  const host = runtimeHosts.at(-1) as {
+    readFile?: (path: string) => Promise<Uint8Array>;
+  };
+  await expect(host.readFile?.("~/.claude.json")).resolves.toBe(config);
+  expect(readFile).toHaveBeenCalledWith("~/.claude.json", undefined);
+});
+
+it.each([
+  ["/cfg", "/cfg/.claude.json", "/cfg/settings.json"],
+  [null, "~/.claude.json", "~/.claude/settings.json"],
+])(
+  "reads Claude's own MCP config where CLAUDE_CONFIG_DIR (%s) puts it",
+  async (folder, user, settings) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const config = new TextEncoder().encode('{"mcpServers":{"gh":{}}}');
+    const readFile = vi.fn(async (path: string) => {
+      if (path !== user) throw new Error("No such file");
+      return config;
+    });
+    const envFolder = vi.fn(async () => folder);
+    const register = vi.fn();
+    apply({
+      settingsCards: { register: vi.fn() },
+      agentProtection: { registerModels: vi.fn() },
+      pluginOwner: { id: "buzz.claude-code", revision: "r1" },
+      host: { request: vi.fn(), readFile, envFolder },
+      agents: { register, relay: () => undefined },
+      effect: vi.fn(),
+    } as never);
+    const host = runtimeHosts.at(-1) as {
+      readFile: (path: string) => Promise<Uint8Array>;
+    };
+    await expect(host.readFile("~/.claude.json")).resolves.toBe(config);
+    await expect(host.readFile("~/.claude/settings.json")).rejects.toThrow();
+    expect(readFile.mock.calls.map(([path]) => path)).toEqual([user, settings]);
+    // Only Claude's config moves with it, not a path that starts alike.
+    for (const path of [
+      "~/.buzz/notes.md",
+      "~/.claude-foo/x.json",
+      "~/.claude.json.bak",
+    ]) {
+      await host.readFile(path).catch(() => {});
+      expect(readFile).toHaveBeenLastCalledWith(path, undefined);
+    }
+    expect(envFolder).toHaveBeenCalledWith("claude", "CLAUDE_CONFIG_DIR");
+  },
+);
+
+it("gives the runtime a bundled host's file writes", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const root = new Context();
+  new HostService(root);
+  let host!: Host;
+  await root
+    .extend({
+      pluginOwner: bundledOwner({
+        id: "buzz.claude-code",
+        revision: "bundled",
+      }),
+    })
+    .plugin({
+      inject: ["host"],
+      apply: (ctx: Context) => {
+        host = ctx.host;
+      },
+    });
+  apply({
+    settingsCards: { register: vi.fn() },
+    agentProtection: { registerModels: vi.fn() },
+    pluginOwner: { id: "buzz.claude-code", revision: "bundled" },
+    // Still the plugin's own host, without the processes that would start.
+    host: Object.assign(Object.create(host), { spawn: undefined }),
+    agents: { register: vi.fn(), relay: () => undefined },
+    effect: vi.fn(),
+  } as never);
+  const runtime = runtimeHosts.at(-1) as {
+    removeFile?: (path: string) => Promise<void>;
+    writeFile?: unknown;
+  };
+  expect(runtime.writeFile).toBeTypeOf("function");
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  await runtime.removeFile?.("/a");
+  expect(invoke).toHaveBeenCalledWith("plugin_host_remove_file", {
+    id: "buzz.claude-code",
+    revision: "bundled",
+    path: "/a",
+  });
 });

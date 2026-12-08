@@ -16,6 +16,7 @@ test.use({
   productionBroker: true,
   readState: true,
   inboxThreadWindow: true,
+  holdThreadPages: true,
   channelIds: ["alpha", THREAD_CHANNEL],
   historyCounts: { alpha: 1, [THREAD_CHANNEL]: 0 },
 });

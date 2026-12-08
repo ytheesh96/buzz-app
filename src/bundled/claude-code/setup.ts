@@ -11,8 +11,8 @@ import type {
 } from "../../features/host/service";
 import { ClaudeAuth } from "./auth";
 import { ClaudeProcess, ENV, type ClaudeModel, type Spawn } from "./claude";
+import { type ClaudeNative, NOT_INSTALLED, until } from "./native";
 import { PROCESS_LIMIT, withRoom } from "./sessions";
-import script from "./claude.sh?raw";
 import {
   PROTECTED_CLAUDE_ROOT,
   PROTECTED_CLAUDE_VERSION,
@@ -39,35 +39,15 @@ const RELEASES = "https://downloads.claude.ai/claude-code-releases";
 /** Sessions pass --system-prompt-snapshot (2.1.267+); model discovery also
  * needs --safe-mode (2.1.169+). */
 export const MIN_VERSION = "2.1.267";
-/** `uname -sm` to the release's platform name. */
+/** The host's platform, as `uname -sm` named it, to the release's. */
 const PLATFORMS: Readonly<Record<string, string>> = {
   "Darwin arm64": "darwin-arm64",
   "Darwin x86_64": "darwin-x64",
   "Linux aarch64": "linux-arm64",
   "Linux x86_64": "linux-x64",
+  "Windows aarch64": "win32-arm64",
+  "Windows x86_64": "win32-x64",
 };
-
-/** The `claude.sh` step behind each process the plugin starts by name. */
-const STEPS: Readonly<Record<string, string>> = {
-  claude: "run",
-  install: "install",
-  use: "use",
-  review: "review",
-  "inherited-headers": "inherited-headers",
-};
-/** Starts `claude` and its other steps as steps of `claude.sh`, which the
- * manifest grants as `bash -c`; other processes start as declared. */
-export const withScript =
-  (spawn: Spawn): Spawn =>
-  (id, options) => {
-    const step = STEPS[id];
-    return step
-      ? spawn("claude-sh", {
-          ...options,
-          args: [script, "claude.sh", step, ...(options?.args ?? [])],
-        })
-      : spawn(id, options);
-  };
 
 /** Orders `a.b.c` versions; negative when `a` is older. */
 export function compareVersions(a: string, b: string) {
@@ -163,8 +143,6 @@ export async function checkClaude(
   let version: string;
   try {
     const result = await collect(spawn, "claude", ["--version"]);
-    // The launcher's answer when Buzz has no copy yet.
-    if (result.code === 127) return { state: "missing" };
     if (result.code !== 0)
       return {
         state: "error",
@@ -172,6 +150,7 @@ export async function checkClaude(
       };
     version = result.stdout.trim().split(/\s/)[0] ?? "";
   } catch (error) {
+    if (message(error) === NOT_INSTALLED) return { state: "missing" };
     return { state: "error", message: message(error) };
   }
   if (compareVersions(version, MIN_VERSION) < 0)
@@ -189,10 +168,7 @@ export async function checkClaude(
 const pinned =
   (spawn: Spawn, version: string): Spawn =>
   (id, options) =>
-    spawn(id, {
-      ...options,
-      env: { ...options?.env, BUZZ_CLAUDE_VERSION: version },
-    });
+    spawn(id, id === "claude" ? { ...options, version } : options);
 
 /** A downloaded release must start and answer the protocol Buzz drives it
  * with, listing its models without a turn, before any session uses it. */
@@ -279,6 +255,8 @@ export class ClaudeSetup {
   private readonly listeners = new Set<() => void>();
   private health: AgentProviderSnapshot = { readiness: "checking" };
   private process: HostProcess | undefined;
+  /** Gives up on the running host call, such as a download. */
+  private stopCall: (() => void) | undefined;
   private modelRequest: AbortController | undefined;
   private modelWork: Promise<void> | undefined;
   private cataloging: Promise<SetupState["models"]> | undefined;
@@ -297,7 +275,9 @@ export class ClaudeSetup {
   constructor(
     spawn: Spawn | undefined,
     private readonly request?: Request,
-    readonly auth = new ClaudeAuth(spawn),
+    /** The host's typed calls; absent outside the desktop app. */
+    private readonly native?: ClaudeNative,
+    readonly auth = new ClaudeAuth(spawn, native),
   ) {
     this.spawn = spawn && auth.authorize(spawn);
     // A saved or cleared key, or a changed own setup, changes it at once.
@@ -591,6 +571,25 @@ export class ClaudeSetup {
     if (code !== 0) throw new Error(`${label} ended (${code ?? "stopped"}).`);
   }
 
+  /** Runs one host call; cancelling gives up on it. */
+  private async call<T>(label: string, work: () => Promise<T>) {
+    if (this.cancelled) throw new Error(`${label} ended (stopped).`);
+    const stop = new AbortController();
+    this.stopCall = () => stop.abort();
+    try {
+      return await until(work(), stop.signal);
+    } catch (error) {
+      if (stop.signal.aborted) throw new Error(`${label} ended (stopped).`);
+      throw error;
+    } finally {
+      this.stopCall = undefined;
+    }
+  }
+  private get host() {
+    if (!this.native) throw new Error("Claude downloads need the desktop app");
+    return this.native;
+  }
+
   private async fetch(path: string) {
     if (!this.request) throw new Error("Claude downloads need the desktop app");
     const response = await this.request({ url: `${RELEASES}/${path}` });
@@ -613,8 +612,8 @@ export class ClaudeSetup {
       throw new Error(
         `Claude ${latest} is older than Buzz needs (${MIN_VERSION}).`,
       );
-    const platform =
-      PLATFORMS[(await collect(spawn, "platform", [])).stdout.trim()];
+    const native = this.host;
+    const platform = PLATFORMS[await native.platform()];
     if (!platform) throw new Error("Claude is not available for this computer");
     const manifest = JSON.parse(
       await this.fetch(`${latest}/manifest.json`),
@@ -625,7 +624,11 @@ export class ClaudeSetup {
     if (typeof checksum !== "string" || !/^[0-9a-f]{64}$/.test(checksum))
       throw new Error(`Claude ${latest} lists no checksum for ${platform}`);
     this.log(`Downloading Claude ${latest}…\n`);
-    await this.step(spawn, "install", [latest, platform, checksum], "Download");
+    const done = await this.call("Download", () =>
+      native.install(latest, platform, checksum),
+    );
+    if (done === "already-installed")
+      this.log(`Claude ${latest} is already downloaded.\n`);
     this.log(`Testing Claude ${latest}…\n`);
     try {
       await testRelease(spawn, latest);
@@ -637,7 +640,7 @@ export class ClaudeSetup {
       });
       throw new Error(reason);
     }
-    await this.step(spawn, "use", [latest], "Switching");
+    await this.call("Switching", () => native.use(latest));
     this.set({ notice: undefined });
     this.log(`Claude ${latest} is installed.\n`);
   }
@@ -663,6 +666,7 @@ export class ClaudeSetup {
       systemPrompt: prompt.system,
       discovery: true,
       pinned: true,
+      platform: this.host.platform,
       review,
       ...(prompt.outputSchema ? { outputSchema: prompt.outputSchema } : {}),
       ...(model.id ? { model: model.id } : {}),
@@ -699,7 +703,8 @@ export class ClaudeSetup {
     if (!spawn) throw new Error("Protected Claude needs the desktop app");
     // Its helpers count toward the host's limit too.
     const check = withRoom(spawn, room, () => !signal.aborted);
-    const pinned = await protectedRuntime(check);
+    const native = this.host;
+    const pinned = await protectedRuntime(native.platform);
     // Contained, the host starts only its own copy, once that matches the
     // manifest's pin; it never runs the download folder's file. Its hook
     // guard stops a `--version` answer, so starting is the check.
@@ -721,8 +726,7 @@ export class ClaudeSetup {
       if (error === PROCESS_LIMIT) throw error;
     }
     this.protectedDownload ??= (async () => {
-      const platform =
-        PLATFORMS[(await collect(check, "platform", [])).stdout.trim()];
+      const platform = PLATFORMS[await native.platform()];
       if (!platform)
         throw new Error("Claude is not available for this computer");
       const manifest = JSON.parse(
@@ -731,11 +735,13 @@ export class ClaudeSetup {
       const checksum = manifest.platforms?.[platform]?.checksum;
       if (!checksum || !/^[a-f0-9]{64}$/.test(checksum))
         throw new Error("The protected Claude release has no valid checksum");
-      const process = await check("install", {
-        args: [PROTECTED_CLAUDE_VERSION, platform, checksum],
-      });
-      if ((await process.exited) !== 0)
-        throw new Error("The protected Claude runtime could not be installed");
+      await native
+        .install(PROTECTED_CLAUDE_VERSION, platform, checksum)
+        .catch(() => {
+          throw new Error(
+            "The protected Claude runtime could not be installed",
+          );
+        });
       await verified();
     })().finally(() => {
       this.protectedDownload = undefined;
@@ -749,6 +755,7 @@ export class ClaudeSetup {
   }
   cancel() {
     this.cancelled = true;
+    this.stopCall?.();
     return this.process?.kill();
   }
   dispose() {

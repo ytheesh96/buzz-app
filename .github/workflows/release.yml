@@ -96,7 +96,7 @@ jobs:
     if: >-
       github.repository == 'block/buzz-app' && !cancelled() && needs.source.result == 'success' &&
       !inputs.promote_version && (inputs.candidates || github.ref == 'refs/heads/main')
-    uses: ./.github/workflows/desktop-build.yml
+    uses: $/.github/workflows/desktop-build.yml
     permissions:
       contents: write
       id-token: write
@@ -109,9 +109,11 @@ jobs:
     # Rebuilds CI's caches out of band after Sunday's purge, even a failed one.
     needs: purge_caches
     if: ${{ !cancelled() && needs.purge_caches.result != 'skipped' }}
-    uses: ./.github/workflows/ci.yml
+    uses: $/.github/workflows/ci.yml
     permissions:
       contents: read
+      # The called workflow declares OIDC for its main-push reporting job.
+      id-token: write
 
   promote_preview:
     name: Promote verified preview

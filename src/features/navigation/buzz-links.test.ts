@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   buzzLinkKind,
   buzzLinkTarget,
@@ -392,6 +392,42 @@ it("parses plugin page links into a plugin target bound to the receiving communi
     params: { slug: "hello world", tab: "notes" },
     scope,
   });
+});
+it("sends a link to a retired plugin id to the bundled plugin that replaced it", () => {
+  expect(
+    parseBuzzLink(
+      "buzz://plugin?id=xyz.block.community-marketplace&page=marketplace&route.slug=counter",
+    ),
+  ).toEqual({
+    format: "plugin",
+    pluginId: "buzz.community-marketplace",
+    pageId: "marketplace",
+    params: { slug: "counter" },
+  });
+});
+it("sends a link to an id an organization plugin replaced to that plugin", async () => {
+  vi.resetModules();
+  vi.doMock("../../bundled/org.json", () => ({
+    default: [
+      {
+        manifest: { id: "org.example.cards", name: "Cards", apiVersion: 1 },
+        enabledByDefault: true,
+        replaces: ["org.example.cards", "com.example.cards"],
+      },
+    ],
+  }));
+  try {
+    const { parseBuzzLink: parse } = await import("./buzz-links");
+    for (const id of ["com.example.cards", "org.example.cards"])
+      expect(parse(`buzz://plugin?id=${id}&page=home`)).toEqual({
+        format: "plugin",
+        pluginId: "org.example.cards",
+        pageId: "home",
+      });
+  } finally {
+    vi.doUnmock("../../bundled/org.json");
+    vi.resetModules();
+  }
 });
 it("treats a plugin link that only overflows once scoped as unopenable", () => {
   const params = (last: number) =>

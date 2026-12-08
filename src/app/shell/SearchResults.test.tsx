@@ -30,6 +30,7 @@ import { eventDto, type RelayEvent } from "../../features/relay/events";
 import type { VerifiedProfileSink } from "../../features/relay/verified-profile";
 import { ReadError } from "../../features/relay/errors";
 import {
+  cachedRoster,
   keypair,
   message,
   metadata,
@@ -59,6 +60,8 @@ import type { SearchGroup } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import { SearchResults } from "./SearchResults";
+import { SUPPLEMENT_WAIT } from "./useSearchSupplements";
+import type { SearchSupplementResult } from "../../features/pages/service";
 import { useSearchMessages } from "./useSearchMessages";
 import { useSearchSettings } from "./SearchSettings";
 import {
@@ -1014,7 +1017,7 @@ it("ranks typed channel names and selects the best one for Enter", async () => {
   }
 });
 
-it("matches channel names by substring, then word-start letter runs, not scattered letters", async () => {
+it("matches channel names by substring, then word-start letter runs, then letters in order", async () => {
   const relay = keypair();
   const viewer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -1053,14 +1056,15 @@ it("matches channel names by substring, then word-start letter runs, not scatter
       />,
     );
     const channels = await screen.findByRole("group", { name: "Channels" });
-    // The substring match leads, then initials ("b"uzz-"g"ithub-"p"rs). Names
-    // that merely hold the letters in order (big-grape, debug-pr) do not match.
+    // The substring match leads, then initials ("b"uzz-"g"ithub-"p"rs), then
+    // letters in order within words (big-grape). debug-pr's "b" starts no
+    // word, so it does not match.
     await waitFor(() =>
       expect(
         within(channels)
           .getAllByRole("option")
           .map((option) => option.textContent?.split(/[A-Z]/)[0]),
-      ).toEqual(["ops-bgp", "buzz-github-prs"]),
+      ).toEqual(["ops-bgp", "buzz-github-prs", "big-grape"]),
     );
     // The matched letters are underlined, and only those letters.
     const marks = (name: string) =>
@@ -2418,13 +2422,7 @@ it.each(
             cachedOnly: true,
             prepared: true,
             persistence: {
-              readStartup: async () => ({
-                discovery: {
-                  savedAt: Date.now(),
-                  relayAuthor: relay.pubkey,
-                  events: discovery,
-                },
-              }),
+              roster: cachedRoster(relay.pubkey, discovery),
               read: async () => [],
               write: async () => {},
               remove: async () => {},
@@ -7095,6 +7093,187 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
   }
 });
 
+it("offers People only first in the filter guide when the relay advertises buzz-search-from, applies the chip, and passes people_only to the reranker", async () => {
+  vi.useFakeTimers();
+  const relay = keypair(),
+    viewer = keypair(),
+    colleague = keypair();
+  const discovery = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, colleague.pubkey]),
+    profile(colleague, { name: "Colleague" }),
+  ];
+  const searches: Filter[] = [];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    searchFrom: true,
+    query(filters) {
+      const read = filters.find((filter) => filter.kinds?.includes(9));
+      if (read) {
+        searches.push(read as Filter);
+        return Promise.resolve([
+          message(colleague, "crew", "deploy notes from colleague", 1700000504),
+          message(viewer, "crew", "deploy checklist", 1700000503),
+        ]);
+      }
+      return Promise.resolve(
+        discovery.filter((event) =>
+          filters.some((filter) => matchFilter(filter as Filter, event)),
+        ),
+      );
+    },
+  });
+  const rerankStates: unknown[] = [];
+  const decisions = {
+    status: () => "ready" as const,
+    subscribe: () => () => {},
+    decide: vi.fn(async (request: DecisionRequest) => {
+      rerankStates.push(JSON.parse(request.state));
+      return {
+        outcome: "answered" as const,
+        answers: Object.fromEntries(
+          Object.keys(request.questions).map((name, index) => [
+            name,
+            { type: "yes_no" as const, probability: index === 0 ? 0.9 : 0.2 },
+          ]),
+        ),
+      };
+    }),
+  } as unknown as Decisions;
+  function Harness({ initial = "" }: { initial?: string }) {
+    const [query, setQuery] = useState(initial);
+    return (
+      <SearchResults
+        session={owner.session}
+        decisions={decisions}
+        query={query}
+        onQueryChange={setQuery}
+        input={createRef<HTMLInputElement>()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />
+    );
+  }
+  try {
+    owner.session.channels.ensureList();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const view = render(<Harness />);
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const guide = within(screen.getByRole("group", { name: "Filters" }));
+    const options = guide.getAllByRole("option");
+    expect(options[0]?.textContent).toBe("People onlyfrom:people");
+    expect(options[1]?.textContent).toMatch(/^Who sent it/);
+
+    // Choosing People only applies the chip and waits for search words.
+    fireEvent.click(guide.getByRole("option", { name: /^People only/ }));
+    expect(
+      screen.getByRole("button", { name: "Remove people-only filter" }),
+    ).toHaveTextContent("from:people");
+    expect(
+      screen.queryByRole("group", { name: "Filters" }),
+    ).not.toBeInTheDocument();
+
+    // Re-opening the guide and choosing People only again still dismisses it.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Filters" })).getByRole(
+        "option",
+        { name: /^People only/ },
+      ),
+    );
+    expect(
+      screen.queryByRole("group", { name: "Filters" }),
+    ).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(searches).toHaveLength(0);
+    expect(
+      screen.getByText("Type words to search messages from people."),
+    ).toBeInTheDocument();
+
+    // Typing words sends `search_from: "people"` and signals `people_only` to the reranker.
+    fireEvent.change(field, { target: { value: "deploy" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(searches).toHaveLength(1);
+    expect(searches[0]).toMatchObject({
+      search: "deploy",
+      search_from: "people",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(rerankStates).toHaveLength(1);
+    expect(rerankStates[0]).toMatchObject({
+      query: "deploy",
+      people_only: true,
+    });
+
+    // A remembered `from:people deploy` restores its chip.
+    view.unmount();
+    render(<Harness initial="from:people deploy" />);
+    expect(
+      screen.getByRole("button", { name: "Remove people-only filter" }),
+    ).toHaveTextContent("from:people");
+
+    // Clicking Try `from:agents` in the People only preview applies the agents chip.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /from:agents.*Agents and workflows/i,
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Remove agents-only filter" }),
+    ).toHaveTextContent("from:agents");
+
+    // Restoring singular `from:agent deploy` keeps the full visible search text.
+    cleanup();
+    render(<Harness initial="from:agent deploy" />);
+    expect(
+      screen.getByRole("button", { name: "Remove agents-only filter" }),
+    ).toHaveTextContent("from:agents");
+    expect(screen.getByRole("combobox", { name: "Search Buzz" })).toHaveValue(
+      "deploy",
+    );
+  } finally {
+    vi.useRealTimers();
+    cleanup();
+    owner.dispose();
+  }
+
+  // Without `buzz-search-from`, `from:people` does not restore as a people-only chip.
+  const legacyOwner = createRelaySession(
+    scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+  );
+  try {
+    render(
+      <SearchResults
+        session={legacyOwner.session}
+        query="from:people deploy"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Remove people-only filter" }),
+    ).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    legacyOwner.dispose();
+  }
+});
+
 it("keeps the filter guide to itself: a waiting Enter, Settings rows and a restored from:me", async () => {
   vi.useFakeTimers();
   const relay = keypair(),
@@ -8855,10 +9034,10 @@ it("lists people and your DMs with them as one People list, closest and most rec
     zed = keypair();
   // A DM is named after its members' profiles.
   const profiles = [
-    profile(busam, { name: "Busam Kay" }),
+    profile(busam, { name: "bkay", display_name: "Busam Kay" }),
     profile(quinn, { name: "Quinn Lake", is_agent: true }),
     profile(zed, { name: "Zed Moss", is_agent: true }),
-    profile(robin, { name: "Robin Jordan" }),
+    profile(robin, { name: "rjordan", display_name: "Robin Jordan" }),
     profile(older, { name: "Sam Older" }),
   ];
   const owner = createRelaySession({
@@ -8986,6 +9165,14 @@ it("lists people and your DMs with them as one People list, closest and most rec
         /Words in the name/,
       ),
     ).toBeInTheDocument();
+    // A group DM is also found by its members' other names, such as their
+    // handles, one typed word per member, typed as a DM's name is written.
+    mounted.rerender(<SearchResults {...props} query="@bkay, rjord" />);
+    await waitFor(() =>
+      expect(rows()).toEqual([
+        expect.stringMatching(/Busam Kay, Robin Jordan/),
+      ]),
+    );
     // A DM chosen before for the text still leads, through its person's row.
     mounted.unmount();
     localStorage.clear();
@@ -11931,6 +12118,1229 @@ it("shows a message hit's resolved mention as a chip and keeps its highlight", a
     const chip = row.querySelector("[data-mention-kind]");
     expect(chip).toHaveTextContent("tomb");
     expect(row.querySelector("mark.search-match")).toHaveTextContent("getting");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("ranks a plugin's search group by its best name, exact names first, and opens its rows", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const target = (taskId: string) => ({
+    version: 1 as const,
+    kind: "page" as const,
+    pluginId: "example.tasks",
+    pageId: "task",
+    scope,
+    route: { version: 1, params: { taskId } },
+  });
+  const search = vi.fn(() => ({
+    items: [
+      { id: "a", label: "Ship release", target: target("a") },
+      { id: "b", label: "Release", detail: "In #one", target: target("b") },
+      { id: "c", label: "Release", detail: "In #two", target: target("c") },
+    ],
+  }));
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search,
+  };
+  const open = vi.fn();
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[
+        { key: "Releases", label: "Releases", icon: ChatCircleIcon, run() {} },
+      ]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(results("release"));
+    const tasks = await screen.findByRole("group", { name: "Tasks" });
+    expect(
+      within(tasks)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Release.*#one/),
+      expect.stringMatching(/^Release.*#two/),
+      expect.stringMatching(/^Ship release/),
+    ]);
+    const groups = within(screen.getByRole("listbox"))
+      .getAllByRole("group")
+      .map((group) => group.getAttribute("aria-label"));
+    expect(groups.indexOf("Tasks")).toBeLessThan(groups.indexOf("Pages"));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      entry,
+      expect.objectContaining({
+        pluginId: "example.tasks",
+        pageId: "task",
+        route: { version: 1, params: { taskId: "b" } },
+      }),
+    );
+    // A question for an agent asks no plugin.
+    rerender(results("ask: release"));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    expect(search).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it.each([
+  {
+    when: "Chats is the only exact built-in group",
+    channel: "release notes",
+    order: ["Tasks", "Chats", "Channels"],
+    opens: "plugin",
+  },
+  {
+    when: "a channel also has the exact name",
+    channel: "release",
+    order: ["Chats", "Channels", "Tasks"],
+    opens: "chat",
+  },
+] as const)(
+  "lets an exact plugin row that arrives late take Enter from a same-name chat only when $when",
+  async ({ channel, order, opens }) => {
+    const relay = keypair();
+    const viewer = keypair();
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const discovery = [
+      metadata(relay, "release-chat", "Release", 1700000002, [
+        ["t", "stream"],
+        ["private"],
+        ["t", "buzz.solo"],
+      ]),
+      roster(relay, "release-chat", [viewer.pubkey]),
+      metadata(relay, "release-channel", channel, 1700000001),
+      roster(relay, "release-channel", [viewer.pubkey]),
+    ];
+    const owner = createRelaySession({
+      ...wire.transport,
+      async query(filters) {
+        if (filters.some((filter) => filter.search !== undefined)) return [];
+        return discovery.filter((event) =>
+          filters.some((filter) => matchFilter(filter as Filter, event)),
+        );
+      },
+    });
+    const scope = {
+      viewer: viewer.pubkey,
+      communityOrigin: "wss://relay.test",
+    };
+    let answer = (_: SearchSupplementResult) => {};
+    const entry = {
+      key: "example.tasks/tasks",
+      pluginId: "example.tasks",
+      revision: "one",
+      id: "tasks",
+      title: "Tasks",
+      search: () =>
+        new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    };
+    const open = vi.fn();
+    const openConversation = vi.fn();
+    const groupNames = () =>
+      within(screen.getByRole("listbox"))
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label"));
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query="release"
+          onQueryChange={() => {}}
+          input={createRef()}
+          pages={[]}
+          supplements={{
+            entries: [entry],
+            scope,
+            pagePresentation: () => ({ icon: ChatCircleIcon }),
+            open,
+          }}
+          openNewMessage={() => {}}
+          openConversation={openConversation}
+        />,
+      );
+      await screen.findByRole("group", { name: "Chats" });
+      await screen.findByRole("group", { name: "Channels" });
+      expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
+      // Enter with the chat showing, before the plugin answers: it waits
+      // only where the plugin could still take Enter.
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+        key: "Enter",
+      });
+      expect(openConversation).toHaveBeenCalledTimes(opens === "chat" ? 1 : 0);
+      expect(open).not.toHaveBeenCalled();
+      await act(async () =>
+        answer({
+          items: [
+            {
+              id: "task",
+              label: "Release",
+              target: {
+                version: 1,
+                kind: "page",
+                pluginId: "example.tasks",
+                pageId: "task",
+                scope,
+              },
+            },
+          ],
+        }),
+      );
+      await screen.findByRole("group", { name: "Tasks" });
+      // Only the plugin moves, and only past a lone exact chat; the host
+      // groups keep their order.
+      expect(groupNames().slice(0, 3)).toEqual(order);
+      if (opens === "plugin") {
+        await waitFor(() => expect(open).toHaveBeenCalledOnce());
+        expect(openConversation).not.toHaveBeenCalled();
+      } else {
+        expect(openConversation).toHaveBeenCalledOnce();
+        expect(open).not.toHaveBeenCalled();
+      }
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it("lets Enter on a lone exact chat go once a plugin that never answers runs out of time, despite change notices", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "release-chat", "Release", 1700000002, [
+      ["t", "stream"],
+      ["private"],
+      ["t", "buzz.solo"],
+    ]),
+    roster(relay, "release-chat", [viewer.pubkey]),
+    metadata(relay, "release-channel", "release notes", 1700000001),
+    roster(relay, "release-channel", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.search !== undefined)) return [];
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const scope = {
+    viewer: viewer.pubkey,
+    communityOrigin: "wss://relay.test",
+  };
+  const asked: number[] = [];
+  let changed = () => {};
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () => {
+      asked.push(Date.now());
+      return new Promise<SearchSupplementResult>(() => {});
+    },
+    subscribe: (notify: () => void) => {
+      changed = notify;
+      return () => {};
+    },
+  };
+  const openConversation = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="release"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open: vi.fn(),
+        }}
+        openNewMessage={() => {}}
+        openConversation={openConversation}
+      />,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    screen.getByRole("group", { name: "Chats" });
+    screen.getByRole("group", { name: "Channels" });
+    expect(asked).toHaveLength(1);
+    const deadline = (asked[0] ?? 0) + SUPPLEMENT_WAIT;
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    // The plugin might still lead, so Enter waits for it, but not for good:
+    // a change notice asks again without restarting the wait.
+    for (const at of [deadline - 400, deadline - 100]) {
+      await act(async () => vi.advanceTimersByTimeAsync(at - Date.now()));
+      await act(async () => changed());
+      expect(openConversation).not.toHaveBeenCalled();
+    }
+    expect(asked).toHaveLength(3);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(deadline - 1 - Date.now()),
+    );
+    expect(openConversation).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(openConversation).toHaveBeenCalledOnce();
+    expect(openConversation.mock.calls[0]?.[0]).toBe("release-chat");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("opens a row of a chosen group at once while a plugin still answers a same-name chat", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "release-chat", "Release", 1700000002, [
+      ["t", "stream"],
+      ["private"],
+      ["t", "buzz.solo"],
+    ]),
+    roster(relay, "release-chat", [viewer.pubkey]),
+    metadata(relay, "release-channel", "release notes", 1700000001),
+    roster(relay, "release-channel", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query(filters) {
+      if (filters.some((filter) => filter.search !== undefined)) return [];
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const scope = {
+    viewer: viewer.pubkey,
+    communityOrigin: "wss://relay.test",
+  };
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    // The plugin never answers: no Enter here may wait for it.
+    search: () => new Promise<SearchSupplementResult>(() => {}),
+  };
+  const open = vi.fn();
+  const openConversation = vi.fn();
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={openConversation}
+    />
+  );
+  try {
+    const { rerender } = render(results("rele"));
+    await screen.findByRole("group", { name: "Channels" });
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
+        "button",
+        { name: /^Channels/ },
+      ),
+    );
+    expect(
+      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
+        "button",
+        { name: /^Channels/ },
+      ),
+    ).toHaveAttribute("aria-pressed", "true");
+    // Typing on keeps Channels chosen. The exact chat would wait for the
+    // plugin in Top results, but no plugin row can lead this group.
+    rerender(results("release"));
+    await screen.findByRole("option", { name: /^release notes/ });
+    expect(screen.queryByRole("group", { name: "Chats" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openConversation).toHaveBeenCalledOnce();
+    expect(openConversation.mock.calls[0]?.[0]).toBe("release-channel");
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("keeps each plugin's group apart and drops rows whose page is gone", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const target = (pluginId: string, pageId: string) => ({
+    version: 1 as const,
+    kind: "page" as const,
+    pluginId,
+    pageId,
+    scope,
+  });
+  const entry = (
+    pluginId: string,
+    title: string,
+    search: () => SearchSupplementResult | Promise<SearchSupplementResult>,
+  ) => ({
+    key: `${pluginId}/search`,
+    pluginId,
+    revision: "one",
+    id: "search",
+    title,
+    search,
+  });
+  const entries = [
+    // Still loading: it takes no name from the next plugin.
+    entry("first.tasks", "Tasks", () => new Promise(() => {})),
+    entry("second.tasks", "Tasks", () => ({
+      items: [
+        {
+          id: "old",
+          label: "Old release",
+          target: target("second.tasks", "task"),
+        },
+        {
+          id: "plan",
+          label: "Release plan",
+          target: target("second.tasks", "task"),
+        },
+        {
+          id: "gone",
+          label: "Release notes",
+          target: target("second.tasks", "notes"),
+        },
+      ],
+    })),
+    entry("third.places", "Channels", () => ({
+      items: [
+        {
+          id: "hall",
+          label: "Release hall",
+          target: target("third.places", "place"),
+        },
+      ],
+    })),
+  ];
+  const results = (pages: readonly string[]) => (
+    <SearchResults
+      session={owner.session}
+      query="release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries,
+        scope,
+        pagePresentation: (page) =>
+          pages.includes(`${page.pluginId}/${page.pageId}`)
+            ? { icon: ChatCircleIcon }
+            : undefined,
+        open: () => {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(
+      results([
+        "second.tasks/task",
+        "second.tasks/notes",
+        "third.places/place",
+      ]),
+    );
+    const tasks = await screen.findByRole("group", { name: "Tasks" });
+    expect(
+      within(tasks)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Release plan/),
+      expect.stringMatching(/^Release notes/),
+      expect.stringMatching(/^Old release/),
+    ]);
+    // The group weighs in by its best name, which leads it even when the
+    // plugin listed it later.
+    expect(tasks).toHaveTextContent("Name starts with it");
+    const places = await screen.findByRole("group", { name: "Channels" });
+    expect(within(places).getByRole("option")).toHaveTextContent(
+      "Release hall",
+    );
+    rerender(results(["second.tasks/task", "third.places/place"]));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("group", { name: "Tasks" })).queryByRole(
+          "option",
+          { name: /Release notes/ },
+        ),
+      ).toBeNull(),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("opens no plugin row kept from before search left a conversation's scope", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? {
+            items: [
+              {
+                id: "task",
+                label: "Release",
+                target: {
+                  version: 1 as const,
+                  kind: "page" as const,
+                  pluginId: "example.tasks",
+                  pageId: "task",
+                  scope,
+                },
+              },
+            ],
+          }
+        : new Promise<SearchSupplementResult>(() => {}),
+  };
+  const open = vi.fn();
+  const results = (scopedChannelId?: string) => (
+    <SearchResults
+      session={owner.session}
+      query="release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      scopedChannelId={scopedChannelId}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  try {
+    const { rerender } = render(results());
+    await screen.findByRole("group", { name: "Tasks" });
+    rerender(results("crew"));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    rerender(results());
+    await waitFor(() => expect(calls).toBe(2));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("opens a plugin row chosen while its data refreshes only once the next answer still has it", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = {
+    id: "task",
+    label: "Zebra release",
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId: "task",
+      scope,
+    },
+  };
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? { items: [row] }
+        : new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const open = vi.fn();
+  const results = (pages: boolean) => (
+    <SearchResults
+      session={owner.session}
+      query="zebra release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => (pages ? { icon: ChatCircleIcon } : undefined),
+        open,
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  const enter = () =>
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+  try {
+    const { rerender } = render(results(true));
+    await screen.findByRole("group", { name: "Tasks" });
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    // The row stays put, marked busy, while the plugin answers again. Enter
+    // on it waits for that answer.
+    expect(screen.getByRole("group", { name: "Tasks" })).toHaveTextContent(
+      "Searching…",
+    );
+    enter();
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => answer({ items: [row] }));
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(screen.getByRole("group", { name: "Tasks" })).not.toHaveTextContent(
+      "Searching…",
+    );
+    // A row the next answer no longer has opens nothing.
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(3));
+    enter();
+    await act(async () => answer({ items: [] }));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    expect(open).toHaveBeenCalledOnce();
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(4));
+    await act(async () => answer({ items: [row] }));
+    await screen.findByRole("group", { name: "Tasks" });
+    // Its page unregistered: the only match is gone, and search says so.
+    rerender(results(false));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Tasks" })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leads a plugin group with the row that ranks it, and gives a failed group no reason", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const target = (taskId: string) => ({
+    version: 1 as const,
+    kind: "page" as const,
+    pluginId: "example.tasks",
+    pageId: "task",
+    scope,
+    route: { version: 1, params: { taskId } },
+  });
+  const entry = (id: string, title: string, search: () => unknown) => ({
+    key: `example.tasks/${id}`,
+    pluginId: "example.tasks",
+    revision: "one",
+    id,
+    title,
+    search: search as () => SearchSupplementResult,
+  });
+  const open = vi.fn();
+  const tasks = entry("tasks", "Tasks", () => ({
+    items: [
+      { id: "a", label: "Ship zebra", target: target("a") },
+      { id: "b", label: "Zebra notes", target: target("b") },
+    ],
+  }));
+  const broken = entry("broken", "Broken", () => {
+    throw new Error("down");
+  });
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="zebra"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [tasks, broken],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    const group = await screen.findByRole("group", { name: "Tasks" });
+    expect(
+      within(group)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Zebra notes/),
+      expect.stringMatching(/^Ship zebra/),
+    ]);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      tasks,
+      expect.objectContaining({
+        route: { version: 1, params: { taskId: "b" } },
+      }),
+    );
+    const failed = await screen.findByRole("group", { name: "Broken" });
+    expect(failed).toHaveTextContent("Could not load Broken.");
+    expect(failed).not.toHaveTextContent("Part of a name");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("holds Enter and offers no Ask while a plugin still answers, then opens its row", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    agent = keypair();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    query: () => Promise.resolve([]),
+  });
+  const source = owner.session.agentChoices;
+  const picked = { pubkey: agent.pubkey, name: "Aria", managed: true };
+  const choices = {
+    ...source.snapshot(),
+    complete: true,
+    identities: [picked],
+    selectable: [picked],
+    archives: { status: "unavailable", archived: [] },
+  } as ReturnType<typeof source.snapshot>;
+  const session = {
+    ...owner.session,
+    agentChoices: {
+      ...source,
+      snapshot: () => choices,
+      subscribe: () => () => {},
+      retain: () => () => {},
+      ensure: () => {},
+    },
+  } as typeof owner.session;
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let answer = (_: SearchSupplementResult) => {};
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+  };
+  const open = vi.fn();
+  const openAsk = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={session}
+        query="zebra"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={vi.fn()}
+        openConversation={vi.fn()}
+        openAsk={openAsk}
+        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    expect(screen.queryByRole("option", { name: /Ask/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openAsk).not.toHaveBeenCalled();
+    await act(async () =>
+      answer({
+        items: [
+          {
+            id: "task",
+            label: "Zebra release",
+            target: {
+              version: 1,
+              kind: "page",
+              pluginId: "example.tasks",
+              pageId: "task",
+              scope,
+            },
+          },
+        ],
+      }),
+    );
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(openAsk).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("offers no Ask for a question-like query while a plugin still answers", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    agent = keypair();
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    query: () => Promise.resolve([]),
+  });
+  const source = owner.session.agentChoices;
+  const picked = { pubkey: agent.pubkey, name: "Aria", managed: true };
+  const choices = {
+    ...source.snapshot(),
+    complete: true,
+    identities: [picked],
+    selectable: [picked],
+    archives: { status: "unavailable", archived: [] },
+  } as ReturnType<typeof source.snapshot>;
+  const session = {
+    ...owner.session,
+    agentChoices: {
+      ...source,
+      snapshot: () => choices,
+      subscribe: () => () => {},
+      retain: () => () => {},
+      ensure: () => {},
+    },
+  } as typeof owner.session;
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  let answer = (_: SearchSupplementResult) => {};
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+  };
+  try {
+    render(
+      <SearchResults
+        session={session}
+        query="how do we rotate keys"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open: vi.fn(),
+        }}
+        openNewMessage={vi.fn()}
+        openConversation={vi.fn()}
+        openAsk={vi.fn()}
+        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    expect(screen.queryByRole("group", { name: "Ask Aria" })).toBeNull();
+    await act(async () => answer({ items: [] }));
+    // Once the plugin answers, the question is offered to the agent.
+    await screen.findByRole("group", { name: "Ask Aria" });
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("drops a plugin row chosen while it refreshes once the Filters guide opens", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = {
+    id: "task",
+    label: "Zebra release",
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId: "task",
+      scope,
+    },
+  };
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? { items: [row] }
+        : new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const open = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="zebra release"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        supplements={{
+          entries: [entry],
+          scope,
+          pagePresentation: () => ({ icon: ChatCircleIcon }),
+          open,
+        }}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    await screen.findByRole("group", { name: "Tasks" });
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await screen.findByRole("group", { name: "Filters" });
+    await act(async () => answer({ items: [row] }));
+    // The row is still there, but the guide the user turned to stays open.
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "Filters" })).toBeInTheDocument();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("keeps a chosen plugin group in Peek past the Enter wait until its restarted search answers", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = (id: string, label: string) => ({
+    id,
+    label,
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId: "task",
+      scope,
+    },
+  });
+  let changed = () => {};
+  const asked: { query: string; at: number }[] = [];
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: ({ query }: { query: string }) => {
+      asked.push({ query, at: Date.now() });
+      if (query === "zebra") return { items: [row("a", "Zebra")] };
+      // The first search for the new text stalls; the one a change notice
+      // starts answers after a short lookup.
+      return asked.filter((ask) => ask.query === query).length === 1
+        ? new Promise<SearchSupplementResult>(() => {})
+        : new Promise<SearchSupplementResult>((resolve) =>
+            setTimeout(
+              () => resolve({ items: [row("b", "Zebra release")] }),
+              275,
+            ),
+          );
+    },
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const results = (query: string) => (
+    <SearchResults
+      session={owner.session}
+      query={query}
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: () => ({ icon: ChatCircleIcon }),
+        open: () => {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  const shown = () =>
+    screen.getByRole("button", { pressed: true }).textContent ?? "";
+  try {
+    const { rerender } = render(results("zebra"));
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    fireEvent.click(screen.getByRole("button", { name: /^Tasks/ }));
+    expect(shown()).toMatch(/^Tasks/);
+    rerender(results("zebra release"));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    const start = asked.find(({ query }) => query === "zebra release")?.at;
+    assert(start !== undefined);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(start + 750 - Date.now()),
+    );
+    await act(async () => changed());
+    // Enter and Ask stop waiting at the deadline, but the group the user
+    // chose waits for the search still running.
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(start + SUPPLEMENT_WAIT + 1 - Date.now()),
+    );
+    expect(shown()).toMatch(/^Tasks/);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(start + 750 + 275 - Date.now()),
+    );
+    expect(shown()).toMatch(/^Tasks/);
+    expect(
+      within(screen.getByRole("group", { name: "Tasks" })).getByRole("option"),
+    ).toHaveTextContent("Zebra release");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("keeps a chosen plugin group in Peek while it answers again for the same text", async () => {
+  const relay = keypair();
+  const viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    async query() {
+      return [];
+    },
+  });
+  const scope = { viewer: viewer.pubkey, communityOrigin: "wss://relay.test" };
+  const row = (pageId: string) => ({
+    id: pageId,
+    label: "Zebra release",
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.tasks",
+      pageId,
+      scope,
+    },
+  });
+  let changed = () => {};
+  let answer = (_: SearchSupplementResult) => {};
+  let calls = 0;
+  const entry = {
+    key: "example.tasks/tasks",
+    pluginId: "example.tasks",
+    revision: "one",
+    id: "tasks",
+    title: "Tasks",
+    search: () =>
+      ++calls === 1
+        ? { items: [row("old")] }
+        : new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+    subscribe: (listener: () => void) => {
+      changed = listener;
+      return () => {};
+    },
+  };
+  const results = (pages: readonly string[]) => (
+    <SearchResults
+      session={owner.session}
+      query="zebra release"
+      onQueryChange={() => {}}
+      input={createRef()}
+      pages={[]}
+      supplements={{
+        entries: [entry],
+        scope,
+        pagePresentation: (target) =>
+          pages.includes(target.pageId) ? { icon: ChatCircleIcon } : undefined,
+        open: () => {},
+      }}
+      openNewMessage={() => {}}
+      openConversation={() => {}}
+    />
+  );
+  const shown = () =>
+    screen.getByRole("button", { pressed: true }).textContent ?? "";
+  try {
+    const { rerender } = render(results(["old", "new"]));
+    await screen.findByRole("group", { name: "Tasks" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Tasks/ }));
+    expect(shown()).toMatch(/^Tasks/);
+    // The plugin is replacing its page: it notifies, and the old page goes.
+    await act(async () => {
+      changed();
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    rerender(results(["new"]));
+    expect(shown()).toMatch(/^Tasks/);
+    expect(screen.getByText("Searching Tasks…")).toBeVisible();
+    await act(async () => answer({ items: [row("new")] }));
+    expect(shown()).toMatch(/^Tasks/);
+    expect(
+      within(screen.getByRole("group", { name: "Tasks" })).getByRole("option"),
+    ).toHaveTextContent("Zebra release");
   } finally {
     cleanup();
     owner.dispose();

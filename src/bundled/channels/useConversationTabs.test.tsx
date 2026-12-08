@@ -308,7 +308,7 @@ it("retained offline tabs can close and open threads without activating connecte
     channels: {
       list: () => ({ channels }),
       window: () => ({
-        rows: [{ id: "root", content: "Original message title" }],
+        rows: [{ id: "root", content: "\\#weekly was **better**" }],
       }),
     },
   } as unknown as RelaySession;
@@ -360,7 +360,7 @@ it("retained offline tabs can close and open threads without activating connecte
     h.result.current.workspace.items.find(
       (tab) => tab.id === "thread:alpha:hint",
     )?.label;
-  expect(label()).toBe("Original message title");
+  expect(label()).toBe("#weekly was better");
   // A given name replaces the root's text until it is cleared.
   act(() => {
     channelTabs(session).rename("alpha", "root", "Launch plan");
@@ -369,7 +369,7 @@ it("retained offline tabs can close and open threads without activating connecte
   act(() => {
     channelTabs(session).rename("alpha", "root", "");
   });
-  expect(label()).toBe("Original message title");
+  expect(label()).toBe("#weekly was better");
   const staleOpen = h.result.current.workspace.openConversationThread;
   const staleCloseAll = h.result.current.workspace.closeAllTabs;
   h.unmount();
@@ -1389,6 +1389,177 @@ it("opens a linked thread from a readable channel through one stable opener", ()
     expect(h.result.current.workspace.openLinkedThread).toBe(open);
     h.unmount();
     expect(open("beta", "later", "later")).toBe(false);
+  } finally {
+    setThreadPlacementPreference("side");
+  }
+});
+
+it.each([
+  ["a literal hashtag", "#garden", "#garden"],
+  ["an escaped hashtag", "\\#garden", "#garden"],
+  [
+    "a linked channel label",
+    "[#garden](https://example.test/garden)",
+    "#garden",
+  ],
+  ["GFM strikethrough", "~~garden~~", "garden"],
+  [
+    "single- and double-tilde strikethrough",
+    "~garden~ and ~~orchard~~",
+    "garden and orchard",
+  ],
+  ["strikethrough in code", "`~~garden~~`", "~~garden~~"],
+  ["strikethrough before a spoiler", "~~<div>~~ ||secret||", "<div> [Spoiler]"],
+  [
+    "a link whose URL crosses the preview cutoff",
+    `[#garden](https://example.test/${"x".repeat(4090)})`,
+    "#garden",
+  ],
+  [
+    "an ordered-looking link label whose URL crosses the preview cutoff",
+    `[1. Plan](https://example.test/${"x".repeat(4090)})`,
+    "1. Plan",
+  ],
+  [
+    "a strikethrough-wrapped link whose URL crosses the preview cutoff",
+    `~~[#garden](https://example.test/${"x".repeat(4090)})~~`,
+    "#garden",
+  ],
+  [
+    "a leading BOM before a link whose URL crosses the preview cutoff",
+    `\uFEFF[#garden](https://example.test/${"x".repeat(4090)})`,
+    "#garden",
+  ],
+  ["a Markdown heading", "## garden", "garden"],
+  ["an empty root message", "", "Thread · Alpha"],
+  [
+    "the existing 80-character truncation",
+    "x".repeat(90),
+    `${"x".repeat(79)}…`,
+  ],
+] as const)(
+  "renders the generated thread tab for %s",
+  (_, content, expected) => {
+    setThreadPlacementPreference("main");
+    const channels = [{ id: "alpha", name: "Alpha" }];
+    const channelList = { channels };
+    const rootWindow = { rows: [{ id: "root", content }] };
+    const session = {
+      viewer: "viewer",
+      channels: {
+        list: () => channelList,
+        window: () => rootWindow,
+      },
+    } as unknown as RelaySession;
+    const panelSnapshot: RegisteredPanel[] = [];
+    const panels = {
+      snapshot: () => panelSnapshot,
+      subscribe: () => () => {},
+    } as unknown as Panels;
+    const relaySnapshot = { status: "ready", session } as const;
+    const relay = {
+      snapshot: () => relaySnapshot,
+    } as unknown as RelayData;
+    let workspace!: ReturnType<typeof useConversationTabs>;
+    function Harness() {
+      const state = useChannelTabState(session, "alpha");
+      workspace = useConversationTabs({
+        profiles: new Map(),
+        state,
+        relay,
+        session,
+        panels,
+        current: channels[0],
+        channels,
+        scope: "scope:viewer",
+        conversationIcon: () => null,
+        leadingIds: [],
+        continuingVisit: true,
+        isLive: () => true,
+        openLink: () => false,
+        mainPane: true,
+      });
+      return (
+        <PanelWorkspace
+          main
+          label="Channel tabs"
+          value={workspace.selectedMain}
+          select={(id) =>
+            state.selectMain(id === "conversation" ? undefined : id)
+          }
+          items={[
+            { id: "conversation", label: "Conversation", content: null },
+            ...workspace.mainItems.map((item) => ({ ...item, content: null })),
+          ]}
+        />
+      );
+    }
+    try {
+      render(<Harness />);
+      act(() => {
+        expect(workspace.openLinkedThread("alpha", "root", "root")).toBe(true);
+      });
+      expect(screen.getByRole("tab", { name: expected })).toBeVisible();
+    } finally {
+      setThreadPlacementPreference("side");
+    }
+  },
+);
+
+it("updates a cached thread-tab label when its root content changes", () => {
+  setThreadPlacementPreference("main");
+  const channels = [{ id: "alpha", name: "Alpha" }];
+  const channelList = { channels };
+  let rootContent = "#garden";
+  const rootWindow = {
+    get rows() {
+      return [{ id: "root", content: rootContent }];
+    },
+  };
+  const session = {
+    viewer: "viewer",
+    channels: {
+      list: () => channelList,
+      window: () => rootWindow,
+    },
+  } as unknown as RelaySession;
+  const panelSnapshot: RegisteredPanel[] = [];
+  const panels = {
+    snapshot: () => panelSnapshot,
+    subscribe: () => () => {},
+  } as unknown as Panels;
+  const relaySnapshot = { status: "ready", session } as const;
+  const relay = { snapshot: () => relaySnapshot } as unknown as RelayData;
+  const h = renderHook(() => {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current: channels[0],
+      channels,
+      scope: "scope:viewer",
+      conversationIcon: () => null,
+      leadingIds: [],
+      continuingVisit: true,
+      isLive: () => true,
+      openLink: () => false,
+      mainPane: true,
+    });
+    return workspace;
+  });
+  try {
+    act(() => {
+      expect(h.result.current.openLinkedThread("alpha", "root", "root")).toBe(
+        true,
+      );
+    });
+    expect(h.result.current.mainItems[0]?.label).toBe("#garden");
+    rootContent = "#orchard";
+    h.rerender();
+    expect(h.result.current.mainItems[0]?.label).toBe("#orchard");
   } finally {
     setThreadPlacementPreference("side");
   }

@@ -53,6 +53,10 @@ const READABLE = new Set([
   "emoji",
 ]);
 
+/** Tags only the relay and clients use: proof of authorship, timing and
+ * client bookkeeping. A turn's event carries every other tag. */
+export const TRANSPORT_TAGS = new Set(["auth", "ms", "client-id"]);
+
 /** A message's tags for an agent to read. */
 export const readableTags = (tags: readonly (readonly string[])[]) =>
   tags.filter(([name]) => READABLE.has(name ?? ""));
@@ -77,9 +81,18 @@ export const CONTENT_LIMIT = 4000;
 export const contentFields = (
   content: string,
   tags: readonly (readonly string[])[],
+  /** The thread's root, in thread context: tags pointing at it say nothing
+   * the context does not. */
+  root?: string,
 ) => {
   const text = content.slice(0, CONTENT_LIMIT);
-  const readable = readableTags(tags);
+  const readable = readableTags(tags).filter(
+    ([name, value, , marker]) =>
+      !root ||
+      name !== "e" ||
+      (marker !== "root" && marker !== "reply") ||
+      value?.toLowerCase() !== root.toLowerCase(),
+  );
   const fit: (readonly string[])[] = [];
   let room = CONTENT_LIMIT - text.length;
   for (const tag of readable) {
@@ -95,22 +108,51 @@ export const contentFields = (
   };
 };
 
-/** The event a turn is for, then what it asks of the agent. */
+/** The event a turn is for; its content is what it asks of the agent. Its
+ * signature and transport tags stay out, and so does its channel, which
+ * `<context>` names. */
 export const eventBody = (
-  event: EventData,
-  request: string,
+  event: EventData & { sig?: string },
   names?: AuthorNames,
-) => `${quoted(withNames(event, names))}\nRequest: ${quoted(request)}`;
+) => {
+  const shown = Object.fromEntries(
+    Object.entries(event)
+      .filter(([key]) => key !== "sig")
+      .map(([key, value]) => [
+        key,
+        key === "tags"
+          ? (value as EventData["tags"]).filter(
+              ([name]) => name !== "h" && !TRANSPORT_TAGS.has(name ?? ""),
+            )
+          : value,
+      ]),
+  ) as EventData;
+  return quoted(withNames(shown, names));
+};
 
 /** Who sent the event in an `eventBody`, and its request; undefined for any
- * other text. */
+ * other text. Older sessions follow the event with a `Request:` line, and
+ * older still escape a record that names its `author` and `npub`. */
 export function readEventBody(body: string) {
-  const match = /^(\{[^\n]*\})\nRequest: ("[^\n]*")$/.exec(body);
-  if (!match?.[1] || !match[2]) return undefined;
+  const match = /^(\{[^\n]*\})(?:\nRequest: ("[^\n]*"))?$/.exec(body);
+  if (!match?.[1]) return undefined;
   try {
-    const event: unknown = JSON.parse(match[1]);
-    const request: unknown = JSON.parse(match[2]);
-    const pubkey = (event as { pubkey?: unknown } | null)?.pubkey;
+    const event = JSON.parse(match[1]) as {
+      pubkey?: unknown;
+      kind?: unknown;
+      content?: unknown;
+      author?: unknown;
+      npub?: unknown;
+    } | null;
+    // An `author` or `npub` marks an escaped record from before exact records.
+    const request: unknown =
+      match[2] === undefined
+        ? typeof event?.kind === "number" &&
+          event.author === undefined &&
+          event.npub === undefined &&
+          event.content
+        : JSON.parse(match[2]);
+    const pubkey = event?.pubkey;
     return typeof pubkey === "string" && typeof request === "string"
       ? { pubkey, request }
       : undefined;

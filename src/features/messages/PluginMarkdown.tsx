@@ -8,6 +8,7 @@ import {
   MarkdownSource,
   sharedComponents,
 } from "../markdown/MarkdownDocument";
+import type { MarkdownImageOptions } from "../markdown/image-options";
 import { buzzLinkTarget } from "../navigation/buzz-links";
 import type { Navigation } from "../navigation/controller";
 import type { RelaySession } from "../relay/session";
@@ -18,6 +19,8 @@ import { openFromPanel, PanelPane } from "../panels/opening-pane";
 export type MarkdownProps = {
   content: string;
   session?: RelaySession | undefined;
+  /** Enables HTTPS images for this document. */
+  images?: MarkdownImageOptions | undefined;
   /** Heading roles: message by default, document for a page's hierarchy. */
   scale?: "message" | "document" | undefined;
   /** True handles the link locally; false falls through to the host. */
@@ -28,6 +31,7 @@ export type MarkdownProps = {
 export function PluginMarkdown({
   content,
   session,
+  images,
   scale = "message",
   openLink,
   navigation,
@@ -45,6 +49,7 @@ export function PluginMarkdown({
       scale={scale}
       capabilities={{
         session,
+        images,
         openLink: (url) => {
           if (openLink?.(url)) return true;
           const scope = session?.viewer

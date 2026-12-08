@@ -144,14 +144,132 @@ async fn require_heic_grid_support(
     result
 }
 
+/// The relay refuses images over 25 megapixels (block/buzz check_image_pixels).
+const MAX_IMAGE_PIXELS: u64 = 25_000_000;
+
+/// The largest size with the same aspect ratio that the relay accepts, or
+/// None when the image already fits. Matches the web client's `fitPixels`.
+fn fit_pixels(width: u32, height: u32) -> Option<(u32, u32)> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= MAX_IMAGE_PIXELS {
+        return None;
+    }
+    let scale = (MAX_IMAGE_PIXELS as f64 / pixels as f64).sqrt();
+    let fit = |edge: u32| ((f64::from(edge) * scale).floor() as u32).max(1);
+    Some((fit(width), fit(height)))
+}
+
+/// Pixel size from a JPEG's frame header, read before the first scan. None
+/// when the header is malformed or the size is zero.
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..2)? != [0xff, 0xd8] {
+        return None;
+    }
+    let u16_at = |i: usize| Some(u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]));
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xff {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xff {
+            i += 1; // Fill byte.
+            continue;
+        }
+        // Standalone markers have no length; none belongs before the frame header.
+        if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd9) {
+            return None;
+        }
+        let length = usize::from(u16_at(i + 2)?);
+        if length < 2 || i + 2 + length > bytes.len() {
+            return None;
+        }
+        // SOF0-SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+        if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
+            if length < 8 {
+                return None;
+            }
+            let height = u32::from(u16_at(i + 5)?);
+            let width = u32::from(u16_at(i + 7)?);
+            return (width > 0 && height > 0).then_some((width, height));
+        }
+        if marker == 0xda {
+            return None;
+        }
+        i += 2 + length;
+    }
+    None
+}
+
+/// Scale a converted HEIC down to the relay's pixel limit. ffmpeg's automatic
+/// grid assembly can't take a -vf filter, so this is a second pass.
+async fn fit_jpeg(
+    program: &Path,
+    path: std::path::PathBuf,
+    directory: &Path,
+    cancelled: &mut oneshot::Receiver<()>,
+    limit: u64,
+) -> Result<std::path::PathBuf, PreparationError> {
+    let mut header = Vec::new();
+    tokio::fs::File::open(&path)
+        .await
+        .map_err(io_error)?
+        // Room for an ICC profile segment ahead of the frame header.
+        .take(1 << 20)
+        .read_to_end(&mut header)
+        .await
+        .map_err(io_error)?;
+    let (width, height) = jpeg_dimensions(&header).ok_or(PreparationError::Image)?;
+    let Some((width, height)) = fit_pixels(width, height) else {
+        return Ok(path);
+    };
+    let scaled = directory.join("scaled.jpg");
+    let mut cmd = ffmpeg_command(program);
+    cmd.args([
+        "-y",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "jpeg_pipe",
+        "-i",
+    ])
+    .arg(&path)
+    .args(["-map_metadata", "-1", "-frames:v", "1", "-vf"])
+    .arg(format!("scale={width}:{height}:flags=lanczos"))
+    .args(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-q:v", "2"])
+    .arg(&scaled)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    let child = spawn_conversion(&mut cmd)?;
+    wait_for_conversion(
+        child,
+        &scaled,
+        true,
+        cancelled,
+        Duration::from_secs(60),
+        limit,
+    )
+    .await?;
+    Ok(scaled)
+}
+
 fn spawn_conversion(cmd: &mut Command) -> Result<tokio::process::Child, PreparationError> {
     cmd.spawn().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             PreparationError::Ffmpeg
         } else {
-            io_error(err)
+            conversion_error("ffmpeg spawn", err)
         }
     })
+}
+
+fn conversion_error(stage: &str, error: std::io::Error) -> PreparationError {
+    eprintln!("Media preparation I/O error ({stage}): {error}");
+    PreparationError::Io
 }
 
 fn io_error(error: std::io::Error) -> PreparationError {
@@ -172,7 +290,7 @@ async fn wait_for_conversion(
     let mut monitor = tokio::time::interval(Duration::from_millis(250));
     let status = loop {
         tokio::select! {
-            status = child.wait() => break status.map_err(io_error),
+            status = child.wait() => break status.map_err(|err| conversion_error("ffmpeg wait", err)),
             _ = &mut *cancelled => { child.kill().await.ok(); return Err(PreparationError::Cancelled); },
             _ = &mut deadline => { child.kill().await.ok(); return Err(if image { PreparationError::Image } else { PreparationError::Video }); },
             _ = monitor.tick() => if output_size(output, limit).is_err() { child.kill().await.ok(); return Err(PreparationError::Size); },
@@ -367,6 +485,11 @@ async fn prepare_file_with_program(
         limit,
     )
     .await?;
+    let output = if image {
+        fit_jpeg(program, output, directory, cancelled, limit).await?
+    } else {
+        output
+    };
     let size = output.metadata().map_err(io_error)?.len();
     if size == 0 || size > limit {
         return Err(PreparationError::Size);
@@ -603,6 +726,78 @@ mod tests {
             String::from_utf8(dimensions.stdout).unwrap().trim(),
             "1536,1024"
         );
+    }
+
+    #[tokio::test]
+    async fn scales_heic_over_the_relay_pixel_limit() {
+        let _guard = CONVERSIONS.lock().await;
+        let Some(version) = media_tool_version("ffmpeg") else {
+            return;
+        };
+        if !supports_heic_grids(&version) {
+            eprintln!("skipping large HEIC conversion: ffmpeg 8+ required");
+            return;
+        }
+        // 6000x5000, a 30 megapixel tile grid.
+        let bytes = include_bytes!("../../../tests/fixtures/media/large.heic").to_vec();
+        let (_sender, mut cancelled) = oneshot::channel();
+        let (prepared, mime) = prepare(bytes, "image:mov", &mut cancelled).await.unwrap();
+        assert_eq!(mime, "image/jpeg");
+        if media_tool_version("ffprobe").is_none() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("prepared.jpg");
+        std::fs::write(&output, prepared).unwrap();
+        // Check with an independent decoder, not the parser under test.
+        let dimensions = std::process::Command::new(crate::host_command::resolve_program(
+            "ffprobe",
+            &crate::host_command::effective_path(),
+        ))
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(output)
+        .output()
+        .expect("conversion tests require ffprobe");
+        assert!(dimensions.status.success());
+        assert_eq!(
+            String::from_utf8(dimensions.stdout).unwrap().trim(),
+            "5477,4564"
+        );
+    }
+
+    #[test]
+    fn reads_jpeg_size_only_from_a_well_formed_frame_header() {
+        // SOF0, 8-bit, height 5000, width 6000, one component.
+        let sof = [0xff, 0xc0, 0, 11, 8, 0x13, 0x88, 0x17, 0x70, 1, 1, 0x11, 0];
+        let jpeg = |segments: &[&[u8]]| [&[0xff, 0xd8][..], &segments.concat()].concat();
+        assert_eq!(jpeg_dimensions(&jpeg(&[&sof])), Some((6000, 5000)));
+        let app2 = [&[0xff, 0xe2, 0, 6][..], b"ICC_"].concat();
+        assert_eq!(jpeg_dimensions(&jpeg(&[&app2, &sof])), Some((6000, 5000)));
+        // A frame header too short to hold a size.
+        assert_eq!(
+            jpeg_dimensions(&jpeg(&[&[0xff, 0xc0, 0, 2, 8, 0x17, 0x70, 0x13, 0x88]])),
+            None
+        );
+        // Zero height, and a standalone EOI read as a segment.
+        let mut zero = sof;
+        zero[5] = 0;
+        zero[6] = 0;
+        assert_eq!(jpeg_dimensions(&jpeg(&[&zero])), None);
+        assert_eq!(jpeg_dimensions(&jpeg(&[&[0xff, 0xd9, 0, 2], &sof])), None);
+    }
+
+    #[test]
+    fn fits_pixels_at_the_relay_limit() {
+        assert_eq!(fit_pixels(5000, 5000), None);
+        assert_eq!(fit_pixels(5001, 5000), Some((5000, 4999)));
+        assert_eq!(fit_pixels(8064, 6048), Some((5773, 4330)));
     }
 
     #[tokio::test]

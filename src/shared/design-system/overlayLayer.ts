@@ -25,6 +25,8 @@ export function behindModal(element: Element | null) {
  * z-index. Reuse popup semantics and Base UI's rendered lifetime, not a second
  * overlay registry. Inline lists, toasts and supplemental previews aren't popups.
  * The element's `own` popup, and popups nested in its portal, don't cover it.
+ * A popup marked `data-overlay-ambient` floats beside ongoing work, as a tour
+ * does, and covers nothing.
  */
 export function behindActiveOverlay(element: Element, own?: Element | null) {
   const document = element.ownerDocument;
@@ -54,7 +56,9 @@ export function behindActiveOverlay(element: Element, own?: Element | null) {
     if (
       popup.contains(element) ||
       owned?.contains(popup) ||
-      popup.closest(`${unavailable}, [popover="manual"]`)
+      popup.closest(
+        `${unavailable}, [popover="manual"], [data-overlay-ambient]`,
+      )
     )
       return false;
     const portal = popup.closest("[data-base-ui-portal]");

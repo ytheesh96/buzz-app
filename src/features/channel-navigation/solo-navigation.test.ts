@@ -529,6 +529,17 @@ it("matches disabled plugins by exact id without misclassifying an uninstalled p
   expect([...snapshot.managed]).toEqual(["owned", "shared", "prefix"]);
 });
 
+it("gives plugins only the plugin manager's snapshot and subscribe", () => {
+  const h = fixture();
+  const service = h.root.extend({
+    pluginOwner: { id: "example", revision: "one" },
+  }).soloNavigation as unknown as Record<string, unknown>;
+  const plugins = service.plugins as Record<string, unknown>;
+  expect(Object.keys(plugins).sort()).toEqual(["snapshot", "subscribe"]);
+  expect(plugins.installImport).toBeUndefined();
+  expect(plugins.change).toBeUndefined();
+});
+
 it("keeps disabled chats ordinary through loading, re-enable, and reconnect", async () => {
   const h = fixture();
   const active = {
@@ -802,6 +813,95 @@ it("prefers a ready openWorkspace source over an earlier unready one and allows 
     ready.binding(),
     "created-workspace",
   );
+});
+
+it("routes openCreatedWorkspace using a card-hosted Solo region's sidebar order without surfacing hidden sources", async () => {
+  const { SidebarSectionsService } = await import("./sidebar-sections-service");
+  const { writeView } = await import("../../shared/view-state");
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+  });
+  try {
+    const h = fixture();
+    new SidebarSectionsService(h.root);
+    const firstOpen = vi.fn(async () => {});
+    const cardOpen = vi.fn(async () => {});
+    await h.register(
+      {
+        order: 0,
+        id: "first",
+        composeWorkspaces: true,
+        openWorkspace: firstOpen,
+      },
+      "first",
+    );
+    const cardSource = await h.register(
+      { order: 1, id: "board", title: "Board", openWorkspace: cardOpen },
+      "board",
+    );
+    const passive = await h.register(
+      { order: -1, id: "passive", title: "Passive" },
+      "board",
+    );
+    const cardFiber = h.root
+      .extend({ pluginOwner: { id: "board", revision: "one" } })
+      .plugin((ctx) => {
+        ctx.sidebarSections?.registerCard?.({
+          id: "passive-card",
+          title: "Passive",
+          soloRegion: passive.handle,
+        });
+        ctx.sidebarSections?.registerCard?.({
+          id: "board-card",
+          title: "Board",
+          soloRegion: cardSource.handle,
+        });
+      });
+    await cardFiber.await();
+
+    // Moving the card ahead of the classic Solo region puts it first for created workspaces.
+    writeView(cardSource.binding().scope, "channel-sidebar", {
+      soloRegionOrder: ["solo-region:first/first"],
+      contributionOrder: [
+        "plugin:board/passive-card",
+        "plugin:board/board-card",
+        "solo-region:first/first",
+      ],
+    });
+    await expect(
+      h.service.openCreatedWorkspace("created-workspace"),
+    ).resolves.toBe(true);
+    expect(cardOpen).toHaveBeenCalledExactlyOnceWith(
+      cardSource.binding(),
+      "created-workspace",
+    );
+    expect(firstOpen).not.toHaveBeenCalled();
+
+    // A passive card must not displace the ordinary workspace composer when the other card hides.
+    cardOpen.mockClear();
+    cardSource.update({
+      status: "ready",
+      binding: cardSource.binding(),
+      revision: 2,
+      hidden: true,
+    });
+    await expect(
+      h.service.openCreatedWorkspace("second-workspace"),
+    ).resolves.toBe(true);
+    expect(cardOpen).not.toHaveBeenCalled();
+    expect(firstOpen).toHaveBeenCalledTimes(1);
+
+    await cardFiber.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each(["starting", "failed", "paused", "stale"] as const)(

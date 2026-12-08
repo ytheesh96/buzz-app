@@ -1,4 +1,3 @@
-import { threadBinding } from "../relay/thread-window";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
@@ -38,9 +37,11 @@ import {
   metadata,
   roster,
   signed,
+  threadWindowPage,
 } from "../relay/testing";
 import { composerDOMFixture } from "../messages/composer-testing";
 import { readView, writeView } from "../../shared/view-state";
+import { MENTION_END_KEYS } from "../messages/mention-draft";
 
 // jsdom has no measured viewport. Keep real rows/composer/services, replacing
 // only virtualization geometry; browser acceptance covers actual layout.
@@ -48,7 +49,15 @@ vi.mock("virtua", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
   return {
     Virtualizer: forwardRef(function Virtualizer(
-      { children }: { children: import("react").ReactNode },
+      {
+        children,
+        data = [],
+      }: {
+        children:
+          | import("react").ReactNode
+          | ((row: unknown, index: number) => import("react").ReactNode);
+        data?: readonly unknown[];
+      },
       ref,
     ) {
       useImperativeHandle(ref, () => ({
@@ -59,7 +68,11 @@ vi.mock("virtua", async () => {
         scrollToIndex() {},
         scrollTo() {},
       }));
-      return <div>{children}</div>;
+      return (
+        <div>
+          {typeof children === "function" ? data.map(children) : children}
+        </div>
+      );
     }),
   };
 });
@@ -127,42 +140,20 @@ function fixture(upload?: () => Promise<UploadedAttachment>) {
                 historyStarted();
                 await historyGate;
               }
-              const found = events.filter(
-                (event) =>
-                  matchesEvent(event, filter) &&
-                  (filter.thread_cursor === undefined ||
-                    event.created_at > filter.thread_cursor ||
-                    (event.created_at === filter.thread_cursor &&
-                      event.id > (filter.thread_cursor_id ?? ""))),
+              if (filter.thread_window)
+                return threadWindowPage(
+                  {
+                    relay: relayKey,
+                    scope: "https://relay.test",
+                    viewer: viewer.pubkey,
+                  },
+                  filter,
+                  events,
+                );
+              const found = events.filter((event) =>
+                matchesEvent(event, filter),
               );
               const channelId = filter["#h"]?.[0];
-              const rootId = filter["#e"]?.[0];
-              if (filter.thread_window && channelId && rootId)
-                return [
-                  ...found,
-                  signed(relayKey, {
-                    kind: 39007,
-                    created_at: 30,
-                    tags: [
-                      [
-                        "d",
-                        await threadBinding(
-                          filter,
-                          "https://relay.test",
-                          viewer.pubkey,
-                        ),
-                      ],
-                      ["h", channelId],
-                      ["e", rootId],
-                    ],
-                    content: JSON.stringify({
-                      version: 1,
-                      direction: "older",
-                      has_more: false,
-                      next_cursor: null,
-                    }),
-                  }),
-                ];
               if (filter.top_level && channelId) {
                 const ordered = found.sort(
                   (a, b) =>
@@ -516,6 +507,12 @@ it.each([false, true])(
     );
     const region = screen.getByRole("region", { name: "Draft for #Design" });
     await within(region).findByRole("textbox");
+    // A thread's composer sends once its thread has loaded.
+    await waitFor(() =>
+      expect(
+        within(region).getByRole("button", { name: "Send message" }),
+      ).toBeEnabled(),
+    );
     vi.useFakeTimers();
     fireEvent.click(
       within(region).getByRole("button", { name: "Send message" }),
@@ -839,6 +836,7 @@ it("dismisses mention suggestions without closing the draft preview", async () =
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }: { text: string; start: number }) =>

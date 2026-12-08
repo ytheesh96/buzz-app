@@ -7,6 +7,7 @@ import {
   identityErrors,
 } from "./contract";
 import { gatewayDescriptor, type GatewayDescriptor } from "./descriptor";
+import { freezeArray } from "../../../shared/freeze-array.ts";
 
 // One owner decides, per local agent membership, whether its inference goes
 // through the agent gateway. Only an origin the descriptor doesn't name
@@ -247,7 +248,7 @@ export class GatewayRoutes {
    * before feeding memberships. */
   selectHarnesses(selection: Promise<readonly string[] | undefined>) {
     const settled = selection
-      .catch(() => Object.freeze([]))
+      .catch(() => freezeArray([]))
       .then((list) => {
         if (this.selection !== settled) return list;
         this.selection = list;
@@ -628,7 +629,7 @@ async function probeOnce(
   )
     return { reason: "gateway_error" };
   return Object.freeze({
-    harnesses: Object.freeze([...new Set<string>(harnesses)]),
+    harnesses: freezeArray([...new Set<string>(harnesses)]),
   });
 }
 /** A harness name a type declares and the gateway's flag lists. */

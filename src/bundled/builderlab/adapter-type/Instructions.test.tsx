@@ -1362,18 +1362,11 @@ it("saves model and instructions together through one footer action", async () =
 
 it("keeps runtime settings available without loading Builderlab configuration", async () => {
   const h = await fixture();
-  render(
-    <h.Tab
-      agent={agent()}
-      save={vi.fn()}
-      settingsSection="runtime"
-      settingsContent={<p>Agent settings</p>}
-    />,
-    { wrapper: StrictMode },
-  );
+  render(<h.Tab agent={agent()} save={vi.fn()} settingsSection="runtime" />, {
+    wrapper: StrictMode,
+  });
   expect(screen.getByText("Workspace")).toBeVisible();
   expect(screen.getByText("One session per thread")).toBeVisible();
-  expect(screen.getByText("Agent settings")).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "Instructions" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
   expect(h.request).not.toHaveBeenCalled();

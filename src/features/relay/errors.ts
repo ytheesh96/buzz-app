@@ -49,6 +49,22 @@ const NATIVE_TRANSIENT = new Set([
   "network-unavailable",
   "network-timeout",
 ]);
+/** The shapes V8, JavaScriptCore and SpiderMonkey give the TypeError they
+ * throw for a bad value in our own code: `x is not a function`, `undefined is
+ * not an object`, `Cannot read properties of undefined`, `x is undefined`.
+ * fetch's network TypeError ("Failed to fetch", "Load failed", "NetworkError
+ * when attempting to fetch resource.") and WebKit's NSURLError text ("The
+ * network connection was lost.") never take them. */
+const CODE_TYPE_ERROR =
+  /\bis not (?:a function|a constructor|an object|iterable|defined)\b|\bis (?:undefined|null)\b|^Cannot (?:read|set|destructure|convert|access|assign|create|use)\b|^can't (?:access|assign|convert|define|redefine|delete)\b|^Illegal invocation\b|^Assignment to constant\b/;
+
+/** A TypeError that fetch would not raise: a bug in this code, or an engine
+ * missing an API it uses. Engines word network failures too many ways to
+ * list, so an unknown TypeError stays a network failure. */
+function isCodeTypeError(error: unknown): boolean {
+  return error instanceof TypeError && CODE_TYPE_ERROR.test(error.message);
+}
+
 /** True when trying the same read again can succeed without anyone acting:
  * the relay or network was unavailable, slow, or the read was cancelled. A
  * denial, an invalid response or a deterministic local check is not. */
@@ -58,7 +74,7 @@ export function isTransientFailure(error: unknown): boolean {
   if (typeof error === "string") return NATIVE_TRANSIENT.has(error);
   // fetch rejects with TypeError when the network is unreachable.
   if (
-    error instanceof TypeError ||
+    (error instanceof TypeError && !isCodeTypeError(error)) ||
     (error instanceof Error &&
       (error.name === "AbortError" ||
         error.name === "TimeoutError" ||

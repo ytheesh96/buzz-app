@@ -63,15 +63,6 @@ export function ManagedPlugins({
 }) {
   const [reviewingId, setReviewingId] = useState<string>();
   const trigger = useRef<HTMLElement | null>(null);
-  // Opening Settings after a failed first fetch retries once, so restored
-  // connectivity shows up without waiting for the next scheduled attempt.
-  const retried = useRef(false);
-  const unavailable = !!plugins.imports && managed?.status === "unavailable";
-  useEffect(() => {
-    if (!unavailable || busy || retried.current) return;
-    retried.current = true;
-    void plugins.refreshManaged();
-  }, [unavailable, busy, plugins]);
   if (!plugins.imports || !managed) return null;
   const source = managed.status === "ready" ? managed.source : "";
   const reviewingEntry =
@@ -338,7 +329,7 @@ export function ManagedPluginReview({
   recheck?: (() => string | undefined) | undefined;
   /** Marks the install as confirmed until the returned function runs. */
   confirm?: (() => () => void) | undefined;
-  returnFocus: () => HTMLElement | null;
+  returnFocus: () => HTMLElement | false | null;
   /** Reports whether the install added the plugin or replaced one present as it started. */
   onInstalled?: (outcome: "installed" | "updated") => void;
   /** Shows the installed plugin a refusal names. */

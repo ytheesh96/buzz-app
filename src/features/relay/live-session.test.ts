@@ -24,6 +24,7 @@ import {
   roster,
   scriptedTransport,
   signed,
+  threadWindowQuery,
 } from "./testing";
 
 it("clears retained repository homes on live recovery, cache clearing, and disposal", async () => {
@@ -440,7 +441,10 @@ function reconnectHarness(
   const relay = keypair(),
     viewer = keypair(),
     alice = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, scripted);
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, {
+    scope: "https://relay.example",
+    ...scripted,
+  });
   let live!: LiveCallbacks;
   /** Every read sent, membership notice reads included. */
   const queries: (readonly ReadFilter[])[] = [];
@@ -576,6 +580,7 @@ function reconnectHarness(
   return {
     owner,
     relay,
+    viewer,
     alice,
     wire,
     queries,
@@ -599,13 +604,100 @@ function reconnectHarness(
 }
 type ReconnectHarness = ReturnType<typeof reconnectHarness>;
 
+it("starts a deferred head when ensure precedes subscription at the prepared window limit", async () => {
+  const h = reconnectHarness({ maxWindows: 3 });
+  const { channels, live } = h.owner.session;
+  const prior = ["c", "d", "e"];
+  const target = "f";
+  const stops: (() => void)[] = [];
+  const headState = (id: string) =>
+    live.snapshot().heads.find((head) => head.channelId === id)?.state;
+  try {
+    await h.list([...prior.slice(1), target]);
+    expect(channels.list().status).toBe("ready");
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established([...prior, target]);
+    await flush();
+    expect(headState(target), "the unopened live target is deferred").toBe(
+      "deferred",
+    );
+
+    for (const id of prior) {
+      stops.push(channels.subscribeWindow(id, () => {}));
+      channels.ensure(id);
+      await flush();
+      const row = message(h.alice, id, "Earlier reader", 70);
+      h.read(id).respond(h.page("head", [row], null, id));
+      await flush();
+      expect(channels.window(id)).toMatchObject({
+        status: "ready",
+        rows: [{ id: row.id }],
+      });
+      expect(headState(id)).toBe("verified");
+    }
+    expect(h.owner.retainedChannels()).toEqual(prior);
+    expect(channels.window(target)).toMatchObject({ status: "idle", rows: [] });
+    expect(channels.window(target).freshness).toBeUndefined();
+    expect(h.reads()).toHaveLength(0);
+    expect(headState(target)).toBe("deferred");
+
+    // useChannelWindow registers its ensure effect before the store subscription.
+    const queryStart = h.queries.length;
+    channels.ensure(target);
+    stops.push(channels.subscribeWindow(target, () => {}));
+    await flush();
+    expect(
+      {
+        reads: h.reads().map(({ filters }) => filters[0]),
+        window: channels.window(target).status,
+        recovery: headState(target),
+      },
+      "ensure before subscribe must start the fourth head instead of leaving the window idle and recovery deferred",
+    ).toMatchObject({
+      reads: [{ "#h": [target], top_level: true }],
+      window: "loading",
+      recovery: "pending",
+    });
+    const row = message(h.alice, target, "New reader", 71);
+    h.read(target).respond(h.page("head", [row], null, target));
+    await flush();
+    expect(channels.window(target)).toMatchObject({
+      status: "ready",
+      freshness: "verified",
+      rows: [{ id: row.id }],
+    });
+    expect(headState(target)).toBe("verified");
+    expect(h.owner.retainedChannels()).toEqual([...prior, target]);
+    for (const id of prior) expect(channels.window(id).status).toBe("ready");
+    expect(
+      h.queries
+        .slice(queryStart)
+        .flat()
+        .filter((filter) => filter.top_level),
+    ).toMatchObject([{ "#h": [target], top_level: true }]);
+
+    const queriesBeforeRelease = h.queries.length;
+    stops.shift()?.();
+    await flush();
+    expect(h.owner.retainedChannels()).toEqual([...prior.slice(1), target]);
+    expect(channels.window("c").status).toBe("idle");
+    expect(h.queries).toHaveLength(queriesBeforeRelease);
+    expect(h.reads()).toHaveLength(0);
+  } finally {
+    for (const stop of stops) stop();
+    h.owner.dispose();
+  }
+});
+
 it("a reconnect catch-up head newer than every loaded row pages back until it reaches one", async () => {
   // Live replay covers minutes. The head alone would leave the loaded rows on
   // screen with a silent gap before it; each page merges as it lands.
   const h = reconnectHarness();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   try {
+    const bob = keypair();
     const seen = message(h.alice, "c", "seen", 10),
-      between = message(h.alice, "c", "between", 20),
+      between = message(bob, "c", "between", 20),
       missed = message(h.alice, "c", "missed", 30),
       old = message(h.alice, "c", "old", 5);
     await h.reconnect(seen);
@@ -620,6 +712,12 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
     older.respond(h.page(h.cursor(missed), [between, seen], seen));
     await flush();
     expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
+    expect(h.queries.flat()).toContainEqual(
+      expect.objectContaining({
+        kinds: [0],
+        authors: expect.arrayContaining([bob.pubkey]),
+      }),
+    );
     expect(h.window()).toMatchObject({
       status: "ready",
       freshness: "verified",
@@ -636,6 +734,7 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
     expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
   } finally {
     h.owner.dispose();
+    random.mockRestore();
   }
 });
 
@@ -2342,6 +2441,24 @@ describe("a reconnect whose replay was continuous", () => {
     }
   });
 
+  const threadAnswer = (
+    h: ReconnectHarness,
+    filters: readonly ReadFilter[],
+    events: readonly RelayEvent[],
+  ) =>
+    threadWindowQuery(
+      {
+        relay: h.relay,
+        scope: "https://relay.example",
+        viewer: h.viewer.pubkey,
+      },
+      filters,
+      events,
+    ) ??
+    Promise.resolve(
+      events.filter((event) => filters.some((f) => f.ids?.includes(event.id))),
+    );
+
   it("refreshes an open thread only when its channel's replay was cut", async () => {
     const h = reconnectHarness();
     try {
@@ -2355,13 +2472,12 @@ describe("a reconnect whose replay was continuous", () => {
           if (!h.wire.pending.length) quiet++;
           else quiet = 0;
           for (const entry of h.wire.pending.splice(0))
-            entry.respond(
-              entry.filters[0]?.ids?.includes(root.id) ? [root] : [],
-            );
+            entry.respond(await threadAnswer(h, entry.filters, [root]));
         }
       };
-      void thread.refresh();
+      const loaded = thread.refresh();
       await answer();
+      await loaded;
       expect(thread.snapshot().status).toBe("ready");
       const threadReads = () =>
         h.queries.filter((filters) =>
@@ -2404,12 +2520,9 @@ describe("a reconnect whose replay was continuous", () => {
           if (!h.wire.pending.length) quiet++;
           else quiet = 0;
           for (const entry of h.wire.pending.splice(0))
-            entry.respond([
-              ...(entry.filters[0]?.ids?.includes(root.id) ? [root] : []),
-              ...(entry.filters.some((f) => f["#e"]?.includes(root.id))
-                ? replies
-                : []),
-            ]);
+            entry.respond(
+              await threadAnswer(h, entry.filters, [root, ...replies]),
+            );
         }
       };
       const threadReads = () =>
@@ -2418,8 +2531,9 @@ describe("a reconnect whose replay was continuous", () => {
             (f) => f.ids?.includes(root.id) || f["#e"]?.includes(root.id),
           ),
         );
-      void thread.refresh();
+      const loaded = thread.refresh();
       await answer();
+      await loaded;
       expect(thread.snapshot().status).toBe("ready");
       // A reply the live stream dropped before the replay window.
       const reply = message(h.alice, "c", "reply", 20, [
@@ -2439,10 +2553,12 @@ describe("a reconnect whose replay was continuous", () => {
       await resume(h, [], true);
       await answer();
       expect(threadReads().length).toBeGreaterThan(0);
-      expect(thread.snapshot().status).toBe("ready");
-      expect(thread.snapshot().replies.map((row) => row.id)).toEqual([
-        reply.id,
-      ]);
+      await vi.waitFor(() => {
+        expect(thread.snapshot().status).toBe("ready");
+        expect(thread.snapshot().replies.map((row) => row.id)).toEqual([
+          reply.id,
+        ]);
+      });
       thread.dispose();
     } finally {
       h.owner.dispose();
@@ -2465,9 +2581,7 @@ describe("a reconnect whose replay was continuous", () => {
             if (!h.wire.pending.length) quiet++;
             else quiet = 0;
             for (const entry of h.wire.pending.splice(0))
-              entry.respond(
-                entry.filters[0]?.ids?.includes(root.id) ? [root] : [],
-              );
+              entry.respond(await threadAnswer(h, entry.filters, [root]));
           }
         };
         const threadReads = () =>
@@ -2476,18 +2590,19 @@ describe("a reconnect whose replay was continuous", () => {
               (f) => f.ids?.includes(root.id) || f["#e"]?.includes(root.id),
             ),
           );
+        const refresh = async () => {
+          const loaded = thread.refresh();
+          await answer();
+          await loaded;
+        };
         if (change === "a refresh during the outage") {
-          void thread.refresh();
-          await answer();
+          await refresh();
           await h.drop();
-          void thread.refresh();
-          await answer();
+          await refresh();
         } else {
-          void thread.refresh();
-          await answer();
+          await refresh();
           await h.drop();
-          void thread.refresh();
-          await answer();
+          await refresh();
           // A connection that drops before it establishes the channel: the
           // second drop keeps what the first took.
           h.live.state({ status: "connected", routes: [] });
@@ -2499,7 +2614,7 @@ describe("a reconnect whose replay was continuous", () => {
         await resume(h, [], true);
         await answer();
         expect(threadReads().length).toBeGreaterThan(0);
-        expect(thread.snapshot().status).toBe("ready");
+        await vi.waitFor(() => expect(thread.snapshot().status).toBe("ready"));
         thread.dispose();
       } finally {
         h.owner.dispose();
@@ -2524,14 +2639,12 @@ describe("a reconnect whose replay was continuous", () => {
             for (const entry of h.wire.pending.splice(0))
               if (fail && entry.filters[0]?.ids?.includes(root.id))
                 entry.fail(new Error("Relay request failed"));
-              else
-                entry.respond(
-                  entry.filters[0]?.ids?.includes(root.id) ? [root] : [],
-                );
+              else entry.respond(await threadAnswer(h, entry.filters, [root]));
           }
         };
-        void thread.refresh();
+        const loaded = thread.refresh();
         await answer();
+        await loaded;
         expect(thread.snapshot().status).toBe("ready");
         await h.drop();
         // The view no longer holds what the stream kept live before the drop.
@@ -2553,7 +2666,7 @@ describe("a reconnect whose replay was continuous", () => {
         await resume(h, [], true);
         await answer();
         expect(threadReads().length).toBeGreaterThan(0);
-        expect(thread.snapshot().status).toBe("ready");
+        await vi.waitFor(() => expect(thread.snapshot().status).toBe("ready"));
         thread.dispose();
       } finally {
         h.owner.dispose();

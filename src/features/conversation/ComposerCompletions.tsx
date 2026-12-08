@@ -3,10 +3,7 @@ import {
   readComposerSnapshot,
   composerMarkdownContext,
 } from "../messages/composer-document";
-import {
-  mentionTerminator,
-  type ComposerSnapshot,
-} from "../messages/mention-draft";
+import type { ComposerSnapshot } from "../messages/mention-draft";
 import { scanMarkdown } from "../relay/message-content";
 import type { ComposerInputElement } from "../messages/composer-dom";
 import { createPortal } from "react-dom";
@@ -17,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -39,6 +37,7 @@ import type {
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 import { IdentityMarks } from "./IdentityMarks";
 import {
+  completionEndKeys,
   completionResult,
   matchCompletion,
   type CompletionMatch,
@@ -49,6 +48,7 @@ import {
 import type { CompletionEditor } from "./useCompletionEditor";
 import styles from "./Completions.module.css";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
+import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 
 /** The editor retains focus, so keyboard selection must open its own hint. */
 function EmojiCompletionName({
@@ -63,8 +63,17 @@ function EmojiCompletionName({
   const name = useRef<HTMLSpanElement>(null);
   const [truncated, setTruncated] = useState(false);
   const [hovered, setHovered] = useState(false);
+  // Measure truncation and mount ResizeObserver + Tooltip only for the active
+  // (selected) row instead of every unselected/offscreen suggestion. Mounting
+  // on selection (not pointerenter) avoids unmounting the label span before
+  // pointermove bubbles to the option row.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Text can change overflow without resizing the label's box.
   useLayoutEffect(() => {
+    if (!selected) {
+      setTruncated(false);
+      setHovered(false);
+      return;
+    }
     const element = name.current;
     if (!element) return;
     const measure = () =>
@@ -73,11 +82,47 @@ function EmojiCompletionName({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [label]);
+  }, [selected, label]);
+  // When pointermove selects an unselected row, Tooltip mounts after the
+  // initial pointerenter; preserve HELPFUL_HINT_REST_MS while resting over it.
+  useEffect(() => {
+    if (!selected || keyboardSelected) return;
+    const element = name.current;
+    if (!element) return;
+    let timer: number | undefined;
+    const clear = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const leave = () => {
+      clear();
+      setHovered(false);
+    };
+    element.addEventListener("pointerleave", leave);
+    if (!hovered && element.matches(":hover")) {
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (name.current?.matches(":hover")) setHovered(true);
+      }, HELPFUL_HINT_REST_MS);
+    }
+    return () => {
+      clear();
+      element.removeEventListener("pointerleave", leave);
+    };
+  }, [selected, keyboardSelected, hovered]);
+  if (!selected) {
+    return (
+      <span ref={name} className={styles.name}>
+        {label}
+      </span>
+    );
+  }
   return (
     <Tooltip
       content={label}
-      open={truncated && selected && (keyboardSelected || hovered)}
+      open={truncated && (keyboardSelected || hovered)}
       onOpenChange={setHovered}
       follow={keyboardSelected ? "trigger" : "pointer"}
     >
@@ -356,11 +401,17 @@ function OwnedCompletion({
   const mention = provider.pluginId === "buzz.mentions";
   const channel = provider.pluginId === "buzz.channels";
   const named = mention || channel;
-  // Typing a terminator accepts the provider-verified exact match (spaceId):
-  // plain Space after a name, closing punctuation after a mention too, and the
+  // Typing one of the provider's end keys accepts its verified exact match
+  // (spaceId): Space after a name, closing punctuation after a mention, the
   // closing colon after an emoji shortcode.
-  const terminates = (key: string) =>
-    compact ? key === ":" : mention ? mentionTerminator(key) : key === " ";
+  const endKeys = useMemo(
+    () => completionEndKeys(provider.endKeys),
+    [provider.endKeys],
+  );
+  const terminates = (key: string) => endKeys.includes(key);
+  // Option types curly quotes and, on some Mac layouts, other closing
+  // punctuation, so it may type an end key outside ASCII.
+  const altEnds = endKeys.some((key) => key.charCodeAt(0) > 0x7f);
   const popup = useCompletionPosition(
     input,
     compact ? 0.375 : 1,
@@ -585,9 +636,7 @@ function OwnedCompletion({
         current.current.editor.invalidate();
         return true;
       }
-      // Option types curly quotes and, on some Mac layouts, other closing
-      // punctuation, so it may close a mention; elsewhere it keeps editing.
-      if (event.ctrlKey || event.metaKey || (event.altKey && !mention))
+      if (event.ctrlKey || event.metaKey || (event.altKey && !altEnds))
         return false;
       // Shift types ":" and closing punctuation on common layouts; other
       // modified keys, Space included, keep editing.

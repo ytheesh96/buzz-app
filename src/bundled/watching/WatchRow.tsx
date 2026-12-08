@@ -114,8 +114,14 @@ export function createWatchComponents({
         ? `${label.text}, ${description.title}`
         : label.text;
     const completed = sourceCompleted(agent.sourceRuns, agent.attention[slug]);
+    // Nothing runs while relay attention is still being read or can't be,
+    // as the tab's status line says.
     const state =
-      watch.enabled && !paused && !completed && !description.spent
+      agent.attentionEnabled &&
+      watch.enabled &&
+      !paused &&
+      !completed &&
+      !description.spent
         ? "Active"
         : "Paused";
     const section = (label: string, content: React.ReactNode) => (

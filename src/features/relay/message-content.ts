@@ -4,6 +4,7 @@ import {
   type CommonMarkScan,
   type MarkdownNode,
 } from "../markdown/parse-cache.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const MAX_MARKDOWN_LENGTH = 100_000;
 export { MAX_MARKDOWN_DEPTH };
@@ -130,7 +131,7 @@ function stripRanges(
   stripped = (stripped + content.slice(offset)).trimEnd();
   return {
     content: stripped,
-    seams: Object.freeze(
+    seams: freezeArray(
       seams.filter((seam) => seam > 0 && seam < stripped.length),
     ),
   };
@@ -169,9 +170,9 @@ export function projectMarkdownAttachments(
   if (tooDeep)
     return {
       content,
-      seams: Object.freeze([]),
-      urls: Object.freeze([]),
-      names: Object.freeze([]),
+      seams: freezeArray([]),
+      urls: freezeArray([]),
+      names: freezeArray([]),
     };
 
   const urls: string[] = [];
@@ -211,7 +212,7 @@ export function projectMarkdownAttachments(
 
   return {
     ...stripRanges(content, ranges),
-    urls: Object.freeze(urls),
-    names: Object.freeze(names),
+    urls: freezeArray(urls),
+    names: freezeArray(names),
   };
 }

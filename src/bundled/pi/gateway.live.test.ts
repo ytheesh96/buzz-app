@@ -41,7 +41,7 @@ const ORIGIN='https://gateway.test', ROOT=ORIGIN+BASE, result={};
 // Each family's model the gateway takes, and the path pi-ai's client sends it
 // to under the root: Anthropic Messages through the SDK's beta resource, which
 // adds its query, and OpenAI Responses.
-const CLAUDE={provider:'anthropic',model:'claude-sonnet-4-5'}, GPT={provider:'openai',model:'gpt-4o-mini'};
+const CLAUDE={provider:'anthropic',model:'claude-sonnet-4-6'}, GPT={provider:'openai',model:'gpt-4o-mini'};
 const PATHS=[[CLAUDE,'anthropic/v1/messages?beta=true'],[GPT,'openai/v1/responses']];
 /** The promise, or a failure naming what it is once 5s pass without it settling. */
 const within=(promise,what)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('still waiting: '+what)),5000);})]).finally(()=>clearTimeout(timer));};
@@ -625,6 +625,51 @@ const refusal=()=>new Response('{"error":{"message":"denied"}}',{status:401,head
   }
   assert.equal(elsewhere.length,0);assert.deepEqual(told,[]);
  }
+ // Use a built-in model that would send both Anthropic betas without the gateway overrides.
+ {const model=models.getModel('anthropic','claude-opus-5-5');
+  assert.equal(model.compat.supportsMidConvoEffort,true);
+  assert.equal(model.compat.supportsMidConvoToolChanges,true);
+  assert.equal(model.compat.supportsMidConvoSystemMessages,true);
+  const options={sessionId:'anthropic-compat',telemetry:requestTelemetry('r')};
+  const searchTool={name:'tool_search',description:'Find a deferred tool',parameters:{type:'object',properties:{}}};
+  const deferredTool={name:'buzz_lookup',description:'Look up a Buzz record',parameters:{type:'object',properties:{id:{type:'string'}},required:['id']}};
+  const initial={role:'system',content:'Use tools when needed.',toolsAdded:[searchTool],timestamp:0};
+  const firstUser={role:'user',content:'Hi',timestamp:1};
+  replies.push(say('hello'));
+  const prior=await routed.completeSimple(model,{messages:[initial,firstUser]},{...options,reasoning:'low'});
+  assert.equal(prior.stopReason,'stop',prior.errorMessage);
+  // An existing transcript can still record the effort from before the override.
+  const history=[initial,firstUser,{...prior,providerThinkingLevel:'low'}];
+  const nextUser={role:'user',content:'Look up a record',timestamp:prior.timestamp+2};
+
+  const effortFrom=requests.length;
+  replies.push(say('effort'));
+  const effortReply=await routed.completeSimple(model,{messages:[...history,nextUser]},{...options,reasoning:'xhigh'});
+  assert.equal(effortReply.stopReason,'stop',effortReply.errorMessage);
+  assert.equal(requests.length,effortFrom+1);
+  const effortRequest=requests[effortFrom];
+  assert.deepEqual(effortRequest.body.output_config,{effort:'xhigh'});
+  assert.ok(effortRequest.body.messages.every(m=>!('output_config' in m)),JSON.stringify(effortRequest.body.messages));
+  assert.doesNotMatch(effortRequest.headers['anthropic-beta']??'',/mid-conversation-output-config-/);
+  assert.ok(!('block_binding' in effortRequest.body.thinking),JSON.stringify(effortRequest.body.thinking));
+
+  // Pi durable represents a deferred tool activation as a system-message delta.
+  const toolUpdate={role:'system',content:'',toolsAdded:[deferredTool],timestamp:prior.timestamp+1};
+  const toolsFrom=requests.length;
+  replies.push(say('tools'));
+  const toolReply=await routed.completeSimple(model,{messages:[...history,toolUpdate,nextUser]},{...options,reasoning:'low'});
+  assert.equal(toolReply.stopReason,'stop',toolReply.errorMessage);
+  assert.equal(requests.length,toolsFrom+1);
+  const toolRequest=requests[toolsFrom];
+  const blocks=toolRequest.body.messages.flatMap(m=>Array.isArray(m.content)?m.content:[]);
+  assert.ok(blocks.every(block=>block.type!=='tool_addition'),JSON.stringify(blocks));
+  assert.doesNotMatch(toolRequest.headers['anthropic-beta']??'',/inline-tools-/);
+  assert.deepEqual(toolRequest.body.tools.map(tool=>tool.name),[searchTool.name,deferredTool.name]);
+  assert.deepEqual(toolRequest.body.tools.find(tool=>tool.name===deferredTool.name).input_schema,deferredTool.parameters);
+
+  const claude=gatewayModel(models.getModel(CLAUDE.provider,CLAUDE.model),ROOT);
+  assert.equal(claude.compat.supportsMidConvoEffort,false);
+  assert.equal(claude.compat.supportsMidConvoToolChanges,false);}
  result.methods=true;}
 // A turn in the host on each: a tool call and its continuation carry the run's context and native
 // affinity, and a refusal stops the run visibly, told at the binding's revision, sending nothing more.

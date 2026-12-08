@@ -14,6 +14,7 @@ import { StrictMode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
+import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
 import type { MessageRowProps } from "./MessageRow";
@@ -178,6 +179,7 @@ function ordinaryNavigation() {
 function messagesHarness(
   navigation?: PageNavigation,
   onOpenMediaReview?: ThreadPanelProps["onOpenMediaReview"],
+  sheet?: SheetReveal,
 ) {
   const snapshot: { -readonly [K in keyof ThreadSnapshot]: ThreadSnapshot[K] } =
     {
@@ -284,6 +286,13 @@ function messagesHarness(
   };
   let mounted: ReturnType<typeof render> | undefined;
   let element: HTMLElement;
+  const tree = () => (
+    <div role="application" onKeyDown={bubble}>
+      <SheetRevealContext.Provider value={sheet}>
+        <ThreadPanel {...props} />
+      </SheetRevealContext.Provider>
+    </div>
+  );
   return {
     snapshot,
     session,
@@ -309,23 +318,15 @@ function messagesHarness(
           for (const listener of view.listeners) listener();
       });
       if (!mounted) {
-        const tree = (
-          <div role="application" onKeyDown={bubble}>
-            <ThreadPanel {...props} />
-          </div>
-        );
-        mounted = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+        const panel = tree();
+        mounted = render(strict ? <StrictMode>{panel}</StrictMode> : panel);
       }
       element =
         screen.queryByRole("region", { name: "Thread messages" }) ?? element;
       return element;
     },
     rerenderProps() {
-      mounted?.rerender(
-        <div role="application" onKeyDown={bubble}>
-          <ThreadPanel {...props} />
-        </div>,
-      );
+      mounted?.rerender(tree());
     },
     resize(value: number) {
       height = value;
@@ -403,16 +404,15 @@ it("allocation failure exposes an effective retry rather than leaving a spinner"
     })
     .mockReturnValue(h.view);
   h.render();
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "This thread didn’t load.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("capacity");
+  const retry = screen.getByRole("button", { name: "Retry thread" });
+  fireEvent.click(retry);
   expect(screen.getByText("root")).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
 });
-it("loads history automatically with error-only retry and no routine history controls", () => {
+it("offers error-only retry and no routine history controls", () => {
   const h = messagesHarness();
   h.render();
   expect(h.ensure).toHaveBeenCalledExactlyOnceWith(
@@ -420,27 +420,26 @@ it("loads history automatically with error-only retry and no routine history con
     "background",
     { withStatuses: true },
   );
-  for (const name of ["Refresh thread", "Try again", "Load more replies"])
+  for (const name of [
+    "Refresh thread",
+    "Retry thread",
+    "Try again",
+    "Load more replies",
+  ])
     expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.queryByText(/Existing history may be incomplete/)).toBeNull();
-  expect(h.view.loadMore).not.toHaveBeenCalled();
-  h.snapshot.canLoadMore = true;
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
-  h.snapshot.status = "loading";
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.snapshot.status = "error";
   h.snapshot.error = "offline";
   h.render();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert")).toHaveTextContent("offline");
+  const retry = screen.getByRole("button", { name: "Retry thread" });
+  fireEvent.click(retry);
+  expect(h.view.loadMore).not.toHaveBeenCalled();
   expect(h.view.refresh).toHaveBeenCalledTimes(2);
   h.snapshot.status = "ready";
   h.snapshot.error = undefined;
-  h.snapshot.canLoadMore = false;
   h.render();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
   h.snapshot.limited = true;
   h.render();
   expect(screen.getByText("Thread history limit reached.")).toBeVisible();
@@ -448,13 +447,13 @@ it("loads history automatically with error-only retry and no routine history con
   h.snapshot.error = "Thread view exceeded its memory limit.";
   h.render();
   expect(screen.queryByText(/appear automatically/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
   expect(h.view.refresh).toHaveBeenCalledTimes(3);
   expect(h.ensure).toHaveBeenCalledOnce();
 });
 it("keeps initial rows pending until positioned, exposes errors, and lets reading interrupt loading", () => {
   const h = messagesHarness(ordinaryNavigation());
-  h.snapshot.canLoadMore = true;
+  h.snapshot.status = "loading";
   h.render();
   expect(h.element).toHaveAttribute("data-positioning");
   expect(h.element.querySelector("[data-thread-rows]")).toHaveAttribute(
@@ -465,7 +464,7 @@ it("keeps initial rows pending until positioned, exposes errors, and lets readin
   h.render();
   expect(h.element).not.toHaveAttribute("data-positioning");
   expect(
-    within(h.element).getByRole("button", { name: "Try again" }),
+    within(h.element).getByRole("button", { name: "Retry thread" }),
   ).toBeVisible();
   h.snapshot.status = "loading";
   h.snapshot.error = undefined;
@@ -475,7 +474,6 @@ it("keeps initial rows pending until positioned, exposes errors, and lets readin
   expect(h.element).not.toHaveAttribute("data-positioning");
   h.scroll(500);
   h.snapshot.status = "ready";
-  h.snapshot.canLoadMore = false;
   h.render();
   expect(h.element.scrollTop).toBe(500);
 });
@@ -506,6 +504,39 @@ it("starts a single older page after scrolling through 80% of loaded history, ca
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.scroll(2400);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
+});
+it("reads the next older page for a first window shorter than the screen, measuring again only after its rows or geometry change", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  const reads = vi.mocked(
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight")
+      ?.get as () => number,
+  );
+  h.render();
+  // A window taller than the screen is no demand for another page, and
+  // commits that leave its rows alone do not lay them out again to say so.
+  reads.mockClear();
+  for (let i = 0; i < 5; i++) h.rerenderProps();
+  expect(reads).not.toHaveBeenCalled();
+  expect(h.view.loadMore).not.toHaveBeenCalled();
+  // A window that becomes shorter than the screen is, even when only its
+  // geometry changed in a commit that the resize observer reports after it.
+  h.resize(900);
+  h.rerenderProps();
+  h.deliverResize();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
+it("measures a first older window that has no root yet", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.root = undefined;
+  h.resize(900);
+  h.render();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
 });
 it("counts live arrivals on Jump to latest for strict threads while older pages remain unloaded, after resumed rows settle", () => {
   const h = messagesHarness();
@@ -683,6 +714,10 @@ it.each([
   "a focus request reaches the reply box once its root loads, unless the user %s",
   (_, action, delivered) => {
     const h = messagesHarness();
+    // A connection that can send, so a reply box is coming.
+    Object.assign(h.session, {
+      outbox: { supports: () => true, observeSend: () => () => {} },
+    });
     h.snapshot.status = "loading";
     h.snapshot.root = undefined;
     Object.assign(h.props, { focusRequest: 1 });
@@ -698,69 +733,6 @@ it.each([
     );
   },
 );
-it("holds seeded rows behind the loader until the first page, and unread until the legacy walk settles", async () => {
-  vi.useFakeTimers();
-  const h = messagesHarness(ordinaryNavigation());
-  h.resize(600);
-  vi.mocked(document.hasFocus).mockReturnValue(true);
-  vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
-    new DOMRect(0, 0, 500, 500),
-  ] as unknown as DOMRectList);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 500, 500),
-  );
-  const observe = vi.fn(async () => {});
-  const reading = vi.fn(() => ({
-    view: vi.fn(),
-    observe,
-    catchUp: vi.fn(async () => {}),
-    dispose: vi.fn(),
-  }));
-  Object.assign(h.session.unread, {
-    sync: () => ({ capability: "frontier-sync" }),
-    reading,
-    leave() {},
-  });
-  h.snapshot.status = "loading";
-  h.snapshot.readKind = "refresh";
-  h.render();
-  h.element.focus();
-  expect(h.element).toHaveAttribute("data-positioning");
-  expect(h.element.querySelector("[data-thread-rows]")).toHaveAttribute(
-    "inert",
-  );
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(reading).not.toHaveBeenCalled();
-
-  h.snapshot.status = "ready";
-  h.snapshot.readKind = undefined;
-  h.snapshot.direction = "forward";
-  h.snapshot.canLoadMore = true;
-  h.snapshot.replies = [{ ...row, id: "reply", content: "reply" }];
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
-  h.snapshot.status = "loading";
-  h.snapshot.readKind = "older";
-  h.render();
-  expect(h.element).not.toHaveAttribute("data-positioning");
-  expect(h.element.querySelector("[data-thread-rows]")).not.toHaveAttribute(
-    "inert",
-  );
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(reading).not.toHaveBeenCalled();
-
-  // The empty continuation changes neither rows nor geometry. Readiness must
-  // wake the existing reader, without a new focus or scroll gesture.
-  h.snapshot.status = "ready";
-  h.snapshot.readKind = undefined;
-  h.snapshot.canLoadMore = false;
-  h.render();
-  expect(h.element).not.toHaveAttribute("data-positioning");
-  await act(() => vi.advanceTimersByTimeAsync(299));
-  expect(observe).not.toHaveBeenCalled();
-  await act(() => vi.advanceTimersByTimeAsync(1));
-  expect(observe).toHaveBeenCalledExactlyOnceWith([row.id, "reply"]);
-});
 it.each([false, true])(
   "reads a background-completed exact thread after fresh dwell (deactivate before reveal=%s)",
   async (deactivateBeforeReveal) => {
@@ -1813,7 +1785,9 @@ it("keeps older-page loading quiet and retry between root and replies", () => {
   expect(
     alert.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Retry older replies" }),
+  );
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
 
@@ -1840,11 +1814,13 @@ it("keeps retained-range repair quiet and retry after the replies", () => {
   const reply = screen.getByText("retained reply").closest("article");
   if (!reply) throw new Error("Missing retained reply");
   const alert = within(section).getByRole("alert");
-  expect(alert).toHaveTextContent("This thread didn’t load.");
+  expect(alert).toHaveTextContent("repair failed");
   expect(
     reply.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+  fireEvent.click(
+    within(section).getByRole("button", { name: "Retry thread" }),
+  );
   expect(h.view.refresh).toHaveBeenCalledTimes(2);
   expect(h.view.loadMore).not.toHaveBeenCalled();
 });
@@ -1911,14 +1887,12 @@ it("keeps video threads free of the timestamp comment shortcut at any playback p
 
 it("counts replies recovered after a completed traversal, not initial history pages", () => {
   const h = messagesHarness();
-  h.snapshot.canLoadMore = true;
+  h.snapshot.status = "loading";
   h.render();
   h.scroll(500);
-  h.snapshot.status = "loading";
   h.snapshot.replies = [{ ...row, id: "history", createdAt: 1 }];
   h.render();
   h.snapshot.status = "ready";
-  h.snapshot.canLoadMore = false;
   h.render();
   h.scroll(500);
   expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
@@ -2174,65 +2148,6 @@ it.each([
     expect(h.element.scrollTop).toBe(follows ? 4200 : 3400 - gap);
   },
 );
-it("finishes automatic pages before initial positioning and preserves a reader’s intervening scroll", () => {
-  const h = messagesHarness();
-  h.snapshot.canLoadMore = true;
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-  expect(h.element.scrollTop).toBe(0);
-  const section = h.render();
-  fireEvent.wheel(section, { deltaY: -1 });
-  h.scroll(500);
-  h.snapshot.status = "loading";
-  h.render();
-  h.snapshot.status = "ready";
-  h.snapshot.canLoadMore = false;
-  h.snapshot.replies = [{ ...row, id: "history" }];
-  h.resize(4800);
-  h.render();
-  expect(h.element.scrollTop).toBe(500);
-  h.scroll(4200);
-  h.snapshot.replies = [...h.snapshot.replies, { ...row, id: "live" }];
-  h.resize(5500);
-  h.render();
-  expect(h.element.scrollTop).toBe(4900);
-});
-it.each([
-  { limited: false, routed: false },
-  { limited: false, routed: true },
-])(
-  "positions after automatic loading stops (limited=$limited, routed=$routed), without restarting pagination",
-  ({ limited, routed }) => {
-    const navigation = routed ? ordinaryNavigation() : undefined;
-    const h = messagesHarness(navigation);
-    h.snapshot.canLoadMore = true;
-    h.render();
-    expect(h.element.scrollTop).toBe(0);
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-    if (navigation)
-      expect(navigation.complete).toHaveBeenCalledExactlyOnceWith({
-        status: "opened",
-      });
-    h.snapshot.status = "loading";
-    h.render();
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-    h.snapshot.status = "ready";
-    h.snapshot.canLoadMore = false;
-    h.snapshot.limited = limited;
-    h.snapshot.replies = [{ ...row, id: "history" }];
-    h.resize(4800);
-    h.render();
-    expect(h.element.scrollTop).toBe(4200);
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-    // A live update follows without completing the same visit twice.
-    h.snapshot.replies = [...h.snapshot.replies, { ...row, id: "live" }];
-    h.render();
-    if (navigation)
-      expect(navigation.complete).toHaveBeenCalledExactlyOnceWith({
-        status: "opened",
-      });
-  },
-);
 it.each(
   [false, true].flatMap((routed) =>
     (routed ? ["wheel", "touchMove", "pointerDown", "keyDown"] : ["wheel"]).map(
@@ -2304,7 +2219,6 @@ it("a presented ordinary thread survives the real navigation deadline while hist
   const controller = createNavigationController(createMemoryHistory());
   // The visit deadline runs only while a presenter is attached, as the app's is.
   controller.attach();
-  let release = () => {};
   try {
     const navigation = ordinaryNavigation();
     const result = controller.navigation.open(navigation.target);
@@ -2314,13 +2228,6 @@ it("a presented ordinary thread survives the real navigation deadline while hist
       controller.complete(attempt, result),
     );
     const h = messagesHarness(navigation);
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    h.view.loadMore.mockImplementation(() => held);
-    h.snapshot.canLoadMore = true;
-    h.render();
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
     h.snapshot.status = "loading";
     h.render();
     await act(() => vi.advanceTimersByTimeAsync(16_000));
@@ -2329,16 +2236,12 @@ it("a presented ordinary thread survives the real navigation deadline while hist
     expect(attempt.signal.aborted).toBe(false);
     expect(h.view.dispose).not.toHaveBeenCalled();
     expect(h.element.scrollTop).toBe(0);
-    release();
-    await held;
     h.snapshot.status = "ready";
-    h.snapshot.canLoadMore = false;
     h.render();
     expect(h.element.scrollTop).toBe(3400);
     expect(navigation.complete).toHaveBeenCalledTimes(1);
     h.unmount();
   } finally {
-    release();
     controller.dispose();
     vi.useRealTimers();
   }
@@ -2362,7 +2265,7 @@ it("a routed thread that fails in place keeps its reader and recovers through it
       presented: true,
     });
     expect(attempt.signal.aborted).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
     expect(h.view.refresh).toHaveBeenCalled();
     h.snapshot.status = "ready";
     h.snapshot.error = undefined;
@@ -2371,7 +2274,7 @@ it("a routed thread that fails in place keeps its reader and recovers through it
     expect(
       screen.getByRole("region", { name: "Thread messages" }),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
     expect(h.element.scrollTop).toBe(3400);
     h.unmount();
   } finally {
@@ -2441,9 +2344,7 @@ it("without close, the embedded thread keeps its reader but has no close header 
   expect(
     screen.queryByRole("button", { name: "Close thread" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "This thread didn’t load.",
-  );
+  expect(screen.getByRole("alert")).toHaveTextContent("fixture unavailable");
   fireEvent.keyDown(screen.getByRole("complementary", { name: "Thread" }), {
     key: "Escape",
   });
@@ -2710,6 +2611,12 @@ it.each([
     }
     expect(screen.queryByRole("region", { name: "Composer" })).toBeNull();
     expect(!!screen.queryByRole("button", { name: "Join" })).toBe(joinable);
+    // With no reply box to take it, a focus request moves into the history.
+    Object.assign(h.props, { focusRequest: 1 });
+    h.rerenderProps();
+    expect(
+      screen.getByRole("region", { name: "Thread messages" }),
+    ).toHaveFocus();
   },
 );
 
@@ -2928,10 +2835,12 @@ it.each(["unavailable", "error", "cancelled"] as const)(
     });
     if (result === "unavailable") {
       // Retrying can't restore a message that no longer exists.
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Retry message" }),
+      ).toBeNull();
       return;
     }
-    const again = screen.getByRole("button", { name: "Try again" });
+    const again = screen.getByRole("button", { name: "Retry message" });
     fireEvent.click(again);
     expect(retry).toHaveBeenCalledOnce();
     // The focused control stays mounted while the fresh attempt runs.
@@ -2956,7 +2865,7 @@ it.each(["unavailable", "error", "cancelled"] as const)(
       ),
     );
     try {
-      expect(screen.getByRole("button", { name: "Try again" })).toBe(again);
+      expect(screen.getByRole("button", { name: "Retry message" })).toBe(again);
       expect(again).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => release("selected"));
@@ -3741,10 +3650,8 @@ it("an unrouted retained opening retries allocation locally", () => {
       onRetryNavigation={navigationRetry}
     />,
   );
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "This thread didn’t load.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("capacity");
+  fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
   expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
   expect(navigationRetry).not.toHaveBeenCalled();
   expect(h.thread).toHaveBeenCalledTimes(2);
@@ -3898,4 +3805,325 @@ it("anchors older pages on a visible top-level reply when an earlier branch is e
   h.snapshot.replies = [olderReply, branchParent, branchChild, topLevel];
   h.render();
   expect(h.element.scrollTop).toBe(800);
+});
+it.each([
+  ["first loads without its parent", true],
+  ["first loads with its parent", false],
+])("hands an inline sheet an exact reply that %s", async (_, missing) => {
+  // The quick-open sheet keeps its body inert until the thread reports ready.
+  const sheet = {
+    ready: vi.fn(() => h.element.parentElement?.removeAttribute("inert")),
+    placeholder: vi.fn(),
+  };
+  const h = messagesHarness(undefined, undefined, sheet);
+  const { reply } = unreadReplies(h);
+  const parent = reply("parent", 2);
+  const selected = { ...reply("selected", 3), replyParentId: parent.id };
+  Object.assign(h.props as ThreadPanelProps, {
+    messageId: selected.id,
+    revealSelected: true,
+  });
+  Object.assign(h.snapshot, {
+    status: "loading",
+    target: selected,
+    targetStatus: "ready",
+    replies: missing ? [selected] : [parent, selected],
+    seeking: missing || undefined,
+  });
+  vi.useFakeTimers({
+    toFake: [
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "setTimeout",
+      "clearTimeout",
+    ],
+  });
+  h.render();
+  h.element.parentElement?.setAttribute("inert", "");
+  await act(async () => vi.advanceTimersByTime(128));
+  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+  // The first page lands still reading for the missing parent, then finds it.
+  Object.assign(h.snapshot, {
+    status: "ready",
+    direction: "older",
+    canLoadMore: missing,
+  });
+  h.render();
+  Object.assign(h.snapshot, {
+    seeking: undefined,
+    canLoadMore: false,
+    replies: [parent, selected],
+  });
+  h.render();
+  await act(async () => vi.advanceTimersByTime(1500));
+  expect(sheet.ready).toHaveBeenCalled();
+  const row = h.element.querySelector(`[data-message-id="${selected.id}"]`);
+  expect(document.activeElement).toBe(row);
+});
+
+it("shows a compact reconnecting indicator without losing rows and restores focus on recovery", () => {
+  const h = messagesHarness();
+  h.snapshot.replies = [{ ...row, id: "shown-reply", content: "shown reply" }];
+  const section = h.render();
+
+  h.snapshot.recovering = true;
+  h.render();
+  expect(screen.getByText("root")).toBeVisible();
+  expect(screen.getByText("shown reply")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("This thread didn’t load.")).toBeNull();
+  expect(within(section).getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+  const refresh = within(section).getByRole("button", {
+    name: "Refresh thread",
+  });
+  refresh.focus();
+  expect(refresh).toHaveFocus();
+
+  // Recovery removes the indicator and returns focus to the thread region.
+  h.snapshot.recovering = undefined;
+  h.render();
+  expect(
+    within(section).queryByRole("button", { name: "Refresh thread" }),
+  ).toBeNull();
+  expect(section).toHaveFocus();
+});
+
+it("shows the compact reconnecting indicator for empty and older-page transient failures without false missing-root text", () => {
+  const h = messagesHarness();
+  h.snapshot.root = undefined;
+  h.snapshot.replies = [];
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  const section = h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("Original message unavailable.")).toBeNull();
+  expect(screen.queryByText("Loading thread…")).toBeNull();
+  expect(within(section).getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+
+  // Terminal non-missing failure with no rows shows compact alert, not missing-root text.
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay read failed (404)";
+  h.render();
+  expect(screen.queryByText("Original message unavailable.")).toBeNull();
+  expect(screen.queryByText("This thread didn’t load.")).toBeNull();
+  expect(within(section).getByRole("alert")).toHaveTextContent(
+    "Relay read failed (404)",
+  );
+  expect(
+    within(section).getByRole("button", { name: "Retry thread" }),
+  ).toBeVisible();
+
+  // Older-page transient failure keeps rows and places the spinner between root and replies.
+  h.snapshot.root = row;
+  h.snapshot.replies = [{ ...row, id: "older-reply", content: "older reply" }];
+  h.snapshot.status = "loading";
+  h.snapshot.direction = "older";
+  h.snapshot.readKind = "older";
+  h.snapshot.error = undefined;
+  h.snapshot.recovering = true;
+  h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+  const rootEl = screen.getByText("root").closest("article");
+  const replyEl = screen.getByText("older reply").closest("article");
+  const status = within(section).getByRole("status");
+  if (!rootEl || !replyEl) throw new Error("Missing root or reply");
+  expect(
+    rootEl.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    status.compareDocumentPosition(replyEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("does not show a selection alert on transient retarget failure and clears stale terminal selection failure when the view recovers", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.render();
+  const reader = h.view;
+
+  // Same-message route retarget returns transient: no alert, only reconnecting indicator.
+  reader.retarget.mockResolvedValue("transient");
+  const next = { ...ordinaryNavigation(), entryId: "route-same" };
+  h.props.navigation = next;
+  await act(async () => h.rerenderProps());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+  expect(next.complete).not.toHaveBeenCalledWith(
+    expect.objectContaining({ status: "failed" }),
+  );
+
+  // Terminal 404 sets both view error and selection error; once the view recovers to ready,
+  // no stale selection alert appears.
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay read failed (404)";
+  h.render();
+  reader.retarget.mockResolvedValue("error");
+  const terminalNav = { ...ordinaryNavigation(), entryId: "route-404" };
+  h.props.navigation = terminalNav;
+  await act(async () => h.rerenderProps());
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Relay read failed (404)",
+  );
+
+  // Clicking Retry thread clears view error and loads ready without flashing "Couldn’t open that message.".
+  const retryBtn = screen.getByRole("button", { name: "Retry thread" });
+  retryBtn.focus();
+  fireEvent.click(retryBtn);
+  h.snapshot.status = "loading";
+  h.snapshot.error = undefined;
+  h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  h.snapshot.status = "ready";
+  h.snapshot.root = row;
+  h.render();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("region", { name: "Thread messages" })).toHaveFocus();
+  h.unmount();
+});
+
+it.each(["transient", "error"] as const)(
+  "settles a cross-message %s retarget in place even when the target reply is already loaded",
+  async (result) => {
+    const h = messagesHarness(ordinaryNavigation());
+    const retry = vi.fn();
+    const loadedReply = {
+      ...row,
+      id: "c".repeat(64),
+      content: "already loaded reply",
+    };
+    h.snapshot.replies = [loadedReply];
+    Object.assign(h.props, { retainThread: true, onRetryNavigation: retry });
+    h.render();
+    const editor = screen.getByRole("region", { name: "Composer" });
+    const reader = h.view;
+    reader.retarget.mockResolvedValue(result);
+
+    const next = { ...ordinaryNavigation(), entryId: `cross-${result}` };
+    next.target.messageId = loadedReply.id;
+    h.props.messageId = loadedReply.id;
+    h.props.navigation = next;
+    await act(async () => h.rerenderProps());
+
+    expect(screen.getByRole("region", { name: "Composer" })).toBe(editor);
+    expect(reader.dispose).not.toHaveBeenCalled();
+    expect(screen.getByText("already loaded reply")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn’t open that message.",
+    );
+    expect(next.complete).toHaveBeenCalledWith({
+      status: "failed",
+      reason: "unavailable",
+      presented: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
+    expect(retry).toHaveBeenCalledOnce();
+    h.unmount();
+  },
+);
+
+it("reveals an inline thread sheet immediately when first open enters recovering", () => {
+  const sheet: SheetReveal = { ready: vi.fn(), placeholder: vi.fn() };
+  const h = messagesHarness(undefined, undefined, sheet);
+  Object.assign(h.props, { close: undefined });
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.snapshot.root = undefined;
+  h.snapshot.replies = [];
+  const region = h.render();
+  expect(region).not.toHaveAttribute("data-positioning");
+  expect(region.querySelector("[data-thread-rows]")).not.toHaveAttribute(
+    "inert",
+  );
+  expect(sheet.ready).toHaveBeenCalled();
+  expect(within(region).getByRole("status")).toHaveTextContent(
+    "Reconnecting. Thread refreshes when the connection is back.",
+  );
+  h.unmount();
+});
+
+it("shows selection notice with retry when a same-message reveal retargets transiently on an ordinary view", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.render();
+  const reader = h.view;
+  reader.retarget.mockResolvedValue("transient");
+
+  // Trigger an exact reveal on the already-open ordinary (non-exact) root view.
+  Object.assign(h.props, { revealSelected: true, revealRequest: 1 });
+  await act(async () => h.rerenderProps());
+
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn’t open that message.",
+  );
+  const retryBtn = screen.getByRole("button", { name: "Retry message" });
+  // Retrying reruns retarget and clears the notice once selected.
+  reader.retarget.mockResolvedValue("selected");
+  await act(async () => {
+    fireEvent.click(retryBtn);
+  });
+  expect(reader.retarget).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  h.unmount();
+});
+
+it("renders unavailable selection reason visibly and restores focus when Retry message settles to unavailable", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  Object.assign(h.props, { retainThread: true });
+  h.render();
+  const reader = h.view;
+  reader.retarget.mockResolvedValue("error");
+
+  const next = { ...ordinaryNavigation(), entryId: "to-unavailable" };
+  next.target.messageId = "c".repeat(64);
+  h.props.messageId = next.target.messageId;
+  h.props.navigation = next;
+  await act(async () => h.rerenderProps());
+
+  const retryBtn = screen.getByRole("button", { name: "Retry message" });
+  retryBtn.focus();
+  expect(retryBtn).toHaveFocus();
+
+  reader.retarget.mockResolvedValue("unavailable");
+  await act(async () => {
+    fireEvent.click(retryBtn);
+  });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("That message is no longer available.");
+  expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+  expect(alert.querySelector(".sr-only")).toBeNull();
+  expect(screen.getByRole("region", { name: "Thread messages" })).toHaveFocus();
+  h.unmount();
+});
+
+it("remounts the status indicator when recovery ends in a terminal error and keeps focus on the retry control", () => {
+  const h = messagesHarness(ordinaryNavigation());
+  h.snapshot.status = "loading";
+  h.snapshot.recovering = true;
+  h.render();
+  const statusEl = screen.getByRole("status");
+  const refreshBtn = screen.getByRole("button", { name: "Refresh thread" });
+  refreshBtn.focus();
+  expect(refreshBtn).toHaveFocus();
+
+  h.snapshot.status = "error";
+  h.snapshot.recovering = undefined;
+  h.snapshot.error = "Relay request failed (404)";
+  h.render();
+
+  const alertEl = screen.getByRole("alert");
+  expect(alertEl).not.toBe(statusEl);
+  expect(alertEl).toHaveTextContent("Relay request failed (404)");
+  expect(screen.getByRole("button", { name: "Retry thread" })).toHaveFocus();
+  h.unmount();
 });

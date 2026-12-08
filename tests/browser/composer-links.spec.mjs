@@ -634,8 +634,9 @@ test("Up and Down move one line at a time through links that wrap", async ({
   // A line that holds only part of a wrapped link has no caret position of its
   // own: left to the browser, Up and Down stall there in WebKit and jump to the
   // document edge in Chromium. Layout decides where a link wraps, so this needs
-  // a real browser at a width where both links wrap.
-  await page.setViewportSize({ width: 480, height: 900 });
+  // a real browser at a width where both links wrap. The window is the
+  // desktop minimum height, where the composer's cap is lowest.
+  await page.setViewportSize({ width: 480, height: 400 });
   await page.addInitScript(() => {
     localStorage.setItem("buzz-remember-mentioned-agents.v1", "off");
   });

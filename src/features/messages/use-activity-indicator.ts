@@ -3,6 +3,7 @@ import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 import { useChannelActivitySnapshot } from "../agents/use-channel-agent-activity";
 import { currentActivity, workingRequests } from "../agents/current-activity";
+import { localWorkMatchesThread } from "../agents/local-activity";
 import { useActivityTypingReplacement } from "../conversation/typing-presentation";
 const noSubscribe = () => () => {};
 
@@ -68,7 +69,7 @@ export function useActivityIndicator(
       (work) =>
         work.agent === agent &&
         work.channelId === row.channelId &&
-        (!row.threadRootId || work.threadRootId === row.threadRootId),
+        (!row.threadRootId || localWorkMatchesThread(work, row.threadRootId)),
     );
     if (!requestId) return true;
     if (local.length)

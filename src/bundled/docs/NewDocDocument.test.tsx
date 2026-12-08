@@ -5,10 +5,14 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { expect, it, vi } from "vitest";
 import { docKey } from "./model";
+import type { RelaySession } from "../../features/relay/session";
 import { NewDocDocument, type NewDraft } from "./NewDocDocument";
 
-async function fixture(initial: Partial<NewDraft> = {}) {
-  const f = await workspaceFixture();
+async function fixture(
+  initial: Partial<NewDraft> = {},
+  sessionForWorkspace?: (session: RelaySession) => RelaySession,
+) {
+  const f = await workspaceFixture(undefined, sessionForWorkspace);
   const { workspace } = f;
   const realCreate = workspace.create;
   const create = vi.spyOn(workspace, "create");
@@ -93,6 +97,24 @@ it("auto-saves body-only docs with an untitled fallback", async () => {
     title: "Untitled doc",
     markdown: "First thought",
   });
+});
+
+it("requests uncached media before a new doc has a channel", async () => {
+  const relayImage = `https://docs.example.test/media/${"a".repeat(64)}.png`;
+  const proxy = "https://proxy.example.test/image.png";
+  const f = await fixture(
+    { markdown: `![Diagram](${relayImage})` },
+    (session) => ({
+      ...session,
+      media: (url, _size, channel) =>
+        url === relayImage && channel === null ? proxy : undefined,
+    }),
+  );
+  expect(screen.getByRole("img", { name: "Diagram" })).toHaveAttribute(
+    "src",
+    proxy,
+  );
+  expect(f.create).not.toHaveBeenCalled();
 });
 
 it.each(["typing", "composition"])(

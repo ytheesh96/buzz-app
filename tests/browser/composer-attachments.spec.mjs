@@ -1,4 +1,5 @@
 import { test, expect } from "./playwright-test.mjs";
+import { test as sourceTest } from "./source-fixture.mjs";
 import { readFile } from "node:fs/promises";
 import react from "@vitejs/plugin-react";
 import { createServer } from "./vite-server.mjs";
@@ -406,21 +407,12 @@ test.describe("background Cancel focus handoff", () => {
 });
 
 // Browser-only boundary: toolbar geometry and keyboard order with real contributed tools.
-test("paperclip follows mentions and recipients, before the remaining tools", async ({
-  page,
-}) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/mentions.html?attachments`,
-    );
+// No custom middleware, so it uses the shared, pre-warmed source server: a cold
+// server of its own spent the whole navigation timeout on transforms.
+sourceTest(
+  "paperclip follows mentions and recipients, before the remaining tools",
+  async ({ page }) => {
+    await page.goto("/tests/fixtures/mentions.html?attachments");
     const mention = page.getByRole("button", {
       name: "Mention a member",
       exact: true,
@@ -480,10 +472,8 @@ test("paperclip follows mentions and recipients, before the remaining tools", as
     await recipient.focus();
     await page.keyboard.press("Tab");
     await expect(attach).toBeFocused();
-  } finally {
-    await server.close();
-  }
-});
+  },
+);
 
 // Browser-only boundary: real decoders/canvas, module worker/Wasm and browser output MIME.
 test("preparation preserves snapshot/animation and uses lossless WebP for pixel cleanup", async ({
@@ -586,6 +576,62 @@ test("preparation preserves snapshot/animation and uses lossless WebP for pixel 
 });
 
 // Real media decoding, modal focus and exit/layout geometry require a browser.
+test("photos over the relay's 25 megapixel limit are scaled down to fit", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await server.listen();
+  try {
+    await openPreparationDocument(page, server);
+    const results = await page.evaluate(async () => {
+      const { prepareAttachment } = await import(
+        "/src/features/messages/prepare-attachment.ts"
+      );
+      const results = [];
+      // 30 MP, like a high-resolution phone camera shot. PNG and WebP would
+      // otherwise pass through losslessly at full size.
+      for (const [type, strip] of [
+        ["image/jpeg", false],
+        ["image/png", true],
+        ["image/webp", false],
+      ]) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 6000;
+        canvas.height = 5000;
+        canvas.getContext("2d").fillRect(0, 0, 10, 10);
+        const blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, type),
+        );
+        canvas.width = 0;
+        // WebKit has no canvas WebP encoder to make the source.
+        if (blob.type !== type) continue;
+        const prepared = await prepareAttachment(
+          new File([blob], "IMG_0655", { type }),
+          new AbortController().signal,
+          strip,
+        );
+        const bitmap = await createImageBitmap(prepared);
+        results.push([prepared.type, bitmap.width, bitmap.height]);
+        bitmap.close();
+      }
+      return results;
+    });
+    for (const [type, ...size] of results) {
+      expect(size, type).toEqual([5477, 4564]);
+    }
+    expect(results.map(([type]) => type)).toEqual(
+      expect.arrayContaining(["image/jpeg", "image/png"]),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 test("local previews stay interactive during eager upload and removal collapses the composer", async ({
   page,
 }) => {

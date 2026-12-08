@@ -264,6 +264,32 @@ it.each([
   },
 );
 it.each([
+  [{}, undefined],
+  [{ supported_extensions: ["nip-cl"] }, undefined],
+  [{ supported_extensions: "buzz-dm-agents" }, undefined],
+  [{ supported_extensions: ["buzz-dm-agents"] }, true],
+])(
+  "adds agents to a DM in place only where its relay says so: %o",
+  async (extensions, expected) => {
+    discovery = extensions;
+    expect((await connectNativeTransport(community)).directMessageAgents).toBe(
+      expected,
+    );
+  },
+);
+it.each([
+  [undefined, undefined],
+  [["buzz-search-sort"], undefined],
+  ["buzz-search-from", undefined],
+  [["buzz-search-from"], true],
+])(
+  "exposes searchFrom only with an explicit buzz-search-from advertisement: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect((await connectNativeTransport(community)).searchFrom).toBe(expected);
+  },
+);
+it.each([
   {},
   { supported_extensions: null },
   { supported_extensions: [] },
@@ -1274,6 +1300,20 @@ it("hands the command's refusal words to every caller as an Error, so an additio
     .catch((error: unknown) => error);
   expect(refusal).toBeInstanceOf(Error);
   expect((refusal as Error).message).toBe("needs-choice: history");
+  // An agents-only addition names its tag to the command.
+  vi.mocked(invoke).mockResolvedValueOnce(channel);
+  await transport.openDirectMessage(
+    [relay.pubkey],
+    new AbortController().signal,
+    {
+      channelId: channel,
+      includeHistory: "agents",
+    },
+  );
+  expect(vi.mocked(invoke).mock.lastCall).toEqual([
+    "relay_direct_message",
+    { community, pubkeys: [relay.pubkey], channel, history: "agents" },
+  ]);
   const owner = createRelaySession(transport, {
     outboxStorage: { load: () => [], save: () => {} },
   });
@@ -1539,6 +1579,7 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
       community,
       agent: agent.pubkey,
       slug: null,
+      strong: false,
       id: expect.any(String),
       onPage: null,
     });
@@ -1548,6 +1589,18 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
     entries: [],
     partial: true,
   });
+  // A check around a write asks for a read from the writer.
+  dispatch.mockImplementationOnce(async (_, args) => {
+    expect(args).toMatchObject({ slug: "mem/notes", strong: true });
+    return { entries: [], partial: false };
+  });
+  await transport.readAgentMemories?.(
+    agent.pubkey,
+    signal,
+    "mem/notes",
+    undefined,
+    true,
+  );
   await expect(
     transport.readAgentMemories?.(viewer.pubkey, signal),
   ).rejects.toThrow("Invalid memory target");
@@ -1599,6 +1652,9 @@ it("routes relay media through the authenticated native scheme only", async () =
   const media = `${community}/media/${hash}.png`;
   expect(transport.media(media)).toBe(
     `buzz-media://localhost/${encodeURIComponent(media)}`,
+  );
+  expect(transport.media(media, undefined, null)).toBe(
+    `buzz-media://localhost/${encodeURIComponent(media)}?cache=no-store`,
   );
   expect(transport.media(media, "small")).toBe(
     `buzz-media://localhost/${encodeURIComponent(`${community}/media/${hash}.thumb.webp`)}`,

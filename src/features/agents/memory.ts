@@ -1,5 +1,6 @@
 /** Owner-view NIP-AE snapshot from a purpose-bound key-owning host. */
 import { retryRead } from "../relay/read-retry.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 /** Budgets of the development broker's single memory query. */
 export const MEMORY_EVENT_LIMIT = 256;
 export const MEMORY_WIRE_BYTES = 2 * 1024 * 1024;
@@ -21,12 +22,14 @@ export interface MemoryListing {
   partial: boolean;
 }
 /** Reads every entry, or only entry `slug` when given. With `onPage`, a
- * reader may report the entries each page adds or changes as it lands. */
+ * reader may report the entries each page adds or changes as it lands.
+ * `strong` reads from the writer, for a check before or after a write. */
 export type MemoryReader = (
   agent: string,
   signal: AbortSignal,
   slug?: string,
   onPage?: (page: MemoryListing) => void,
+  strong?: boolean,
 ) => Promise<MemoryListing>;
 export type MemorySnapshot = Readonly<{
   /** `loading` may carry the entries read so far. */
@@ -157,10 +160,8 @@ export function memoryListing(input: unknown): MemoryListing {
     return Object.freeze({ slug: entry.slug, createdAt: entry.createdAt });
   });
   return Object.freeze({
-    entries: Object.freeze(
-      entries.sort((a, b) => a.slug.localeCompare(b.slug)),
-    ),
-    ...(deleted.length ? { deleted: Object.freeze(deleted) } : {}),
+    entries: freezeArray(entries.sort((a, b) => a.slug.localeCompare(b.slug))),
+    ...(deleted.length ? { deleted: freezeArray(deleted) } : {}),
     partial: value.partial,
   });
 }
@@ -207,7 +208,7 @@ export function mergePage(cached: MemoryListing | undefined) {
       drop(slug);
     }
     return Object.freeze({
-      entries: Object.freeze(
+      entries: freezeArray(
         [...fresh.values(), ...stale.values()].sort((a, b) =>
           a.slug.localeCompare(b.slug),
         ),
@@ -363,7 +364,12 @@ export function createAgentMemories(
   }
   /** Runtime reads do not consume mounted-view capacity. They are serialized so
    * bursts across agents still impose one bounded owner-view read per session. */
-  function read(agent: string, signal: AbortSignal, slug?: string) {
+  function read(
+    agent: string,
+    signal: AbortSignal,
+    slug?: string,
+    strong?: boolean,
+  ) {
     const admitted = generation;
     const task = queued.then(async () => {
       signal.throwIfAborted();
@@ -384,7 +390,9 @@ export function createAgentMemories(
           controller.signal,
           AbortSignal.timeout(10000),
         ]);
-        const listing = memoryListing(await source(agent, combined, slug));
+        const listing = memoryListing(
+          await source(agent, combined, slug, undefined, strong),
+        );
         combined.throwIfAborted();
         if (admitted !== generation || !available())
           throw new Error("Memory read unavailable");
@@ -393,7 +401,7 @@ export function createAgentMemories(
           ? listing
           : Object.freeze({
               ...listing,
-              entries: Object.freeze(
+              entries: freezeArray(
                 listing.entries.filter((entry) => entry.slug === slug),
               ),
             });

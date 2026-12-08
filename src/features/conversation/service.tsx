@@ -8,6 +8,7 @@ import {
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
+import { EmbeddedNewChat } from "../solo/EmbeddedNewChat";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import {
@@ -15,6 +16,10 @@ import {
   type MessageComposerProps,
 } from "../messages/MessageComposer";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
+import {
+  PluginMessageBody,
+  type MessageBodyProps,
+} from "../messages/PluginMessageBody";
 import { ReplyBranch } from "../messages/ReplyBranch";
 import { ReplySummary } from "../messages/ReplySummary";
 import {
@@ -40,6 +45,7 @@ import type {
   ContributionReader,
   PageTabsProps,
   ConversationWorkspaceProps,
+  NewChatProps,
   SendGate,
   TimelineItemSource,
   TimelineNoticeProps,
@@ -159,6 +165,9 @@ export type Conversation = {
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
     Composer: (props: Omit<MessageComposerProps, "extensions">) => ReactNode;
     Message: (props: Omit<MessageRowProps, "extensions">) => ReactNode;
+    /** A message's body without its row: the plugin renderer that claims it,
+     * or host Markdown with inline, link and code block renderers. */
+    MessageBody: (props: MessageBodyProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */
@@ -166,6 +175,8 @@ export type Conversation = {
     /** The page's content as the first tab, beside conversations it opens;
      * absent until a plugin provides the tab workspace, as Channels does. */
     readonly Tabs?: ((props: PageTabsProps) => ReactNode) | undefined;
+    /** Native ordinary Solo New chat, when the host provides it. */
+    readonly NewChat?: ((props: NewChatProps) => ReactNode) | undefined;
     /** A permanent conversation with a side pane; supplied by Channels. */
     readonly Workspace?:
       | ((props: ConversationWorkspaceProps) => ReactNode)
@@ -407,8 +418,19 @@ export class ConversationService extends Service implements Conversation {
       Message: (props: Omit<MessageRowProps, "extensions">) => (
         <MessageRow {...props} extensions={this} />
       ),
+      MessageBody: (props: MessageBodyProps) => (
+        <PluginMessageBody {...props} extensions={this} />
+      ),
       ReplyBranch,
       ReplySummary,
+      NewChat: (props: NewChatProps) => (
+        <EmbeddedNewChat
+          {...props}
+          relay={this.ctx.relay}
+          navigation={this.ctx.navigation}
+          extensions={this}
+        />
+      ),
       get Tabs() {
         return tabs.snapshot().length ? Tabs : undefined;
       },
@@ -452,10 +474,15 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (
       typeof value.matches !== "function" ||
+      (value.subscribe !== undefined &&
+        typeof value.subscribe !== "function") ||
       (value.icon !== undefined && typeof value.icon !== "function") ||
       (value.marker !== undefined && typeof value.marker !== "function")
     )
       throw new Error("A message action needs a matcher");
+    // An unknown group is not an error: an older host files it under `more`.
+    if (value.order !== undefined && typeof value.order !== "number")
+      throw new Error("A message action order must be a number");
     this.actionEntries.register(this.ctx, value);
   }
   registerIdentityMark(value: IdentityMark) {
@@ -582,6 +609,8 @@ export class ConversationService extends Service implements Conversation {
       throw new Error(
         "A link preview renderer order must be a number or function",
       );
+    if (value.drafts !== undefined && typeof value.drafts !== "boolean")
+      throw new Error("A link preview renderer's drafts must be a boolean");
     if (value.status !== undefined || value.subscribe !== undefined) {
       if (
         typeof value.status !== "function" ||
@@ -616,6 +645,16 @@ export class ConversationService extends Service implements Conversation {
         ?.open({ version: 1, kind: "settings", section });
     },
   });
+  get linkPanels() {
+    const panels = this.ctx.reflect.get("panels");
+    return (
+      panels &&
+      Object.freeze({
+        resolve: panels.resolve,
+        subscribe: panels.subscribe,
+      })
+    );
+  }
   registerCodeBlock(value: CodeBlockRenderer) {
     validate(value);
     if (typeof value.matches !== "function")

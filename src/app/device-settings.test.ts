@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { type Context as CordisContext, Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
+import { PluginRuntime } from "../plugins/runtime";
+import type { PluginInfo } from "../plugins/types";
 import { createAppearance } from "../shared/theme/service";
-import { deviceSettings } from "./device-settings";
+import { deviceSettings, provideDeviceSettings } from "./device-settings";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -15,7 +18,7 @@ const set = (
   value: unknown,
 ) => settings.set(key, value);
 
-it("offers appearance and the message and agent preferences, and nothing else", () => {
+it("offers appearance, clock, names and the message and agent preferences, and nothing else", () => {
   const appearance = createAppearance(window);
   expect(
     deviceSettings(appearance)
@@ -26,7 +29,18 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "appearance.interface_size", value: 100, saved: true },
     { key: "appearance.accent", value: "citrus", saved: true },
     { key: "appearance.vibe", value: "low", saved: true },
+    { key: "appearance.message_width", value: "narrow", saved: true },
     { key: "conversations.message_density", value: "default", saved: true },
+    {
+      key: "conversations.profile_picture_size",
+      value: "small",
+      saved: true,
+    },
+    { key: "clock.hour_cycle", value: "system", saved: true },
+    { key: "clock.seconds", value: false, saved: true },
+    { key: "clock.message_timestamps", value: "show", saved: true },
+    { key: "clock.local_time_details", value: true, saved: true },
+    { key: "people.show_by", value: "username", saved: true },
     { key: "conversations.thread_placement", value: "inline", saved: true },
 
     {
@@ -43,7 +57,6 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "conversations.disable_live_formatting", value: false, saved: true },
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
-    { key: "search.device_messages", value: false, saved: true },
   ]);
   appearance.dispose();
 });
@@ -68,16 +81,20 @@ it("changes appearance as its own controls do: live, saved and announced", () =>
     "compact",
   );
   expect(document.documentElement.dataset.messageDensity).toBe("compact");
-  expect(listener).toHaveBeenCalledTimes(5);
+  expect(
+    set(settings, "conversations.profile_picture_size", "large").value,
+  ).toBe("large");
+  expect(document.documentElement.dataset.messageAvatarSize).toBe("large");
+  expect(listener).toHaveBeenCalledTimes(6);
   appearance.dispose();
   // Another window, or the next launch, reads what was saved.
   const next = createAppearance(window);
   expect(
     deviceSettings(next)
       .list()
-      .slice(0, 5)
+      .slice(0, 7)
       .map(({ value }) => value),
-  ).toEqual(["dark", 120, "cobalt", "high", "compact"]);
+  ).toEqual(["dark", 120, "cobalt", "high", "narrow", "compact", "large"]);
   next.dispose();
 });
 
@@ -192,5 +209,133 @@ it("changes the message and agent preferences through their own setters", () => 
   ])
     expect(set(settings, key, settings.get(key).value).saved).toBe(true);
   for (const event of events) window.removeEventListener(event, changed);
+  appearance.dispose();
+});
+
+it("changes message width, the clock and names through their own setters", () => {
+  const appearance = createAppearance(window);
+  const settings = deviceSettings(appearance);
+  expect(set(settings, "appearance.message_width", "wide").value).toBe("wide");
+  expect(
+    document.documentElement.style.getPropertyValue("--buzz-message-width"),
+  ).toBe("78rem");
+  expect(set(settings, "clock.hour_cycle", "h23").value).toBe("h23");
+  expect(set(settings, "clock.seconds", true).value).toBe(true);
+  expect(set(settings, "clock.message_timestamps", "hide-solo").value).toBe(
+    "hide-solo",
+  );
+  expect(set(settings, "clock.local_time_details", false).value).toBe(false);
+  expect(JSON.parse(localStorage.getItem("buzz-clock.v1") ?? "{}")).toEqual({
+    hourCycle: "h23",
+    seconds: true,
+    messageTimestamps: "hide-solo",
+    localTimeDetails: false,
+  });
+  expect(set(settings, "people.show_by", "full-name").value).toBe("full-name");
+  expect(localStorage.getItem("buzz-name-preference.v1")).toBe("full-name");
+  expect(() => set(settings, "clock.hour_cycle", "24")).toThrow(
+    /clock.hour_cycle takes/,
+  );
+  // Leave the module-level clock as a fresh launch would find it.
+  set(settings, "clock.hour_cycle", "system");
+  set(settings, "clock.seconds", false);
+  set(settings, "clock.message_timestamps", "show");
+  set(settings, "clock.local_time_details", true);
+  set(settings, "people.show_by", "username");
+  appearance.dispose();
+});
+
+it("tells a subscriber about changes from the registry and from each owner", () => {
+  const appearance = createAppearance(window);
+  const settings = deviceSettings(appearance);
+  const changed = vi.fn();
+  const stop = settings.subscribe(changed);
+  set(settings, "appearance.accent", "iris");
+  expect(changed).toHaveBeenCalledTimes(1);
+  // The Settings page calls the owners directly, not the registry.
+  appearance.setMode("dark");
+  expect(changed).toHaveBeenCalledTimes(2);
+  set(settings, "clock.seconds", true);
+  set(settings, "people.show_by", "full-name");
+  set(settings, "conversations.autocorrect", true);
+  expect(changed).toHaveBeenCalledTimes(5);
+  stop();
+  set(settings, "clock.seconds", false);
+  set(settings, "people.show_by", "username");
+  expect(changed).toHaveBeenCalledTimes(5);
+  appearance.dispose();
+});
+
+it("lets every plugin read and subscribe, and only one that declares host.deviceSettingWrites set", async () => {
+  const appearance = createAppearance(window);
+  const root = new Context();
+  const provided = provideDeviceSettings(root, deviceSettings(appearance));
+  const scopes = new Map<string, CordisContext>();
+  const runtime = new PluginRuntime(root, async ({ manifest }) => ({
+    apply: (ctx) => void scopes.set(manifest.id, ctx),
+  }));
+  const plugin = (id: string, host?: PluginInfo["manifest"]["host"]) => ({
+    manifest: { id, name: id, apiVersion: 1 as const, ...(host && { host }) },
+    source: "external" as const,
+    enabled: true,
+    revision: "one",
+    previous: null,
+    reloadable: true,
+    error: null,
+  });
+  runtime.reconcile([
+    plugin("example.reader", { deviceSettingWrites: false }),
+    plugin("example.writer", { deviceSettingWrites: true }),
+  ]);
+  await vi.waitFor(() => expect(scopes.size).toBe(2));
+  const reader = scopes.get("example.reader")?.reflect.get("deviceSettings");
+  const writer = scopes.get("example.writer")?.reflect.get("deviceSettings");
+
+  const changed = vi.fn();
+  const stop = reader.subscribe(changed);
+  expect(() => reader.set("appearance.mode", "dark")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(reader.get("appearance.mode").value).toBe("system");
+  expect(changed).not.toHaveBeenCalled();
+
+  expect(writer.set("appearance.mode", "dark").value).toBe("dark");
+  expect(reader.get("appearance.mode").value).toBe("dark");
+  expect(reader.list()[0]).toMatchObject({ value: "dark" });
+  expect(changed).toHaveBeenCalledTimes(1);
+  stop();
+
+  // No way around the grant: the registry behind the service, a forged
+  // owner, the host's own handle, or replacing a method for everyone.
+  expect(reader.settings).toBeUndefined();
+  const scope = scopes.get("example.reader");
+  const forged = scope
+    ?.extend({
+      pluginOwner: { ...scope.pluginOwner, deviceSettingWrites: true },
+    })
+    .reflect.get("deviceSettings");
+  expect(() => forged.set("appearance.mode", "light")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(() => provided.set("appearance.mode", "light")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  const replace = () => writer;
+  expect(() => {
+    reader.set = replace;
+  }).toThrow(TypeError);
+  expect(() => {
+    Object.getPrototypeOf(reader).set = replace;
+  }).toThrow(TypeError);
+  expect(() =>
+    Object.defineProperty(reader, "set", { value: replace }),
+  ).toThrow(TypeError);
+  expect(() => reader.set("appearance.mode", "light")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(reader.get("appearance.mode").value).toBe("dark");
+  expect(writer.set("appearance.mode", "light").value).toBe("light");
+  await runtime.dispose();
+  await root.fiber.dispose();
   appearance.dispose();
 });

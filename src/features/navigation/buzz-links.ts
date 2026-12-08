@@ -3,6 +3,7 @@ import {
   parseEntityLink,
   type EntityRoute,
 } from "../repos/routes";
+import orgListed from "../../bundled/org.json";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import {
   parseGitPluginSource,
@@ -47,6 +48,26 @@ export function isBuzzLink(href: string): boolean {
   }
 }
 
+type OrgListed = Readonly<{
+  manifest: Readonly<{ id: string }>;
+  replaces?: readonly string[];
+}>;
+
+/** Installed plugin ids that a bundled plugin replaced; mirrors `RETIRED_INSTALLS`
+ * and org.json's `replaces` in the plugin manager. Reads org.json itself because
+ * packagers may replace org.ts. */
+const RETIRED_PLUGIN_IDS: Readonly<Record<string, string>> = {
+  "xyz.block.community-marketplace": "buzz.community-marketplace",
+  ...Object.fromEntries(
+    (orgListed as unknown as readonly OrgListed[]).flatMap(
+      ({ manifest, replaces = [] }) =>
+        replaces
+          .filter((oldId) => oldId !== manifest.id)
+          .map((oldId) => [oldId, manifest.id]),
+    ),
+  ),
+};
+
 /** `buzz://plugin?id=<plugin>[&page=<page>][&route.<key>=<value>...]`. Ids and route
  * data pass the same bounds as the navigation target they become. */
 function parsePluginLink(url: URL, href: string): BuzzLink | null {
@@ -72,7 +93,7 @@ function parsePluginLink(url: URL, href: string): BuzzLink | null {
     const target = parseOpenTarget({
       version: 1,
       kind: "plugin",
-      pluginId: id ?? "",
+      pluginId: (id !== null && RETIRED_PLUGIN_IDS[id]) || (id ?? ""),
       ...(page !== null ? { pageId: page } : {}),
       ...(params.size ? { params: Object.fromEntries(params) } : {}),
     });

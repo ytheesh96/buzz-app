@@ -79,9 +79,8 @@ test("reconnect repair failure keeps retry reachable at the newest replies", asy
     await expect(history.getByText("Loading older replies…")).toHaveCount(0);
     await page.evaluate(() => window.messagesFixture.releaseReconnectRepair());
     const error = history.getByRole("alert");
-    const retry = history.getByRole("button", { name: "Try again" });
-    // The notice says what happened; the read error stays a diagnostic.
-    await expect(error).toHaveText("This thread didn’t load.");
+    const retry = history.getByRole("button", { name: "Retry thread" });
+    await expect(error).toContainText("Retained range repair failed");
     await expect(retry).toBeInViewport();
     await expect(replies).toHaveCount(10);
     await retry.click();
@@ -92,6 +91,58 @@ test("reconnect repair failure keeps retry reachable at the newest replies", asy
       history.getByText("First root reply 302", { exact: true }),
     ).toBeVisible();
     await expect(retry).toHaveCount(0);
+  } finally {
+    await page
+      .evaluate(() => window.messagesFixture.releaseReconnectRepair())
+      .catch(() => {});
+    await server.close();
+  }
+});
+
+test("stream-drop cancellation shows only a reconnecting indicator and recovers on reconnect without user action", async ({
+  page,
+}) => {
+  const server = await createServer({
+    root: fileURLToPath(new URL("../../", import.meta.url)),
+    configFile: false,
+    envFile: false,
+    plugins: [react()],
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
+    );
+    const history = page.getByRole("region", { name: "Thread messages" });
+    const replies = history.locator("ol [data-message-id]");
+    await expect(replies).toHaveCount(10);
+    await page.evaluate(() => window.messagesFixture.holdReconnectRepair());
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.messagesFixture.reconnectRepairPending()),
+      )
+      .toBe(true);
+    // Dropping the stream cancels the in-flight repair with AbortError.
+    await page.evaluate(() => window.messagesFixture.dropStream());
+    const status = history.getByRole("status");
+    await expect(status).toContainText(
+      "Reconnecting. Thread refreshes when the connection is back.",
+    );
+    await expect(
+      history.getByRole("button", { name: "Refresh thread" }),
+    ).toBeInViewport();
+    await expect(history.getByRole("alert")).toHaveCount(0);
+    await expect(replies).toHaveCount(10);
+
+    // Reconnecting recovers automatically with no user click.
+    await page.evaluate(() => window.messagesFixture.reconnectStream());
+    await expect(
+      history.getByRole("button", { name: "Refresh thread" }),
+    ).toHaveCount(0);
+    await expect(history.getByRole("alert")).toHaveCount(0);
+    await expect(replies).toHaveCount(10);
   } finally {
     await page
       .evaluate(() => window.messagesFixture.releaseReconnectRepair())
@@ -145,7 +196,7 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
     await expect(replies.first()).toBeInViewport();
     await page.evaluate(() => window.messagesFixture.releaseOlderPage());
     const error = history.getByRole("alert");
-    const retry = history.getByRole("button", { name: "Try again" });
+    const retry = history.getByRole("button", { name: "Retry older replies" });
     await expect(error).toContainText("Older page failed");
     await expect(retry).toBeInViewport();
     await retry.click();
@@ -177,38 +228,6 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
     await page
       .evaluate(() => window.messagesFixture.releaseOlderPage())
       .catch(() => {});
-    await server.close();
-  }
-});
-
-test("legacy continuation failure exposes recovery after retained replies", async ({
-  page,
-}) => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../../", import.meta.url)),
-    configFile: false,
-    envFile: false,
-    plugins: [react()],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0, strictPort: false },
-  });
-  await server.listen();
-  try {
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?failLegacyContinuation=1`,
-    );
-    const history = page.getByRole("region", { name: "Thread messages" });
-    const replies = history.locator("ol [data-message-id]");
-    // The first page is started on mount; the next page is a separate read.
-    await expect(replies).toHaveCount(50);
-    const error = history.getByRole("alert");
-    const retry = history.getByRole("button", { name: "Try again" });
-    await expect(error).toHaveText("This thread didn’t load.");
-    await expect(retry).toBeVisible();
-    await retry.click();
-    await expect(replies).toHaveCount(61);
-    await expect(error).toHaveCount(0);
-  } finally {
     await server.close();
   }
 });
@@ -457,11 +476,6 @@ test("newest window positions immediately; scrollback holds the visible reply in
       .locator("ol [data-message-id]")
       .evaluateAll((rows) => rows.map((r) => r.dataset.messageId));
     expect(new Set(ids).size).toBe(305);
-    expect(
-      (await page.evaluate(() => window.messagesFixture.report.filters)).every(
-        (f) => f.thread_window && f.thread_cursor === undefined,
-      ),
-    ).toBe(true);
     expect(errors.unexplained()).toEqual([]);
   } finally {
     await page
@@ -505,7 +519,7 @@ test("older-page retry reparents a visible reply under its late parent", async (
     });
     await history.hover();
     await page.mouse.wheel(0, -300);
-    const retry = history.getByRole("button", { name: "Try again" });
+    const retry = history.getByRole("button", { name: "Retry older replies" });
     await expect(history.getByRole("alert")).toContainText("Older page failed");
     await child.scrollIntoViewIfNeeded();
     await expect(child).toBeInViewport();

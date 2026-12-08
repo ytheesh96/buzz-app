@@ -2,6 +2,7 @@ import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import {
+  activate,
   activityRow,
   openPage,
   openSettings,
@@ -140,10 +141,10 @@ test("Inbox rows open their conversation in one side tab beside the list", async
 
 // Browser-only: the tab's menu takes its conversation to Channels, as the
 // former Inbox detail pane's Open in channel did. Real layout decides that
-// the channel's root row is in view and painted beside the thread.
+// the channel's root row is in view and painted, with no thread opened.
 test.describe("with the thread's root beyond the channel's newest page", () => {
   test.use({ threadUnreadNewerRows: 30 });
-  test("an Inbox tab's menu opens its thread in its channel beside its root", async ({
+  test("an Inbox tab's menu opens its thread's channel at its root, the thread closed", async ({
     page,
     app,
   }) => {
@@ -192,26 +193,25 @@ test.describe("with the thread's root beyond the channel's newest page", () => {
     const target = await page.evaluate(
       () => history.state.buzzNavigationV1.entry.target,
     );
-    expect(target.threadRootId).toBe(root.id);
-    // The tab opened the whole thread, so the channel opens it at its root,
-    // and focus stays on the thread's tab, where its menu returned it, while
-    // the channel seeks the root.
-    expect(target.messageId).toBe(root.id);
-    const tab = page
-      .getByRole("tablist", { name: "Panel tabs" })
-      .getByRole("tab", { name: /^Thread/ });
+    // The visit names the root in its channel, not its thread: nothing
+    // opens the thread there.
+    expect(target).toMatchObject({
+      channelId: "alpha",
+      messageId: root.id,
+      context: "channel",
+    });
+    expect(target).not.toHaveProperty("threadRootId");
     const channel = page.getByRole("region", {
       name: "Channel history",
       exact: true,
     });
-    await expect(
-      page
-        .getByRole("region", { name: "Thread messages", exact: true })
-        .locator(`[data-message-id="${root.id}"]`),
-    ).toContainText("Thread root 1");
-    await expect(tab).toBeFocused();
-    // Beside it, the channel waits to show its list at the thread's root,
-    // reading the older page the fixture holds.
+    const threads = page.getByRole("region", {
+      name: "Thread messages",
+      exact: true,
+    });
+    await expect(threads).toHaveCount(0);
+    // The channel waits to show its list at the thread's root, reading the
+    // older page the fixture holds.
     // Reopening the channel at the root cancels its read-ahead.
     await expect
       .poll(() => app.pending.filter((read) => !read.closed).length)
@@ -223,7 +223,6 @@ test.describe("with the thread's root beyond the channel's newest page", () => {
     );
     expect(app.pending[0].channel).toBe("alpha");
     await expect(channel.getByRole("status")).toHaveText("Loading messages…");
-    await expect(tab).toBeFocused();
     app.pending.shift().release();
     const head = app.report.queries.find(
       ({ community, filter }) =>
@@ -242,7 +241,17 @@ test.describe("with the thread's root beyond the channel's newest page", () => {
         .locator(`[data-message-id="${root.id}"]`),
     ).toBeInViewport();
     await expect.poll(() => page.evaluate(() => window.rootMarked)).toBe(true);
-    await expect(tab).toBeFocused();
+    // The root takes focus, as any message a visit opens at does, and the
+    // thread stays closed: no tab, no sheet.
+    await expect(
+      page
+        .locator('[data-channel-timeline="alpha"]')
+        .locator(`[data-message-id="${root.id}"]`),
+    ).toBeFocused();
+    await expect(threads).toHaveCount(0);
+    await expect(page.getByRole("tablist", { name: "Panel tabs" })).toHaveCount(
+      0,
+    );
   });
 });
 
@@ -357,6 +366,20 @@ for (const variant of Object.keys(titles))
     await channel.click();
     await expect(inbox).toHaveCount(0);
     if (moved) {
+      // The channel opens at the thread's root, on an older page the fixture
+      // holds until the journey answers it. The reader opens the thread
+      // from there.
+      const root = page.locator(
+        `[data-channel-timeline="beta"] [data-message-id="${roots[3].id}"]`,
+      );
+      await expect(async () => {
+        for (const read of app.pending.splice(0)) read.release();
+        await expect(root).toBeVisible({ timeout: 1_000 });
+      }).toPass();
+      await activate(root.getByRole("button", { name: "Reply", exact: true }));
+      await expect(
+        page.getByRole("textbox", { name: "Reply to thread" }),
+      ).toBeVisible();
       app.append(
         "primary",
         "beta",
@@ -371,6 +394,13 @@ for (const variant of Object.keys(titles))
       await expect(
         page.getByText("Fresh Beta mention 3", { exact: true }),
       ).toBeVisible();
+      // Back from the thread is the channel as its name opened it.
+      await page.getByRole("button", { name: "Go back", exact: true }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() => history.state.buzzNavigationV1.entry.target),
+        )
+        .toMatchObject({ channelId: "beta", context: "channel" });
     }
     if (variant === "shifted") {
       // A new mentioned thread adds a row above, shifting the rest down.
@@ -536,9 +566,9 @@ test("Reaction activity turns Unread off and opens the exact message", async ({
     });
   }
 
-  // The dock and gutters take 60px. At list widths of 540px, 522px and
+  // The shell gutters and the pane's edge take 18px (the sidebar is a drawer here). At list widths of 540px, 522px and
   // 402px, the controls stay on one row, wrap Unread, and wrap From, respectively.
-  for (const width of [1280, 600, 582, 462]) {
+  for (const width of [1280, 558, 540, 420]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(
       inbox.getByRole("tab", { name: "Reactions", exact: true }),
@@ -572,14 +602,14 @@ test("Reaction activity turns Unread off and opens the exact message", async ({
         unreadY: centerY('[role="switch"][aria-label="Unread"]'),
       };
     });
-    if (width === 600) {
+    if (width === 558) {
       expect(geometry.width).toBe(540);
       expect(Math.abs(geometry.tabsY - geometry.unreadY)).toBeLessThan(3);
-    } else if (width === 582) {
+    } else if (width === 540) {
       expect(geometry.width).toBe(522);
       expect(geometry.unreadY).toBeGreaterThan(geometry.tabsY + 20);
       expect(Math.abs(geometry.tabsY - geometry.fromY)).toBeLessThan(3);
-    } else if (width === 462) {
+    } else if (width === 420) {
       expect(geometry.width).toBe(402);
       expect(geometry.fromY).toBeGreaterThan(geometry.tabsY + 20);
       expect(Math.abs(geometry.fromY - geometry.unreadY)).toBeLessThan(3);

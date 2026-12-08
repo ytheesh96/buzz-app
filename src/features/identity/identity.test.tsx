@@ -2471,7 +2471,8 @@ it("a landing URL that cannot be reached fails before sign-in, and Cancel keeps 
       return Promise.resolve(nativeSignatureChecks(args));
     if (command === "relay_http") {
       relayCalls.push(args);
-      return Promise.reject(new Error("connection refused"));
+      // Native IPC rejects with the host's transport text (relay.rs `send`).
+      return Promise.reject("Relay request could not be confirmed");
     }
     throw new Error(`Unexpected command ${command}`);
   });

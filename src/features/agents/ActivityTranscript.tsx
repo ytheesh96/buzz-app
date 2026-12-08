@@ -25,8 +25,7 @@ import {
   type TranscriptItem,
   type TranscriptTurn,
 } from "./activity-transcript";
-import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
-import { guardDocument } from "../markdown/guard";
+import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -863,7 +862,7 @@ const CAPABILITIES = { copy: true };
 /** Agent replies are Markdown; remote images stay unloaded. */
 function Reply({ text }: { text: string }) {
   const bounded = useMemo(
-    () => guardDocument(text, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
+    () => fitsDocumentRenderBudget(text, PROFILE),
     [text],
   );
   if (!bounded) return <div className={styles.plain}>{text}</div>;
