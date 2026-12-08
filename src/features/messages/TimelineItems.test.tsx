@@ -248,3 +248,35 @@ it("keeps a line with a truncating part on one line: only that part shortens, wi
     plain.container.querySelector("[data-timeline-notice]"),
   ).not.toHaveAttribute("data-one-line");
 });
+
+it("makes an avatar with onClick a button that runs it; others stay decorative", () => {
+  const openWorker = vi.fn();
+  const { container } = render(
+    <TimelineNotice
+      session={session}
+      avatars={[
+        { pubkey: "b".repeat(64), name: "Giraffe", agent: true },
+        {
+          pubkey: "c".repeat(64),
+          name: "Po",
+          agent: true,
+          onClick: openWorker,
+          label: "View Po profile",
+        },
+      ]}
+      parts={[{ text: "Po", onClick: openWorker, label: "View Po profile" }]}
+    />,
+  );
+  const avatarButton = container.querySelector(
+    "[data-timeline-notice] > span > button[data-avatar-shape]",
+  ) as HTMLButtonElement;
+  expect(avatarButton).toHaveAttribute("aria-label", "View Po profile");
+  expect(avatarButton).toHaveAttribute("tabindex", "-1");
+  fireEvent.click(avatarButton);
+  expect(openWorker).toHaveBeenCalledTimes(1);
+  expect(
+    container.querySelectorAll(
+      "[data-timeline-notice] > span > span[aria-hidden=true]",
+    ),
+  ).toHaveLength(1);
+});
