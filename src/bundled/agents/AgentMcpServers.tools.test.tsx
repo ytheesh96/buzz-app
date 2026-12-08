@@ -131,25 +131,59 @@ it("picks an allow list from the backend's tool names and keeps the slot", async
   ).toBeInTheDocument();
 });
 
-it("takes typed names for a deny list where no names are known, and checks them", async () => {
+it("adds names as chips for a deny list where no names are known, and checks them", async () => {
   const { backend, save } = hosted({ servers: [github], enabledInherited: [] });
   const user = await edit(backend);
   await chooseMode(user, "All but these tools");
-  expect(screen.getByText("Type the tools' names.")).toBeInTheDocument();
-  const typed = screen.getByLabelText("Tool names, one per line");
-  await user.type(typed, "bad name");
+  expect(screen.getByText("Add the tools' names.")).toBeInTheDocument();
+  // One control: no typed-names textarea.
+  expect(screen.queryByLabelText("Tool names, one per line")).toBeNull();
+  const field = screen.getByRole("textbox", { name: "Add tool" });
+  await user.type(field, "bad name");
   expect(
     screen.getByText(/Use letters, numbers, \., :, \/, -, _, \* and \?/),
   ).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-  await user.clear(typed);
-  await user.type(typed, "delete_*{Enter}drop");
+  expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+  await user.clear(field);
+  await user.type(field, "delete_*{Enter}drop");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.type(field, "stray{Enter}");
+  await user.click(screen.getByRole("button", { name: "Remove stray" }));
+  expect(field).toHaveValue("");
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   expect(save.mock.calls[0]?.[0].servers[0]?.tools).toEqual({
     mode: "deny",
     names: ["delete_*", "drop"],
   });
+});
+
+it("shows saved names outside the known list as chips beside the checkboxes, and round-trips them", async () => {
+  const kept = {
+    ...github,
+    tools: { mode: "allow", names: ["archive_*", "search", "gone_tool"] },
+  };
+  const { backend, save } = hosted(
+    { servers: [kept as McpServer], enabledInherited: [] },
+    async () => ["search", "get_issue"],
+  );
+  const user = await edit(backend);
+  expect(await screen.findByRole("checkbox", { name: "search" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "get_issue" })).not.toBeChecked();
+  // Known tools are never chips; the rest are.
+  expect(screen.queryByRole("button", { name: "Remove search" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Remove archive_*" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Remove gone_tool" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("textbox", { name: "Add pattern" }),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]?.[0].servers[0]).toEqual(kept);
 });
 
 it("says when the tools can't be listed, and back to all tools drops the field", async () => {
@@ -163,7 +197,9 @@ it("says when the tools can't be listed, and back to all tools drops the field",
   const user = await edit(backend);
   // Open already: the server has a list.
   expect(
-    await screen.findByText("Couldn't list its tools (401). Type their names."),
+    await screen.findByText(
+      "Couldn't list its tools (401). Add their names below.",
+    ),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("combobox", { name: "Which tools" }));
   await user.click(await screen.findByRole("option", { name: "All tools" }));
