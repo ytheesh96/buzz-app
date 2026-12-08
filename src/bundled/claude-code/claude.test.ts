@@ -1221,6 +1221,104 @@ it("asks for the values of only the servers in its config that have some", async
   expect(processes[1]?.options).not.toHaveProperty("mcpSlots");
 });
 
+it("drops the tools a server's list rules out, naming them since launches bypass permissions", async () => {
+  const { spawn, processes } = fakeSpawn();
+  const mcp = {
+    servers: [
+      {
+        name: "files",
+        enabled: true,
+        slot: "00000000000000c3",
+        transport: "stdio" as const,
+        command: "files-mcp",
+        args: [],
+        env: [],
+        tools: { mode: "allow" as const, names: ["read"] },
+      },
+    ],
+    enabledInherited: [],
+  };
+  const who = { pubkey: "7".repeat(64), relay: "wss://relay" };
+  await ClaudeProcess.start(spawn, {
+    ...launch,
+    tools: vi.fn(),
+    mcp,
+    agent: who,
+  });
+  const first = processes[0];
+  if (!first) throw new Error("no process");
+  // Nothing known yet: no tool to name, so its PreToolUse hook holds the list.
+  expect(first.options.args).not.toContain("--disallowedTools");
+  await vi.waitFor(() =>
+    expect(first.received[0]).toMatchObject({
+      request: {
+        hooks: {
+          PreToolUse: [
+            { matcher: "mcp__.*", hookCallbackIds: ["mcp-tools"] },
+            { hookCallbackIds: ["buzz:PreToolUse"] },
+          ],
+        },
+      },
+    }),
+  );
+  for (const [id, tool_name] of [
+    ["w", "mcp__files__write"],
+    ["r", "mcp__files__read"],
+    ["o", "mcp__other__write"],
+  ])
+    first.emit({
+      type: "control_request",
+      request_id: id,
+      request: {
+        subtype: "hook_callback",
+        callback_id: "mcp-tools",
+        input: { tool_name },
+      },
+    });
+  await vi.waitFor(() =>
+    expect(
+      first.received
+        .filter((m) => m.type === "control_response")
+        .map((m) => m.response),
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          subtype: "success",
+          request_id: "w",
+          response: {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason:
+                "The agent's owner turned off write of the files MCP server.",
+            },
+          },
+        },
+        { subtype: "success", request_id: "r", response: {} },
+        { subtype: "success", request_id: "o", response: {} },
+      ]),
+    ),
+  );
+  expect(
+    first.options.args?.[first.options.args.indexOf("--allowedTools") + 1],
+  ).toBe("mcp__files__read");
+  first.emit({
+    type: "system",
+    subtype: "init",
+    session_id: "s",
+    tools: ["Bash", "mcp__files__read", "mcp__files__write"],
+    mcp_servers: [{ name: "files", status: "connected" }],
+  });
+  await ClaudeProcess.start(spawn, {
+    ...launch,
+    tools: vi.fn(),
+    mcp,
+    agent: who,
+  });
+  const args = processes[1]?.options.args ?? [];
+  expect(args[args.indexOf("--disallowedTools") + 1]).toBe("mcp__files__write");
+});
+
 it("starts none of Claude's own MCP servers but those the agent turned on, from a file only the user reads", async () => {
   const { spawn, processes } = fakeSpawn();
   const written: Record<string, unknown>[] = [];

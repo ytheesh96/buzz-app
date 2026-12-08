@@ -73,6 +73,7 @@ import { BackdropsService } from "../features/backdrops/service";
 import { NoticesService } from "../features/notices/service";
 import { SubjectLiftService } from "../features/messages/subject-lift";
 import { createPluginUi } from "../features/plugin-ui/service";
+import { machineSections } from "../features/machine-sections/registry";
 import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
@@ -189,6 +190,7 @@ export function createServices() {
     "ui",
     createPluginUi(() => relay),
   );
+  ctx.provide("machineSections", machineSections);
   const artifactStorage = new ArtifactStorageService(ctx);
   provideArtifactStoreSync(ctx, artifactStorage);
   // Expose v2 only with the complete label/projection/frame/Destination/guard slice.

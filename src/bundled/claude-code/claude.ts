@@ -5,6 +5,11 @@ import {
 } from "../../features/agent-protection/json-stream";
 import {
   claudeServers,
+  claudeToolArgs,
+  claudeToolRefusal,
+  limitsTools,
+  mcpToolNames,
+  recordMcpTools,
   type McpList,
   mcpFailureNote,
   mcpValues,
@@ -141,6 +146,8 @@ export const TOOL_SERVER = "buzz";
 /** The tools that take `final`, as a hook matcher pattern. */
 const FINAL_TOOL = `mcp__${TOOL_SERVER}__(${MESSAGE_TOOLS.join("|")})`;
 const FINAL_NAME = new RegExp(`^${FINAL_TOOL}$`);
+/** The PreToolUse hook that holds each MCP server's `tools`. */
+const MCP_TOOLS_HOOK = "mcp-tools";
 
 type Message = Record<string, unknown> & { type?: string; subtype?: string };
 
@@ -445,6 +452,9 @@ export class ClaudeProcess {
           ...(!launch.resume && launch.sessionId
             ? ["--session-id", launch.sessionId]
             : []),
+          ...(launch.tools && mcp && launch.agent
+            ? claudeToolArgs(mcp, mcpToolNames(launch.agent.pubkey))
+            : []),
           ...(launch.tools
             ? [
                 "--mcp-config",
@@ -639,7 +649,21 @@ export class ClaudeProcess {
                   : Object.fromEntries(
                       CLAUDE_HOOK_EVENTS.map((event) => [
                         event,
-                        [{ hookCallbackIds: [`buzz:${event}`] }],
+                        [
+                          // Launches bypass permissions, so a server's
+                          // `tools` holds here, for every tool it offers.
+                          ...(event === "PreToolUse" &&
+                          this.mcp &&
+                          limitsTools(this.mcp.list)
+                            ? [
+                                {
+                                  matcher: "mcp__.*",
+                                  hookCallbackIds: [MCP_TOOLS_HOOK],
+                                },
+                              ]
+                            : []),
+                          { hookCallbackIds: [`buzz:${event}`] },
+                        ],
                       ]),
                     )),
                 PostToolUse: [
@@ -1125,6 +1149,14 @@ export class ClaudeProcess {
     }
     if (message.type === "system" && message.subtype === "init") {
       this.began = true;
+      // The tools its servers offer: what the Tools picker lists, and what
+      // an allow list turns off next launch.
+      if (this.mcp && Array.isArray(message.tools))
+        recordMcpTools(
+          this.mcp.agent,
+          this.mcp.list,
+          message.tools.filter((t): t is string => typeof t === "string"),
+        );
       // Only states here: a server that failed late is asked about.
       const listed = message.mcp_servers;
       if (
@@ -1519,16 +1551,31 @@ export class ClaudeProcess {
           ? request.callback_id.slice(5)
           : undefined;
       try {
+        const refusal =
+          request.callback_id === MCP_TOOLS_HOOK && this.mcp
+            ? claudeToolRefusal(
+                this.mcp.list,
+                String((request.input as Message | undefined)?.tool_name),
+              )
+            : undefined;
         response = success(
-          event && CLAUDE_HOOK_EVENTS.includes(event as never)
-            ? ((await this.hook?.(
-                this.sessionId ?? "",
-                event,
-                request.input,
-              )) ?? {})
-            : request.callback_id === "final" && this.final(request.input)
-              ? { continue: false }
-              : {},
+          refusal
+            ? {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: refusal,
+                },
+              }
+            : event && CLAUDE_HOOK_EVENTS.includes(event as never)
+              ? ((await this.hook?.(
+                  this.sessionId ?? "",
+                  event,
+                  request.input,
+                )) ?? {})
+              : request.callback_id === "final" && this.final(request.input)
+                ? { continue: false }
+                : {},
         );
       } catch (error) {
         response = { subtype: "error", request_id: id, error: String(error) };
