@@ -19,8 +19,8 @@ it("opens every built-in bundled plugin's README with the same short Getting sta
   }
 });
 
-it("ships a Getting started guide (or a retirement note) and public install instructions for all four org plugins", () => {
-  expect(orgPlugins).toHaveLength(4);
+it("ships a Getting started guide (or a retirement note) and public install instructions for all five org plugins", () => {
+  expect(orgPlugins).toHaveLength(5);
   for (const { manifest } of orgPlugins) {
     const readme = bundledReadmes.get(manifest.id) ?? "";
     const [guide = "", install = ""] = readme.split("\n---\n");
