@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -32,6 +33,7 @@ import {
   type McpInherited,
   type McpList,
   type McpServer,
+  type McpStatus,
   type McpTransport,
   mcpFailures,
   mcpStatus,
@@ -46,19 +48,78 @@ import type { Agent, Agents, AgentType } from "../../features/agents/service";
 import styles from "./AgentEnvironment.module.css";
 import { quoteWord, splitCommand } from "./command-line";
 
+/** A value to save, by `envName`. */
+export type McpValue = Readonly<{ name: string; value: string }>;
+
+/** Where an agent's list and values live, and how a save reaches them. The
+ * default keeps the list in the agent's settings and the values in this
+ * device's credential store; an agent that runs elsewhere can keep both
+ * where it runs. */
+export type McpBackend = Readonly<{
+  /** The list, or why it can't be used. */
+  status: () => McpStatus;
+  /** Each server's latest start failure; the same object while unchanged. */
+  failures: () => Readonly<Record<string, string>>;
+  subscribeFailures: (listener: () => void) => () => void;
+  /** The value names saved for the agent. */
+  valueNames: () => Promise<readonly string[]>;
+  /** The saved values by `envName`, which an edit copies to the server's
+   * new slot. Absent where values never come back: an edit then keeps the
+   * server's slot, so its saved values stay with it. */
+  values?: () => Promise<Readonly<Record<string, string>>>;
+  /** Saves `next`, staging `values` first; nothing saves if they fail. */
+  save: (next: McpList, values: readonly McpValue[]) => Promise<void>;
+  /** Where the values stay, as the subtitle names it: "this device". */
+  where: string;
+  /** A save reaches the agent's next session, so offer a restart after one. */
+  appliesNextSession?: boolean;
+  /** Something to tell the owner about the list, shown above it. */
+  notice?: string;
+}>;
+
 type Props = Readonly<{
-  agents: Pick<Agents, "setMcp" | "currentMcp">;
+  agents?: Pick<Agents, "setMcp" | "currentMcp">;
   agent: Agent;
   capability: NonNullable<AgentType["mcpServers"]>;
   /** Stops the agent's processes, so its next turn starts with the config. */
   restartAgent: () => Promise<void>;
+  /** Where the list and values live; the agent's settings and this device
+   * when absent. */
+  backend?: McpBackend;
 }>;
+
+/** The list in the agent's settings, its values in this device's
+ * credential store. */
+export function localMcpBackend(
+  agents: Pick<Agents, "setMcp" | "currentMcp"> | undefined,
+  agent: Agent,
+): McpBackend {
+  return {
+    status: () => mcpStatus(agent.config),
+    failures: () => mcpFailures(agent.pubkey),
+    subscribeFailures: subscribeMcpFailures,
+    valueNames: () => mcpValueNames(agent.pubkey),
+    values: () => mcpValues(agent.pubkey),
+    save: (next, values) =>
+      saveMcp(
+        agent.pubkey,
+        next,
+        values,
+        async (list) => {
+          if (!agents?.setMcp) throw new Error("MCP servers can't be set here");
+          await agents.setMcp(agent.key, list);
+        },
+        () => agents?.currentMcp?.(agent.key),
+      ),
+    where: "this device",
+  };
+}
 
 /** Buzz's own tool server, in every harness. */
 const BUZZ_TOOLS = "buzz";
 
+type Value = McpValue;
 /** The one server open for editing: a saved one to change, or a new one. */
-type Value = Readonly<{ name: string; value: string }>;
 type Draft = {
   replacing?: string;
   name: string;
@@ -88,23 +149,30 @@ const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
 /** The agent's own MCP servers, and those from its harness's own config,
- * each with a switch. A change saves with the agent's settings and syncs
- * with the agent's settings; values stay on this device. */
+ * each with a switch. By default a change saves with the agent's settings
+ * and syncs with them, and values stay on this device; `backend` keeps
+ * them elsewhere. */
 export function AgentMcpServers({
   agents,
   agent,
   capability,
   restartAgent,
+  backend: given,
 }: Props) {
-  const check = mcpStatus(agent.config);
+  const local = useMemo(() => localMcpBackend(agents, agent), [agents, agent]);
+  const backend = given ?? local;
+  const check = backend.status();
   const list: McpList = check.ok ? check.list : EMPTY_LIST;
   const [inherited, setInherited] = useState<readonly McpInherited[]>([]);
   const [configNames, setConfigNames] = useState<readonly string[]>([]);
-  const failed = useSyncExternalStore(subscribeMcpFailures, () =>
-    mcpFailures(agent.pubkey),
+  const failed = useSyncExternalStore(
+    backend.subscribeFailures,
+    backend.failures,
   );
   // Whether a running process started on a harness config that has changed.
   const [changed, setChanged] = useState(false);
+  // Whether a save waits for the agent's next session (appliesNextSession).
+  const [unapplied, setUnapplied] = useState(false);
   const [saved, setSaved] = useState<readonly string[]>([]);
   const [draft, setDraft] = useState<Draft | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -119,11 +187,11 @@ export function AgentMcpServers({
   const names = useRef(0);
   const readSaved = useCallback(() => {
     const at = ++names.current;
-    void mcpValueNames(agent.pubkey).then(
+    void backend.valueNames().then(
       (found) => at === names.current && setSaved(found),
       () => undefined,
     );
-  }, [agent]);
+  }, [backend]);
   const read = useCallback(() => {
     const at = ++reads.current;
     readSaved();
@@ -162,16 +230,8 @@ export function AgentMcpServers({
     setPending(true);
     setError(undefined);
     try {
-      await saveMcp(
-        agent.pubkey,
-        next,
-        await values(),
-        async (list) => {
-          if (!agents.setMcp) throw new Error("MCP servers can't be set here");
-          await agents.setMcp(agent.key, list);
-        },
-        () => agents.currentMcp?.(agent.key),
-      );
+      await backend.save(next, await values());
+      if (backend.appliesNextSession) setUnapplied(true);
       setDraft(undefined);
       readSaved();
       notify(done, "success");
@@ -247,14 +307,15 @@ export function AgentMcpServers({
       JSON.stringify(serverOf(d, old.slot, old.enabled)) ===
         JSON.stringify(old);
     // An edit that changes anything moves the server to a new slot, so the
-    // published list never finds values meant for its old definition.
+    // published list never finds values meant for its old definition. A
+    // backend that never returns values keeps the slot, and its values.
     const slot =
-      same && !typed.length
+      old && ((same && !typed.length) || !backend.values)
         ? old.slot
         : newSlot(list.servers.map((s) => s.slot));
     const values = async () => {
       const kept =
-        old && slot !== old.slot ? await mcpValues(agent.pubkey) : undefined;
+        old && slot !== old.slot ? await backend.values?.() : undefined;
       return keys.flatMap((key) => {
         const value = d.values[key] || kept?.[envName(old?.slot ?? "", key)];
         return value ? [{ name: envName(slot, key), value }] : [];
@@ -435,7 +496,7 @@ export function AgentMcpServers({
     <div className="mt-section-gap">
       <InlineHeader
         title="MCP servers"
-        subtitle="Servers this agent starts with. Values stay on this device."
+        subtitle={`Servers this agent starts with. Values stay on ${backend.where}.`}
         actions={
           <Button
             size="sm"
@@ -447,6 +508,11 @@ export function AgentMcpServers({
           </Button>
         }
       />
+      {backend.notice && (
+        <p role="alert" className="m-0 mb-2 text-body-sm">
+          {backend.notice}
+        </p>
+      )}
       {!check.ok && (
         <div className="mb-2">
           <SettingsGroup>
@@ -521,7 +587,9 @@ export function AgentMcpServers({
               </span>
               <span>
                 {keysOf(s).length === 0 ? null : missing.length ? (
-                  <span title={`Not set on this device: ${missing.join(", ")}`}>
+                  <span
+                    title={`Not set on ${backend.where}: ${missing.join(", ")}`}
+                  >
                     <Badge>Not set</Badge>
                   </span>
                 ) : (
@@ -589,13 +657,14 @@ export function AgentMcpServers({
           {error}
         </p>
       )}
-      {changed && (
+      {(changed || unapplied) && (
         <div className="mt-2">
           <SettingsGroup>
             <div className="flex items-center justify-between gap-3 px-3 py-2">
               <p role="status" className="m-0 text-body-sm">
-                Your {capability.label} config changed since this agent started.
-                Restart the agent to apply it.
+                {changed
+                  ? `Your ${capability.label} config changed since this agent started. Restart the agent to apply it.`
+                  : "Changes reach this agent's next session. Restart the agent to apply them now."}
               </p>
               <Button
                 ref={restart}
@@ -629,6 +698,7 @@ export function AgentMcpServers({
                   restartAgent()
                     .then(() => {
                       setChanged(false);
+                      setUnapplied(false);
                       read();
                     })
                     .catch((reason: unknown) => setError(message(reason)))
