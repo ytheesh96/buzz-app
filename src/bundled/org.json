@@ -43,7 +43,7 @@
       "description": "Add MCP servers once per machine and give them to the self-hosted agents you choose, with secrets kept on the machine and per-agent tool lists.",
       "discovery": {
         "category": "agent-tools",
-        "tags": ["self-hosted", "mcp"]
+        "tags": ["self-hosted", "remote"]
       }
     },
     "enabledByDefault": true
