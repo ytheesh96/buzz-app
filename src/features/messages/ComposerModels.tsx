@@ -28,7 +28,11 @@ import {
 } from "../agents/react";
 import type { MentionModelChoice } from "../agents/react";
 import { onAutomatic } from "../agents/recommended";
-import type { SessionPlace, SessionControlAction } from "../agents/service";
+import type {
+  ConversationPick,
+  SessionPlace,
+  SessionControlAction,
+} from "../agents/service";
 import type { MentionPicks, RunPick } from "../relay/messages";
 import {
   CaretDownIcon,
@@ -97,8 +101,10 @@ export function ComposerModels(props: ComposerModelsProps) {
   return <ComposerModelsFor {...props} value={value} />;
 }
 
-/** Model and effort for the next run of each mentioned agent of the viewer's
- * that offers a choice. Session controls act immediately on this conversation. */
+/** Model and effort for each mentioned agent of the viewer's that offers a
+ * choice: for this conversation where its type saves picks (`savesPicks`),
+ * else for its next run. Session controls act immediately on this
+ * conversation. */
 function ComposerModelsFor({
   pubkeys,
   profiles,
@@ -135,6 +141,7 @@ function ComposerModelsFor({
 }) {
   const [open, setOpen] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [saveFailed, setSaveFailed] = useState("");
   const unavailableDescriptionId = useId();
   const requestedRuntimes = useMemo(
     () =>
@@ -345,7 +352,10 @@ function ComposerModelsFor({
     inventoryFailed,
   ]);
   const canReset =
-    resettable && pubkeys.some((pubkey) => hasPick(value[pubkey]));
+    (resettable && pubkeys.some((pubkey) => hasPick(value[pubkey]))) ||
+    choices.some(
+      (choice) => saves(choice) && hasPick(shownPick(choice, value)),
+    );
   const anyRuntimes = choices.some(
     (choice) => (choice.runtimes?.length ?? 0) > 1,
   );
@@ -357,10 +367,11 @@ function ComposerModelsFor({
   if (!choices.length && !inventoryFailed && !canReset) return null;
   const picked = choices.flatMap((choice) => {
     if (choice.loading) return [];
-    const { runtime, model, effort } = value[choice.pubkey] ?? {};
+    const { runtime, model, effort } = shownPick(choice, value);
     const runtimeItem = choice.runtimes?.find((item) => item.id === runtime);
     const showRuntime = Boolean(
-      runtimeItem && (resettable || runtime !== choice.currentRuntime),
+      runtimeItem &&
+        (resettable || saves(choice) || runtime !== choice.currentRuntime),
     );
     const modelsMatch =
       !runtime || !choice.modelsRuntime || choice.modelsRuntime === runtime;
@@ -374,7 +385,7 @@ function ComposerModelsFor({
       explicitOnly,
     );
     const savedEffortApplies =
-      modelsMatch && (!resettable || !model || selected);
+      modelsMatch && (!(resettable || saves(choice)) || !model || selected);
     const supportedEffort = savedEffortApplies
       ? runs.efforts.find((item) => item.id === effort)
       : undefined;
@@ -400,6 +411,21 @@ function ComposerModelsFor({
       ? [choices.length > 1 ? `${choice.name}: ${unavailable}` : unavailable]
       : [];
   });
+  // Where the agent's type saves picks, a pick is also this conversation's
+  // own setting (the one its `/model` writes): the pill and every later run
+  // here follow it. The draft pick still rides the next message, so a save
+  // that fails still holds for that run.
+  const save = (choice: MentionModelChoice, next: ConversationPick | null) => {
+    const key = agents?.find(choice.pubkey)?.key;
+    if (!agents?.savePick || !key) return;
+    setSaveFailed("");
+    agents.savePick(key, place, next).catch((error: unknown) => {
+      console.warn(`Could not save ${choice.name}'s pick for this chat`, error);
+      setSaveFailed(
+        `${choice.name}'s choice couldn't be saved for this chat; it applies to the next run only.`,
+      );
+    });
+  };
   const pick = (pubkey: string, next: RunPick) => {
     const { [pubkey]: _, ...rest } = value;
     const type = agents?.find(pubkey)?.type;
@@ -408,16 +434,26 @@ function ComposerModelsFor({
         ? { ...rest, [pubkey]: { ...next, ...(type ? { type } : {}) } }
         : rest,
     );
+    const choice = choices.find((item) => item.pubkey === pubkey);
+    const change =
+      choice && saves(choice) && savedChange(shownPick(choice, value), next);
+    if (choice && change) save(choice, change);
   };
+  // Every agent offering a pick here keeps it for the chat, or the copy says
+  // it holds for the next run only.
+  const forChat =
+    resettable ||
+    (choices.some((choice) => !choice.automatic) &&
+      choices.every((choice) => choice.automatic || saves(choice)));
   const label =
     choices.length > 0 && choices.every((choice) => choice.automatic)
       ? `Session controls${resettable ? " for this chat" : ""}`
       : choices.some((choice) => choice.session)
-        ? `Model, effort, and session controls${resettable ? " for this chat" : ""}`
-        : resettable
+        ? `Model, effort, and session controls${forChat ? " for this chat" : ""}`
+        : forChat
           ? "Model and effort for this chat"
           : "Model and effort for the next run";
-  const target = resettable ? "this chat" : "next run";
+  const target = forChat ? "this chat" : "next run";
   const unavailableDescriptionText = unavailableDescription.join(" ");
   return (
     <Popover.Root open={open && !disabled} onOpenChange={setOpen}>
@@ -506,6 +542,9 @@ function ComposerModelsFor({
                 onClick={() => {
                   restoreComposerFocusAfterReset.current = true;
                   const addressed = new Set(pubkeys);
+                  for (const choice of choices)
+                    if (saves(choice) && hasPick(shownPick(choice, value)))
+                      save(choice, null);
                   onChange(
                     Object.fromEntries(
                       Object.entries(value).filter(
@@ -522,6 +561,13 @@ function ComposerModelsFor({
                   : "Reset model and effort"}
               </Button>
             )}
+            {saveFailed && (
+              <div className={`${styles.status} floating-surface`}>
+                <span className={styles.statusCopy} role="alert">
+                  {saveFailed}
+                </span>
+              </div>
+            )}
             {choices.map((choice, index) => (
               <AgentChoice
                 key={choice.pubkey}
@@ -537,9 +583,9 @@ function ComposerModelsFor({
                   media,
                 )}
                 place={place}
-                value={value[choice.pubkey] ?? {}}
+                value={shownPick(choice, value)}
                 disabled={disabled}
-                chatScoped={resettable}
+                chatScoped={resettable || saves(choice)}
                 retry={() => setRetry((attempt) => attempt + 1)}
                 pick={(next) => pick(choice.pubkey, next)}
                 {...(index === 0 ? { thumb } : {})}
@@ -554,6 +600,37 @@ function ComposerModelsFor({
 
 const hasPick = (saved: RunPick | undefined) =>
   Boolean(saved?.runtime || saved?.model || saved?.effort);
+
+/** Its type saves picks as this conversation's setting (`savePick`). */
+const saves = (choice: MentionModelChoice) =>
+  choice.savesPicks === true &&
+  !choice.automatic &&
+  !choice.loading &&
+  !choice.failed;
+
+/** The pick shown for an agent: the draft's, over the conversation's saved
+ * one where its type saves picks. A draft runtime other than the chat's
+ * shows only the draft: the saved model and effort are the old runtime's. */
+function shownPick(choice: MentionModelChoice, value: DraftPicks): RunPick {
+  const { type: _, ...draft } = value[choice.pubkey] ?? {};
+  if (!saves(choice) || !choice.saved) return draft;
+  if (draft.runtime && draft.runtime !== choice.currentRuntime) return draft;
+  return { ...choice.saved, ...draft };
+}
+
+/** What a pick changes in the conversation's saved setting: each field it
+ * names, and "default" for one it drops (back to what the chat inherits).
+ * null when it changes nothing. */
+function savedChange(shown: RunPick, next: RunPick): ConversationPick | null {
+  const change: Record<string, string> = {};
+  if (next.runtime) change.runtime = next.runtime;
+  for (const field of ["model", "effort"] as const) {
+    const now = next[field];
+    if (now) change[field] = now;
+    else if (shown[field]) change[field] = "default";
+  }
+  return Object.keys(change).length ? change : null;
+}
 
 /** The model a run uses: the picked one, or else the agent's own. */
 const runModel = (choice: MentionModelChoice, picked: string | undefined) =>
