@@ -101,6 +101,9 @@ jobs:
       APPIMAGE_EXTRACT_AND_RUN: "1"
       BUZZ_UPDATER_PUBLIC_KEY: ${{ vars.BUZZ_UPDATER_PUBLIC_KEY }}
       BUZZ_UPDATER_ENDPOINT: ${{ vars.BUZZ_UPDATER_ENDPOINT }}
+      # No update channel picker: upstream's Stable/Beta channels (#5109) point at
+      # block/buzz-app feeds, which would replace these builds with unpatched ones.
+      BUZZ_UPDATER_CHANNELS: ""
       CARGO_HOME: /root/.cargo
       PNPM_STORE_DIR: /root/.local/share/pnpm/store
     steps:
@@ -252,6 +255,9 @@ jobs:
       LIPO: arm64
       BUZZ_UPDATER_PUBLIC_KEY: ${{ vars.BUZZ_UPDATER_PUBLIC_KEY }}
       BUZZ_UPDATER_ENDPOINT: ${{ vars.BUZZ_UPDATER_ENDPOINT }}
+      # No update channel picker: upstream's Stable/Beta channels (#5109) point at
+      # block/buzz-app feeds, which would replace these builds with unpatched ones.
+      BUZZ_UPDATER_CHANNELS: ""
     steps:
       - uses: actions/checkout@v4
 
