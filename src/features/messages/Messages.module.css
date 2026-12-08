@@ -2056,6 +2056,25 @@ button.mediaPreview {
 html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   --link-text: var(--text-link);
 }
+/* A plugin system line with a part that may shorten (TimelineNotice
+   `truncate`) stays on one line: every other part keeps its full width, and
+   that part alone ends in an ellipsis. */
+.timelineNoticeOneLine {
+  display: flex;
+  align-items: baseline;
+  overflow: hidden;
+  overflow-wrap: normal;
+  white-space: pre;
+}
+.timelineNoticeOneLine > * {
+  flex-shrink: 0;
+}
+.timelineNoticeOneLine > .timelineNoticeTruncate {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* A plugin system line's failure word (TimelineNotice). */
 .membership .timelineNoticeDanger {
   color: var(--text-danger);

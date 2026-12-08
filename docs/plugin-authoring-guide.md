@@ -114,7 +114,9 @@ never move the reader.
 - `component` gets `item`, `session`, `channelId`, `canOpen` and `open`. Draw
   `ctx.conversation.ui.TimelineNotice` for the membership-line look: `avatars`
   (`{ pubkey, name?, agent? }`) and `parts`, strings or `{ text, onClick?,
-  label?, tone? }`; a part with `onClick` reads like a member name. Check that
+  label?, tone?, truncate? }`; a part with `onClick` reads like a member name.
+  A line with a `truncate` part stays on one line: that part alone shortens
+  with an ellipsis (older hosts ignore it and wrap). Check that
   `registerTimelineItems` exists first; older hosts lack it.
 
 In a Solo region, check `ctx.soloNavigation.independentWorkspaces === true`
