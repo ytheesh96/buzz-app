@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as connectors from "../../plugins/connectors/plugin.js";
 import * as orchestrator from "../../plugins/orchestrator/plugin.js";
 import * as remoteAgents from "../../plugins/remote-agents/plugin.js";
 import * as sharing from "../../plugins/sharing/plugin.js";
@@ -13,7 +14,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("bundles all four self-hosted plugins after the rest with exact defaults", () => {
+it("bundles all five self-hosted plugins after the rest with exact defaults", () => {
   expect(
     orgPlugins.map(({ manifest, enabledByDefault }) => [
       manifest.id,
@@ -24,6 +25,7 @@ it("bundles all four self-hosted plugins after the rest with exact defaults", ()
     ["local.buzz-host", "Self-hosted Agents", true],
     ["local.buzz-host.sharing", "Host Sharing", false],
     ["local.buzz-host.orchestrator", "Orchestrator", true],
+    ["local.buzz-host.connectors", "Connectors", true],
     ["local.buzz-host.viewport", "Viewport", true],
   ]);
   expect(
@@ -43,6 +45,7 @@ it("maps only Self-hosted Agents through its provider and ships categorized icon
   expect(byId.get("local.buzz-host")?.module).not.toBe(remoteAgents);
   expect(byId.get("local.buzz-host.sharing")?.module).toBe(sharing);
   expect(byId.get("local.buzz-host.orchestrator")?.module).toBe(orchestrator);
+  expect(byId.get("local.buzz-host.connectors")?.module).toBe(connectors);
   expect(byId.get("local.buzz-host.viewport")?.module).toBe(viewport);
 
   const expectedHeadings: Record<string, string[] | null> = {
@@ -54,6 +57,13 @@ it("maps only Self-hosted Agents through its provider and ships categorized icon
     // Retired: its README only points to the Machines page.
     "local.buzz-host.sharing": null,
     "local.buzz-host.orchestrator": ["## Getting started", "## What it adds"],
+    "local.buzz-host.connectors": [
+      "## Getting started",
+      "## What it adds",
+      "## Secrets",
+      "## When changes apply",
+      "## Limits (for now)",
+    ],
     "local.buzz-host.viewport": ["## Getting started", "## What it adds"],
   };
   for (const { manifest } of orgPlugins) {

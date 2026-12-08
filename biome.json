@@ -18,6 +18,7 @@
       "!!plugins/viewport",
       "!!plugins/sharing",
       "!!plugins/orchestrator",
+      "!!plugins/connectors",
       "!!dist-buzz-mcp",
       "!!.profiles",
       "!!src-tauri/target",
