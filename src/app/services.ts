@@ -457,6 +457,7 @@ export function createServices() {
         communities,
         notifications.indicator.setUnread,
         unreadGates,
+        notifications.indicator.setActivity,
       ),
     );
   const communityUnreads = createCommunityUnreads(communities, unreadGates);
