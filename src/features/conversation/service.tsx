@@ -41,8 +41,11 @@ import type {
   PageTabsProps,
   ConversationWorkspaceProps,
   SendGate,
+  TimelineItemSource,
+  TimelineNoticeProps,
   WorkspaceSlots,
 } from "./contracts";
+import { TimelineNotice } from "../messages/TimelineItems";
 import { PluginMarkdown, type MarkdownProps } from "../messages/PluginMarkdown";
 import {
   publishOutgoing,
@@ -120,6 +123,9 @@ export type Conversation = {
   registerMessageAction(action: MessageAction): void;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
+  timelineItems: ContributionReader<TimelineItemSource>;
+  /** Lines among a conversation's messages; see `TimelineItemSource`. */
+  registerTimelineItems(source: TimelineItemSource): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
   /** Publishes a message a send gate kept, as the same event the composer
@@ -135,6 +141,8 @@ export type Conversation = {
     DocumentEditor: ComponentType<DocumentEditorProps>;
     /** Bounded document Markdown with host-owned link and image trust rules. */
     Markdown: (props: MarkdownProps) => ReactNode;
+    /** The quiet system line membership changes use, for timeline items. */
+    TimelineNotice: (props: TimelineNoticeProps) => ReactNode;
     /** Controlled fullscreen viewer for an https image that is not a message attachment. */
     ImageViewer: (props: ImageViewerProps) => ReactNode;
     /** Controlled fullscreen viewer, as media review shows: a header with the
@@ -255,6 +263,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly identityMarkEntries;
   readonly sendGates;
   private readonly sendGateEntries;
+  readonly timelineItems;
+  private readonly timelineItemEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;
   readonly chatMenus;
@@ -330,6 +340,12 @@ export class ConversationService extends Service implements Conversation {
       snapshot: sendGates.snapshot,
       subscribe: sendGates.subscribe,
     };
+    const timelineItems = createContributions<TimelineItemSource>(ctx);
+    this.timelineItemEntries = timelineItems;
+    this.timelineItems = {
+      snapshot: timelineItems.snapshot,
+      subscribe: timelineItems.subscribe,
+    };
     const tabs = createContributions<{
       id: string;
       component: ComponentType<PageTabsProps>;
@@ -365,6 +381,7 @@ export class ConversationService extends Service implements Conversation {
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,
+      TimelineNotice,
       ImageViewer: (props: ImageViewerProps) => (
         <RelayImageViewer {...props} relay={this.ctx.reflect.get("relay")} />
       ),
@@ -453,6 +470,21 @@ export class ConversationService extends Service implements Conversation {
     )
       throw new Error("A send gate needs an id and hold function");
     this.sendGateEntries.register(this.ctx, value);
+  }
+  registerTimelineItems(value: TimelineItemSource) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.items !== "function" ||
+      typeof value.subscribe !== "function" ||
+      typeof value.component !== "function"
+    )
+      throw new Error(
+        "Timeline items need an id, title, items, subscribe and component",
+      );
+    this.timelineItemEntries.register(this.ctx, value);
   }
   publish(session: RelaySession, message: OutgoingMessage) {
     return publishOutgoing(session, message);

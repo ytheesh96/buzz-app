@@ -14,6 +14,11 @@ import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
 import { MembershipRow } from "./MembershipRow";
 import {
+  placeTimelineItems,
+  TimelineItems,
+  useTimelineItems,
+} from "./TimelineItems";
+import {
   membershipRows,
   renderedRowIndex,
   withoutStartingAgents,
@@ -894,6 +899,31 @@ function Timeline({
       ? navigation.target.messageId
       : undefined);
   const rows = chronologicalRows;
+  const timelineEntries = useTimelineItems(
+    extensions?.timelineItems,
+    queries,
+    channelId,
+  );
+  const historyComplete = !window.hasMore && !window.historyLimited;
+  const historyAtHead = !window.hasNewer;
+  const placedItems = useMemo(
+    () =>
+      placeTimelineItems(rows, timelineEntries, {
+        complete: historyComplete,
+        atHead: historyAtHead,
+      }),
+    [rows, timelineEntries, historyComplete, historyAtHead],
+  );
+  const timelineItemsHost = useMemo(
+    () => ({
+      session: queries,
+      channelId,
+      reader: extensions?.timelineItems,
+      canOpen: (target: string) => canOpenLink?.(target) ?? false,
+      open: (target: string) => openViewLink(target, undefined),
+    }),
+    [queries, channelId, extensions?.timelineItems, canOpenLink, openViewLink],
+  );
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
   const intent = useRef(0);
   // Keep expansion pending with scroll restoration until the saved row arrives.
@@ -2820,6 +2850,12 @@ function Timeline({
             const unreadRun = !!disclosure && "relayed" in disclosure;
             return (
               <Fragment key={row.id}>
+                {index === 0 && (
+                  <TimelineItems
+                    entries={placedItems.before}
+                    host={timelineItemsHost}
+                  />
+                )}
                 {unreadRun && newMessages}
                 {disclosure && (
                   <div
@@ -2898,6 +2934,10 @@ function Timeline({
                     renderMessage(row)
                   )}
                 </ActivityExpansion>
+                <TimelineItems
+                  entries={placedItems.after.get(row.id)}
+                  host={timelineItemsHost}
+                />
               </Fragment>
             );
           })}
