@@ -121,6 +121,10 @@ const ORCH_LIVE_STATUSES = /* @__PURE__ */ new Set([
 	"running"
 ]);
 const MAX_TASK_ROWS = 10;
+/** How often the tab re-reads tasks while one of them is live. */
+const POLL_LIVE_MS = 4e3;
+const STEP_MAX_CHARS = 100;
+const RESULT_MAX_CHARS = 140;
 /**
 * The Orchestrator RPCs for one agent. Each call carries the agent's pubkey, so
 * the shared client routes it to the machine hosting that agent.
@@ -146,37 +150,225 @@ function orchestratorCalls(client, pubkey) {
 		stopAll
 	};
 }
-/** One line describing a worker task: status, harness, model, error. */
-function taskSubtitle(task) {
+/** "8s", "4m 05s", "1h 02m". */
+function formatElapsed(ms) {
+	const s = Math.max(0, Math.floor((Number(ms) || 0) / 1e3));
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+	return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+/** How long a task has run: from start (or queueing) until it ended, or until `now`. */
+function taskElapsed(task, now = Date.now()) {
+	const start = Number(task?.startedAt) || Number(task?.createdAt) || 0;
+	if (!start) return Number(task?.elapsedMs) || 0;
+	const end = Number(task.endedAt) || now;
+	return Math.max(0, end - start);
+}
+const STATUS_TEXT = {
+	queued: "Queued",
+	starting: "Starting",
+	running: "Running",
+	completed: "Done",
+	failed: "Failed",
+	cancelled: "Cancelled",
+	timed_out: "Timed out",
+	interrupted: "Interrupted"
+};
+function statusText(status) {
+	return STATUS_TEXT[status] ?? (status ? status[0].toUpperCase() + status.slice(1) : "Unknown");
+}
+function clip(text, max) {
+	const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+/** What a task is doing now (live), or what it came to (finished): one line. */
+function taskStep(task) {
+	if (ORCH_LIVE_STATUSES.has(task.status)) {
+		const step = clip(task.latestStep?.title, STEP_MAX_CHARS);
+		if (step) return step;
+		return task.status === "queued" ? "Waiting for a free worker…" : "Starting the worker…";
+	}
+	if (task.error) return clip(task.error, RESULT_MAX_CHARS);
+	return clip(task.result?.text, RESULT_MAX_CHARS) || clip(task.stopReason, RESULT_MAX_CHARS);
+}
+/** "Running · 4m 12s · Running vitest shard 3 of 8" / "Done · 7m 02s · PR #12 opened". */
+function taskActivity(task, now = Date.now()) {
 	return [
-		task.status,
-		task.runtime,
-		task.model,
-		task.error
+		statusText(task.status),
+		formatElapsed(taskElapsed(task, now)),
+		taskStep(task)
 	].filter(Boolean).join(" · ");
 }
-function createOrchestrator({ React, client, uiKit, agentUi }) {
+/** Who runs it: worker agent, harness, model. */
+function taskSubtitle(task) {
+	return [
+		task.workerName,
+		task.runtime,
+		task.model
+	].filter(Boolean).join(" · ");
+}
+/** The worker's Solo-chat channel: workerChannelId, else the channel in its buzz:// link. */
+function workerChannelOf(task) {
+	if (typeof task?.workerChannelId === "string" && task.workerChannelId) return task.workerChannelId;
+	if (typeof task?.link !== "string" || !task.link) return "";
+	try {
+		return new URL(task.link).searchParams.get("channel") || "";
+	} catch {
+		return "";
+	}
+}
+/**
+* The app navigation target for a worker's Solo chat, in the viewer's current
+* community (`relaySnapshot` is the relay service's snapshot), or null.
+*/
+function workerChatTarget(task, relaySnapshot) {
+	const channelId = workerChannelOf(task);
+	const viewer = String(relaySnapshot?.viewer ?? "").toLowerCase();
+	const origin = relaySnapshot?.origin;
+	if (!channelId || relaySnapshot?.status !== "ready" || !/^[0-9a-f]{64}$/.test(viewer) || typeof origin !== "string" || !origin) return null;
+	return {
+		version: 1,
+		kind: "conversation",
+		scope: {
+			viewer,
+			communityOrigin: origin
+		},
+		channelId
+	};
+}
+const pageVisible$1 = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+/**
+* Re-reads an agent's tasks: on refresh(), then every `intervalMs` while any
+* task is live and the page is visible, and once more right after a live task
+* finishes (to pick up its final result). Nothing runs while no task is live;
+* a newer read aborts the one in flight; stop() aborts and cancels everything.
+*/
+function createTaskPoller({ load, onData, onError, intervalMs = POLL_LIVE_MS, isVisible = pageVisible$1, timers = {
+	setTimeout: (fn, ms) => setTimeout(fn, ms),
+	clearTimeout: (id) => clearTimeout(id)
+} }) {
+	let stopped = false;
+	let timer = null;
+	let controller = null;
+	let live = /* @__PURE__ */ new Set();
+	const clear = () => {
+		if (timer !== null) timers.clearTimeout(timer);
+		timer = null;
+	};
+	const schedule = () => {
+		clear();
+		if (stopped || live.size === 0 || !isVisible()) return;
+		timer = timers.setTimeout(() => {
+			timer = null;
+			refresh();
+		}, intervalMs);
+	};
+	async function refresh() {
+		if (stopped) return;
+		clear();
+		controller?.abort();
+		const mine = new AbortController();
+		controller = mine;
+		let finished = false;
+		try {
+			const info = await load(mine.signal);
+			if (stopped || mine.signal.aborted) return;
+			const next = new Set((info?.tasks ?? []).filter((t) => t && ORCH_LIVE_STATUSES.has(t.status)).map((t) => t.taskId));
+			finished = [...live].some((id) => !next.has(id));
+			live = next;
+			onData(info);
+		} catch (e) {
+			if (stopped || mine.signal.aborted) return;
+			onError(e);
+		} finally {
+			if (controller === mine) controller = null;
+		}
+		if (finished) return refresh();
+		schedule();
+	}
+	return {
+		refresh,
+		/** Call on `visibilitychange`: pauses while hidden, catches up when shown. */
+		visibilityChanged() {
+			if (stopped) return;
+			if (!isVisible()) clear();
+			else if (live.size > 0 && timer === null && controller === null) refresh();
+		},
+		stop() {
+			stopped = true;
+			clear();
+			controller?.abort();
+			controller = null;
+		},
+		get polling() {
+			return timer !== null;
+		},
+		get liveCount() {
+			return live.size;
+		}
+	};
+}
+const PULSE_CSS = "@keyframes buzz-orch-pulse{0%,100%{opacity:1}50%{opacity:.35}}[data-buzz-orch-dot=live]{animation:buzz-orch-pulse 1.6s ease-in-out infinite}@media (prefers-reduced-motion:reduce){[data-buzz-orch-dot=live]{animation:none}}";
+const DOT_COLOR = {
+	live: "var(--text-success, #30a46c)",
+	done: "var(--text-subtle, #8b8d98)",
+	failed: "var(--text-danger, #e5484d)"
+};
+/** live / done / failed: the dot and tone for a task. */
+function taskTone(task) {
+	if (ORCH_LIVE_STATUSES.has(task.status)) return "live";
+	return task.status === "completed" || task.status === "cancelled" ? "done" : "failed";
+}
+/**
+* `openChat(task)` opens a worker's Solo chat in the app and returns whether it
+* did; `canOpenChat(task)` says whether it can. Either may be absent.
+* `isEligible(agent)` gates the tab (self-hosted agents only).
+*/
+function createOrchestrator({ React, client, uiKit, agentUi, openChat, canOpenChat, isEligible }) {
 	const { h, Note } = uiKit;
-	function OrchestratorSettings({ ui, agent }) {
+	function OrchestratorSettings({ ui, agent, open, canOpen }) {
 		const pubkey = agent.pubkey;
 		const name = agent.name || "the agent";
+		const eligible = isEligible ? isEligible(agent) !== false : true;
 		const [info, setInfo] = React.useState();
 		const [busy, setBusy] = React.useState("");
 		const [error, setError] = React.useState("");
+		const [now, setNow] = React.useState(() => Date.now());
 		const calls = React.useMemo(() => orchestratorCalls(client, pubkey), [pubkey]);
-		const refresh = React.useCallback(async (signal) => {
-			try {
-				setInfo(await calls.tasks(signal));
-				setError("");
-			} catch (e) {
-				if (!signal?.aborted) setError(String(e.message ?? e));
-			}
-		}, [calls]);
+		const poller = React.useRef(null);
 		React.useEffect(() => {
-			const controller = new AbortController();
-			refresh(controller.signal);
-			return () => controller.abort();
-		}, [refresh]);
+			if (!eligible) return void 0;
+			const p = createTaskPoller({
+				load: calls.tasks,
+				onData: (next) => {
+					setInfo(next);
+					setError("");
+					setNow(Date.now());
+				},
+				onError: (e) => setError(String(e?.message ?? e))
+			});
+			poller.current = p;
+			p.refresh();
+			const onVisibility = () => p.visibilityChanged();
+			if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+			return () => {
+				if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+				p.stop();
+				if (poller.current === p) poller.current = null;
+			};
+		}, [calls, eligible]);
+		const refresh = React.useCallback(() => poller.current?.refresh(), []);
+		const tasks = info?.tasks ?? [];
+		const liveCount = tasks.filter((t) => ORCH_LIVE_STATUSES.has(t.status)).length;
+		React.useEffect(() => {
+			if (liveCount === 0) return void 0;
+			const id = setInterval(() => {
+				if (pageVisible$1()) setNow(Date.now());
+			}, 1e3);
+			return () => clearInterval(id);
+		}, [liveCount]);
+		if (!eligible) return h(Note, null, "Orchestrator is available for self-hosted agents only.");
 		const act = async (label, task) => {
 			setBusy(label);
 			setError("");
@@ -200,11 +392,80 @@ function createOrchestrator({ React, client, uiKit, agentUi }) {
 			await calls.cancel(taskId);
 			await refresh();
 		});
+		const opener = (t) => {
+			const link = typeof t.link === "string" ? t.link : "";
+			if (link && open && canOpen?.(link)) return () => open(link);
+			if (openChat && (canOpenChat?.(t) ?? true) && workerChannelOf(t)) return () => openChat(t);
+			return null;
+		};
 		const on = info?.enabled === true;
-		const tasks = info?.tasks ?? [];
-		const liveCount = tasks.filter((t) => ORCH_LIVE_STATUSES.has(t.status)).length;
 		const working = Boolean(busy);
 		const state = !info ? "" : liveCount > 0 ? ` ${liveCount} worker${liveCount === 1 ? "" : "s"} active now.` : tasks.length > 0 ? ` ${tasks.length} recent task${tasks.length === 1 ? "" : "s"}.` : " No worker tasks yet.";
+		const lineStyle = {
+			display: "block",
+			overflow: "hidden",
+			textOverflow: "ellipsis",
+			whiteSpace: "nowrap",
+			maxWidth: "100%"
+		};
+		const taskRow = (t) => {
+			const tone = taskTone(t);
+			const activity = taskActivity(t, now);
+			const meta = taskSubtitle(t);
+			const openFn = opener(t);
+			const link = typeof t.link === "string" && t.link ? t.link : "";
+			const title = t.label || t.taskId;
+			return {
+				key: `task:${t.taskId}`,
+				icon: h("span", {
+					role: "img",
+					"aria-label": statusText(t.status),
+					title: statusText(t.status),
+					"data-buzz-orch-dot": tone,
+					style: {
+						display: "inline-block",
+						width: 8,
+						height: 8,
+						borderRadius: 999,
+						flex: "none",
+						background: DOT_COLOR[tone]
+					}
+				}),
+				title,
+				subtitle: h("span", {
+					"data-buzz-orch-task": t.taskId,
+					style: {
+						display: "grid",
+						gap: 1,
+						minWidth: 0
+					}
+				}, h("span", {
+					"data-buzz-orch-activity": "",
+					title: activity,
+					style: {
+						...lineStyle,
+						...tone === "failed" ? { color: DOT_COLOR.failed } : {}
+					}
+				}, activity), meta && h("span", { style: {
+					...lineStyle,
+					color: "var(--text-subtle)"
+				} }, meta)),
+				actions: [openFn ? {
+					label: "Open",
+					aria: `Open the worker chat for ${title}`,
+					onClick: openFn,
+					always: true
+				} : link ? {
+					href: link,
+					label: "Open",
+					aria: `Open the worker chat for ${title}`
+				} : null, ORCH_LIVE_STATUSES.has(t.status) && {
+					label: busy === `cancel:${t.taskId}` ? "Cancelling…" : "Cancel",
+					aria: `Cancel ${title}`,
+					onClick: () => void cancel(t.taskId)
+				}].filter(Boolean)
+			};
+		};
 		const rows = [
 			{
 				key: "orchestrator",
@@ -235,35 +496,46 @@ function createOrchestrator({ React, client, uiKit, agentUi }) {
 				key: "stop-workers",
 				title: "Stop active workers",
 				subtitle: `Cancels all ${liveCount} running or queued worker task${liveCount === 1 ? "" : "s"} for ${name}.`,
-				action: {
+				actions: [{
 					label: busy === "stop" ? "Stopping…" : "Stop all",
 					onClick: () => void stopAll()
-				}
+				}]
 			},
-			...tasks.slice(0, MAX_TASK_ROWS).map((t) => ({
-				key: `task:${t.taskId}`,
-				title: t.label || t.taskId,
-				subtitle: taskSubtitle(t),
-				action: ORCH_LIVE_STATUSES.has(t.status) && {
-					label: busy === `cancel:${t.taskId}` ? "Cancelling…" : "Cancel",
-					onClick: () => void cancel(t.taskId)
-				}
-			}))
+			...tasks.slice(0, MAX_TASK_ROWS).map(taskRow)
 		].filter(Boolean);
-		if (ui) return h(ui.SettingsGroup, null, ...rows.map((row) => h(ui.PreferenceRow, {
+		const Btn = ui?.Button ?? "button";
+		const actionsOf = (row) => row.trailing ?? (row.actions?.length ? h("span", { style: {
+			display: "inline-flex",
+			gap: "var(--space-2)",
+			alignItems: "center"
+		} }, ...row.actions.map((a) => a.href ? h("a", {
+			key: a.label,
+			href: a.href,
+			className: "text-body-sm",
+			"aria-label": a.aria
+		}, a.label) : h(Btn, {
+			key: a.label,
+			type: "button",
+			...ui ? {
+				size: "sm",
+				variant: a.always ? "outline" : void 0
+			} : {},
+			disabled: working && !a.always,
+			"aria-label": a.aria,
+			onClick: a.onClick
+		}, a.label))) : null);
+		const pulse = liveCount > 0 ? h("style", { key: "pulse" }, PULSE_CSS) : null;
+		if (ui) return h(React.Fragment, null, pulse, h(ui.SettingsGroup, null, ...rows.map((row) => h(ui.PreferenceRow, {
 			key: row.key,
+			icon: row.icon,
 			title: row.title,
 			subtitle: row.subtitle,
-			trailing: row.trailing ?? (row.action && h(ui.Button, {
-				size: "sm",
-				disabled: working,
-				onClick: row.action.onClick
-			}, row.action.label))
-		})));
+			trailing: actionsOf(row)
+		}))));
 		return h("div", { style: {
 			display: "grid",
 			gap: "var(--space-2)"
-		} }, ...rows.map((row) => h("div", {
+		} }, pulse, ...rows.map((row) => h("div", {
 			key: row.key,
 			style: {
 				display: "flex",
@@ -271,21 +543,20 @@ function createOrchestrator({ React, client, uiKit, agentUi }) {
 				alignItems: "center",
 				justifyContent: "space-between"
 			}
-		}, h("div", { style: {
+		}, row.icon ?? null, h("div", { style: {
 			display: "grid",
 			gap: 2,
-			minWidth: 0
-		} }, h("strong", null, row.title), h(Note, { tone: row.key === "orchestrator" && error ? "error" : void 0 }, row.subtitle)), row.trailing ?? (row.action && h("button", {
-			type: "button",
-			disabled: working,
-			onClick: row.action.onClick
-		}, row.action.label)))));
+			minWidth: 0,
+			flex: 1
+		} }, h("strong", null, row.title), typeof row.subtitle === "string" ? h(Note, { tone: row.key === "orchestrator" && error ? "error" : void 0 }, row.subtitle) : row.subtitle), actionsOf(row))));
 	}
-	function OrchestratorTab({ agent }) {
+	function OrchestratorTab({ agent, open, canOpen }) {
 		const ui = agentUi?.();
 		return h("div", { className: "grid gap-4 [container-type:inline-size]" }, h(OrchestratorSettings, {
 			ui,
-			agent
+			agent,
+			open,
+			canOpen
 		}));
 	}
 	return {
@@ -295,8 +566,395 @@ function createOrchestrator({ React, client, uiKit, agentUi }) {
 }
 
 //#endregion
+//#region plugins/orchestrator/src/timeline.js
+/** Re-read a chat's tasks this often while one is live, and while none is. */
+const LINES_POLL_LIVE_MS = 4e3;
+const LINES_POLL_IDLE_MS = 15e3;
+const AGENTS_MAX_AGE_MS = 3e4;
+/** "12s", "4m", "1h 02m": the running time on a start line. */
+function formatRunning(ms) {
+	const s = Math.max(0, Math.floor((Number(ms) || 0) / 1e3));
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m}m`;
+	return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+/** Orchestrating agents in this chat: its members with Orchestrator on. */
+function chatOrchestrators(session, channelId, agents) {
+	if (!agents?.size || !channelId) return [];
+	let channel;
+	try {
+		channel = session?.channels?.list?.()?.channels?.find((c) => c.id === channelId);
+	} catch {
+		channel = void 0;
+	}
+	if (!channel) return [];
+	return [...new Set([...channel.members ?? [], ...channel.participants ?? []].filter((m) => typeof m === "string").map((m) => m.toLowerCase()))].filter((m) => agents.has(m)).map((pubkey) => ({
+		pubkey,
+		name: agents.get(pubkey).name
+	}));
+}
+/** The fields a line shows; a task whose fields are unchanged keeps its items. */
+const lineKey = (t, agent) => [
+	t.status,
+	t.label,
+	t.workerName,
+	t.workerPubkey,
+	t.createdAt,
+	t.startedAt,
+	t.endedAt,
+	t.originEventId,
+	workerChannelOf(t),
+	t.link,
+	agent.name,
+	t.error
+].join("\0");
+/**
+* The timeline items for one chat's tasks: a start line for each (after its
+* originEventId when known, else at its creation time) and, once it has
+* ended, a finish line at endedAt. `previous` maps taskId to the last items,
+* reused while a task's shown fields are unchanged.
+*/
+function delegationItems(entries, previous = /* @__PURE__ */ new Map()) {
+	const next = /* @__PURE__ */ new Map();
+	for (const { task: t, agent } of entries) {
+		if (!t || typeof t.taskId !== "string" || !t.taskId) continue;
+		const at = Number(t.createdAt) || Number(t.startedAt) || 0;
+		if (!at) continue;
+		const key = lineKey(t, agent);
+		const old = previous.get(t.taskId);
+		if (old?.key === key) {
+			next.set(t.taskId, old);
+			continue;
+		}
+		const data = {
+			task: t,
+			agent
+		};
+		const items = [{
+			id: `${t.taskId}:start`,
+			at,
+			...typeof t.originEventId === "string" && t.originEventId ? { after: t.originEventId } : {},
+			data: {
+				...data,
+				line: "start"
+			}
+		}];
+		const ended = Number(t.endedAt) || 0;
+		if (!ORCH_LIVE_STATUSES.has(t.status) && ended) items.push({
+			id: `${t.taskId}:end`,
+			at: ended,
+			data: {
+				...data,
+				line: "end"
+			}
+		});
+		next.set(t.taskId, {
+			key,
+			items
+		});
+	}
+	return next;
+}
+const BAD = /* @__PURE__ */ new Set([
+	"failed",
+	"timed_out",
+	"interrupted"
+]);
+/** The words of one line, for `ui.TimelineNotice`: strings and named parts. */
+function lineParts({ line, task: t, agent }, now = Date.now()) {
+	const worker = t.workerName || "A worker";
+	const quote = {
+		text: `“${t.label || "a task"}”`,
+		ref: "worker"
+	};
+	if (line === "start") {
+		const parts = [
+			{
+				text: agent.name || "An agent",
+				ref: "agent",
+				name: true
+			},
+			" started ",
+			{
+				text: worker,
+				ref: "worker",
+				name: true
+			},
+			" on ",
+			quote
+		];
+		if (t.status === "queued") parts.push(" · waiting for a free worker");
+		else if (ORCH_LIVE_STATUSES.has(t.status)) parts.push(` · running ${formatRunning(taskElapsed(t, now))}`);
+		return parts;
+	}
+	const took = ` · ${formatElapsed(taskElapsed(t, now))}`;
+	if (t.status === "completed") return [
+		{
+			text: worker,
+			ref: "worker",
+			name: true
+		},
+		" finished ",
+		quote,
+		took
+	];
+	if (t.status === "cancelled") return [
+		{
+			text: worker,
+			ref: "worker",
+			name: true
+		},
+		" was cancelled on ",
+		quote,
+		took
+	];
+	const verb = t.status === "timed_out" ? "timed out" : t.status === "interrupted" ? "was interrupted" : "failed";
+	return [
+		{
+			text: worker,
+			ref: "worker",
+			name: true
+		},
+		" ",
+		{
+			text: verb,
+			tone: BAD.has(t.status) ? "danger" : void 0
+		},
+		" on ",
+		quote,
+		took
+	];
+}
+const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+/**
+* The timeline source. `client` is the shared buzz-host client; `openChat` /
+* `canOpenChat` open a worker's Solo chat through app navigation (the
+* fallback when the timeline can't open the task's buzz:// link itself);
+* `notice()` returns the host's `ui.TimelineNotice`.
+*/
+function createDelegationLines({ React, client, openChat, canOpenChat, notice, timers = globalThis }) {
+	const h = React.createElement;
+	const orchAgents = (() => {
+		let agents = /* @__PURE__ */ new Map();
+		let checkedAt = 0;
+		let loading = null;
+		let timer = null;
+		const listeners = /* @__PURE__ */ new Set();
+		const load = () => {
+			if (loading || Date.now() - checkedAt < AGENTS_MAX_AGE_MS) return;
+			loading = client.call("list", {}, {
+				timeoutMs: 2e4,
+				allMachines: true
+			}).then((r) => {
+				const next = new Map((r?.agents ?? []).filter((a) => a?.orchestrate === true && typeof a.pubkey === "string").map((a) => [a.pubkey.toLowerCase(), { name: a.name || "" }]));
+				checkedAt = Date.now();
+				if (!(next.size === agents.size && [...next].every(([p, a]) => agents.get(p)?.name === a.name))) {
+					agents = next;
+					for (const l of [...listeners]) l();
+				}
+			}).catch(() => {
+				checkedAt = Date.now() - AGENTS_MAX_AGE_MS + 1e4;
+			}).finally(() => {
+				loading = null;
+			});
+		};
+		return {
+			snapshot: () => agents,
+			subscribe(listener) {
+				listeners.add(listener);
+				load();
+				if (timer === null) timer = timers.setInterval(load, AGENTS_MAX_AGE_MS);
+				return () => {
+					listeners.delete(listener);
+					if (listeners.size === 0 && timer !== null) {
+						timers.clearInterval(timer);
+						timer = null;
+					}
+				};
+			}
+		};
+	})();
+	const chats = /* @__PURE__ */ new Map();
+	const EMPTY = Object.freeze([]);
+	function watchChat(session, channelId) {
+		const listeners = /* @__PURE__ */ new Set();
+		const tasks = /* @__PURE__ */ new Map();
+		let lines = /* @__PURE__ */ new Map();
+		let items = EMPTY;
+		let agents = [];
+		let timer = null;
+		let controller = null;
+		let stopped = false;
+		const rebuild = () => {
+			const entries = [];
+			for (const agent of agents) for (const task of tasks.get(agent.pubkey) ?? []) if (task?.channelId === channelId) entries.push({
+				task,
+				agent
+			});
+			const next = delegationItems(entries, lines);
+			const changed = next.size !== lines.size || [...next].some(([id, v]) => lines.get(id) !== v);
+			lines = next;
+			if (!changed) return;
+			const all = [...next.values()].flatMap((v) => v.items);
+			items = all.length ? all : EMPTY;
+			for (const l of [...listeners]) l();
+		};
+		const schedule = (live) => {
+			if (stopped) return;
+			if (timer !== null) timers.clearTimeout(timer);
+			timer = timers.setTimeout(poll, live ? LINES_POLL_LIVE_MS : LINES_POLL_IDLE_MS);
+		};
+		async function poll() {
+			timer = null;
+			if (stopped) return;
+			if (!pageVisible() || !agents.length) return schedule(false);
+			controller?.abort();
+			const mine = new AbortController();
+			controller = mine;
+			const reads = await Promise.all(agents.map(async (agent) => {
+				try {
+					const r = await client.call("orchestrator.tasks", {
+						pubkey: agent.pubkey,
+						channelId
+					}, {
+						signal: mine.signal,
+						timeoutMs: 15e3
+					});
+					return [agent.pubkey, Array.isArray(r?.tasks) ? r.tasks : []];
+				} catch {
+					return [agent.pubkey, void 0];
+				}
+			}));
+			if (stopped || mine.signal.aborted) return;
+			controller = null;
+			for (const [pubkey, list] of reads) if (list) tasks.set(pubkey, list);
+			rebuild();
+			schedule([...tasks.values()].some((list) => list.some((t) => ORCH_LIVE_STATUSES.has(t.status))));
+		}
+		const refreshAgents = () => {
+			const next = chatOrchestrators(session, channelId, orchAgents.snapshot());
+			if (next.length === agents.length && next.every((a, i) => a.pubkey === agents[i].pubkey && a.name === agents[i].name)) return;
+			agents = next;
+			for (const pubkey of [...tasks.keys()]) if (!agents.some((a) => a.pubkey === pubkey)) tasks.delete(pubkey);
+			rebuild();
+			poll();
+		};
+		const offAgents = orchAgents.subscribe(refreshAgents);
+		const onVisible = () => {
+			if (pageVisible() && controller === null) poll();
+		};
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+		refreshAgents();
+		return {
+			listeners,
+			items: () => items,
+			stop() {
+				stopped = true;
+				offAgents();
+				if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+				if (timer !== null) timers.clearTimeout(timer);
+				controller?.abort();
+			}
+		};
+	}
+	const chatKey = (scope) => `${scope.session?.viewer ?? ""}:${scope.channelId}`;
+	function Line({ item, session, canOpen, open }) {
+		const data = item.data;
+		const [now, setNow] = React.useState(() => Date.now());
+		const live = data?.line === "start" && ORCH_LIVE_STATUSES.has(data.task?.status);
+		React.useEffect(() => {
+			if (!live) return void 0;
+			setNow(Date.now());
+			const id = timers.setInterval(() => {
+				if (pageVisible()) setNow(Date.now());
+			}, 1e3);
+			return () => timers.clearInterval(id);
+		}, [live, data]);
+		const Notice = notice();
+		if (!data?.task || !Notice) return null;
+		const { task, agent } = data;
+		const worker = task.workerName || "the worker";
+		const link = typeof task.link === "string" ? task.link : "";
+		const openWorker = link && canOpen(link) ? () => open(link) : canOpenChat(task) ? () => openChat(task) : null;
+		const profile = /^[0-9a-f]{64}$/.test(agent.pubkey) ? `buzz:agent-profile:${agent.pubkey}` : "";
+		const openAgent = profile && canOpen(profile) ? () => open(profile) : null;
+		const parts = lineParts(data, now).map((part) => {
+			if (typeof part === "string") return part;
+			const onClick = part.ref === "agent" ? openAgent : part.ref === "worker" ? openWorker : null;
+			if (onClick) return {
+				text: part.text,
+				onClick,
+				label: part.ref === "agent" ? `View ${part.text} profile` : `Open ${worker}'s chat`
+			};
+			return {
+				text: part.text,
+				tone: part.tone ?? (part.name ? "strong" : void 0)
+			};
+		});
+		const who = data.line === "start" ? {
+			pubkey: agent.pubkey,
+			name: agent.name
+		} : {
+			pubkey: task.workerPubkey || "",
+			name: worker
+		};
+		const when = new Date(item.at).toLocaleString([], {
+			dateStyle: "medium",
+			timeStyle: "short"
+		});
+		return h("div", {
+			"data-orch-line": data.line,
+			"data-orch-task": task.taskId
+		}, h(Notice, {
+			session,
+			avatars: who.pubkey ? [{
+				pubkey: who.pubkey,
+				name: who.name,
+				agent: true
+			}] : [],
+			parts,
+			title: `${when} · ${task.status}`
+		}));
+	}
+	return {
+		source: {
+			id: "orchestrator-delegations",
+			title: "Worker delegations",
+			items: (scope) => chats.get(chatKey(scope))?.items() ?? EMPTY,
+			subscribe(scope, listener) {
+				const key = chatKey(scope);
+				let chat = chats.get(key);
+				if (!chat) {
+					chat = watchChat(scope.session, scope.channelId);
+					chats.set(key, chat);
+				}
+				chat.listeners.add(listener);
+				return () => {
+					chat.listeners.delete(listener);
+					if (chat.listeners.size === 0) {
+						chat.stop();
+						if (chats.get(key) === chat) chats.delete(key);
+					}
+				};
+			},
+			component: Line
+		},
+		/** Test seam: stop every chat watcher. */
+		stopAll() {
+			for (const chat of chats.values()) chat.stop();
+			chats.clear();
+		}
+	};
+}
+
+//#endregion
 //#region plugins/orchestrator/src/index.js
-const inject = ["react", "agents"];
+const inject = [
+	"react",
+	"agents",
+	"navigation"
+];
 function apply(ctx) {
 	const React = ctx.react;
 	const uiKit = ui(React);
@@ -308,12 +966,29 @@ function apply(ctx) {
 			return;
 		}
 	};
+	const relaySnapshot = () => {
+		try {
+			return ctx.reflect?.get?.("relay")?.snapshot?.();
+		} catch {
+			return;
+		}
+	};
+	const canOpenChat = (task) => typeof ctx.navigation?.open === "function" && workerChatTarget(task, relaySnapshot()) !== null;
+	const openChat = (task) => {
+		const target = workerChatTarget(task, relaySnapshot());
+		if (!target || typeof ctx.navigation?.open !== "function") return false;
+		Promise.resolve(ctx.navigation.open(target)).catch(() => {});
+		return true;
+	};
 	withBuzzHostClient(ctx, (scope, client) => {
 		const { OrchestratorTab } = createOrchestrator({
 			React,
 			client,
 			uiKit,
-			agentUi
+			agentUi,
+			openChat,
+			canOpenChat,
+			isEligible: isSelfHostedAgent
 		});
 		scope.agents.registerTab({
 			id: "orchestrator",
@@ -321,6 +996,20 @@ function apply(ctx) {
 			when: (agent) => isSelfHostedAgent(agent),
 			component: OrchestratorTab
 		});
+		const registerLines = (s) => {
+			if (typeof s.conversation?.registerTimelineItems !== "function") return;
+			const lines = createDelegationLines({
+				React,
+				client,
+				openChat,
+				canOpenChat,
+				notice: () => s.conversation.ui?.TimelineNotice
+			});
+			s.conversation.registerTimelineItems(lines.source);
+			s.effect?.(() => () => lines.stopAll());
+		};
+		if (typeof scope.inject === "function") scope.inject(["conversation"], registerLines);
+		else if (scope.conversation) registerLines(scope);
 	});
 }
 
