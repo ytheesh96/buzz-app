@@ -215,6 +215,12 @@ export const TimelineItems = memo(function TimelineItems({
   );
 });
 
+const noticeAvatar = (
+  src: ReturnType<typeof avatarMedia>,
+  fallback: string,
+  shape: "squircle" | "circle",
+) => <Avatar src={src} alt="" fallback={fallback} size="fill" shape={shape} />;
+
 /** The host's quiet system line, as membership changes read: small avatars,
  * caption text, and names that are buttons in the caption color. */
 export function TimelineNotice({
@@ -249,24 +255,46 @@ export function TimelineNotice({
       data-one-line={oneLine ? "" : undefined}
     >
       {shown.length > 0 && (
-        <span className={styles.membershipAvatars} aria-hidden="true">
+        <span
+          className={styles.membershipAvatars}
+          aria-hidden={
+            shown.some((avatar) => avatar.onClick) ? undefined : true
+          }
+        >
           {shown.map((avatar, i) => {
             const profile = profiles.get(ids[i] as string);
             const shape = avatar.agent ? "squircle" : "circle";
-            return (
-              <span
-                className={styles.membershipAvatar}
+            const picture = noticeAvatar(
+              avatarMedia(profile?.picture, session.media),
+              avatar.name || profile?.name || avatar.pubkey,
+              shape,
+            );
+            const onClick = avatar.onClick;
+            // A clickable avatar repeats its name part's action for the
+            // pointer; the name stays the one tab stop.
+            return onClick ? (
+              <button
+                type="button"
+                className={`${styles.membershipAvatar} ${styles.timelineNoticeAvatarButton}`}
                 data-avatar-shape={shape}
+                tabIndex={-1}
+                aria-label={avatar.label}
+                title={avatar.label}
+                onClick={onClick}
                 // biome-ignore lint/suspicious/noArrayIndexKey: The same person may appear twice.
                 key={`${i}:${avatar.pubkey}`}
               >
-                <Avatar
-                  src={avatarMedia(profile?.picture, session.media)}
-                  alt=""
-                  fallback={avatar.name || profile?.name || avatar.pubkey}
-                  size="fill"
-                  shape={shape}
-                />
+                {picture}
+              </button>
+            ) : (
+              <span
+                className={styles.membershipAvatar}
+                data-avatar-shape={shape}
+                aria-hidden="true"
+                // biome-ignore lint/suspicious/noArrayIndexKey: The same person may appear twice.
+                key={`${i}:${avatar.pubkey}`}
+              >
+                {picture}
               </span>
             );
           })}

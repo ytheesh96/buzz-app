@@ -374,6 +374,11 @@ export type TimelineNoticeProps = Readonly<{
     pubkey: string;
     name?: string | undefined;
     agent?: boolean | undefined;
+    /** Makes the avatar a button, e.g. to open that person's profile. Its
+     * name part should open the same, for keyboard and screen readers. */
+    onClick?: (() => void) | undefined;
+    /** Accessible name and tooltip for a clickable avatar. */
+    label?: string | undefined;
   }>[];
   parts: readonly TimelineNoticePart[];
   /** Hover text for the whole line. */

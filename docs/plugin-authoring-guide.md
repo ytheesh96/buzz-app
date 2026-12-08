@@ -113,7 +113,8 @@ never move the reader.
   `listener` when `items(scope)` changes. Poll here, not on every `items` call.
 - `component` gets `item`, `session`, `channelId`, `canOpen` and `open`. Draw
   `ctx.conversation.ui.TimelineNotice` for the membership-line look: `avatars`
-  (`{ pubkey, name?, agent? }`) and `parts`, strings or `{ text, onClick?,
+  (`{ pubkey, name?, agent?, onClick?, label? }`; with `onClick` the avatar is
+  a button) and `parts`, strings or `{ text, onClick?,
   label?, tone?, truncate? }`; a part with `onClick` reads like a member name.
   A line with a `truncate` part stays on one line: that part alone shortens
   with an ellipsis (older hosts ignore it and wrap). Check that

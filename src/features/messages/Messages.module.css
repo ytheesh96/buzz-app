@@ -2128,6 +2128,12 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   min-height: var(--space-5);
 }
 
+/* A TimelineNotice avatar that opens its profile. */
+.timelineNoticeAvatarButton {
+  padding: 0;
+  cursor: pointer;
+}
+
 /* Overflow counts are group metadata, not profile artwork: a pill that grows
    with its digits but still ends the stack as its last member, overlapping
    the previous avatar by --avatar-overlap like every avatar before it. */
