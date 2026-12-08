@@ -544,7 +544,7 @@ function FeatureSwitch({
                     ? "Paused: Attention is off for this agent where it runs. Turn it on in its Attention tab."
                     : agent.attentionProblem
                       ? `Paused: ${agent.attentionProblem.replace(/[^.!?]$/, "$&.")}`
-                    : "Paused: watches aren't running on this device. Turn on the Attention plugin."
+                      : "Paused: watches aren't running on this device. Turn on the Attention plugin."
                   : feature.description
         }
         checked={checked}
