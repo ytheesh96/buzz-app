@@ -198,3 +198,85 @@ it("a throwing source draws nothing and leaves the others", () => {
   render(<Timeline items={reader([broken, ok])} open={() => true} />);
   expect(screen.getByText("fine")).toBeInTheDocument();
 });
+
+it("keeps a line with a truncating part on one line: only that part shortens, with its full text on hover", () => {
+  const label = "“Connectors UI redesign, per-agent MCP servers”";
+  const { container } = render(
+    <TimelineNotice
+      session={session}
+      avatars={[
+        { pubkey: "b".repeat(64), name: "Giraffe", agent: true },
+        { pubkey: "c".repeat(64), name: "Po", agent: true },
+      ]}
+      parts={[
+        { text: "Po", onClick: () => {}, label: "Open Po's chat" },
+        " was cancelled on ",
+        {
+          text: label,
+          onClick: () => {},
+          label: "Open Po's chat",
+          truncate: true,
+        },
+        " · 2m 52s",
+      ]}
+    />,
+  );
+  const notice = container.querySelector("[data-timeline-notice]");
+  expect(notice).toHaveAttribute("data-one-line");
+  expect(
+    notice?.querySelectorAll(
+      "[data-timeline-notice] > span > [data-avatar-shape]",
+    ),
+  ).toHaveLength(2);
+  const shortened = notice?.querySelectorAll(
+    "p > [title]",
+  ) as NodeListOf<HTMLElement>;
+  expect([...shortened].map((el) => el.textContent)).toEqual([label]);
+  expect(shortened[0]).toHaveAttribute("title", label);
+  // Plain words are their own spans, so their spaces survive the one-line layout.
+  expect(notice?.querySelector("p")?.children).toHaveLength(4);
+  expect(notice?.querySelector("p")).toHaveTextContent(
+    `Po was cancelled on ${label} · 2m 52s`,
+  );
+
+  // Without a truncating part, the line wraps as membership lines do.
+  cleanup();
+  const plain = render(
+    <TimelineNotice session={session} parts={["Po ", "joined"]} />,
+  );
+  expect(
+    plain.container.querySelector("[data-timeline-notice]"),
+  ).not.toHaveAttribute("data-one-line");
+});
+
+it("makes an avatar with onClick a button that runs it; others stay decorative", () => {
+  const openWorker = vi.fn();
+  const { container } = render(
+    <TimelineNotice
+      session={session}
+      avatars={[
+        { pubkey: "b".repeat(64), name: "Giraffe", agent: true },
+        {
+          pubkey: "c".repeat(64),
+          name: "Po",
+          agent: true,
+          onClick: openWorker,
+          label: "View Po profile",
+        },
+      ]}
+      parts={[{ text: "Po", onClick: openWorker, label: "View Po profile" }]}
+    />,
+  );
+  const avatarButton = container.querySelector(
+    "[data-timeline-notice] > span > button[data-avatar-shape]",
+  ) as HTMLButtonElement;
+  expect(avatarButton).toHaveAttribute("aria-label", "View Po profile");
+  expect(avatarButton).toHaveAttribute("tabindex", "-1");
+  fireEvent.click(avatarButton);
+  expect(openWorker).toHaveBeenCalledTimes(1);
+  expect(
+    container.querySelectorAll(
+      "[data-timeline-notice] > span > span[aria-hidden=true]",
+    ),
+  ).toHaveLength(1);
+});

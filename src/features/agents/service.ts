@@ -1293,6 +1293,10 @@ export type Models = Readonly<{
   savesPicks?: boolean;
   /** The conversation's saved picks, apart from the defaults in `current`. */
   saved?: Readonly<{ model?: string; effort?: string }>;
+  /** A saved model or effort the conversation's runtime doesn't offer (one
+   * saved on another runtime). Never shown as current; any pick replaces it,
+   * and Reset clears it. */
+  stale?: Readonly<{ model?: string; effort?: string }>;
 }>;
 /** A runtime, model and effort pick for one agent's run or conversation. */
 export type ConversationPick = Readonly<{

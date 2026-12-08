@@ -215,6 +215,12 @@ export const TimelineItems = memo(function TimelineItems({
   );
 });
 
+const noticeAvatar = (
+  src: ReturnType<typeof avatarMedia>,
+  fallback: string,
+  shape: "squircle" | "circle",
+) => <Avatar src={src} alt="" fallback={fallback} size="fill" shape={shape} />;
+
 /** The host's quiet system line, as membership changes read: small avatars,
  * caption text, and names that are buttons in the caption color. */
 export function TimelineNotice({
@@ -238,47 +244,91 @@ export function TimelineNotice({
     selection.snapshot,
   );
   last.current = profiles;
+  // A line with a part that may shorten keeps to one line.
+  const oneLine = parts.some(
+    (part) => typeof part !== "string" && part.truncate,
+  );
   return (
-    <div className={styles.membership} data-timeline-notice="">
+    <div
+      className={styles.membership}
+      data-timeline-notice=""
+      data-one-line={oneLine ? "" : undefined}
+    >
       {shown.length > 0 && (
-        <span className={styles.membershipAvatars} aria-hidden="true">
+        <span
+          className={styles.membershipAvatars}
+          aria-hidden={
+            shown.some((avatar) => avatar.onClick) ? undefined : true
+          }
+        >
           {shown.map((avatar, i) => {
             const profile = profiles.get(ids[i] as string);
             const shape = avatar.agent ? "squircle" : "circle";
-            return (
-              <span
-                className={styles.membershipAvatar}
+            const picture = noticeAvatar(
+              avatarMedia(profile?.picture, session.media),
+              avatar.name || profile?.name || avatar.pubkey,
+              shape,
+            );
+            const onClick = avatar.onClick;
+            // A clickable avatar repeats its name part's action for the
+            // pointer; the name stays the one tab stop.
+            return onClick ? (
+              <button
+                type="button"
+                className={`${styles.membershipAvatar} ${styles.timelineNoticeAvatarButton}`}
                 data-avatar-shape={shape}
+                tabIndex={-1}
+                aria-label={avatar.label}
+                title={avatar.label}
+                onClick={onClick}
                 // biome-ignore lint/suspicious/noArrayIndexKey: The same person may appear twice.
                 key={`${i}:${avatar.pubkey}`}
               >
-                <Avatar
-                  src={avatarMedia(profile?.picture, session.media)}
-                  alt=""
-                  fallback={avatar.name || profile?.name || avatar.pubkey}
-                  size="fill"
-                  shape={shape}
-                />
+                {picture}
+              </button>
+            ) : (
+              <span
+                className={styles.membershipAvatar}
+                data-avatar-shape={shape}
+                aria-hidden="true"
+                // biome-ignore lint/suspicious/noArrayIndexKey: The same person may appear twice.
+                key={`${i}:${avatar.pubkey}`}
+              >
+                {picture}
               </span>
             );
           })}
         </span>
       )}
-      <p title={title}>
+      <p
+        title={title}
+        className={oneLine ? styles.timelineNoticeOneLine : undefined}
+      >
         {parts.map((part, index) => {
           if (typeof part === "string")
-            // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
-            return <Fragment key={index}>{part}</Fragment>;
+            return oneLine ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
+              <span key={index}>{part}</span>
+            ) : (
+              // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
+              <Fragment key={index}>{part}</Fragment>
+            );
           const className =
-            part.tone === "danger"
-              ? styles.timelineNoticeDanger
-              : part.tone === "strong" || part.onClick
-                ? styles.membershipName
-                : undefined;
+            [
+              part.tone === "danger"
+                ? styles.timelineNoticeDanger
+                : part.tone === "strong" || part.onClick
+                  ? styles.membershipName
+                  : undefined,
+              part.truncate && styles.timelineNoticeTruncate,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined;
+          const full = part.truncate ? part.text : undefined;
           if (!part.onClick)
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
-              <span key={index} className={className}>
+              <span key={index} className={className} title={full}>
                 {part.text}
               </span>
             );
@@ -288,8 +338,11 @@ export function TimelineNotice({
               // biome-ignore lint/suspicious/noArrayIndexKey: Parts are positional prose.
               key={index}
               type="button"
-              className={`${referenceStyles.link} ${styles.membershipName}`}
+              className={`${referenceStyles.link} ${styles.membershipName}${
+                part.truncate ? ` ${styles.timelineNoticeTruncate}` : ""
+              }`}
               aria-label={part.label}
+              title={full}
               onClick={(event) => {
                 // WebKit skips focusing buttons on pointer click.
                 event.currentTarget.focus();
