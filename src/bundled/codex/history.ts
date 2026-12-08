@@ -26,6 +26,11 @@ export async function conversationHistory(
   read: (filters: readonly ReadFilter[]) => Promise<readonly EventData[]>,
   profiles?: Pick<AgentReads, "profiles" | "profile" | "authorNames">,
   signingAuthority?: string,
+  /** Messages this Codex thread was already given: they are left out, and the
+   * ones given now are added to `pending` for the caller to keep once the
+   * turn is delivered. Like Claude's, an edit to a message already given is
+   * not given again. */
+  cursor?: { shown: ReadonlySet<string>; pending: string[] },
 ) {
   const { channelId, root } = conversation;
   const filter = {
@@ -127,6 +132,7 @@ export async function conversationHistory(
         message.threadRootId === root,
     )
     .slice(-50)
+    .filter((message) => !cursor?.shown.has(message.id))
     .map((message) =>
       withNames(
         {
@@ -144,11 +150,14 @@ export async function conversationHistory(
                 url,
               ]),
             ),
+            root,
           ),
         },
         profiles?.authorNames?.(message.authorId),
       ),
     );
+  cursor?.pending.push(...messages.map(({ id }) => id));
+  if (cursor?.shown.size && !messages.length) return "";
   const section = root ? "thread-context" : "conversation-context";
   const text = quoted({
     note: `Recent context, not new requests. Previously supplied context may repeat. Up to 50 messages, ${CONTENT_LIMIT} characters each.`,

@@ -37,6 +37,7 @@ import {
   roster,
   signed,
   summary,
+  threadWindowQuery,
 } from "../../src/features/relay/testing";
 import {
   profileTarget,
@@ -147,7 +148,7 @@ function session() {
   return createRelaySession(
     {
       viewer: viewer.pubkey,
-      ...(localAgentProbe ? { scope: fixtureOrigin } : {}),
+      scope: fixtureOrigin,
       ...(memberMessageProbe
         ? {
             openDirectMessage: async (keys: readonly string[]) => {
@@ -223,6 +224,12 @@ function session() {
           replyPending = true;
           await replyGate;
         }
+        const window = threadWindowQuery(
+          { relay: authority, scope: fixtureOrigin, viewer: viewer.pubkey },
+          filters,
+          [root, unknown, reply],
+        );
+        if (window) return window;
         return filters.flatMap((filter) => {
           // Only a lookup of the DM alone; a batched one also names channels.
           if (
@@ -321,7 +328,6 @@ function session() {
             return [root, unknown, reply].filter((event) =>
               filter.ids?.includes(event.id),
             );
-          if (filter.depth_limit) return [reply];
           if (filter.kinds?.includes(9))
             return filter["#h"]?.includes("two")
               ? [

@@ -54,8 +54,8 @@ function mount(session: RelaySession, channelId: string, messageId: string) {
       const allocated = session.thread(...args);
       view = {
         ...allocated,
-        refresh: () => track(allocated.refresh()),
-        loadMore: () => track(allocated.loadMore()),
+        refresh: (selection) => track(allocated.refresh(selection)),
+        loadMore: (through) => track(allocated.loadMore(through)),
       };
       return view;
     },
@@ -144,7 +144,7 @@ function provenance() {
   };
 }
 
-it("profiles the unchanged mounted app thread over signed HTTP, cold then reopen", async () => {
+it("profiles the mounted newest thread window over signed HTTP, cold then reopen", async () => {
   const output = process.env.BUZZ_ENGINE_PROFILE_OUT;
   const count = output
     ? Number(process.env.BUZZ_ENGINE_PROFILE_SAMPLES ?? 7)
@@ -153,7 +153,7 @@ it("profiles the unchanged mounted app thread over signed HTTP, cold then reopen
   if (output) assert.ok(!existsSync(output), "choose a new output path");
   const source = output ? provenance() : undefined;
   const initialLoad = output ? loadavg() : undefined;
-  const data = threadData(); // signatures are setup, outside the timed work
+  const data = await threadData(); // signatures are setup, outside the timed work
   const warmups = output ? 2 : 0;
   for (let i = 0; i < warmups; i++) await threadSample(data, mount);
   const profiler = process.env.BUZZ_ENGINE_CPU_OUT ? new Session() : undefined;

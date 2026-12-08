@@ -7,8 +7,13 @@ import data from "@emoji-mart/data";
 import english from "@emoji-mart/data/i18n/en.json";
 import { Data, FrequentlyUsed, Picker, SearchIndex } from "emoji-mart";
 import type { CustomEmoji } from "../../features/relay/emoji";
-import { rankShortcodes } from "./emoji-search";
-import { addEmojiUsage, customEmojiId, frequentEmoji } from "./emoji-usage";
+import { normalize, rankShortcodes } from "./emoji-search";
+import {
+  addEmojiUsage,
+  customEmojiId,
+  frequentEmoji,
+  pickerEmojiUsage,
+} from "./emoji-usage";
 import { PREVIEW_ACTION_SLOT } from "./add-emoji";
 import {
   SKIN_TONE_SLOT,
@@ -20,6 +25,31 @@ import {
 import { rootFontSize, spaciousGrid } from "./picker-layout";
 
 const martSearch = SearchIndex.search;
+/** Like colon suggestions: the typed name itself, then names equal or
+ * starting with it apart from case and separators, then other matches, each
+ * ordered by the reader's picks. The sort is stable, so equal
+ * matches keep Mart's order: its score, then ID. */
+function rankByUsage<T extends { id: string }>(
+  value: string,
+  results: readonly T[],
+  name: (emoji: T) => string,
+  uses: (id: string) => number,
+) {
+  const literal = value.replaceAll(":", "").trim().toLowerCase();
+  const query = normalize(literal);
+  const tier = (emoji: T) => {
+    const shown = name(emoji).toLowerCase();
+    if (shown === literal) return 0;
+    // Punctuation alone names nothing; `---` is not an exact match for `-`.
+    if (!query) return 3;
+    const loose = normalize(shown);
+    return loose === query ? 1 : loose.startsWith(query) ? 2 : 3;
+  };
+  return results
+    .map((emoji) => ({ emoji, tier: tier(emoji), uses: uses(emoji.id) }))
+    .sort((a, b) => a.tier - b.tier || b.uses - a.uses)
+    .map(({ emoji }) => emoji);
+}
 /** Mart 5.6's private Picker component; `dispose` cancels its prop timer. */
 const martComponent = (picker: HTMLElement) =>
   (picker as { component?: { nextStateTimer?: ReturnType<typeof setTimeout> } })
@@ -926,11 +956,20 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
   // Keep Mart's word-prefix results first, then fill its result limit with the
   // composer's fuzzy shortcode matches (`pointup`, `bufo_pray`, `bfpray`).
   SearchIndex.search = async (value, options) => {
-    const results: { id: string }[] | null | undefined = await martSearch(
-      value,
-      options,
-    );
     const limit = options?.maxResults || 90; // Mart's own default limit
+    // Rank every match before cutting, so a frequent emoji that Mart's A–Z
+    // tie-break pushed past the limit still makes it in.
+    const matches: { id: string; search?: string }[] | null | undefined =
+      await martSearch(value, { maxResults: Infinity, caller: undefined });
+    const uses = pickerEmojiUsage();
+    const results =
+      matches &&
+      rankByUsage(
+        String(value),
+        matches,
+        (emoji) => values.get(emoji.id)?.shortcode ?? emoji.id,
+        uses,
+      ).slice(0, limit);
     if (!results || results.length >= limit) return results;
     const found = new Set(results.map(({ id }) => id));
     const emojis: Record<string, { id: string; search?: string }> = Data.emojis;
@@ -946,11 +985,17 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
       }),
       // Mart leaves unsupported emoji in its dictionary without search terms.
     ].filter(({ emoji }) => emoji.search && !found.has(emoji.id));
+    // As in colon suggestions, exact and prefix shortcodes lead the rest, and
+    // picks order each group.
     const fuzzy = rankShortcodes(
       String(value).replaceAll(":", ""),
       candidates,
       ({ shortcode }) => shortcode,
-    );
+    )
+      .map((match) => ({ ...match, uses: uses(match.item.emoji.id) }))
+      .sort(
+        (a, b) => Math.min(a.tier, 2) - Math.min(b.tier, 2) || b.uses - a.uses,
+      );
     const extra = new Set(fuzzy.map(({ item }) => item.emoji));
     return [...results, ...extra].slice(0, limit);
   };

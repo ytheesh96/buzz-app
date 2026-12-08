@@ -3,7 +3,7 @@ import {
   createLocalAgentActivity,
   REPLY_CORRELATION_MS,
 } from "../agents/local-activity";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { ExpandedActivityGroupContext } from "./ActivityDisclosure";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
@@ -53,6 +53,8 @@ import {
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { MessageRow } from "./MessageRow";
+import { OpenPinnedMessagesContext } from "./use-pins";
+import { ReportMessageProvider } from "./ReportMessageDialog";
 import { MessageContextMenus } from "./MessageActionBar";
 import { selectMessage } from "./message-selection";
 import { ReplySummary } from "./ReplySummary";
@@ -1868,8 +1870,19 @@ it("retires the fullscreen image viewer when its retained row is suspended", () 
   }
 });
 
+// The open message menu's items by group. A divider is drawn between groups
+// that are not `:empty`, so a group without items must leave nothing behind.
+const menuGroups = async () =>
+  [...(await screen.findByRole("menu")).querySelectorAll('[role="group"]')]
+    .filter((group) => !group.matches(":empty"))
+    .map((group) =>
+      [...group.querySelectorAll('[role="menuitem"]')].map(
+        (item) => item.textContent,
+      ),
+    );
+
 it.each(["peer", "own"] as const)(
-  "lists the managed %s message's actions, Mark unread above Copy message",
+  "groups the menu of a managed %s message",
   async (author) => {
     const snapshot = { channels: [{ id: row.channelId }], status: "ready" };
     const operations: never[] = [];
@@ -1905,43 +1918,37 @@ it.each(["peer", "own"] as const)(
       },
     } as unknown as RelaySession;
     renderDom(
-      <MessageManagement session={session} channelId={row.channelId}>
-        <MessageRow
-          row={{ ...row, threadRootId: "a".repeat(64) }}
-          session={session}
-          profile={undefined}
-          media={() => undefined}
-          onOpenLink={() => false}
-          day={false}
-          retry={undefined}
-        />
-      </MessageManagement>,
+      <ReportMessageProvider>
+        <MessageManagement session={session} channelId={row.channelId}>
+          <MessageRow
+            row={{ ...row, threadRootId: "a".repeat(64) }}
+            session={session}
+            profile={undefined}
+            media={() => undefined}
+            onOpenLink={() => false}
+            day={false}
+            retry={undefined}
+          />
+        </MessageManagement>
+      </ReportMessageProvider>,
     );
     try {
       fireEvent.click(
         screen.getByRole("button", { name: "More message actions" }),
       );
-      await screen.findByRole("menu");
-      expect(
-        screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(
+      expect(await menuGroups()).toEqual(
         author === "own"
           ? [
-              "Copy message",
-              "Send to channel",
-              "Copy link",
-              "Pin to channel",
-              "Delete message",
-              "Follow thread",
-              "Report",
+              ["Send to channel", "Copy message", "Copy link"],
+              ["Delete message"],
+              ["Follow thread", "Pin to channel"],
+              ["Report"],
             ]
           : [
-              "Mark as unread",
-              "Copy message",
-              "Copy link",
-              "Pin to channel",
-              "Follow thread",
-              "Report",
+              ["Mark as unread"],
+              ["Copy message", "Copy link"],
+              ["Follow thread", "Pin to channel"],
+              ["Report"],
             ],
       );
     } finally {
@@ -1951,7 +1958,7 @@ it.each(["peer", "own"] as const)(
 );
 
 it.each(["sending", "failed"] as const)(
-  "does not leave an orphan menu separator on a %s own message",
+  "does not leave an orphan menu divider on a %s own message",
   async (delivery) => {
     const snapshot = { channels: [], status: "ready" };
     const session = {
@@ -1980,11 +1987,7 @@ it.each(["sending", "failed"] as const)(
       fireEvent.click(
         screen.getByRole("button", { name: "More message actions" }),
       );
-      await screen.findByRole("menu");
-      expect(
-        screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(["Copy message", "Copy link"]);
-      expect(screen.queryByRole("separator")).toBeNull();
+      expect(await menuGroups()).toEqual([["Copy message", "Copy link"]]);
     } finally {
       cleanup();
     }
@@ -2007,6 +2010,49 @@ function renderMessage(
     />,
   );
 }
+
+it("keeps a pin informational outside the channel that can open its Pinned tab", async () => {
+  const owner = createRelaySession(null);
+  const relay = keypair();
+  const pinned = { ...row, id: "cd".repeat(32) };
+  const pins = signed(relay, {
+    kind: 30623,
+    tags: [
+      ["d", row.channelId],
+      ["h", row.channelId],
+      ["e", pinned.id],
+    ],
+    content: "",
+  });
+  const session = {
+    ...owner.session,
+    relayAuthor: relay.pubkey,
+    workflowAuthority: relay.pubkey,
+    read: async () => [eventDto(pins)],
+  };
+  const view = renderDom(
+    <OpenPinnedMessagesContext value={{ channelId: "other", open: () => {} }}>
+      <MessageRow
+        row={pinned}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+      />
+    </OpenPinnedMessagesContext>,
+  );
+  try {
+    expect(await screen.findByRole("img", { name: "Pinned" })).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "View pinned messages" }),
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
 
 it.each([
   { channelType: "solo", visible: false },
@@ -2581,15 +2627,20 @@ it.each([undefined, "canonical-root"])(
 );
 
 it("shows unbadged working-agent avatars and shared dots only while a known agent types in this thread", () => {
-  // The viewer's own agents come from the library; no loaded row names them.
-  // Another person's agent only declares itself in its profile.
+  // The viewer's own agents come from the library. Another person's agent only
+  // declares itself in its profile.
   const agent = "a".repeat(64);
   const other = "b".repeat(64);
   const foreign = "c".repeat(64);
   const cached = new Map([[foreign, { name: "Stranger", isAgent: true }]]);
+  // Brain already replied in this thread, so the row profiles carry its
+  // picture; the working cue shows it although the library lists none.
+  const participantProfiles = new Map([
+    [agent, { name: "Brain", picture: "https://safe/brain" }],
+  ]);
   const library = {
     identities: [
-      { pubkey: agent, name: "Brain", avatar: "https://safe/brain" },
+      { pubkey: agent, name: "Brain" },
       { pubkey: other, name: "Pinky" },
     ],
   };
@@ -2634,6 +2685,8 @@ it("shows unbadged working-agent avatars and shared dots only while a known agen
   let view = renderMessage({
     session,
     media,
+    row: { ...row, participants: [agent] },
+    participantProfiles,
     onOpenThread: () => {},
     extensions: {
       inline: empty,
@@ -3155,62 +3208,6 @@ it.each(["own", "other", "root", "pending", "archived", "read-only"])(
   },
 );
 
-it("dismisses an unsubmitted report when its retained row is suspended", async () => {
-  const report = vi.fn(async () => {});
-  const session = {
-    messages: { report },
-    channels: {},
-    unread: {
-      subscribe: () => () => {},
-      subscribeSync: () => () => {},
-      snapshot: () => undefined,
-      following: () => false,
-    },
-  } as unknown as RelaySession;
-  const tree = (active: boolean) => (
-    <ToastProvider>
-      <ConversationPresentation value={active}>
-        <div hidden={!active} inert={!active}>
-          <MessageRow
-            row={row}
-            profile={undefined}
-            media={() => undefined}
-            onOpenLink={() => false}
-            day={false}
-            retry={undefined}
-            session={session}
-          />
-        </div>
-      </ConversationPresentation>
-    </ToastProvider>
-  );
-  try {
-    const view = renderDom(tree(true));
-    fireEvent.click(
-      screen.getByRole("button", { name: "More message actions" }),
-    );
-    const reportItem = await screen.findByRole("menuitem", { name: "Report" });
-    expect(reportItem.previousElementSibling).toHaveAttribute(
-      "role",
-      "separator",
-    );
-    fireEvent.click(reportItem);
-    expect(
-      await screen.findByRole("dialog", { name: "Report message" }),
-    ).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: "Unsubmitted note" },
-    });
-    view.rerender(tree(false));
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    view.rerender(tree(true));
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    expect(report).not.toHaveBeenCalled();
-  } finally {
-    cleanup();
-  }
-});
-
 function renderWorkflowMessage(open = vi.fn(() => true)) {
   const ownerId = "ab".repeat(32);
   renderMessage({
@@ -3409,6 +3406,191 @@ it("contains a broken plugin message action to its own contribution", () => {
   }
 });
 
+it("refreshes a rendered row when a subscribed plugin message action begins matching", async () => {
+  let ready = false;
+  const matchListeners = new Set<() => void>();
+  const action = {
+    id: "async-routing",
+    title: "Async routing",
+    key: "test.plugin/async-routing",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: (message: { id: string }) => ready && message.id === row.id,
+    subscribe(listener: () => void) {
+      matchListeners.add(listener);
+      return () => void matchListeners.delete(listener);
+    },
+    component: () => <div>routing details</div>,
+    marker: () => <span>routed mark</span>,
+  };
+  const none: never[] = [];
+  const registered = [action];
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    presence: {
+      subscribe: () => () => {},
+      status: () => "unknown",
+      limited: () => false,
+    },
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  try {
+    renderDom(
+      <MessageRow
+        row={{ ...row, replyCount: 0 }}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: { snapshot: () => none, subscribe: () => () => {} },
+          inline: { snapshot: () => none, subscribe: () => () => {} },
+          actions: { snapshot: () => registered, subscribe: () => () => {} },
+        }}
+      />,
+    );
+    expect(screen.queryByText("routed mark")).toBeNull();
+
+    ready = true;
+    act(() => {
+      for (const listener of matchListeners) listener();
+    });
+    expect(screen.getByText("routed mark")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    await screen.findByRole("menu");
+    expect(
+      screen.getByRole("menuitem", { name: "Async routing" }),
+    ).toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+
+it("keeps a mounted row unrendered while a plugin re-registers an action it does not show", async () => {
+  const listeners = new Set<() => void>();
+  const checks = { remind: 0, mark: 0 };
+  // A plugin refreshing its matcher drops the action and registers a copy.
+  const remind = () => ({
+    id: "remind",
+    title: "Remind",
+    key: "test.plugin/remind",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: () => {
+      checks.remind++;
+      return true;
+    },
+    component: () => null,
+  });
+  const marked = {
+    id: "mark",
+    title: "Mark",
+    key: "test.plugin/mark",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: () => {
+      checks.mark++;
+      return true;
+    },
+    component: () => null,
+    marker: () => <span>kept marker</span>,
+  };
+  let actions: ReturnType<typeof remind>[] = [remind(), marked];
+  const swap = (next: typeof actions) => {
+    actions = next;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+  };
+  const none: never[] = [];
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    presence: {
+      subscribe: () => () => {},
+      status: () => "unknown",
+      limited: () => false,
+    },
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  const commits = vi.fn();
+  const draw = (content: string) => (
+    <Profiler id="row" onRender={commits}>
+      <MessageRow
+        row={{ ...row, content, replyCount: 0 }}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: empty,
+          inline: empty,
+          actions: {
+            snapshot: () => actions,
+            subscribe(listener: () => void) {
+              listeners.add(listener);
+              return () => void listeners.delete(listener);
+            },
+          },
+        }}
+      />
+    </Profiler>
+  );
+  try {
+    const view = renderDom(draw("Root"));
+    commits.mockClear();
+    checks.remind = 0;
+    for (let refresh = 0; refresh < 4; refresh++) {
+      swap([marked]);
+      swap([remind(), marked]);
+    }
+    expect({
+      commits: commits.mock.calls.length,
+      remind: checks.remind,
+    }).toEqual({ commits: 0, remind: 0 });
+    // A row render matches the shown marker once.
+    checks.mark = 0;
+    view.rerender(draw("Edited root"));
+    expect(checks.mark).toBe(1);
+    expect(screen.getByText("kept marker")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Remind" }),
+    ).toBeInTheDocument();
+    swap([marked]);
+    await waitFor(() =>
+      expect(screen.queryByRole("menuitem", { name: "Remind" })).toBeNull(),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 it("contains a throwing plugin action icon and opened component", async () => {
   const broken = () => {
     throw new Error("broken contribution");
@@ -3479,6 +3661,73 @@ it("contains a throwing plugin action icon and opened component", async () => {
     expect(screen.getByText("Root")).toBeInTheDocument();
   } finally {
     error.mockRestore();
+    cleanup();
+  }
+});
+
+it("places plugin actions by group, then order, then key", async () => {
+  const entry = (
+    key: string,
+    options?: { group?: "primary" | "share"; order?: number },
+  ) => ({
+    id: key,
+    title: key,
+    key,
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: () => true,
+    component: () => null,
+    ...options,
+  });
+  // Registration order follows plugin activation, so it must not show.
+  const actions = [
+    entry("c/plain"),
+    entry("d/primary", { group: "primary" }),
+    // A group from a newer host joins the default group.
+    { ...entry("b/future"), group: "future" as "primary" },
+    entry("e/early", { order: -1 }),
+    entry("a/share", { group: "share" }),
+  ];
+  const none: never[] = [];
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  renderDom(
+    <MessageRow
+      row={row}
+      session={session}
+      profile={undefined}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+      extensions={{
+        tools: empty,
+        inline: empty,
+        actions: { snapshot: () => actions, subscribe: () => () => {} },
+      }}
+    />,
+  );
+  try {
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(await menuGroups()).toEqual([
+      ["d/primary"],
+      ["a/share", "Copy message", "Copy link"],
+      ["e/early", "b/future", "c/plain"],
+    ]);
+  } finally {
     cleanup();
   }
 });
@@ -4299,7 +4548,6 @@ it.each(["available", "human", "profiles disabled", "retired"])(
       if (mode === "available" || mode === "retired") {
         const item = screen.getByRole("menuitem", { name: "View activity" });
         expect(item.querySelector(".buzz-menu-icon svg")).toBeInTheDocument();
-        expect(screen.queryByRole("separator")).not.toBeInTheDocument();
         retired = mode === "retired";
         fireEvent.click(item);
         if (retired) expect(open).not.toHaveBeenCalled();

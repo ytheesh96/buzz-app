@@ -734,3 +734,171 @@ it("offers agents the plugins it reads, through the context", async () => {
     plugins: [{ id: "example", enabled: true, bundled: true }],
   });
 });
+
+it("preloads enabled lazy bundled plugins before activating in catalog order and skips disabled ones", async () => {
+  const order: string[] = [];
+  let resolveSlow!: (module: { apply(): void }) => void;
+  const loadSlow = vi.fn(
+    () =>
+      new Promise<{ apply(): void }>((resolve) => {
+        resolveSlow = resolve;
+      }),
+  );
+  const loadDisabled = vi.fn(async () => ({ apply() {} }));
+  const root = new Context();
+  roots.push(root);
+  const plugins = createPluginManager(root, {
+    bundled: [
+      {
+        manifest: { id: "lazy.first", name: "First", apiVersion: 1 },
+        load: loadSlow,
+        enabledByDefault: false,
+      },
+      {
+        manifest: { id: "eager.second", name: "Second", apiVersion: 1 },
+        module: {
+          apply() {
+            order.push("eager.second");
+          },
+        },
+      },
+      {
+        manifest: { id: "lazy.off", name: "Off", apiVersion: 1 },
+        load: loadDisabled,
+        enabledByDefault: false,
+      },
+    ],
+    storage: {
+      getCatalog: async () => ({
+        status: "ready",
+        externalPluginsPaused: false,
+        catalog: {
+          profile: "test",
+          location: "test",
+          plugins: [
+            {
+              manifest: { id: "lazy.first", name: "First", apiVersion: 1 },
+              source: "bundled",
+              enabled: true,
+              revision: "bundled",
+              previous: null,
+              reloadable: false,
+              error: null,
+            },
+            {
+              manifest: { id: "eager.second", name: "Second", apiVersion: 1 },
+              source: "bundled",
+              enabled: true,
+              revision: "bundled",
+              previous: null,
+              reloadable: false,
+              error: null,
+            },
+            {
+              manifest: { id: "lazy.off", name: "Off", apiVersion: 1 },
+              source: "bundled",
+              enabled: false,
+              revision: "bundled",
+              previous: null,
+              reloadable: false,
+              error: null,
+            },
+          ],
+        },
+      }),
+      changePlugin: vi.fn(),
+      recoverSettings: vi.fn(),
+      readModule: vi.fn(async () => ""),
+      reloadPlugin: vi.fn(),
+    },
+  });
+  managers.push(plugins);
+  await vi.advanceTimersByTimeAsync(0);
+  // While the enabled lazy chunk is still loading, eager plugins have not
+  // activated out of order and startup/bundledSettled remain pending.
+  expect(loadSlow).toHaveBeenCalledTimes(1);
+  expect(loadDisabled).not.toHaveBeenCalled();
+  expect(order).toEqual([]);
+  expect(plugins.startup()).toBe("loading");
+  expect(plugins.snapshot().configuration.status).toBe("loading");
+  expect(root.pluginStatus?.bundledSettled?.()).toBe(false);
+
+  resolveSlow({
+    apply() {
+      order.push("lazy.first");
+    },
+  });
+  await vi.waitFor(() =>
+    expect(plugins.snapshot().activation["eager.second"]?.status).toBe(
+      "active",
+    ),
+  );
+  expect(plugins.startup()).toBe("ready");
+  expect(root.pluginStatus?.bundledSettled?.()).toBe(true);
+  expect(order).toEqual(["lazy.first", "eager.second"]);
+  expect(loadDisabled).not.toHaveBeenCalled();
+});
+
+it("retires an in-flight lazy preload when disabled back to the committed catalog", async () => {
+  let resolveLazy!: (module: { apply(): void }) => void;
+  const applyLazy = vi.fn();
+  const loadLazy = vi.fn(
+    () =>
+      new Promise<{ apply(): void }>((resolve) => {
+        resolveLazy = resolve;
+      }),
+  );
+  const catalog = (enabled: boolean): StorageResult => ({
+    status: "ready",
+    externalPluginsPaused: false,
+    catalog: {
+      profile: "test",
+      location: "test",
+      plugins: [
+        {
+          manifest: { id: "lazy.toggle", name: "Toggle", apiVersion: 1 },
+          source: "bundled",
+          enabled,
+          revision: "bundled",
+          previous: null,
+          reloadable: false,
+          error: null,
+        },
+      ],
+    },
+  });
+  const root = new Context();
+  roots.push(root);
+  const plugins = createPluginManager(root, {
+    bundled: [
+      {
+        manifest: { id: "lazy.toggle", name: "Toggle", apiVersion: 1 },
+        load: loadLazy,
+        enabledByDefault: false,
+      },
+    ],
+    storage: {
+      getCatalog: async () => catalog(false),
+      changePlugin: vi.fn(async (action) => catalog(action === "enable")),
+      recoverSettings: vi.fn(),
+      readModule: vi.fn(async () => ""),
+      reloadPlugin: vi.fn(),
+    },
+  });
+  managers.push(plugins);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(plugins.startup()).toBe("ready");
+  expect(loadLazy).not.toHaveBeenCalled();
+
+  await plugins.change("enable", "lazy.toggle");
+  expect(loadLazy).toHaveBeenCalledTimes(1);
+  expect(root.pluginStatus?.bundledSettled?.()).toBe(false);
+
+  await plugins.change("disable", "lazy.toggle");
+  expect(root.pluginStatus?.bundledSettled?.()).toBe(true);
+
+  resolveLazy({ apply: applyLazy });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(applyLazy).not.toHaveBeenCalled();
+  expect(plugins.snapshot().activation["lazy.toggle"]).toBeUndefined();
+});

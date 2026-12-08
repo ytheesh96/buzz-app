@@ -5,12 +5,13 @@ import {
   beginProfileSave,
   endProfileSave,
 } from "../communities/profile-saves";
-import type { Communities } from "../communities/service";
+import type { Communities, PersonalProfile } from "../communities/service";
 import { newer, type EventData } from "../relay/events";
 import { keypair, profile } from "../relay/testing";
 import {
   resetSharedTimeZones,
   shareDeviceTimeZone,
+  updateTimeZone,
   withDeviceTimeZone,
 } from "./share-time-zone";
 
@@ -316,4 +317,80 @@ it("publishes nothing after a failed publication and tries again on the next rea
   const next = share(Promise.resolve(events));
   expect(await next.shared).toBe(true);
   expect(next.publish).toHaveBeenCalledOnce();
+});
+
+function update(
+  content: Record<string, unknown>,
+  options: { communities?: Communities; to?: string } = {},
+) {
+  // The hosts' profile writer: the display name is written to both names.
+  const publish = vi.fn(
+    async (written: PersonalProfile, existing: Record<string, unknown>) => {
+      const name = written.name.trim();
+      content = { ...existing, ...written, name, display_name: name };
+    },
+  );
+  return {
+    publish,
+    content: () => content,
+    updated: updateTimeZone({
+      communities: options.communities ?? ({} as Communities),
+      zone: options.to ?? zone,
+      inspect: async () => profileFromEvent(profile(viewer, content)),
+      publish,
+    }),
+  };
+}
+
+it("replaces a saved zone with the requested one, keeping the profile's fields", async () => {
+  const { content, updated } = update({
+    name: "Mic",
+    website: "https://example.org",
+    tz: "Pacific/Honolulu",
+  });
+  expect(await updated).toBe(true);
+  expect(content()).toEqual({
+    name: "Mic",
+    display_name: "Mic",
+    picture: "",
+    about: "",
+    website: "https://example.org",
+    tz: zone,
+  });
+});
+
+it.each([
+  ["has no zone", { name: "Mic" }],
+  ["opted out", { name: "Mic", tz: "" }],
+  ["shares the zone under its old name", { name: "Mic", tz: "Asia/Calcutta" }],
+])("leaves a profile that %s as it is", async (_case, content) => {
+  const { publish, updated } = update(content);
+  expect(await updated).toBe(false);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "the writer would rename a distinct handle",
+    { name: "mic", display_name: "Mic", tz: "Pacific/Honolulu" },
+    {},
+  ],
+  ["the profile has no name", { tz: "Pacific/Honolulu" }, {}],
+  ["the zone is not one", { name: "Mic", tz: "Pacific/Honolulu" }, { to: "" }],
+])("publishes nothing and fails when %s", async (_case, content, options) => {
+  const { publish, updated } = update(content, options);
+  await expect(updated).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("publishes nothing and fails while a profile save is running", async () => {
+  const communities = {} as Communities;
+  beginProfileSave(communities);
+  const { publish, updated } = update(
+    { name: "Mic", tz: "Pacific/Honolulu" },
+    { communities },
+  );
+  await expect(updated).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+  endProfileSave(communities);
 });

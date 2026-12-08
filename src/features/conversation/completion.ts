@@ -88,6 +88,22 @@ export function matchCompletion(
     }
   );
 }
+const DEFAULT_END_KEYS: readonly string[] = Object.freeze([" "]);
+/** A provider's declared end keys, keeping only Space and single punctuation
+ * or symbol characters (one UTF-16 unit, as the composer types a terminator);
+ * Space alone when it declares none. */
+export function completionEndKeys(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return DEFAULT_END_KEYS;
+  const keys = new Set<string>();
+  for (const key of value as unknown[])
+    if (
+      typeof key === "string" &&
+      /^[ \p{P}\p{S}]$/u.test(key) &&
+      key.length === 1
+    )
+      keys.add(key);
+  return Object.freeze([...keys]);
+}
 function validQuery(
   query: CompletionQuery | null,
   observation: ComposerObservation,

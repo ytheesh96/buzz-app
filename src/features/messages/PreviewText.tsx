@@ -13,7 +13,7 @@ import {
 } from "../conversation/LinkLabelContext";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { buzzLinkKind, parseBuzzLink } from "../navigation/buzz-links";
-import { spoilerText } from "../notifications/content";
+import { spoilerText } from "../markdown/plain-text";
 import { profileKey } from "../profiles/target";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ChannelMessage, Profile } from "../relay/contracts";
@@ -21,10 +21,14 @@ import type { RelaySession } from "../relay/session";
 import { MatchedLabel } from "../search/MatchedLabel";
 import { linkedSoloChatName } from "../solo/labels";
 import { preparedMarkdown, recentResults } from "./markdown-preparation";
-import { placeholderPattern, protectInlineContent } from "./MessageMarkdown";
+import {
+  fitsMessageBudget,
+  placeholderPattern,
+  protectInlineContent,
+} from "./MessageMarkdown";
 import { placeholder } from "./placeholder-characters";
 import type { AgentLibrary } from "../agents/library";
-import { profileMentionNames } from "./profile-mentions";
+import { checkedHandle, profileMentionNames } from "./profile-mentions";
 import {
   channelForLink,
   channelLinkLabel,
@@ -63,7 +67,7 @@ export const withMentionedIds = (
 
 /** Each signed identity and the names it binds by, as the binder lists
  * them from profiles and agents. */
-type Labels = { id: string; names: string[] }[];
+type Labels = { id: string; names: string[]; handle?: string | undefined }[];
 
 function mentionLabels(
   ids: readonly string[],
@@ -72,6 +76,7 @@ function mentionLabels(
 ): Labels {
   return [...new Set(ids)].map((id) => ({
     id,
+    handle: checkedHandle(profiles.get(id)),
     names: [
       ...profileMentionNames(profiles.get(id)),
       ...agents
@@ -149,11 +154,13 @@ function ChannelName({
 }
 
 /** Whether `text` can show a chip for `labels`: one reads as its name, or
- * with a namesake qualifier, which may differ in case. */
+ * with a namesake qualifier or as a verified handle, which may differ in case. */
 const mayName = (text: string, labels: Labels) =>
   / \([a-f0-9]{64}\)/i.test(text) ||
-  labels.some(({ names }) =>
-    names.some((name) => text.includes(flatChip(`@${name}`))),
+  labels.some(
+    ({ names, handle }) =>
+      names.some((name) => text.includes(flatChip(`@${name}`))) ||
+      (!!handle && text.toLowerCase().includes(`@${handle}`)),
   );
 
 // The longest body a preview binds; longer ones show as plain text.
@@ -166,7 +173,8 @@ const mayName = (text: string, labels: Labels) =>
 // therefore off the table; this size cap is the one perf trade-off, and past
 // it a preview loses chips rather than risking wrong ones. The cost is about
 // one extra parse of the body, cached per preview and shared with the
-// conversation's prepared Markdown.
+// conversation's prepared Markdown. When the bound body has GFM syntax, the
+// conversation's budget adds a GFM parse; its verdict is cached by that body.
 const LONGEST_BODY = 16_384;
 
 /**
@@ -197,6 +205,8 @@ function flatParts(
     [],
     prepared.spoilerDelimiters,
   );
+  // Over its budget, the conversation shows the body as text, with no chips.
+  if (!fitsMessageBudget(protectedContent.content)) return undefined;
   const flat = spoilerText(
     protectedContent.content,
     `<${protectedContent.prefix}spoiler${placeholder.end}>`,
@@ -359,6 +369,8 @@ export function PreviewText({
         agents={directory.agents}
         viewer={session?.viewer}
         resolveName={resolveName}
+        signed
+        media={session?.media}
       />
     );
     return positions?.length ? (

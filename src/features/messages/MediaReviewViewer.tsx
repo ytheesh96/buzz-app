@@ -728,6 +728,7 @@ function ReviewComments({
                       : "standalone",
                 )}
                 stackNext={stacks(index + 1)}
+                smallAvatar
                 extensions={extensions}
                 session={session}
                 scope={scope}

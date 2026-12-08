@@ -16,6 +16,7 @@ import {
   MenuTrigger,
   MenuPopup,
   MenuItem,
+  MenuLinkItem,
   MenuIcon,
 } from "../../../shared/design-system/ui/Menu";
 import { SettingsGroup } from "../../../shared/design-system/ui/SettingsGroup";
@@ -32,7 +33,6 @@ import {
 import { npubEncode } from "nostr-tools/nip19";
 import { AlertDialog } from "../../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../../shared/design-system/ui/Button";
-import { Checkbox } from "../../../shared/design-system/ui/Checkbox";
 import { Dialog } from "../../../shared/design-system/ui/Dialog";
 import { EmptyState } from "../../../shared/design-system/ui/EmptyState";
 import { InlineHeader } from "../../../shared/design-system/ui/Header";
@@ -50,34 +50,26 @@ import {
   GlobeIcon,
   DotsThreeIcon,
   SignOutIcon,
-  TrashIcon,
   WarningCircleIcon,
 } from "../../../shared/design-system/icons";
 import {
   ApiFailure,
   boundKey,
   check,
-  clearPendingDeletion,
-  isDefinitiveDeletionRejection,
-  makePendingDeletion,
-  persistPendingDeletion,
   quota,
   quotaLimitMessage,
-  readPendingDeletion,
   relayUrl,
   Unsupported,
   type Account,
   type Api,
   type Community,
   type Identity,
-  type PendingDeletion,
   type Quota,
   withReference,
 } from "./api";
 import { writeClipboardText } from "../../../shared/clipboard";
 import { CommunityAddressField, useCommunityAddress } from "./CommunityAddress";
 
-const card = "mt-6 rounded-xl border border-default p-5";
 const sectionClassName = "mt-section-gap";
 const refreshFailure =
   "The change was saved, but the list could not be refreshed.";
@@ -103,6 +95,8 @@ export function HostedCommunities({
   initialCreate = false,
   onCreateClose,
   onSwitchAccount,
+  server,
+  hostSuffix,
 }: {
   api: Api;
   active(): boolean;
@@ -121,6 +115,10 @@ export function HostedCommunities({
    * one, for "Sign in with a different email". The card offers it on its own
    * without a shared sign-in. */
   onSwitchAccount?: (() => void) | undefined;
+  /** The Builderlab server these communities live on, shown before any action. */
+  server?: string | undefined;
+  /** The host new communities are created under; see `CommunityAddressField`. */
+  hostSuffix?: string | undefined;
 }) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -133,6 +131,8 @@ export function HostedCommunities({
   const [listQuery, setListQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(initialCreate);
   const needle = listQuery.trim().toLowerCase();
+  // Confirmations name the server too; the page header is dimmed behind them.
+  const where = server ? ` on ${server}` : "";
   const [quotaState, setQuotaState] = useState<Quota | null>(null);
   // This device's key: undefined while loading, null when it could not be read.
   const [local, setLocal] = useState<string | null>();
@@ -150,11 +150,6 @@ export function HostedCommunities({
   const cancel = useRef<HTMLButtonElement>(null);
   const proceed = useRef<HTMLButtonElement>(null);
   const [transfer, setTransfer] = useState<Community | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Community | null>(null);
-  const [pendingDeletion, setPendingDeletion] =
-    useState<PendingDeletion | null>(null);
-  const [blockedOwner, setBlockedOwner] = useState<string | null>(null);
-  const [deletionNotice, setDeletionNotice] = useState("");
   // The last address handed off for joining, and whether the clipboard took it.
   const [handoff, setHandoff] = useState<{
     url: string;
@@ -167,132 +162,40 @@ export function HostedCommunities({
   // Bumped by every operation and unmount; a read applies only if none happened since it began.
   const generation = useRef(0);
   const actionOwner = useRef(0);
-  const acceptedDeletions = useRef(new Map<string, PendingDeletion>());
-  const loadedOwner = useRef<string | null | undefined>(undefined);
 
-  const load = useCallback(
-    async (reconcileAccepted = false) => {
-      const at = generation.current;
-      const [current, list] = await Promise.all([
-        api.call("identity"),
-        api.call("list"),
-      ]);
-      if (at !== generation.current) return null;
-      // A setup-needed mapping is the connect state. An upstream unauthorized
-      // response may also be an expired session (browser-host/builderlab.mjs forwards it).
-      if (
-        current.error?.code === "unauthorized" ||
-        list.error?.code === "unauthorized"
-      ) {
-        setIdentityLoadFailed(true);
-        setIdentity(null);
-        setCommunities([]);
-        setQuotaState(null);
-        setLoaded(false);
-        setPendingDeletion(null);
-        setBlockedOwner(null);
-        setDeletionNotice("");
-      }
-      if (!current.error?.setup_needed)
-        check(current, "Could not load the connected Buzz identity.");
-      if (!list.error?.setup_needed) check(list, "Could not load communities.");
-      setIdentityLoadFailed(false);
-      const nextIdentity = current.identity ?? null;
-      const nextOwner = boundKey(nextIdentity);
-      if (
-        loadedOwner.current !== undefined &&
-        loadedOwner.current !== nextOwner
-      ) {
-        acceptedDeletions.current.clear();
-        setDeletionNotice("");
-      }
-      loadedOwner.current = nextOwner;
-      const stored = readPendingDeletion();
-      setBlockedOwner(
-        stored &&
-          (stored.owner_pubkey !== nextOwner ||
-            stored.backend_origin !== api.origin())
-          ? stored.owner_pubkey
-          : null,
-      );
-      setPendingDeletion(
-        stored?.owner_pubkey === nextOwner &&
-          stored.backend_origin === api.origin()
-          ? stored
-          : null,
-      );
-      const listed = list.communities ?? [];
-      if (
-        reconcileAccepted &&
-        nextOwner &&
-        listed.some((community) =>
-          acceptedDeletions.current.has(community.id ?? ""),
-        )
-      ) {
-        const currentAuth = await api.getAuth().catch(() => null);
-        if (at !== generation.current || !activeRef.current()) return null;
-        if (currentAuth?.capabilities?.can_delete_buzz_communities === true)
-          for (const community of listed) {
-            if (at !== generation.current || !activeRef.current()) return null;
-            const accepted = acceptedDeletions.current.get(community.id ?? "");
-            if (!accepted || accepted.owner_pubkey !== nextOwner) continue;
-            try {
-              await api.admitDeletion(accepted.request, "recovery");
-            } catch (reason) {
-              if (
-                at === generation.current &&
-                activeRef.current() &&
-                acceptedDeletions.current.get(accepted.request.community_id) ===
-                  accepted
-              ) {
-                if (
-                  reason instanceof ApiFailure &&
-                  reason.code === "deletion_aborted"
-                ) {
-                  acceptedDeletions.current.delete(
-                    accepted.request.community_id,
-                  );
-                  if (acceptedDeletions.current.size === 0)
-                    setDeletionNotice("");
-                  setError(
-                    `Deletion of ${accepted.request.host} stopped. This community is not being deleted.`,
-                  );
-                } else setError("Couldn't check deletion status.");
-              }
-            }
-            if (at !== generation.current || !activeRef.current()) return null;
-          }
-      }
-      const nextCommunities = listed.filter(
-        (community) =>
-          !community.id || !acceptedDeletions.current.has(community.id),
-      );
-      const nextQuota = quota(list);
-      if (nextIdentity) setTaken(null);
-      setIdentity(nextIdentity);
-      setCommunities(nextCommunities);
-      setQuotaState(nextQuota);
-      setLoaded(true);
-      return { identity: nextIdentity, communities: nextCommunities };
-    },
-    [api],
-  );
-
-  const markDeletionAccepted = useCallback(
-    (pending: PendingDeletion, at: number) => {
-      if (at !== generation.current || !activeRef.current()) return false;
-      clearPendingDeletion(pending);
-      acceptedDeletions.current.set(pending.request.community_id, pending);
-      setPendingDeletion(null);
-      setCommunities((list) =>
-        list.filter((item) => item.id !== pending.request.community_id),
-      );
-      setDeletionNotice("Deletion started");
-      setError("");
-      return true;
-    },
-    [],
-  );
+  const load = useCallback(async () => {
+    const at = generation.current;
+    const [current, list] = await Promise.all([
+      api.call("identity"),
+      api.call("list"),
+    ]);
+    if (at !== generation.current) return null;
+    // A setup-needed mapping is the connect state. An upstream unauthorized
+    // response may also be an expired session (browser-host/builderlab.mjs forwards it).
+    if (
+      current.error?.code === "unauthorized" ||
+      list.error?.code === "unauthorized"
+    ) {
+      setIdentityLoadFailed(true);
+      setIdentity(null);
+      setCommunities([]);
+      setQuotaState(null);
+      setLoaded(false);
+    }
+    if (!current.error?.setup_needed)
+      check(current, "Could not load the connected Buzz identity.");
+    if (!list.error?.setup_needed) check(list, "Could not load communities.");
+    setIdentityLoadFailed(false);
+    const nextIdentity = current.identity ?? null;
+    const nextCommunities = list.communities ?? [];
+    const nextQuota = quota(list);
+    if (nextIdentity) setTaken(null);
+    setIdentity(nextIdentity);
+    setCommunities(nextCommunities);
+    setQuotaState(nextQuota);
+    setLoaded(true);
+    return { identity: nextIdentity };
+  }, [api]);
 
   const localRead = useRef(0);
   const loadLocal = useCallback(() => {
@@ -370,55 +273,6 @@ export function HostedCommunities({
         ),
     );
   };
-  const settleDeletion = async (
-    pending: PendingDeletion,
-    at: number,
-    operation: () => Promise<unknown>,
-  ) => {
-    try {
-      await operation();
-      if (!markDeletionAccepted(pending, at)) return false;
-      await settle();
-      return true;
-    } catch (reason) {
-      if (at !== generation.current || !activeRef.current()) return false;
-      if (
-        (reason instanceof ApiFailure && reason.code === "deletion_aborted") ||
-        isDefinitiveDeletionRejection(reason)
-      ) {
-        clearPendingDeletion(pending);
-        setPendingDeletion(null);
-        if (reason instanceof ApiFailure && reason.code === "deletion_aborted")
-          await load().catch(() => undefined);
-      } else setPendingDeletion(pending);
-      throw reason;
-    }
-  };
-  const checkPendingDeletion = (pending: PendingDeletion) =>
-    run("delete", async () => {
-      const at = generation.current;
-      const snapshot = await load();
-      if (at !== generation.current || !activeRef.current()) return;
-      const currentAuth = await api.getAuth();
-      if (at !== generation.current || !activeRef.current()) return;
-      const stored = readPendingDeletion();
-      if (
-        !snapshot ||
-        !stored ||
-        JSON.stringify(stored) !== JSON.stringify(pending) ||
-        stored.backend_origin !== api.origin() ||
-        boundKey(snapshot.identity) !== pending.owner_pubkey
-      )
-        throw new Error(
-          "This deletion request no longer matches the current account. Sign in with the original account to check its status.",
-        );
-      setAuth(currentAuth);
-      if (currentAuth?.capabilities?.can_delete_buzz_communities !== true)
-        throw new Error("Community deletion is no longer available.");
-      await settleDeletion(pending, at, () =>
-        api.admitDeletion(pending.request, "recovery"),
-      );
-    });
   /** Retries a failed account check; the surrounding page keeps the shared session. */
   const retryAuth = () =>
     run("retry", async () => {
@@ -438,7 +292,7 @@ export function HostedCommunities({
       icon={<ArrowsClockwiseIcon aria-hidden="true" />}
       loading={action === "refresh"}
       disabled={busy}
-      onClick={() => void run("refresh", () => load(true))}
+      onClick={() => void run("refresh", load)}
     />
   );
   const focusRead = useRef(false);
@@ -450,8 +304,7 @@ export function HostedCommunities({
       focusRead.current ||
       createOpen ||
       confirm ||
-      transfer ||
-      deleteTarget
+      transfer
     )
       return;
     const at = generation.current;
@@ -512,6 +365,8 @@ export function HostedCommunities({
     Boolean(identity) && (!bound || (Boolean(local) && bound !== local));
   // Acting requires this device's key to be known and to match the account's.
   const ready = bound !== null && bound === local;
+  // Deletion is web-only: the hosted web console asks for a browser sign-in.
+  const deleteOnWeb = `${api.origin()}/buzz`;
   const connected = Boolean(auth) && ready && !identityLoadFailed;
   const connectedMark = connected ? (
     <Tooltip content="This Builderlab account is connected to this device’s Buzz identity.">
@@ -526,8 +381,6 @@ export function HostedCommunities({
       </span>
     </Tooltip>
   ) : null;
-  const deletionEnabled =
-    auth?.capabilities?.can_delete_buzz_communities === true;
   // A handoff belongs to the bound identity: whenever it changes, by a local
   // action or a refresh, drop the handoff and any clipboard result in flight.
   // Layout effect, so a stale handoff is never painted beside the new identity.
@@ -578,7 +431,6 @@ export function HostedCommunities({
     if (taken) takenAction.current?.focus();
   }, [taken]);
   const signedOut = () => {
-    setPendingDeletion(null);
     setTaken(null);
     setAuth(null);
     setIdentity(null);
@@ -773,7 +625,7 @@ export function HostedCommunities({
                 disabled={busy || !local}
                 onClick={() =>
                   setConfirm({
-                    title: "Switch to this device’s identity?",
+                    title: `Switch to this device’s identity${where}?`,
                     // kgoose revokes an unlinked key: binding it again answers 409.
                     // The client can't tell whether this device's key already was.
                     description:
@@ -785,7 +637,6 @@ export function HostedCommunities({
                         await api.call("unbind"),
                         "Could not release the previously connected Buzz identity.",
                       );
-                      setPendingDeletion(null);
                       // Unbound is a valid resting state; Connect recovers it.
                       setIdentity(null);
                       // The unlink is done: retire its confirmation so a
@@ -832,6 +683,7 @@ export function HostedCommunities({
         navigation={navigation}
         id="hosted-communities-title"
         title="Communities"
+        subtitle={server}
         align="end"
         actions={
           <Button
@@ -949,66 +801,6 @@ export function HostedCommunities({
           )
         ) : (
           <>
-            {deletionNotice && (
-              <p role="status" className={`${card} text-body-sm`}>
-                {deletionNotice}
-              </p>
-            )}
-            {pendingDeletion && (
-              <div className={card}>
-                <p className="m-0 text-label">Deletion status is unknown</p>
-                <p className="text-body-sm text-muted">
-                  Buzz will not check automatically. Use Check deletion status
-                  when deletion is available. This resends the same request
-                  UUID, which may admit the original intent; a failed check does
-                  not prove the earlier request was never accepted.
-                </p>
-                <p className="break-all font-mono text-body-sm">
-                  {pendingDeletion.request.host}
-                </p>
-                <p className="text-body-sm text-muted">
-                  If this remains uncertain, contact support and include this
-                  Request UUID:
-                </p>
-                <p className="select-all break-all font-mono text-body-sm">
-                  {pendingDeletion.request.request_id}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="primary"
-                    loading={action === "delete"}
-                    disabled={busy || !deletionEnabled || !ready}
-                    onClick={() => void checkPendingDeletion(pendingDeletion)}
-                  >
-                    Check deletion status
-                  </Button>
-                </div>
-                {!deletionEnabled && (
-                  <p className="text-body-sm text-muted">
-                    Community deletion is unavailable right now, so this request
-                    can't be checked. It stays saved on this device.
-                  </p>
-                )}
-              </div>
-            )}
-            {deletionEnabled && blockedOwner && (
-              <p role="status" className={`${card} text-body-sm`}>
-                {blockedOwner === bound ? (
-                  <>
-                    This identity has a deletion request saved from a different
-                    app address on this device. It can't be checked here, so
-                    contact support before starting another deletion.
-                  </>
-                ) : (
-                  <>
-                    A deletion request from {npub(blockedOwner)} is still
-                    pending on this device. Switch to that Buzz identity and use
-                    Check deletion status before starting another deletion here.
-                    If you no longer have that identity, contact support.
-                  </>
-                )}
-              </p>
-            )}
             {communities.length > 0 && (
               <div className="flex flex-col gap-3">
                 <Tabs<"active" | "archived">
@@ -1075,9 +867,6 @@ export function HostedCommunities({
                               "Hosted community";
                             const url = relayUrl(community);
                             const archived = Boolean(community.archived_at);
-                            const deletionPending =
-                              pendingDeletion?.request.community_id ===
-                              community.id;
                             return (
                               <li
                                 key={
@@ -1132,14 +921,10 @@ export function HostedCommunities({
                                           {archived ? (
                                             <>
                                               <MenuItem
-                                                disabled={
-                                                  busy ||
-                                                  !community.id ||
-                                                  deletionPending
-                                                }
+                                                disabled={busy || !community.id}
                                                 onClick={() =>
                                                   setConfirm({
-                                                    title: `Unarchive ${name}?`,
+                                                    title: `Unarchive ${name}${where}?`,
                                                     description:
                                                       "This address will become connectable again. Connections closed during archival will not reconnect automatically.",
                                                     action: "Unarchive",
@@ -1160,32 +945,20 @@ export function HostedCommunities({
                                                 </MenuIcon>{" "}
                                                 Unarchive
                                               </MenuItem>
-                                              {deletionEnabled &&
-                                                ready &&
-                                                community.id &&
-                                                community.normalized_host && (
-                                                  <MenuItem
-                                                    tone="danger"
-                                                    disabled={
-                                                      busy ||
-                                                      Boolean(
-                                                        pendingDeletion,
-                                                      ) ||
-                                                      Boolean(blockedOwner)
-                                                    }
-                                                    onClick={() =>
-                                                      setDeleteTarget(community)
-                                                    }
-                                                  >
-                                                    <MenuIcon>
-                                                      <TrashIcon
-                                                        size={16}
-                                                        aria-hidden="true"
-                                                      />
-                                                    </MenuIcon>{" "}
-                                                    Delete
-                                                  </MenuItem>
-                                                )}
+                                              <MenuLinkItem
+                                                href={deleteOnWeb}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                closeOnClick
+                                              >
+                                                <MenuIcon>
+                                                  <ArrowSquareOutIcon
+                                                    size={16}
+                                                    aria-hidden="true"
+                                                  />
+                                                </MenuIcon>{" "}
+                                                Delete on the web
+                                              </MenuLinkItem>
                                             </>
                                           ) : (
                                             <>
@@ -1207,7 +980,7 @@ export function HostedCommunities({
                                                 disabled={busy || !community.id}
                                                 onClick={() =>
                                                   setConfirm({
-                                                    title: `Archive ${name}?`,
+                                                    title: `Archive ${name}${where}?`,
                                                     description:
                                                       "New and existing connections stop and the address stays reserved. Archiving can’t be undone from here without unarchiving, and the community keeps counting toward your quota — it isn’t deleted.",
                                                     action: "Archive",
@@ -1302,6 +1075,8 @@ export function HostedCommunities({
               }
               failure={failure}
               api={api}
+              server={server}
+              hostSuffix={hostSuffix}
               enabled={ready && quotaState?.canCreate !== false}
               atLimit={
                 quotaState?.canCreate === false
@@ -1341,65 +1116,6 @@ export function HostedCommunities({
           </>
         )}
       </ManagementSection>
-      {deleteTarget && bound && (
-        <DeleteCommunityDialog
-          community={deleteTarget}
-          pending={action === "delete"}
-          failure={failure}
-          close={() => setDeleteTarget(null)}
-          onDelete={() => {
-            const occupied = readPendingDeletion();
-            if (blockedOwner && !occupied) {
-              setBlockedOwner(null);
-              setError("Try again.");
-              return;
-            }
-            if (blockedOwner || occupied) {
-              if (
-                occupied?.owner_pubkey === bound &&
-                occupied.backend_origin === api.origin()
-              ) {
-                setPendingDeletion(occupied);
-                setError(
-                  "Deletion was not sent. This identity already has a pending deletion request. Use Check deletion status.",
-                );
-              } else if (occupied) {
-                setBlockedOwner(occupied.owner_pubkey);
-                setError(
-                  occupied.owner_pubkey === bound
-                    ? "Deletion was not sent. This identity has a deletion request saved from a different app address on this device. Contact support before starting another deletion."
-                    : `Deletion was not sent. A deletion request from ${npub(occupied.owner_pubkey)} is already pending on this device.`,
-                );
-              }
-              return;
-            }
-            let pending: PendingDeletion;
-            try {
-              pending = makePendingDeletion(bound, deleteTarget, api.origin());
-              persistPendingDeletion(pending);
-            } catch {
-              const stored = readPendingDeletion();
-              if (
-                stored?.owner_pubkey === bound &&
-                stored.backend_origin === api.origin()
-              )
-                setPendingDeletion(stored);
-              setError(
-                "Deletion was not sent because its recovery record could not be saved.",
-              );
-              return;
-            }
-            setPendingDeletion(pending);
-            setDeleteTarget(null);
-            void run("delete", async () => {
-              const at = generation.current;
-              await settleDeletion(pending, at, () =>
-                api.admitDeletion(pending.request, "fresh"),
-              );
-            });
-          }}
-        />
-      )}
       {confirm && (
         <AlertDialog
           title={confirm.title}
@@ -1437,7 +1153,7 @@ export function HostedCommunities({
       )}
       {transfer && (
         <TransferDialog
-          name={transfer.name ?? transfer.slug ?? "this community"}
+          name={`${transfer.name ?? transfer.slug ?? "this community"}${where}`}
           busy={busy}
           failure={failure}
           close={() => setTransfer(null)}
@@ -1467,83 +1183,14 @@ export function HostedCommunities({
   );
 }
 
-function DeleteCommunityDialog({
-  community,
-  pending,
-  failure,
-  close,
-  onDelete,
-}: {
-  community: Community;
-  pending: boolean;
-  failure: ReactNode;
-  close(): void;
-  onDelete(): void;
-}) {
-  const hostInput = useRef<HTMLInputElement>(null);
-  const [host, setHost] = useState("");
-  const [acknowledged, setAcknowledged] = useState(false);
-  const expected = community.normalized_host ?? "";
-  const name = community.name ?? community.slug ?? "this community";
-  const confirmed = host === expected && acknowledged;
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => !open && close()}
-      size="compact"
-      initialFocus={hostInput}
-      title={`Permanently delete ${name}?`}
-      description="This starts an irreversible deletion."
-      preventClose={pending}
-      actions={
-        <>
-          <Button disabled={pending} onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            variant="prominent"
-            loading={pending}
-            disabled={!confirmed || pending}
-            onClick={onDelete}
-          >
-            Start deletion
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4 text-body-sm">
-        <p className="m-0">
-          This request cannot be canceled by an owner. All community content
-          will be deleted eventually, the host stays permanently reserved, and
-          your quota slot is released only after logical cleanup finishes.
-        </p>
-        <Field label="Type the exact host">
-          <Input
-            ref={hostInput}
-            autoComplete="off"
-            spellCheck={false}
-            value={host}
-            onValueChange={setHost}
-          />
-        </Field>
-        <p className="m-0 break-all font-mono">{expected}</p>
-        <Checkbox
-          checked={acknowledged}
-          onCheckedChange={(checked) => setAcknowledged(checked === true)}
-          label="I understand this cannot be canceled and deletion continues after acceptance."
-        />
-        {failure}
-      </div>
-    </Dialog>
-  );
-}
-
 function CreateCommunity({
   open,
   close,
   quotaLabel,
   failure,
   api,
+  server,
+  hostSuffix,
   enabled,
   atLimit,
   busy,
@@ -1555,6 +1202,8 @@ function CreateCommunity({
   quotaLabel: string | null;
   failure: ReactNode;
   api: Api;
+  server: string | undefined;
+  hostSuffix: string | undefined;
   enabled: boolean;
   atLimit: string | null;
   busy: boolean;
@@ -1605,7 +1254,11 @@ function CreateCommunity({
       }}
       preventClose={creating}
       title="Create community"
-      description="Choose your community’s address."
+      description={
+        server
+          ? `Choose your community’s address on ${server}.`
+          : "Choose your community’s address."
+      }
       leadingActions={
         quotaLabel && (
           <p className="m-0 text-body-sm text-muted">{quotaLabel}</p>
@@ -1656,6 +1309,7 @@ function CreateCommunity({
           address={address}
           busy={busy}
           inputRef={addressInput}
+          suffix={hostSuffix}
         />
       </form>
     </Dialog>

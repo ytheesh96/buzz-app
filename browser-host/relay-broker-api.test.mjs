@@ -24,6 +24,10 @@ import {
 } from "nostr-tools";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
 import {
+  createSignatureVerifierPool,
+  verifySignatureClaims,
+} from "./verify-signatures.mjs";
+import {
   CANVAS_MAX_EVENT_BYTES,
   LIVE_CANVAS_BYTES,
 } from "../src/features/channel-templates/canvas-limits.ts";
@@ -32,6 +36,7 @@ import { createOutbox, PublishRejected } from "../src/features/relay/outbox.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
 import { feedbackEvent } from "../src/features/relay/product-feedback.ts";
 import { archiveRequestTemplate } from "../src/features/relay/identity-archive-protocol.ts";
+import { docTemplate } from "../src/bundled/docs/model.ts";
 
 // Only wall time is controlled. Real timers/performance.now still exercise HTTP admission.
 let wallClock;
@@ -149,75 +154,52 @@ const filters = [{ kinds: [0], limit: 1 }];
 const MAX_INFLIGHT = 10;
 const QUEUED_LIMIT = 99;
 
-test.each([
-  [202, { status: "aborted" }],
-  [409, { error: { code: "must_archive" } }],
-])(
-  "Builderlab HTTP forwards structured deletion status %s",
-  async (status, result) => {
-    let openLogin;
-    const loginOpened = new Promise((resolve) => {
-      openLogin = resolve;
-    });
-    const request = {
-      community_id: "11111111-1111-4111-8111-111111111111",
-      host: "north.communities.buzz.xyz",
-      request_id: "22222222-2222-4222-8222-222222222222",
-      acknowledgement_version: 1,
-    };
-    const upstream = [];
-    const h = await harness(() => Response.json([]), {}, fixtureRelayUrl, {
-      open: async (url) => openLogin(url),
-      fetch: async (url, init) => {
-        const path = new URL(url).pathname;
-        if (path.endsWith("/v1/auth/login/exchange"))
-          return Response.json({
-            session_credential: "fixture-only",
-            expires_at: "2030",
-          });
-        if (path.endsWith("/v1/auth/me"))
-          return Response.json({
-            subject: "auth0|owner",
-            email: "fixture@example.com",
-            expires_at: "2030",
-          });
-        if (path.endsWith("/v1/buzz/communities/delete")) {
-          upstream.push(JSON.parse(init.body));
-          return Response.json({ ...request, ...result }, { status });
-        }
-        throw new Error(`Unexpected fixture request: ${path}`);
+test("signs compact artifact reads as the viewer and returns summary data", async () => {
+  const row = {
+    artifactId: "11111111-1111-4111-8111-111111111111",
+    channelId: "22222222-2222-4222-8222-222222222222",
+    artifactType: "example.runbook",
+    revision: "a".repeat(64),
+    editor: "b".repeat(64),
+    createdAt: 1700000000,
+    deleted: false,
+    title: "Runbook",
+    preview: "First step",
+    previousRevision: null,
+    cursor: `1700000000000000:${"a".repeat(64)}`,
+  };
+  const h = await harness(() => Response.json({ summaries: [row] }), {
+    artifactSummaries: true,
+  });
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const read = transport.artifactSummaries;
+    if (!read) throw new Error("Missing artifact summary capability");
+    const filter = {
+      artifact: "summary",
+      query: {
+        artifact: "history",
+        kinds: [45010],
+        "#h": [row.channelId],
+        "#d": [row.artifactId],
+        limit: 1,
       },
-    });
-    try {
-      const login = fetch(`${h.base}/api/builderlab/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const opened = new URL(await loginOpened);
-      const callback = opened.searchParams.get("redirect_uri");
-      expect(callback).toBeTruthy();
-      expect(
-        (
-          await fetch(
-            `${callback}?state=${opened.searchParams.get("state")}&code=fixture`,
-          )
-        ).status,
-      ).toBe(200);
-      expect((await login).status).toBe(200);
-      const response = await fetch(`${h.base}/api/builderlab/delete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      });
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({ ...request, ...result });
-      expect(upstream).toEqual([request]);
-    } finally {
-      await h.close();
-    }
-  },
-);
+      cursor: `1700000001000000:${"f".repeat(64)}`,
+    };
+    expect(await read(filter, new AbortController().signal)).toEqual([row]);
+    const call = h.calls.find(({ url }) => url.endsWith("/query"));
+    expect(call?.body).toEqual([filter]);
+    expect(call?.auth.pubkey).toBe(transport.viewer);
+    expect(call?.auth.tags).toContainEqual([
+      "payload",
+      createHash("sha256")
+        .update(JSON.stringify([filter]))
+        .digest("hex"),
+    ]);
+  } finally {
+    await h.close();
+  }
+});
 
 const success = (call) =>
   Response.json(
@@ -225,6 +207,59 @@ const success = (call) =>
       ? { accepted: true, event_id: call.body.id }
       : [],
   );
+
+test("saves the full Doc when only its signed preview exceeds the frame limit", async () => {
+  const address = {
+    id: "11111111-1111-4111-8111-111111111111",
+    channel: "22222222-2222-4222-8222-222222222222",
+  };
+  const created_at = Math.floor(Date.now() / 1000);
+  const markdown = 'Preview text and "quoted" café. '.repeat(28);
+  const nearLimit = {
+    ...docTemplate(address, { title: "Runbook", markdown }),
+    created_at,
+  };
+  const withoutPreview = {
+    ...nearLimit,
+    tags: nearLimit.tags.filter(([tag]) => tag !== "preview"),
+  };
+  const frameBytes = (event) =>
+    Buffer.byteLength(JSON.stringify(["EVENT", event]));
+  const limit = frameBytes(finalizeEvent(withoutPreview, generateSecretKey()));
+  const h = await harness(success, {
+    artifactSupport: true,
+    artifactFrameBytes: limit,
+  });
+  const transport = await connectBrokerTransport(h.base);
+  const traffic = await openBrokerSocket(transport);
+  try {
+    const writer = transport.configArtifacts;
+    const { signal } = new AbortController();
+    const small = {
+      ...docTemplate(address, { title: "Runbook", markdown: "First step" }),
+      created_at,
+    };
+    await writer.publish(await writer.sign(small, signal), signal);
+    const signed = await writer.sign(nearLimit, signal);
+    await writer.publish(signed, signal);
+    await expect(
+      writer.sign({ ...nearLimit, content: `${markdown}!` }, signal),
+    ).rejects.toThrow("This revision exceeds the community’s save limit.");
+    expect(h.publications).toHaveLength(2);
+    expect(h.publications[0].tags).toContainEqual([
+      "preview",
+      "First step",
+      "",
+    ]);
+    expect(h.publications[1].content).toBe(markdown);
+    expect(h.publications[1].tags).toEqual(withoutPreview.tags);
+    expect(frameBytes(h.publications[1])).toBe(limit);
+    expect(verifyEvent(h.publications[1])).toBe(true);
+  } finally {
+    traffic.dispose();
+    await h.close();
+  }
+});
 
 test("remote agent authorization is owner-bound and works without a community", async () => {
   // No default community is selected, and any upstream request fails.
@@ -739,29 +774,36 @@ test("media proxy neutralizes missing or empty content types as downloads", asyn
   }
 });
 
-test("media proxy keeps raster images inline with exact bytes", async () => {
-  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const h = await harness(
-    () =>
-      new Response(bytes, {
-        headers: {
-          "Content-Type": "image/png",
-          "Content-Length": String(bytes.length),
-        },
-      }),
-  );
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}`,
+test.each([
+  ["", "private, max-age=3600"],
+  ["&cache=no-store", "no-store"],
+])(
+  "media proxy keeps raster images inline with exact bytes (%s)",
+  async (cache, cacheControl) => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const h = await harness(
+      () =>
+        new Response(bytes, {
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Length": String(bytes.length),
+          },
+        }),
     );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
-    expect(response.headers.get("content-disposition")).toBeNull();
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-  } finally {
-    await h.close();
-  }
-});
+    try {
+      const response = await fetch(
+        `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}${cache}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toBe(cacheControl);
+      expect(response.headers.get("content-disposition")).toBeNull();
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test.each([
   ["application/zip", 100],
@@ -1260,7 +1302,7 @@ test.each(profileSplits)(
 );
 
 test.each([
-  ["/api/builderlab/delete", 4096, "chars", "Request too large"],
+  ["/api/builderlab/archive", 4096, "chars", "Request too large"],
   ["/api/relay/register", 4096, "chars", "Relay URL too large"],
   [
     "/api/relay/prepare-remote-agent-authorization",
@@ -1273,6 +1315,12 @@ test.each([
   ["/api/relay/stream", 64 * 1024 * 1024, "bytes", "Live interests too large"],
   ["/api/relay/query", 65536, "chars", "Filter body too large"],
   ["/api/relay/presence-snapshot", 20 * 1024, "bytes", "Filter body too large"],
+  [
+    "/api/relay/verify-signatures",
+    2 * 1024 * 1024,
+    "bytes",
+    "Signature verification request is too large",
+  ],
 ])(
   "%s measures a split multibyte body exactly at its %i %s limit",
   async (path, limit, unit, tooLarge) => {
@@ -2607,6 +2655,26 @@ test("direct-message transport opens and adds to a DM with or without its histor
     ])
       expect((await h.post("direct-message", body)).status).toBe(400);
     expect(h.calls).toHaveLength(3);
+    // An addition may ask, or name agents alone; an open may do neither.
+    for (const includeHistory of ["ask", "agents"]) {
+      await expect(
+        transport.openDirectMessage([person], new AbortController().signal, {
+          channelId,
+          includeHistory,
+        }),
+      ).resolves.toBe(channelId);
+      expect(
+        h.calls.at(-1).body.tags.filter(([tag]) => tag !== "client"),
+      ).toEqual([
+        ["h", channelId],
+        ["p", person],
+        ["history", includeHistory],
+      ]);
+      expect(
+        (await h.post("direct-message", { pubkeys: [person], includeHistory }))
+          .status,
+      ).toBe(400);
+    }
   } finally {
     await h.close();
   }
@@ -4618,7 +4686,6 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
       capabilities: {
         can_use_remote_agents: true,
         can_use_builderlab_decisions: false,
-        can_delete_buzz_communities: false,
         can_use_hosted_transcription: false,
       },
     });
@@ -4764,6 +4831,249 @@ test("Builderlab pending sign-in survives its initiating page disconnecting", as
   } finally {
     abort.abort();
     await reader?.cancel();
+    await h.close();
+  }
+});
+
+test("verifies Schnorr signature claims on /api/relay/verify-signatures", async () => {
+  const h = await harness(() => Response.json([]), {}, "");
+  try {
+    const otherKey = generateSecretKey();
+    const validTwo = finalizeEvent(
+      { kind: 9, content: "second", created_at: 1700000001, tags: [] },
+      otherKey,
+    );
+    const claims = [
+      { id: h.event.id, pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: h.event.id, pubkey: h.event.pubkey, sig: "0".repeat(128) },
+      { id: "a".repeat(64), pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: "z".repeat(64), pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: "aa", pubkey: h.event.pubkey, sig: h.event.sig },
+      { id: 1, pubkey: null, sig: {} },
+      null,
+      { id: validTwo.id, pubkey: validTwo.pubkey, sig: validTwo.sig },
+    ];
+    const expected = [true, false, false, false, false, false, false, true];
+
+    // Unscoped endpoint works even when no default relay is configured.
+    const unscoped = await h.post("verify-signatures", { claims });
+    expect(unscoped.status).toBe(200);
+    expect(await unscoped.json()).toEqual(expected);
+
+    const empty = await h.post("verify-signatures", { claims: [] });
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual([]);
+
+    for (const body of ["not-json", "{}", "[]", '{"claims":"bad"}']) {
+      const invalid = await fetch(`${h.base}/api/relay/verify-signatures`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      expect(invalid.status, body).toBe(400);
+    }
+
+    const tooMany = await h.post("verify-signatures", {
+      claims: Array.from({ length: 4097 }, () => null),
+    });
+    expect(tooMany.status).toBe(413);
+  } finally {
+    await h.close();
+  }
+});
+
+test("verifySignatureClaims yields to the event loop every 64 claims and aborts cleanly", async () => {
+  const key = generateSecretKey();
+  const valid = finalizeEvent(
+    { kind: 9, content: "yield", created_at: 1700000003, tags: [] },
+    key,
+  );
+  const claim = { id: valid.id, pubkey: valid.pubkey, sig: valid.sig };
+  const batch = Array.from({ length: 65 }, (_, index) =>
+    index === 0 || index === 64 ? claim : null,
+  );
+
+  let yielded = false;
+  setImmediate(() => {
+    yielded = true;
+  });
+  const results = await verifySignatureClaims(batch);
+  expect(yielded).toBe(true);
+  expect(results).toHaveLength(65);
+  expect(results[0]).toBe(true);
+  expect(results[1]).toBe(false);
+  expect(results[64]).toBe(true);
+
+  const controller = new AbortController();
+  let tailRead = false;
+  const abortBatch = Array.from({ length: 65 }, (_, index) =>
+    index === 64
+      ? {
+          get id() {
+            tailRead = true;
+            return claim.id;
+          },
+          pubkey: claim.pubkey,
+          sig: claim.sig,
+        }
+      : null,
+  );
+  setImmediate(() => controller.abort(new Error("client disconnected")));
+  await expect(
+    verifySignatureClaims(abortBatch, controller.signal),
+  ).rejects.toThrow("client disconnected");
+  expect(tailRead).toBe(false);
+});
+
+test("createSignatureVerifierPool verifies multi-chunk batches across workers, aborts cleanly, and shuts down", async () => {
+  const pool = createSignatureVerifierPool({ threads: 2, chunkSize: 4 });
+  try {
+    const key = generateSecretKey();
+    const validA = finalizeEvent(
+      { kind: 9, content: "pool-a", created_at: 1700000010, tags: [] },
+      key,
+    );
+    const validB = finalizeEvent(
+      { kind: 9, content: "pool-b", created_at: 1700000011, tags: [] },
+      key,
+    );
+    const claimA = { id: validA.id, pubkey: validA.pubkey, sig: validA.sig };
+    const claimB = { id: validB.id, pubkey: validB.pubkey, sig: validB.sig };
+    const claims = [
+      claimA,
+      { ...claimA, sig: "0".repeat(128) },
+      null,
+      { id: 1, pubkey: null, sig: {} },
+      claimB,
+      { ...claimB, id: "a".repeat(64) },
+      claimA,
+      claimB,
+      { id: "zz", pubkey: claimA.pubkey, sig: claimA.sig },
+    ];
+    expect(await pool.verify(claims)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+    ]);
+    expect(await pool.verify([])).toEqual([]);
+
+    const controller = new AbortController();
+    const pending = pool.verify(
+      Array.from({ length: 32 }, () => claimA),
+      controller.signal,
+    );
+    controller.abort(new Error("cancelled mid-batch"));
+    await expect(pending).rejects.toThrow("cancelled mid-batch");
+  } finally {
+    pool.close();
+  }
+  await expect(pool.verify([null])).rejects.toThrow(/closed/);
+
+  // Medium batches (below the 64-claim cap) shard across workers and preserve
+  // positional results, while large batches keep the 64-claim backpressure cap.
+  const sharded = createSignatureVerifierPool({
+    threads: 4,
+    maxQueuedChunks: 4,
+  });
+  try {
+    const key = generateSecretKey();
+    const valid = finalizeEvent(
+      { kind: 9, content: "sharded", created_at: 1700000012, tags: [] },
+      key,
+    );
+    const ok = { id: valid.id, pubkey: valid.pubkey, sig: valid.sig };
+    const bad = { ...ok, sig: "0".repeat(128) };
+    const medium = Array.from({ length: 51 }, (_, index) =>
+      index % 7 === 0 ? bad : ok,
+    );
+    expect(await sharded.verify(medium)).toEqual(
+      medium.map((_, index) => index % 7 !== 0),
+    );
+    // 256 claims = 4 chunks at the 64-claim cap (fits maxQueuedChunks: 4);
+    // 257 claims = 5 chunks and triggers VERIFY_BUSY backpressure.
+    expect(
+      await sharded.verify(Array.from({ length: 256 }, () => null)),
+    ).toEqual(Array(256).fill(false));
+    await expect(
+      sharded.verify(Array.from({ length: 257 }, () => null)),
+    ).rejects.toMatchObject({ code: "VERIFY_BUSY" });
+  } finally {
+    sharded.close();
+  }
+});
+
+test("broker transport verifies query, verifyStored, and presenceSnapshot through /verify-signatures", async () => {
+  const peerKey = generateSecretKey();
+  const peer = getPublicKey(peerKey);
+  let reply = [];
+  const verifyUrls = [];
+  const h = await harness(() => Response.json(reply), {
+    live: true,
+    presence: true,
+  });
+  h.server.on("request", (req) => {
+    if (req.url?.endsWith("/verify-signatures")) verifyUrls.push(req.url);
+  });
+  try {
+    const relayKey = new Uint8Array(32);
+    relayKey[31] = 7;
+    const presenceEvent = finalizeEvent(
+      {
+        kind: 20001,
+        content: "online",
+        created_at: 1700000000,
+        tags: [["p", peer]],
+      },
+      relayKey,
+    );
+    const transport = await connectBrokerTransport(h.base);
+    expect(transport.verifyStored).toBeTypeOf("function");
+
+    const storedValid = finalizeEvent(
+      { kind: 9, content: "stored", created_at: 1700000002, tags: [] },
+      peerKey,
+    );
+    expect(await transport.verifyStored([storedValid])).toEqual([storedValid]);
+    await expect(
+      transport.verifyStored([{ ...storedValid, sig: "0".repeat(128) }]),
+    ).rejects.toThrow();
+
+    reply = [h.event];
+    expect(
+      await transport.query(
+        [{ kinds: [9], limit: 1 }],
+        new AbortController().signal,
+      ),
+    ).toEqual([h.event]);
+    reply = [{ ...h.event, sig: "0".repeat(128) }];
+    await expect(
+      transport.query([{ kinds: [9], limit: 1 }], new AbortController().signal),
+    ).rejects.toThrow();
+
+    reply = [presenceEvent];
+    expect(
+      await transport.presenceSnapshot([peer], new AbortController().signal),
+    ).toEqual(new Map([[peer, "online"]]));
+    // Scoped community gets its own presence-snapshot admission lane and still
+    // verifies through the unscoped `/api/relay/verify-signatures` endpoint.
+    const scoped = await connectBrokerTransport(
+      h.base,
+      undefined,
+      "https://presence.example",
+    );
+    reply = [{ ...presenceEvent, sig: "0".repeat(128) }];
+    await expect(
+      scoped.presenceSnapshot([peer], new AbortController().signal),
+    ).rejects.toThrow();
+
+    expect(verifyUrls).toEqual(Array(6).fill("/api/relay/verify-signatures"));
+  } finally {
     await h.close();
   }
 });

@@ -1,5 +1,6 @@
 import type { RelayEvent } from "./events";
 import { threadReference } from "./thread-reference";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const ACTIVITY_LIFETIME_MS = 8_000;
 const POST_MESSAGE_QUIET_MS = 2_000;
@@ -27,7 +28,7 @@ export function createTyping(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const records = new Map<string, ParticipantActivity>();
   const listeners = new Set<() => void>();
-  let snapshot: readonly TypingEntry[] = Object.freeze([]);
+  let snapshot: readonly TypingEntry[] = freezeArray([]);
   function retainUntil(record: ParticipantActivity) {
     return Math.max(
       Math.max(record.lastActivityAt, record.lastMessageAt) +
@@ -61,7 +62,7 @@ export function createTyping(
       next.every((e, i) => e === snapshot[i])
     )
       return;
-    snapshot = Object.freeze(next);
+    snapshot = freezeArray(next);
     for (const listener of listeners) notify(listener);
   }
   function receiveActivity(

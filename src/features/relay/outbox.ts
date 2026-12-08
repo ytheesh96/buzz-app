@@ -18,6 +18,7 @@ import {
   CANVAS_MAX_EVENT_BYTES,
   LIVE_CANVAS_BYTES,
 } from "../channel-templates/canvas-limits.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
 /** Durable, caller-owned recovery state committed with the operation. */
@@ -295,7 +296,7 @@ export function createOutbox(
   };
   // In memory, like admission gates; a restored `held` entry has none.
   const sendHolds = new Map<string, (id: string) => Promise<void>>();
-  let snapshot: readonly OutgoingEvent[] = Object.freeze([]);
+  let snapshot: readonly OutgoingEvent[] = freezeArray([]);
   // Hydrated receipts are observations, not delivery owned by this window.
   const restoredReceipts = new Set<string>();
   let visible: readonly OutgoingEvent[] = snapshot;
@@ -430,7 +431,7 @@ export function createOutbox(
     return work;
   }
   const notify = () => {
-    visible = Object.freeze([
+    visible = freezeArray([
       ...completed.entries().map(([, item]) => item),
       ...snapshot,
     ]);
@@ -442,7 +443,7 @@ export function createOutbox(
     const dismissed = snapshot.find((item) => item.event.id === id);
     deliveryWork.delete(id);
     completed.delete(id);
-    snapshot = Object.freeze(snapshot.filter((item) => item.event.id !== id));
+    snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
     notify();
     if (dismissed)
       for (const listener of dismissListeners)
@@ -509,7 +510,7 @@ export function createOutbox(
           }
           // The replacement joins visible intent only with durable retirement.
           // Other queued saves must never observe two unresolved recovery keys.
-          if (addition) snapshot = Object.freeze([...snapshot, addition]);
+          if (addition) snapshot = freezeArray([...snapshot, addition]);
           // Commit removal inside the serialized write, before a later save
           // can capture state. Failed storage never exposes a temporary absence.
           if (action === "dismiss") drop(id);
@@ -533,7 +534,7 @@ export function createOutbox(
                 !attempts.has(id)
               ) {
                 completed.set(id, cleared);
-                snapshot = Object.freeze(
+                snapshot = freezeArray(
                   snapshot.filter((item) => item.event.id !== id),
                 );
                 notify();
@@ -547,7 +548,7 @@ export function createOutbox(
   };
   const find = (id: string) => snapshot.find((item) => item.event.id === id);
   function replace(item: OutgoingEvent) {
-    snapshot = Object.freeze(
+    snapshot = freezeArray(
       snapshot.map((old) =>
         old.event.id === item.event.id ? Object.freeze(item) : old,
       ),
@@ -584,8 +585,8 @@ export function createOutbox(
     return Object.freeze({
       event: Object.freeze({
         ...event,
-        tags: Object.freeze(
-          event.tags.map((tag: string[]) => Object.freeze([...tag])),
+        tags: freezeArray(
+          event.tags.map((tag: string[]) => freezeArray([...tag])),
         ) as unknown as string[][],
       }),
       ...(signed ? { signed } : {}),
@@ -604,7 +605,7 @@ export function createOutbox(
   }
   function retireFulfilled(id: string) {
     deliveryWork.delete(id);
-    snapshot = Object.freeze(snapshot.filter((item) => item.event.id !== id));
+    snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
     notify();
     void persist(id).catch(() => {});
   }
@@ -631,7 +632,7 @@ export function createOutbox(
       )
         completed.set(item.event.id, item);
     for (const item of pending) restoredReceipts.add(item.event.id);
-    snapshot = Object.freeze([...pending, ...snapshot]);
+    snapshot = freezeArray([...pending, ...snapshot]);
     notify();
   }
   const loadedTiming = profiling.start("outbox.load", "journal");
@@ -906,9 +907,7 @@ export function createOutbox(
         !observed.recovery
       ) {
         completed.set(id, observed);
-        snapshot = Object.freeze(
-          snapshot.filter((item) => item.event.id !== id),
-        );
+        snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
         notify();
         void persist(id).catch(() => {});
       }
@@ -1054,8 +1053,8 @@ export function createOutbox(
     };
     const event = Object.freeze({
       ...template,
-      tags: Object.freeze(
-        template.tags.map((tag) => Object.freeze(tag)),
+      tags: freezeArray(
+        template.tags.map((tag) => freezeArray(tag)),
       ) as unknown as string[][],
       id: getEventHash(template),
     });
@@ -1076,7 +1075,7 @@ export function createOutbox(
     for (const id of retired) swaps.set(id, operation);
     if (!deferred)
       profiling.measure("send.local", event.id, () => {
-        snapshot = Object.freeze([...snapshot, operation]);
+        snapshot = freezeArray([...snapshot, operation]);
         notify();
       });
     const intent = ready.then(() => {
@@ -1126,9 +1125,7 @@ export function createOutbox(
         storage.forget?.(id);
         restoredReceipts.delete(id);
         completed.delete(id);
-        snapshot = Object.freeze(
-          snapshot.filter((item) => item.event.id !== id),
-        );
+        snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
         notify();
         // Only dismissal is idempotent. Missing ownership must still fence
         // dependent publication and successful recovery completion.
@@ -1167,7 +1164,7 @@ export function createOutbox(
       if (local && local.event.id !== shared?.event.id) {
         restoredReceipts.delete(local.event.id);
         storage.forget?.(local.event.id);
-        snapshot = Object.freeze(snapshot.filter((item) => item !== local));
+        snapshot = freezeArray(snapshot.filter((item) => item !== local));
         notify();
       }
       return shared;
@@ -1209,7 +1206,7 @@ export function createOutbox(
               ];
               admit(next, item.event.kind);
               restoredReceipts.add(id);
-              snapshot = Object.freeze(next);
+              snapshot = freezeArray(next);
               notify();
             },
             flush,
@@ -1286,7 +1283,7 @@ export function createOutbox(
           item.event.kind,
         );
         completed.delete(id);
-        snapshot = Object.freeze([
+        snapshot = freezeArray([
           ...snapshot.filter((entry) => entry.event.id !== id),
           retained,
         ]);
@@ -1496,7 +1493,7 @@ export function createOutbox(
           (awaitsReceipt(event) && attempts.has(event.id)) ||
           find(event.id)?.recovery
         ) {
-          snapshot = Object.freeze(
+          snapshot = freezeArray(
             snapshot.map((item) =>
               item.event.id === event.id
                 ? Object.freeze({
@@ -1518,7 +1515,7 @@ export function createOutbox(
             }),
           );
       }
-      snapshot = Object.freeze(
+      snapshot = freezeArray(
         snapshot.filter(
           (item) =>
             !byId.has(item.event.id) ||

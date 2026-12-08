@@ -142,7 +142,9 @@ it("shows progress, then applies a downloaded update", async () => {
   expect(await screen.findByText("Downloading update…")).toBeVisible();
   finishDownload();
   expect(
-    await screen.findByText("Ready to install. Buzz will restart."),
+    await screen.findByText(
+      "Version 1.2.3 is ready to install. Buzz will restart.",
+    ),
   ).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Update now" }));
   await vi.waitFor(() => expect(relaunch).toHaveBeenCalledOnce());
@@ -365,7 +367,7 @@ it("keeps focus through download, install and refused restart", async () => {
     await act(async () => download.resolve());
     expect(screen.getByRole("button", { name: "Update now" })).toBe(action);
     await user.keyboard("{Enter}");
-    expect(screen.getByText("Installing update…")).toBeVisible();
+    expect(await screen.findByText("Installing update…")).toBeVisible();
     expect(action).toHaveFocus();
     expect(action).toHaveAttribute("aria-busy", "true");
     await act(async () => install.resolve());

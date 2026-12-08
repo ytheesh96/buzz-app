@@ -1,7 +1,7 @@
 //! Purpose-bound agent operations. Never return key material or unscoped plaintext.
 use super::{origin, send, Result};
 use crate::federated_identity::FederatedIdentity;
-use crate::identity::IdentityHost;
+use crate::identity::{EventTemplate, IdentityHost};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buzz_agent_controller::AppAgents;
 use hmac::{Hmac, Mac};
@@ -119,7 +119,7 @@ pub(crate) struct AgentEvent {
     pub(crate) tags: Vec<Vec<String>>,
     pub(crate) content: String,
 }
-fn verified(event: &AgentEvent) -> Result<()> {
+pub(crate) fn verified(event: &AgentEvent) -> Result<()> {
     if !key(&event.id)
         || !key(&event.pubkey)
         || event.sig.len() != 128
@@ -160,7 +160,7 @@ fn verified(event: &AgentEvent) -> Result<()> {
 fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn exact(event: &AgentEvent, name: &str, value: &str) -> bool {
+pub(crate) fn exact(event: &AgentEvent, name: &str, value: &str) -> bool {
     let tags: Vec<_> = event
         .tags
         .iter()
@@ -191,6 +191,98 @@ pub(crate) async fn relay_agent_observer(
     origin(&community)?;
     host.with_key(move |secret, viewer| decode_observer_with_key(secret, viewer, &event))
         .await
+}
+/// The only control frames the owner may send: stop an agent's turn in one
+/// conversation. NIP-AO `cancel_turn` names no thread, for a whole
+/// conversation; `cancel_thread_turn` names one, which hosts too old to read
+/// it ignore. Unknown fields are refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct CancelTurn {
+    #[serde(rename = "type")]
+    kind: String,
+    channel_id: String,
+    thread_root_id: Option<String>,
+    request_id: String,
+}
+/// Signs a NIP-AO control frame asking one of the owner's agents to stop its
+/// turn: encrypted to the agent with the owner's key, for the session to send
+/// on the owner's connection. Purpose-bound: never a general encrypt-as-owner
+/// or kind 24200 signer. The relay delivers it only to an agent the signer owns.
+#[tauri::command]
+pub(crate) async fn relay_agent_control(
+    host: tauri::State<'_, IdentityHost>,
+    community: String,
+    agent: String,
+    payload: CancelTurn,
+) -> Result<Value> {
+    origin(&community)?;
+    let created_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Invalid clock")?
+        .as_secs();
+    let (template, viewer) = host
+        .with_key(move |secret, viewer| {
+            Ok((
+                control_template(secret, viewer, &agent, &payload, created_at)?,
+                viewer.to_string(),
+            ))
+        })
+        .await?;
+    let signed = host.sign(template).await?;
+    if signed["pubkey"].as_str() != Some(viewer.as_str()) {
+        return Err("Set up your identity first".into());
+    }
+    Ok(signed)
+}
+fn control_template(
+    secret: &[u8; 32],
+    viewer: &str,
+    agent: &str,
+    payload: &CancelTurn,
+    created_at: u64,
+) -> Result<EventTemplate> {
+    let channel = &payload.channel_id;
+    let target = match (payload.kind.as_str(), payload.thread_root_id.as_deref()) {
+        ("cancel_turn", None) => true,
+        ("cancel_thread_turn", Some(root)) => key(root),
+        _ => false,
+    };
+    if !key(agent)
+        || agent == viewer
+        || !target
+        || channel.is_empty()
+        || channel.len() > 128
+        || !channel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || payload.request_id.len() != 36
+        || uuid::Uuid::parse_str(&payload.request_id).is_err()
+    {
+        return Err("Invalid agent control".into());
+    }
+    let mut body = json!({
+        "type": payload.kind,
+        "channelId": channel,
+        "requestId": payload.request_id,
+    });
+    if let Some(root) = &payload.thread_root_id {
+        body["threadRootId"] = json!(root);
+    }
+    let secret = NostrSecretKey::from_slice(secret).map_err(|_| "Invalid identity")?;
+    let recipient = NostrPublicKey::from_hex(agent).map_err(|_| "Invalid agent control")?;
+    let content = nip44::encrypt(&secret, &recipient, body.to_string(), nip44::Version::V2)
+        .map_err(|_| "Invalid agent control")?;
+    Ok(EventTemplate {
+        created_at,
+        kind: 24200,
+        tags: vec![
+            vec!["p".into(), agent.into()],
+            vec!["agent".into(), agent.into()],
+            vec!["frame".into(), "control".into()],
+        ],
+        content,
+    })
 }
 fn decode_observer_with_key(secret: &[u8; 32], viewer: &str, event: &AgentEvent) -> Result<Value> {
     if event.kind != 24200 {
@@ -411,12 +503,14 @@ pub(crate) async fn relay_agent_memories_read<R: tauri::Runtime>(
     community: String,
     agent: String,
     slug: Option<String>,
+    strong: Option<bool>,
     id: Option<String>,
     on_page: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value> {
+    let strong = strong.unwrap_or(false);
     let on_page = on_page.map(|channel| channel.channel_on(webview));
     let Some(id) = id else {
-        return read_agent_memories(&host, &fi, community, agent, slug, None).await;
+        return read_agent_memories(&host, &fi, community, agent, slug, strong, None).await;
     };
     let id = super::upload_id(Some(&id)).map_err(|_| "Invalid memory read")?;
     let Some(cancelled) = super::read_cancels()
@@ -430,7 +524,7 @@ pub(crate) async fn relay_agent_memories_read<R: tauri::Runtime>(
     let result = tokio::select! {
         biased;
         _ = cancelled => Err("Memory read cancelled".into()),
-        result = read_agent_memories(&host, &fi, community, agent, slug, on_page) => result,
+        result = read_agent_memories(&host, &fi, community, agent, slug, strong, on_page) => result,
     };
     super::read_cancels().finish(id);
     result
@@ -446,6 +540,7 @@ async fn read_agent_memories(
     community: String,
     agent: String,
     slug: Option<String>,
+    strong: bool,
     on_page: Option<tauri::ipc::Channel<Value>>,
 ) -> Result<Value> {
     let url = origin(&community)?
@@ -471,6 +566,11 @@ async fn read_agent_memories(
     }
     let mut filter =
         json!({"kinds":[30174], "authors":[agent], "#p":[viewer], "limit":MEMORY_PAGE});
+    // A check before or after a write reads from the writer, which a lagging
+    // replica cannot hide a newer write from.
+    if strong {
+        filter["consistency"] = json!("strong");
+    }
     if let Some(name) = slug.clone() {
         let target = agent.clone();
         let address = host.with_key(move |secret, _| {
@@ -1238,6 +1338,94 @@ mod tests {
         let listing = read(&events);
         assert_eq!(listing["entries"][0]["body"], "again");
         assert!(listing.get("deleted").is_none());
+    }
+
+    #[test]
+    fn cancel_turn_control_frame() {
+        let (owner_secret, owner) = fixture();
+        let agent_secret = [2; 32];
+        let agent = signed_event(&agent_secret, 1, vec![], String::new()).pubkey;
+        let payload = |value: Value| serde_json::from_value::<CancelTurn>(value);
+        let request = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let root = "a".repeat(64);
+        let stop = payload(json!({"type": "cancel_thread_turn", "channelId": "c-1", "threadRootId": root, "requestId": request})).unwrap();
+        let frame = control_template(&owner_secret, &owner, &agent, &stop, 1_700_000_000).unwrap();
+        assert_eq!(frame.kind, 24200);
+        assert_eq!(
+            frame.tags,
+            vec![
+                vec!["p".to_string(), agent.clone()],
+                vec!["agent".to_string(), agent.clone()],
+                vec!["frame".to_string(), "control".to_string()],
+            ]
+        );
+        // Only the agent reads it, with the owner as the sender.
+        let text = nip44::decrypt(
+            &NostrSecretKey::from_slice(&agent_secret).unwrap(),
+            &NostrPublicKey::from_hex(&owner).unwrap(),
+            &frame.content,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"type": "cancel_thread_turn", "channelId": "c-1", "threadRootId": root, "requestId": request})
+        );
+        // A Solo chat or DM stops the whole conversation: no root.
+        let whole = payload(json!({"type": "cancel_turn", "channelId": "c-1", "threadRootId": null, "requestId": request})).unwrap();
+        let frame = control_template(&owner_secret, &owner, &agent, &whole, 1_700_000_000).unwrap();
+        let text = nip44::decrypt(
+            &NostrSecretKey::from_slice(&agent_secret).unwrap(),
+            &NostrPublicKey::from_hex(&owner).unwrap(),
+            &frame.content,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"type": "cancel_turn", "channelId": "c-1", "requestId": request})
+        );
+        // Any other control, extra field or malformed target is refused.
+        assert!(payload(
+            json!({"type": "cancel_turn", "channelId": "c-1", "requestId": request, "model": "x"})
+        )
+        .is_err());
+        for (target, value) in [
+            (
+                agent.as_str(),
+                json!({"type": "switch_model", "channelId": "c-1", "requestId": request}),
+            ),
+            (
+                agent.as_str(),
+                json!({"type": "cancel_turn", "channelId": "c 1", "requestId": request}),
+            ),
+            (
+                agent.as_str(),
+                json!({"type": "cancel_thread_turn", "channelId": "c-1", "threadRootId": "root", "requestId": request}),
+            ),
+            // A thread only with the type older hosts ignore, and always with it.
+            (
+                agent.as_str(),
+                json!({"type": "cancel_turn", "channelId": "c-1", "threadRootId": root, "requestId": request}),
+            ),
+            (
+                agent.as_str(),
+                json!({"type": "cancel_thread_turn", "channelId": "c-1", "requestId": request}),
+            ),
+            (
+                agent.as_str(),
+                json!({"type": "cancel_turn", "channelId": "c-1", "requestId": "1"}),
+            ),
+            (
+                owner.as_str(),
+                json!({"type": "cancel_turn", "channelId": "c-1", "requestId": request}),
+            ),
+            (
+                "agent",
+                json!({"type": "cancel_turn", "channelId": "c-1", "requestId": request}),
+            ),
+        ] {
+            let stop = payload(value).unwrap();
+            assert!(control_template(&owner_secret, &owner, target, &stop, 1_700_000_000).is_err());
+        }
     }
 
     #[test]

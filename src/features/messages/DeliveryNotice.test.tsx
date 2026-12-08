@@ -4,6 +4,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DeliveryNotice } from "./DeliveryNotice";
 import type { ChannelMessage } from "../relay/contracts";
+import { OLD_EVENT_NOT_FOUND } from "../relay/outbox";
+import { READ_STATE_TIMESTAMP_REFUSAL } from "../relay/read-state-host";
+import { TOO_OLD_TO_RETRY } from "./delivery";
 
 afterEach(() => {
   cleanup();
@@ -86,4 +89,44 @@ it("explains a refused retry and stops offering it until the delivery changes", 
     <DeliveryNotice row={{ ...row, delivery: "unknown" }} retry={retry} />,
   );
   expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+it("shows why a message this device refused as too old can't be retried, with no Retry", () => {
+  vi.useFakeTimers({ now: (1_000 + 16 * 60) * 1000 });
+  render(
+    <DeliveryNotice
+      row={{
+        ...row,
+        createdAt: 1_000,
+        delivery: "unknown",
+        deliveryError: `Retry blocked: ${OLD_EVENT_NOT_FOUND}`,
+      }}
+      retry={vi.fn()}
+    />,
+  );
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent(TOO_OLD_TO_RETRY);
+  expect(status).not.toHaveClass("sr-only");
+  expect(
+    screen.queryByRole("button", { name: "Retry" }),
+  ).not.toBeInTheDocument();
+});
+
+it("keeps Retry for the relay's timestamp refusal, even past its window here", () => {
+  // Signed by a clock 20 minutes ahead: 16 minutes later this device counts
+  // the message as old, but the relay sees it 4 minutes ahead and accepts it.
+  vi.useFakeTimers({ now: (1_000 + 16 * 60) * 1000 });
+  render(
+    <DeliveryNotice
+      row={{
+        ...row,
+        createdAt: 1_000,
+        delivery: "unknown",
+        deliveryError: `Retry blocked: ${READ_STATE_TIMESTAMP_REFUSAL}`,
+      }}
+      retry={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  expect(screen.getByRole("status")).not.toHaveTextContent(TOO_OLD_TO_RETRY);
 });

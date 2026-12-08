@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Reminder } from "../../features/relay/reminders";
 import {
   MAX_DELAY_MS,
   TIME_PRESETS,
   countDue,
+  customDefaultDate,
   dueDateLabel,
   dueLabel,
   dueSince,
@@ -188,6 +189,17 @@ describe("time presets", () => {
     expect(parseCustomDateTime("not-a-date", "09:00")).toBeNull();
     expect(parseCustomDateTime("2099-01-01", "99:99")).toBeNull();
     expect(todayDateString()).toBe(day(0));
+  });
+
+  it("starts custom times at the next 9am", () => {
+    try {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-06-20T08:59") });
+      expect(customDefaultDate()).toBe("2030-06-20");
+      vi.setSystemTime(new Date("2030-06-20T09:00"));
+      expect(customDefaultDate()).toBe("2030-06-21");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports a custom time moved by the spring-forward gap", () => {

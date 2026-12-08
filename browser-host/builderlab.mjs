@@ -77,10 +77,6 @@ const ROUTES = {
   create: ["/v1/buzz/communities", ["name"]],
   archive: ["/v1/buzz/communities/archive", ["community_id"]],
   unarchive: ["/v1/buzz/communities/unarchive", ["community_id"]],
-  delete: [
-    "/v1/buzz/communities/delete",
-    ["community_id", "host", "request_id", "acknowledgement_version"],
-  ],
   // Builderlab's transfer endpoint takes camelCase keys.
   transfer: [
     "/v1/buzz/communities/transfer",
@@ -232,8 +228,6 @@ const capabilityFlags = (capabilities) => ({
   can_use_remote_agents: capabilities?.can_use_remote_agents === true,
   can_use_builderlab_decisions:
     capabilities?.can_use_builderlab_decisions === true,
-  can_delete_buzz_communities:
-    capabilities?.can_delete_buzz_communities === true,
   can_use_hosted_transcription:
     capabilities?.can_use_hosted_transcription === true,
 });
@@ -681,11 +675,6 @@ export function createBuilderlab({
       const body = {};
       for (const field of fields) {
         const value = input?.[field];
-        if (field === "acknowledgement_version") {
-          if (!Number.isInteger(value)) throw new Error(`Missing ${field}`);
-          body[field] = value;
-          continue;
-        }
         if (typeof value !== "string" || !value || value.length > 253)
           throw new Error(`Missing ${field}`);
         body[field] = value;

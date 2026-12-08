@@ -401,6 +401,9 @@ export function useFloatingActionBar(
       const author = row
         .querySelector("[data-message-author]")
         ?.getBoundingClientRect();
+      const pin = row
+        .querySelector("[data-message-pin]")
+        ?.getBoundingClientRect();
       if (covered(anchor)) {
         hide();
         return;
@@ -457,26 +460,6 @@ export function useFloatingActionBar(
           ? viewport.top + overlap
           : abovePaintedTop;
       const top = paintedTop + height;
-      if (viewport && paintedTop >= viewport.bottom) {
-        hide();
-        return;
-      }
-      bar.style.transformOrigin =
-        nested || compactClipped
-          ? rtl
-            ? "left top"
-            : "right top"
-          : rtl
-            ? "left bottom"
-            : "right bottom";
-      // The row's siblings observer would reschedule on every row write; an
-      // unchanged toggle records no mutation.
-      placed = true;
-      row.toggleAttribute("data-actions-revealed", rowRevealed);
-      // Keep the pane header clickable as actions scroll beneath its edge.
-      const hidden = viewport ? viewport.top - paintedTop : 0;
-      bar.style.clipPath =
-        hidden > 0 ? `inset(${hidden}px -100vmax -100vmax)` : "";
       const left = compact
         ? rtl
           ? start
@@ -498,22 +481,59 @@ export function useFloatingActionBar(
             : Math.max(left, author.right + gap)
           : left;
       const placedLeft = Math.max(start, Math.min(cleared, end - width));
-      const toolbar = new DOMRect(placedLeft, paintedTop, width, height);
+      // The bar paints in the top layer, so an overlapping bar would take
+      // clicks meant for the pin beside the timestamp.
+      const coversPin =
+        pin?.width &&
+        pin.left < placedLeft + width &&
+        pin.right > placedLeft &&
+        pin.top < top &&
+        pin.bottom > paintedTop;
+      const pinAbove = coversPin && pin.top - height >= (viewport?.top ?? 0);
+      const barTop = coversPin
+        ? pinAbove
+          ? pin.top - height
+          : pin.bottom
+        : paintedTop;
+      if (viewport && barTop >= viewport.bottom) {
+        hide();
+        return;
+      }
+      bar.style.transformOrigin = (
+        coversPin
+          ? !pinAbove
+          : nested || compactClipped
+      )
+        ? rtl
+          ? "left top"
+          : "right top"
+        : rtl
+          ? "left bottom"
+          : "right bottom";
+      // The row's siblings observer would reschedule on every row write; an
+      // unchanged toggle records no mutation.
+      placed = true;
+      row.toggleAttribute("data-actions-revealed", rowRevealed);
+      // Keep the pane header clickable as actions scroll beneath its edge.
+      const hidden = viewport ? viewport.top - barTop : 0;
+      bar.style.clipPath =
+        hidden > 0 ? `inset(${hidden}px -100vmax -100vmax)` : "";
+      const toolbar = new DOMRect(placedLeft, barTop, width, height);
       const clearanceLeft = Math.min(whole.left, toolbar.left);
       contentBounds.current = {
         content: whole,
         toolbar,
         clearance:
-          cleared === left
+          cleared === left && !coversPin
             ? null
             : new DOMRect(
                 clearanceLeft,
-                paintedTop,
+                barTop,
                 Math.max(whole.right, toolbar.right) - clearanceLeft,
-                height,
+                coversPin ? Math.max(height, whole.top - barTop) : height,
               ),
       };
-      bar.style.top = `${top}px`;
+      bar.style.top = `${barTop + height}px`;
       bar.style.left = `${placedLeft}px`;
       bar.style.right = "auto";
     };

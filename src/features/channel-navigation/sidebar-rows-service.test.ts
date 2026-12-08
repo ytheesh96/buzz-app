@@ -20,7 +20,7 @@ it.each(["team", "dm", "solo"] as const)(
       freshness: "unknown" as const,
       manual: "none" as const,
     };
-    const row = sidebarRow(channel, "workspace", unread);
+    const row = sidebarRow(channel, "workspace", unread, true);
     expect(row).toEqual({
       id: "chat",
       kind,
@@ -28,6 +28,7 @@ it.each(["team", "dm", "solo"] as const)(
       sectionKey: "workspace",
       channel,
       unread,
+      selected: true,
     });
     expect(row.channel).toBe(channel);
     expect(row.unread).toBe(unread);

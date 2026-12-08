@@ -66,4 +66,5 @@ export const detailsDisplaySetting: DeviceSetting = {
         : "This choice is active, but could not be saved on this device.",
   }),
   write: (value) => setDetailsDisplayPreference(value as DetailsDisplay),
+  subscribe,
 };

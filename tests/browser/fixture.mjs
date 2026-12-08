@@ -1,4 +1,8 @@
 import { fixtureRelayUrl, fixtureAliases } from "../relay-config.ts";
+import {
+  gripTipKey,
+  sidebarTourKey,
+} from "../../src/bundled/channels/seen-keys.ts";
 import { test as base, expect, stopRoutes } from "./playwright-test.mjs";
 import { preview } from "./vite-server.mjs";
 import {
@@ -16,6 +20,8 @@ import { platform, arch } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { relayBrokerPlugin } from "../../browser-host/relay-broker.mjs";
+import { verifySignatureClaims } from "../../browser-host/verify-signatures.mjs";
+import { selectThreadWindow } from "../../src/features/relay/thread-window-fixture.ts";
 import { policyRelay } from "./policy-relay.mjs";
 import { buildApp } from "./build.mjs";
 import { fixtureBody } from "./fixture-body.mjs";
@@ -36,8 +42,10 @@ export const historySize = 640;
 export const test = base.extend({
   productionBroker: [false, { option: true }],
   openingAdminSetup: [false, { option: true }],
+  newChatCreation: [false, { option: true }],
   enabledPlugins: [[], { option: true }],
   builderlab: [{}, { option: true }],
+  relayPolicy: [undefined, { option: true, scope: "worker" }],
   /** The production broker's live setup deadline. It runs in Node, so the
    * page clock cannot hold it; a test that keeps EOSE pending sets it longer. */
   liveSetupTimeoutMs: [undefined, { option: true }],
@@ -52,6 +60,7 @@ export const test = base.extend({
   threadPlacement: ["side", { option: true }],
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
+  sidebarTour: [false, { option: true }],
   profilePicture: ["", { option: true }],
   // The viewer profile's `tz`. The empty opt-out keeps launch from sharing the
   // browser's zone into it; null leaves the key out so launch shares one.
@@ -74,6 +83,7 @@ export const test = base.extend({
   channelWriteKinds: [null, { option: true }],
   sidebarUnread: [false, { option: true }],
   savedSidebar: [false, { option: true }],
+  savedSidebarAssignments: [{}, { option: true }],
   ownSoloChannels: [[], { option: true }],
   soloAgentNames: [[], { option: true }],
   soloOutsideAgentNames: [[], { option: true }],
@@ -122,6 +132,7 @@ export const test = base.extend({
   firstSeenHistory: [false, { option: true }],
   // Opt-in perf workload: let modeled HTTP pages arrive during wheel input.
   olderPageDelayMs: [null, { option: true }],
+  holdThreadPages: [false, { option: true }],
   membershipActivity: [false, { option: true }],
   // Joins newer than all alpha history, by distinct new members.
   membershipBurst: [0, { option: true }],
@@ -156,14 +167,17 @@ export const test = base.extend({
       browser,
       productionBroker,
       openingAdminSetup,
+      newChatCreation,
       enabledPlugins,
       builderlab,
+      relayPolicy,
       liveSetupTimeoutMs,
       liveDraw,
       actionProfile,
       agentMessageDeletion,
       threadPlacement,
       threadIntro,
+      sidebarTour,
       profilePicture,
       profileTimeZone,
       readState,
@@ -182,6 +196,7 @@ export const test = base.extend({
       channelWriteKinds,
       sidebarUnread,
       savedSidebar,
+      savedSidebarAssignments,
       ownSoloChannels,
       soloAgentNames,
       soloOutsideAgentNames,
@@ -216,6 +231,7 @@ export const test = base.extend({
       shortMessages,
       firstSeenHistory,
       olderPageDelayMs,
+      holdThreadPages,
       membershipActivity,
       membershipBurst,
       launchAnimation,
@@ -460,7 +476,7 @@ export const test = base.extend({
                     ]
                   : []),
               ],
-              assignments: { beta: "work" },
+              assignments: { beta: "work", ...savedSidebarAssignments },
             },
           ],
           [
@@ -483,6 +499,25 @@ export const test = base.extend({
           );
         }
       }
+    }
+    // A saved sidebar writes its own sort; otherwise a requested one is saved.
+    if (!savedSidebar && Object.keys(initialSidebarSort).length) {
+      const key = nip44.v2.utils.getConversationKey(userKey, viewer);
+      for (const community of ["primary", "secondary"])
+        readEvents
+          .get(community)
+          .set(
+            "channel-sort",
+            sign(
+              30078,
+              [["d", "channel-sort"]],
+              nip44.v2.encrypt(
+                JSON.stringify({ version: 1, groups: initialSidebarSort }),
+                key,
+              ),
+              userKey,
+            ),
+          );
     }
     if (ownSoloChannels.length) {
       if (!productionBroker)
@@ -1035,6 +1070,7 @@ export const test = base.extend({
         shortMessages,
         firstSeenHistory,
         olderPageDelayMs,
+        holdThreadPages,
         browserVersion: browser.version(),
         node: process.version,
         platform: platform(),
@@ -1129,7 +1165,10 @@ export const test = base.extend({
         .map((entry) => entry.event);
     };
     const answer = (community, filter) => {
-      if (openingAdminSetup && (filter.ids || filter.kinds?.includes(9007)))
+      if (
+        (openingAdminSetup || newChatCreation) &&
+        (filter.ids || filter.kinds?.includes(9007))
+      )
         return [
           report.setupCreation,
           ...report.publications.map((item) => item.event),
@@ -1194,6 +1233,13 @@ export const test = base.extend({
         });
         return [sign(13534, [["member", viewer, "member"]])];
       }
+      // The Community Marketplace's shelf of member repositories.
+      if (
+        filter.limit === 200 &&
+        filter.kinds?.length === 1 &&
+        [30617, 30618].includes(filter.kinds[0])
+      )
+        return [];
       if (filter.kinds?.includes(30617) || filter.kinds?.includes(30621)) {
         if ("#buzz-channel" in filter) {
           // A channel’s repository discovery: one kind, one channel.
@@ -1765,28 +1811,19 @@ export const test = base.extend({
           rootId = filter["#e"][0];
         const candidates = [
           ...(histories.get(`${community}/${channelId}`) ?? []),
-          ...(community === "primary" ? (threadReplies.get(rootId) ?? []) : []),
+          ...(community === "primary"
+            ? [
+                ...(threadReplies.get(rootId) ?? []),
+                ...(displacedReplies.get(rootId) ?? []),
+              ]
+            : []),
         ];
-        const rows = [
-          ...new Map(candidates.map((event) => [event.id, event])).values(),
-        ]
-          .filter(
-            (event) =>
-              filter.kinds.includes(event.kind) &&
-              event.tags.some(
-                ([k, v]) => k === "e" && v.toLowerCase() === rootId,
-              ) &&
-              (filter.until === undefined ||
-                event.created_at < filter.until ||
-                (event.created_at === filter.until &&
-                  event.id > filter.before_id)),
-          )
-          .toSorted(
-            (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
-          );
-        const page = rows.slice(0, filter.limit),
-          last = page.at(-1);
-        const hasMore = rows.length > page.length;
+        const selected = selectThreadWindow(
+          filter,
+          candidates,
+          community === "primary" ? targetEvents : [],
+        );
+        if (!selected) return [];
         const binding = createHash("sha256")
           .update(
             JSON.stringify([
@@ -1795,8 +1832,8 @@ export const test = base.extend({
               "older",
               `${community}.example`,
               viewer,
-              channelId,
-              rootId,
+              selected.channelId,
+              selected.rootId,
               filter.limit,
               filter.depth_limit ?? 100,
               [...new Set(filter.kinds)].sort((a, b) => a - b),
@@ -1808,74 +1845,23 @@ export const test = base.extend({
           )
           .digest("hex");
         return [
-          ...page,
+          ...selected.rows,
+          ...selected.aux,
           sign(
             39007,
             [
               ["d", `tw:1:${binding}`],
-              ["h", channelId],
-              ["e", rootId],
+              ["h", selected.channelId],
+              ["e", selected.rootId],
             ],
             JSON.stringify({
               version: 1,
               direction: "older",
-              has_more: hasMore,
-              next_cursor: hasMore
-                ? { created_at: last.created_at, id: last.id }
-                : null,
+              has_more: selected.cursor !== null,
+              next_cursor: selected.cursor,
             }),
           ),
         ];
-      }
-      if (filter.depth_limit) {
-        const rootId = filter["#e"]?.[0];
-        const candidates = [
-          ...(community === "primary"
-            ? [
-                ...(threadReplies.get(rootId) ?? []),
-                ...(displacedReplies.get(rootId) ?? []),
-              ]
-            : []),
-          ...(histories.get(`${community}/${filter["#h"]?.[0]}`) ?? []),
-        ].filter((event) => {
-          const refs = event.tags.filter(([key]) => key === "e");
-          const root =
-            refs.find((tag) => tag[3] === "root") ??
-            refs.find((tag) => tag[3] === "reply");
-          return root?.[1]?.toLowerCase() === rootId;
-        });
-        const rows = [
-          ...new Map(candidates.map((event) => [event.id, event])).values(),
-        ]
-          .filter(
-            (event) =>
-              filter.thread_cursor === undefined ||
-              event.created_at > filter.thread_cursor ||
-              (event.created_at === filter.thread_cursor &&
-                event.id > filter.thread_cursor_id),
-          )
-          .toSorted(
-            (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
-          )
-          .slice(0, filter.limit);
-        const ids = new Set(rows.map((event) => event.id));
-        const aux = [];
-        if (filter.include_aux && community === "primary")
-          for (let hop = 0; hop < 2; hop++)
-            for (const event of targetEvents) {
-              if (
-                ids.has(event.id) ||
-                ![5, 7, 9005, 39005, 40003].includes(event.kind)
-              )
-                continue;
-              if (
-                event.tags.some(([key, value]) => key === "e" && ids.has(value))
-              ) {
-                aux.push(event);
-                ids.add(event.id);
-              }
-            }
-        return [...rows, ...aux];
       }
       // Unread conversation lookup: the viewer's replies to undecided parents.
       if (
@@ -2277,7 +2263,9 @@ export const test = base.extend({
           searchProfiles,
           report,
           pending,
+          newChatCreation,
           olderPageDelayMs,
+          holdThreadPages,
           // The production broker advertises read-state writes for every session,
           // not only tests opting into complete snapshot reads.
           acceptPublication: acceptReadPublication,
@@ -2288,6 +2276,41 @@ export const test = base.extend({
                 acceptPublication: (community, event) => {
                   expect(verifyEvent(event)).toBe(true);
                   expect(event.pubkey).toBe(viewer);
+                  if (newChatCreation && event.kind === 9007) {
+                    const id = event.tags.find(([key]) => key === "h")[1];
+                    const name = event.tags.find(([key]) => key === "name")[1];
+                    rosterIds.push(id);
+                    histories.set(`${community}/${id}`, []);
+                    servedMembers.set(
+                      id,
+                      event.tags
+                        .filter(([key]) => key === "p")
+                        .map(([, key]) => key),
+                    );
+                    soloDetails.set(
+                      `${community}/${id}`,
+                      sign(
+                        39000,
+                        [
+                          ["d", id],
+                          ["name", name],
+                          ["t", "stream"],
+                          ["t", "buzz.solo"],
+                          ["private"],
+                          ["P", viewer],
+                        ],
+                        "",
+                        relayKey,
+                        ++lifecycleTime,
+                      ),
+                    );
+                    report.publications.push({ community, event });
+                    return;
+                  }
+                  if (newChatCreation && event.kind === 9000) {
+                    report.publications.push({ community, event });
+                    return;
+                  }
                   if (memberRoleChanges && event.kind === 9050) {
                     report.publications.push({ community, event });
                     return;
@@ -2299,7 +2322,11 @@ export const test = base.extend({
                     return acceptReadPublication(community, event);
                   if (event.kind === 30078 || event.kind === 20002)
                     return acceptReadPublication(community, event);
-                  if (openingAdminSetup && [9000, 9].includes(event.kind)) {
+                  if (
+                    openingAdminSetup &&
+                    !newChatCreation &&
+                    [9000, 9].includes(event.kind)
+                  ) {
                     // This receiver's clock is independently controlled by the journey.
                     expect(
                       Math.abs(report.setupReceiverTime - event.created_at),
@@ -2338,12 +2365,16 @@ export const test = base.extend({
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
-            ...(openingAdminSetup ? { supported_nips: [29] } : {}),
+            ...(openingAdminSetup || newChatCreation
+              ? { supported_nips: [29] }
+              : {}),
             // Solo details publications below retain label changes as well as names.
-            ...(ownSoloChannels.length || memberRoleChanges
+            ...(ownSoloChannels.length || memberRoleChanges || newChatCreation
               ? {
                   supported_extensions: [
-                    ...(ownSoloChannels.length ? ["nip-cl"] : []),
+                    ...(ownSoloChannels.length || newChatCreation
+                      ? ["nip-cl"]
+                      : []),
                     ...(memberRoleChanges ? ["buzz-solo-member-role"] : []),
                   ],
                 }
@@ -2414,6 +2445,14 @@ export const test = base.extend({
         const { body } = parsed;
         if (route === "identity") return send(response, { viewer });
         if (route === "register") return send(response, {});
+        if (route === "verify-signatures" && request.method === "POST")
+          return Array.isArray(body?.claims)
+            ? send(response, await verifySignatureClaims(body.claims))
+            : send(
+                response,
+                { error: "Invalid signature verification request" },
+                400,
+              );
         if (!["primary", "secondary"].includes(community))
           throw new Error(`Unexpected community: ${request.url}`);
         if (route === "gif-info" && request.method === "GET")
@@ -2592,11 +2631,9 @@ export const test = base.extend({
           filter.search === undefined &&
           filter.until !== undefined &&
           filter["#h"]?.length &&
-          !(
-            filter.include_aux &&
-            !filter.include_summaries &&
-            !filter.thread_window
-          )
+          (filter.thread_window
+            ? holdThreadPages || olderPageDelayMs !== null
+            : !filter.include_aux || filter.include_summaries)
         ) {
           const queuedAt = performance.now();
           const receipt = {
@@ -2685,6 +2722,7 @@ export const test = base.extend({
                 });
                 const broker = relayBrokerPlugin({
                   builderlab,
+                  relayPolicy,
                   archiveFile: ":memory:",
                   relayUrl: fixtureRelayUrl,
                   communityAliases: fixtureAliases,
@@ -2797,6 +2835,17 @@ export const test = base.extend({
             "1",
           );
         }, viewer);
+      // The sidebar tour and grip tip stay away unless a journey opts in, so
+      // test viewers see the new sidebar as a new account does. Only the
+      // fixture's page: journeys that open their own check untouched storage.
+      if (!sidebarTour)
+        await page.addInitScript(
+          ({ viewer, keys }) => {
+            for (const key of keys)
+              localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
+          },
+          { viewer, keys: [sidebarTourKey, gripTipKey] },
+        );
       await page.addInitScript(
         ({
           viewer,
@@ -2858,6 +2907,8 @@ export const test = base.extend({
       await use({
         mediaFiles,
         sign: (template) => finalizeEvent(template, userKey),
+        // A peer's event, e.g. a message that mentions or DMs the viewer.
+        signPeer: (template) => finalizeEvent(template, peerKey),
         channelMetadata: (id, tags) => sign(39000, [["d", id], ...tags]),
         // Model an owner changing visibility; production discovery consumes the
         // signed metadata through normal reads/live traffic.

@@ -18,16 +18,27 @@ import { emojiUsage, recordEmojiUsage } from "./emoji-usage";
 const OPTICAL_SAMPLE_SIZE = 64;
 const OPTICAL_CANVAS_SIZE = 128;
 const opticalCenterCache = new Map<string, number>();
+let sharedOpticalContext: CanvasRenderingContext2D | null | undefined;
+
+function getOpticalContext() {
+  if (sharedOpticalContext === undefined) {
+    const canvas = document.createElement("canvas");
+    canvas.width = OPTICAL_CANVAS_SIZE;
+    canvas.height = OPTICAL_CANVAS_SIZE;
+    sharedOpticalContext = canvas.getContext("2d", {
+      willReadFrequently: true,
+    });
+  }
+  return sharedOpticalContext;
+}
 
 function emojiInkCenter(text: string, font: string) {
   const key = `${font}\n${text}`;
   const cached = opticalCenterCache.get(key);
   if (cached !== undefined) return cached;
-  const canvas = document.createElement("canvas");
-  canvas.width = OPTICAL_CANVAS_SIZE;
-  canvas.height = OPTICAL_CANVAS_SIZE;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const context = getOpticalContext();
   if (!context) return OPTICAL_CANVAS_SIZE / 2;
+  context.clearRect(0, 0, OPTICAL_CANVAS_SIZE, OPTICAL_CANVAS_SIZE);
   context.font = font;
   context.textAlign = "center";
   context.textBaseline = "alphabetic";
@@ -53,49 +64,77 @@ function emojiInkCenter(text: string, font: string) {
   return center;
 }
 
+type ListObserver = {
+  observer: IntersectionObserver;
+  callbacks: Map<Element, () => void>;
+  font?: { font: string; scale: number; referenceCenter: number } | undefined;
+};
+const listObservers = new WeakMap<HTMLElement, ListObserver>();
+
+function getListObserver(list: HTMLElement): ListObserver {
+  let entry = listObservers.get(list);
+  if (!entry) {
+    const callbacks = new Map<Element, () => void>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const item of entries) {
+          if (!item.isIntersecting) continue;
+          const run = callbacks.get(item.target);
+          if (run) {
+            callbacks.delete(item.target);
+            observer.unobserve(item.target);
+            run();
+          }
+        }
+      },
+      { root: list, rootMargin: "96px 0px" },
+    );
+    entry = { observer, callbacks };
+    listObservers.set(list, entry);
+  }
+  return entry;
+}
+
+function applyOpticalOffset(
+  node: HTMLSpanElement,
+  emoji: string,
+  entry?: ListObserver,
+) {
+  let info = entry?.font;
+  if (!info) {
+    const style = getComputedStyle(node);
+    const font = `${style.fontStyle} ${style.fontWeight} ${OPTICAL_SAMPLE_SIZE}px ${style.fontFamily}`;
+    const scale = Number.parseFloat(style.fontSize) / OPTICAL_SAMPLE_SIZE;
+    info = { font, scale, referenceCenter: emojiInkCenter("😀", font) };
+    if (entry) entry.font = info;
+  }
+  const emojiCenter = emojiInkCenter(emoji, info.font);
+  const offset = Math.max(
+    -3,
+    Math.min(3, (info.referenceCenter - emojiCenter) * info.scale),
+  );
+  node.style.setProperty("--emoji-optical-offset", `${offset}px`);
+}
+
 function NativeEmojiPreview({ emoji }: { emoji: string }) {
   const element = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const node = element.current;
     if (!node) return;
-    const center = () => {
-      const style = getComputedStyle(node);
-      const font = `${style.fontStyle} ${style.fontWeight} ${OPTICAL_SAMPLE_SIZE}px ${style.fontFamily}`;
-      const referenceCenter = emojiInkCenter("😀", font);
-      const emojiCenter = emojiInkCenter(emoji, font);
-      const scale = Number.parseFloat(style.fontSize) / OPTICAL_SAMPLE_SIZE;
-      const offset = Math.max(
-        -3,
-        Math.min(3, (referenceCenter - emojiCenter) * scale),
-      );
-      node.style.setProperty("--emoji-optical-offset", `${offset}px`);
-    };
     const list = node.closest<HTMLElement>('[role="listbox"]');
     if (!list || typeof IntersectionObserver === "undefined") {
-      center();
+      applyOpticalOffset(node, emoji);
       return;
     }
-    const nodeBounds = node.getBoundingClientRect();
-    const listBounds = list.getBoundingClientRect();
-    if (
-      nodeBounds.bottom >= listBounds.top - 96 &&
-      nodeBounds.top <= listBounds.bottom + 96
-    ) {
-      center();
-      return;
-    }
-    // The search can return the full catalog, so measure offscreen glyphs only
-    // shortly before they scroll into view.
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        center();
-        observer.disconnect();
-      },
-      { root: list, rootMargin: "96px 0px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
+    // Share one IntersectionObserver per listbox instead of calling
+    // getBoundingClientRect + creating an observer per row (hundreds of rows).
+    const entry = getListObserver(list);
+    entry.callbacks.set(node, () => applyOpticalOffset(node, emoji, entry));
+    entry.observer.observe(node);
+    return () => {
+      entry.callbacks.delete(node);
+      entry.observer.unobserve(node);
+    };
   }, [emoji]);
   return (
     <span ref={element} data-native-emoji="">

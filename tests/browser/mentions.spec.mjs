@@ -78,7 +78,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
     expect(
       await popup.evaluate((element) => element.closest("form") === null),
     ).toBe(true);
-    await expect(popup).toHaveCSS("border-radius", "24px");
+    await expect(popup).toHaveCSS("border-radius", "16px");
     await expect
       .poll(() =>
         popup.evaluate((element) => {
@@ -327,9 +327,11 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   }
   await page.keyboard.press("Tab");
   await expect(emojiTool).toBeFocused();
+  // Honey has a picture, so the chip takes the sent-message mention fill.
+  await expect(chip.locator(".inline-chip-avatar")).toBeVisible();
   const chipRoles = await chip.evaluate((element) => {
     const probe = document.createElement("span");
-    probe.style.backgroundColor = "var(--affordance-subtle)";
+    probe.style.backgroundColor = "var(--affordance-mention)";
     probe.style.color = "var(--text-standard)";
     element.append(probe);
     const style = getComputedStyle(probe);
@@ -438,15 +440,14 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   await page
     .getByRole("button", { name: "Remove first Honey", exact: true })
     .click();
-  await page.getByRole("button", { name: "Send message", exact: true }).click();
   // An untyped channel is an ordinary channel: the removed member is now
-  // outside it, so the sender chooses. Closing keeps the draft unsent.
-  const outside = page.getByRole("dialog", {
-    name: "Mention people outside this channel?",
+  // outside it, and the strip above the composer says so before any send.
+  const outside = page.getByRole("group", {
+    name: "People outside this channel",
   });
-  await expect(outside).toContainText("Honey is not in this channel.");
-  await outside.getByRole("button", { name: "Close" }).click();
-  await expect(outside).toHaveCount(0);
+  await expect(outside).toContainText(
+    "Honey isn't in this channel and won't be notified.",
+  );
   await expect(
     page.getByRole("textbox", { name: "Reply to thread" }),
   ).toHaveJSProperty("value", "@Honey ");
@@ -455,7 +456,6 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   ).toBe(2);
   // A child layout effect sees disabled DOM before parent command props refresh.
   // Both commands must fail, even with the previous render's enabled closures.
-  // The outside-person prompt above also disabled the composer once.
   const before = await page.evaluate(
     () => window.mentionFixture.disabledCalls.length,
   );

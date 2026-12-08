@@ -1,3 +1,4 @@
+import { isStableArray } from "../../shared/freeze-array.ts";
 /** Owner-only display projection of observer telemetry into turns and items.
  * Raw session retention is unchanged; this reads allowlisted ACP fields only. */
 import { isMessageTool } from "../../buzz-mcp/message-tools";
@@ -149,7 +150,8 @@ export const sectionTitle = (tag: string) => TITLES.get(tag) ?? tag;
 
 /** A steer's section holds its event, or before exact records, a whole turn. */
 export const STEER = "new-message-arrived-while-you-were-working";
-const EVENT_TAGS = new Set(["buzz-event", STEER]);
+/** Sections whose body can be an event record. */
+export const EVENT_TAGS = new Set(["buzz-event", STEER]);
 
 /** Wrappers inside a base section's text: part of that text, not framing. */
 const INLINE = new Set(["owner-section", "plugin-section"]);
@@ -354,8 +356,9 @@ function configLabels(options: unknown) {
   });
 }
 
-// Snapshot record arrays are frozen and replaced on change, while indicators,
-// stop controls and previews read the same agent/channel on every tick.
+// Snapshot record arrays are published through publishStable and replaced on
+// change, while indicators, stop controls and previews read the same
+// agent/channel on every tick.
 const transcripts = new WeakMap<object, Map<string, Transcript>>();
 
 export function activityTranscript(
@@ -365,10 +368,10 @@ export function activityTranscript(
   name?: (pubkey: string) => string | undefined,
 ): Transcript {
   // The cache is per records, agent and channel, not per `name`.
-  if (name || !Object.isFrozen(records))
-    return buildTranscript(records, scope, name);
+  if (name) return buildTranscript(records, scope, name);
   let byScope = transcripts.get(records);
   if (!byScope) {
+    if (!isStableArray(records)) return buildTranscript(records, scope);
     byScope = new Map();
     transcripts.set(records, byScope);
   }

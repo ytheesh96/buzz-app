@@ -93,6 +93,11 @@ export type Panel = Readonly<{
     label: string;
     eligible(channel: ChannelSummary, session: RelaySession): boolean;
   }>;
+  /** Optional context menu action for links to this panel. */
+  linkMenu?: Readonly<{
+    label: string;
+    icon?: ComponentType;
+  }>;
   /**
    * Channel launchers default to the bottom drawer; side reuses the companion
    * column; tab opens a tab in the channel's side pane beside its threads.
@@ -116,9 +121,13 @@ export type Panel = Readonly<{
 }>;
 export type RegisteredPanel = Contribution<Panel>;
 export type PanelOpening = {
+  /** The conversation it was opened in, where the panel acts. */
   channelId: string;
   /** Thread root of the message the opening link was in. */
   rootId?: string;
+  /** The conversation its tab is beside, and its visit addresses, when that
+   * is not the one it was opened in; see `panelBeside`. */
+  beside?: string;
   panel: RegisteredPanel;
   target: string;
   channelContext?: ChannelPanelContext;
@@ -133,6 +142,24 @@ export const panelOpening = (
   const panel = panels.resolve(target);
   return panel && { channelId, ...(rootId && { rootId }), panel, target };
 };
+/** `opening` as a tab beside `channelId`'s conversation, the one on screen.
+ * A panel opened in a thread of another conversation, read inline over this
+ * one, keeps the reader here: its tab, and the visit that addresses it,
+ * belong to the conversation it is beside. It still acts where it was
+ * opened, in that thread. */
+export const panelBeside = (
+  opening: PanelOpening,
+  channelId: string,
+): PanelOpening => {
+  const { beside: _beside, ...origin } = opening;
+  return origin.channelId === channelId
+    ? origin
+    : { ...origin, beside: channelId };
+};
+/** The conversation `opening`'s tab is beside. */
+export const panelSide = (
+  opening: Pick<PanelOpening, "channelId" | "beside">,
+) => opening.beside ?? opening.channelId;
 /** A target to open beside a conversation, as if the viewer clicked a link
  * to it there. */
 export type PanelOpenRequest = Readonly<{
@@ -242,6 +269,22 @@ export class PanelsService extends Service implements Panels {
       throw new Error(
         "A channel menu launcher needs a label and eligibility predicate",
       );
+    const { linkMenu, ...definition } = panel;
+    let menuAction: Panel["linkMenu"];
+    if (linkMenu !== undefined) {
+      const { label, icon } = linkMenu ?? {};
+      if (
+        typeof label !== "string" ||
+        !label.trim() ||
+        [...label].length > 120 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(label) ||
+        (icon !== undefined && typeof icon !== "function")
+      )
+        throw new Error(
+          "A link menu action needs a short, plain-text label and optional icon component",
+        );
+      menuAction = Object.freeze({ label, ...(icon && { icon }) });
+    }
     if (
       panel.channelPlacement !== undefined &&
       panel.channelPlacement !== "bottom" &&
@@ -259,7 +302,8 @@ export class PanelsService extends Service implements Panels {
     )
       throw new Error("A panel's deferUntilShown must be a boolean");
     this.panels.register(this.ctx, {
-      ...panel,
+      ...definition,
+      ...(menuAction && { linkMenu: menuAction }),
       ...(panel.launcher && { launcher: Object.freeze({ ...panel.launcher }) }),
       ...(panel.channelMenu && {
         channelMenu: Object.freeze({ ...panel.channelMenu }),

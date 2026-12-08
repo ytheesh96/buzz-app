@@ -183,12 +183,11 @@ export function turnPrompt(input: TurnInput) {
         ];
   const parts: string[] = [];
   // First, where the plugin looks for it.
+  const inThread = !((channel.dm && !thread) || input.topLevel);
   if (context.length)
     parts.push(
       section(
-        (channel.dm && !thread) || input.topLevel
-          ? "conversation-context"
-          : "thread-context",
+        inThread ? "thread-context" : "conversation-context",
         quoted({
           note: `Messages not yet shown in this session, not new requests: the latest ${CONTEXT_LIMIT} at most, ${CONTENT_LIMIT} characters each.`,
           total: input.total,
@@ -200,7 +199,11 @@ export function turnPrompt(input: TurnInput) {
                 id: message.id,
                 pubkey,
                 created_at: message.created_at,
-                ...contentFields(message.content, message.tags),
+                ...contentFields(
+                  message.content,
+                  message.tags,
+                  inThread ? (thread?.rootId ?? event.id) : undefined,
+                ),
               },
               input.names?.(pubkey),
             );
@@ -224,10 +227,7 @@ export function turnPrompt(input: TurnInput) {
           mentionSection(
             input.scope === "thread" ? threadHandoff : channelHandoff,
           ),
-          section(
-            EVENT,
-            eventBody(event, event.content, input.names?.(event.pubkey)),
-          ),
+          section(EVENT, eventBody(event, input.names?.(event.pubkey))),
         ]),
   );
   return parts.join("\n\n");

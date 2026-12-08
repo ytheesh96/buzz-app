@@ -173,3 +173,106 @@ test.describe("local time shared by default", () => {
       });
   });
 });
+
+// Real windows share one lock and one storage area; unit tests model both.
+test.describe("time zone change prompt", () => {
+  test.use({
+    profileTimeZone: "Pacific/Honolulu",
+    timezoneId: "America/New_York",
+  });
+
+  test("asks in one window and Update publishes the browser's time zone", async ({
+    page,
+    context,
+    app,
+  }, testInfo) => {
+    const question = {
+      name: "This computer’s time zone is America/New York",
+    };
+    await context.addInitScript(() =>
+      localStorage.setItem("buzz-time-zone-change-prompt.v1", "ask"),
+    );
+    await page.goto(app.origin);
+    const prompt = page.getByRole("dialog", question);
+    await expect(prompt).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath("time-zone-change-prompt.png"),
+    });
+
+    // Settings hides the question, which would cover its Close button.
+    await page
+      .getByRole("button", { name: "Your profile", exact: true })
+      .click();
+    await page
+      .locator("[data-profile-menu]")
+      .getByRole("menuitem", { name: /, edit profile$/ })
+      .click();
+    const setting = settingsDialog(page).getByRole("combobox", {
+      name: "When this computer’s time zone differs from my profile",
+    });
+    await expect(setting).toHaveText("Ask");
+    await setting.scrollIntoViewIfNeeded();
+    await expect(prompt).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath("time-zone-change-setting.png"),
+    });
+    await closeSettings(page);
+    await expect(prompt).toBeVisible();
+
+    const other = await context.newPage();
+    app.watchPageErrors(other);
+    await other.goto(app.origin);
+    await expect(
+      other.getByRole("button", { name: "Your profile", exact: true }),
+    ).toBeVisible();
+    await expect(other.getByRole("dialog", question)).toHaveCount(0);
+
+    await prompt.getByRole("button", { name: "Update", exact: true }).click();
+    await expect
+      .poll(() => app.ownProfile("primary").tz)
+      .toBe("America/New_York");
+    await expect(prompt).toHaveCount(0);
+    await expect(other.getByRole("dialog", question)).toHaveCount(0);
+  });
+
+  test("publishes the browser's time zone unasked unless chosen otherwise", async ({
+    page,
+    app,
+  }) => {
+    await page.goto(app.origin);
+    await expect
+      .poll(() => app.ownProfile("primary").tz)
+      .toBe("America/New_York");
+    await expect(
+      page.getByText("Time zone updated to America/New York"),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("dialog", {
+        name: "This computer’s time zone is America/New York",
+      }),
+    ).toHaveCount(0);
+  });
+
+  // WebKit keeps a link such as US/Eastern where V8 resolves it.
+  test.describe("a saved alias of the browser's zone", () => {
+    test.use({ profileTimeZone: "US/Eastern" });
+
+    test("asks nothing", async ({ page, app }) => {
+      await page.goto(app.origin);
+      await page
+        .getByRole("button", { name: "Your profile", exact: true })
+        .click();
+      // The menu names the viewer from the same profile the question reads.
+      await expect(
+        page
+          .locator("[data-profile-menu]")
+          .getByRole("menuitem", { name: "Fixture Reader, edit profile" }),
+      ).toBeVisible();
+      // An open menu hides everything outside it from role queries.
+      await page.keyboard.press("Escape");
+      await expect(page.locator("[data-profile-menu]")).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(app.ownProfile("primary").tz).toBe("US/Eastern");
+    });
+  });
+});

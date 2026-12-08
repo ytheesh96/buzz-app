@@ -84,3 +84,19 @@ it("memoizes detailsBrief by content, invalidates on edits, and guards deep nest
   const nestedTildes = `${open}core${close}`;
   expect(detailsBrief(`${nestedTildes}\n\nHidden.`)).toBe(nestedTildes);
 });
+
+it("briefs text too costly to parse by its first block", () => {
+  // A line that nests past the depth limit, and strikethrough past the work
+  // limit: each took seconds to parse.
+  expect(detailsBrief(`Brief.\n\n[^1]: ${"- ".repeat(15_000)}x`)).toBe(
+    "Brief.",
+  );
+  expect(detailsBrief(`Brief.\n\n${"~a~".repeat(20_000)}`)).toBe("Brief.");
+  // The first block is its source, not its parse.
+  expect(detailsBrief(`**Brief**\n- item\n\n${"~a~".repeat(20_000)}`)).toBe(
+    "**Brief**\n- item",
+  );
+  expect(detailsBrief(`**Brief**\n- item\n\n${"- ".repeat(10)}~~x~~`)).toBe(
+    "**Brief**",
+  );
+});

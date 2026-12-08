@@ -9,7 +9,9 @@ import { Select } from "../../shared/design-system/ui/Select";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import {
+  CUSTOM_DEFAULT_TIME,
   TIME_PRESETS,
+  customDefaultDate,
   formatDue,
   parseCustomDateTime,
   shiftedFrom,
@@ -30,11 +32,12 @@ export function RemindDialog({
   const fields = useRef<HTMLDivElement>(null);
   const [when, setWhen] = useState(TIME_PRESETS[0]?.label ?? "custom");
   const [note, setNote] = useState("");
-  const [date, setDate] = useState(todayDateString);
-  const [time, setTime] = useState("09:00");
+  const [date, setDate] = useState(customDefaultDate);
+  const [time, setTime] = useState(CUSTOM_DEFAULT_TIME);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const custom = parseCustomDateTime(date, time);
+  const problem = custom === null ? customTimeProblem(date, time) : undefined;
   const preset = TIME_PRESETS.find((item) => item.label === when);
   const submit = async (notBefore: number) => {
     const reminders = session.reminders;
@@ -115,7 +118,10 @@ export function RemindDialog({
         {when === "custom" && (
           <>
             <div className={styles.custom}>
-              <Field label="Reminder date">
+              <Field
+                label="Reminder date"
+                error={problem?.field === "date" && problem.message}
+              >
                 <Input
                   type="date"
                   min={todayDateString()}
@@ -124,7 +130,10 @@ export function RemindDialog({
                   onChange={(event) => setDate(event.target.value)}
                 />
               </Field>
-              <Field label="Reminder time">
+              <Field
+                label="Reminder time"
+                error={problem?.field === "time" && problem.message}
+              >
                 <Input
                   type="time"
                   value={time}
@@ -133,11 +142,6 @@ export function RemindDialog({
                 />
               </Field>
             </div>
-            {custom === null && (
-              <p role="status" className="text-body-sm text-subtle">
-                Choose a date and time in the future.
-              </p>
-            )}
             {custom !== null && shiftedFrom(time, custom) && (
               <p role="status" className="text-body-sm text-subtle">
                 That time is skipped by daylight saving. The reminder will be
@@ -164,4 +168,26 @@ export function RemindDialog({
       </div>
     </Dialog>
   );
+}
+
+const unparsed = (local: string) => Number.isNaN(new Date(local).getTime());
+
+/** Why a custom date and time can't be saved, and which field to fix. */
+function customTimeProblem(date: string, time: string) {
+  if (!date) return { field: "date", message: "Choose a date." } as const;
+  if (!time) return { field: "time", message: "Choose a time." } as const;
+  // Date inputs accept 5-digit years, which Date can't parse.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || unparsed(`${date}T00:00`))
+    return { field: "date", message: "Enter a valid date." } as const;
+  if (unparsed(`${date}T${time}`))
+    return { field: "time", message: "Enter a valid time." } as const;
+  if (date < todayDateString())
+    return {
+      field: "date",
+      message: "That date has passed. Choose a later date.",
+    } as const;
+  return {
+    field: "time",
+    message: "That time has passed. Choose a later time.",
+  } as const;
 }

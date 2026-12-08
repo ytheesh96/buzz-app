@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
-import { PluginUpdates } from "./PluginUpdates";
+import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -992,6 +992,7 @@ function reviewPluginFixture(
         navigation={{ open: vi.fn() }}
         installRequests={installRequests}
       >
+        <PluginUpdateAction />
         {show && (
           <Settings {...host} cards={cards} plugins={manager} {...extra} />
         )}
@@ -4612,7 +4613,7 @@ it("does not reacquire on a new Manage plugins visit while the section stays mou
   expect(checkGit).toHaveBeenCalledOnce();
 });
 
-it("shows the background notice's update immediately on opening Manage plugins without another read", async () => {
+it("shows a background check's update immediately on opening Manage plugins without another read", async () => {
   const fixture = reviewPluginFixture();
   fireEvent.click(screen.getByRole("button", { name: "Profile" }));
   await act(async () => {});
@@ -4620,7 +4621,8 @@ it("shows the background notice's update immediately on opening Manage plugins w
   const checkGit = vi.fn(async () => gitCheckResult("new"));
   Object.assign(fixture.manager, { imports: { checkGit } });
   await act(async () => fixture.publish());
-  await screen.findByText("Update Zebra external");
+  // The background check has published its update before Settings opens.
+  await screen.findByRole("button", { name: /^Update Zebra external\b/ });
   expect(checkGit).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
   expect(
@@ -4680,4 +4682,51 @@ it("reviews a requested plugin artifact in place of the add dialog and cancels i
   expect(git).not.toHaveBeenCalled();
   view.unmount();
   await expect(outcome).resolves.toBe("cancelled");
+});
+
+it("retries an unavailable managed policy once on Settings open without visiting Plugins", async () => {
+  const refreshManaged = vi.fn(async () => true);
+  let snapshot = {
+    ...pluginState,
+    busy: true,
+    configuration: {
+      status: "ready" as const,
+      externalPluginsPaused: false,
+      catalog: { profile: "test", location: "test", plugins: [] },
+      managed: {
+        status: "unavailable" as const,
+        url: "https://plugins.example/p.json",
+        reason: "HTTP 503 Service Unavailable",
+      },
+    },
+  };
+  const listeners = new Set<() => void>();
+  const emptyPending: never[] = [];
+  const plugins = {
+    ...host.plugins,
+    imports: { git: vi.fn(), discard: vi.fn(async () => {}) },
+    requests: {
+      subscribe: () => () => {},
+      pending: () => emptyPending,
+      reject: vi.fn(),
+      install: vi.fn(),
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    snapshot: () => snapshot,
+    change: vi.fn(async () => true),
+    installImport: vi.fn(async () => true),
+    refreshManaged,
+  } as unknown as Parameters<typeof Settings>[0]["plugins"];
+  render(<Settings {...host} cards={registry([]).cards} plugins={plugins} />);
+  expect(refreshManaged).not.toHaveBeenCalled();
+  act(() => {
+    snapshot = { ...snapshot, busy: false };
+    for (const listener of listeners) listener();
+  });
+  await waitFor(() => expect(refreshManaged).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  expect(refreshManaged).toHaveBeenCalledTimes(1);
 });

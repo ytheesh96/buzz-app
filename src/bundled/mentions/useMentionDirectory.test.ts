@@ -43,6 +43,27 @@ it("keeps a person when a refined query matches only their verified names or han
   expect(people).toHaveBeenCalledOnce();
 });
 
+it("reads again past a prefix too short for the relay to search verified names", async () => {
+  // Profile name "Dana Moss", verified username "dmoss": the relay finds
+  // them for "dmo" but not "dm".
+  const dana = { pubkey: "a".repeat(64), name: "Dana Moss" };
+  const bot = { pubkey: "b".repeat(64), name: "dmoss-bot" };
+  const people = vi.fn(async (query: string) => ({
+    people: query === "dm" ? [bot] : [bot, dana],
+    hasMore: false,
+  }));
+  const session = {
+    directMessages: { people },
+    profiles: { snapshot: () => new Map() },
+  } as unknown as ComposerSession;
+  const signal = new AbortController().signal;
+  await fetchMentionDirectoryPage(session, "dm", signal);
+  expect(
+    (await fetchMentionDirectoryPage(session, "dmoss", signal)).people,
+  ).toEqual([bot, dana]);
+  expect(people).toHaveBeenCalledTimes(2);
+});
+
 const avery = { pubkey: "a".repeat(64), name: "Avery" };
 it.each([
   ["npub", npubEncode(avery.pubkey)],

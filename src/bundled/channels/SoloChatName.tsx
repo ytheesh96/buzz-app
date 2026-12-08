@@ -123,6 +123,11 @@ export function SoloChatName({
           finish(true);
         }
       }}
+      onContextMenu={(event) => {
+        // Keep the native edit menu available even when portaled inside a
+        // section's ContextMenuTrigger whose document listener prevents default.
+        event.nativeEvent.stopPropagation();
+      }}
     >
       <div className={styles.nameEditorRow}>
         <span className={styles.conversationIcon} aria-hidden="true">

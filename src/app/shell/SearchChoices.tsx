@@ -89,7 +89,11 @@ export type SearchDestination = {
 };
 
 export type SearchGroup = {
+  /** Tells groups apart, and names the group unless `title` does. */
   label: string;
+  /** The group's name when `label` can't be it, as two plugins' groups
+   * with the same name. */
+  title?: string | undefined;
   /** Name the group for assistive technology only, when the view's own tab
    * already says what it holds. */
   hideLabel?: boolean;
@@ -266,6 +270,7 @@ export function SearchChoices({
   inlineSettings,
   open = true,
   pending = false,
+  holdFirst = false,
   isAction,
   views,
   highlightEmpty = false,
@@ -284,6 +289,11 @@ export function SearchChoices({
   /** A row that should lead may still arrive, so Enter before any row
    * waits until it has. */
   pending?: boolean;
+  /** The first row of Top results may still give way to another for this
+   * text, so Enter that no one moved waits like `pending`, even with rows
+   * showing. One group shown whole keeps its order, so its Enter never
+   * waits. */
+  holdFirst?: boolean;
   /** Whether a row acts on the search rather than being a result, so Enter
    * on it can wait for `pending` like Enter before any row. */
   isAction?: (key: string) => boolean;
@@ -403,10 +413,15 @@ export function SearchChoices({
   // Peek turned off (a filter such as `in:` added) lets it go too.
   if (peekScope && (!peek?.ranked || (!chosen && !awaited)))
     setPeekScope(undefined);
+  // A held group keeps the name it was chosen by while its rows are away.
+  const titles = useRef(new Map<string, string>());
+  for (const { label, title } of merged)
+    if (title !== undefined) titles.current.set(label, title);
   const held =
     peek?.ranked && peekScope && !chosen && awaited
       ? (merged.find((group) => group.label === peekScope) ?? {
           label: peekScope,
+          title: titles.current.get(peekScope),
           destinations: [],
         })
       : undefined;
@@ -491,6 +506,7 @@ export function SearchChoices({
     },
     open,
     pending,
+    holdFirst: holdFirst && !scoped,
     isAction,
     highlightEmpty,
     followFirst: !!peek?.ranked,
@@ -1114,7 +1130,7 @@ export function SearchChoices({
                 />
                 {group?.label === "Direct messages"
                   ? "DMs"
-                  : (group?.label ?? "Top results")}
+                  : (group?.title ?? group?.label ?? "Top results")}
                 {/* A landing group has no count yet. Top results has none:
                   it shows only the first rows of each group. */}
                 {group && group !== landing && (
@@ -1176,6 +1192,7 @@ export function SearchChoices({
                   .map(
                     ({
                       label,
+                      title = label,
                       hideLabel,
                       destinations,
                       empty,
@@ -1206,7 +1223,7 @@ export function SearchChoices({
                           className={`navigation-section-label text-body text-secondary${headingStatus ? " truncate" : ""}`}
                         >
                           <span className="search-peek-group-label text-label-sm">
-                            {label}
+                            {title}
                           </span>
                           {peek?.ranked &&
                             ranked.some((group) => group.label === label) && (
@@ -1245,7 +1262,7 @@ export function SearchChoices({
                         <div
                           key={label}
                           role={hasControls ? "rowgroup" : "group"}
-                          aria-label={label}
+                          aria-label={title}
                           aria-describedby={
                             summary
                               ? `${peekPanelId(label)}-summary`
@@ -1282,7 +1299,7 @@ export function SearchChoices({
                                   <Button
                                     variant="ghost"
                                     size="xs"
-                                    aria-label={`Show all ${label}`}
+                                    aria-label={`Show all ${title}`}
                                     tabIndex={-1}
                                     onMouseDown={(event) =>
                                       event.preventDefault()

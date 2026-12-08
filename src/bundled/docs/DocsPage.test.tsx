@@ -4,8 +4,64 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { ReadError } from "../../features/relay/errors";
 import { eventDto } from "../../features/relay/events";
+import { DOC_KIND, DOC_TYPE, type Doc } from "./model";
 import { advance, gate, render, workspaceFixture } from "./ui-testing";
 import { WorkingDocsCommunity } from "./WorkingDocsPage";
+
+it("shows text from GFM tables, tasks, and strikethrough with spoilers redacted", async () => {
+  const f = await workspaceFixture();
+  f.seed(
+    "Research plan",
+    [
+      "| Owner | Status |",
+      "| --- | --- |",
+      "| Ana | **Done**! |",
+      "",
+      "- [ ] Ship ~~v1~~ v2",
+      "- [x] Test ~~old **version**~~",
+      "",
+      "The answer is ||[Rosebud](https://example.test)||.",
+    ].join("\n"),
+  );
+  render(<WorkingDocsCommunity workspace={f.workspace} />);
+
+  const card = await screen.findByRole("link", { name: "Research plan" });
+  expect(
+    within(card).getByText(
+      "Owner Status Ana Done! Ship v1 v2 Test old version The answer is [Spoiler].",
+    ),
+  ).toBeVisible();
+  expect(card).not.toHaveTextContent("Rosebud");
+});
+
+it.each([
+  [
+    "strikethrough crosses a spoiler",
+    "Start ||keep ~~Rosebud|| visible~~",
+    "Start [Spoiler] visible~~",
+  ],
+  [
+    "the visible excerpt ends",
+    `${"😀".repeat(309)} ||Rosebud|| trailing`,
+    `${"😀".repeat(309)} [Spoiler]…`,
+  ],
+  [
+    "the source limit cuts a spoiler",
+    `Start ~~||Rosebud~~ ${"do not reveal ".repeat(400)}||`,
+    "Start ~~[Spoiler]",
+  ],
+])(
+  "keeps the thumbnail spoiler hidden when %s",
+  async (_, markdown, excerpt) => {
+    const f = await workspaceFixture();
+    f.seed("Research plan", markdown);
+    render(<WorkingDocsCommunity workspace={f.workspace} />);
+
+    const card = await screen.findByRole("link", { name: "Research plan" });
+    expect(within(card).getByText(excerpt)).toBeVisible();
+    expect(card).not.toHaveTextContent("Rosebud");
+  },
+);
 
 it.each([false, true])(
   "keeps New doc available while loading the collection (slow: %s)",
@@ -209,4 +265,64 @@ it("lists all readable docs together with last-editor attribution and searches a
   expect(list.getAllByRole("listitem")[0]).toContainElement(
     list.getByRole("button", { name: "New doc" }),
   );
+});
+
+it("uses compact reads to browse and find body text, then reads the selected Doc", async () => {
+  const docs: Doc[] = [];
+  const fullReads: string[][] = [];
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    snapshotRead: async (filters, options) => {
+      if (!session.snapshotRead) throw new Error("Missing fixture reader");
+      for (const filter of filters)
+        if (filter.kinds?.includes(DOC_KIND))
+          fullReads.push([...(filter["#d"] ?? [])]);
+      return session.snapshotRead(filters, options);
+    },
+    artifactSummaries: async ({ query, bodyContains }) =>
+      docs
+        .filter(
+          (doc) =>
+            query["#d"]?.includes(doc.id) &&
+            (bodyContains === undefined || doc.markdown.includes(bodyContains)),
+        )
+        .map((doc) => ({
+          artifactId: doc.id,
+          channelId: doc.channel,
+          artifactType: DOC_TYPE,
+          revision: bodyContains === undefined ? doc.revision : "f".repeat(64),
+          editor: doc.event.pubkey,
+          createdAt: doc.event.created_at,
+          title: doc.title,
+          deleted: false,
+          preview: null,
+          previousRevision: null,
+        })),
+  }));
+  const selected = f.seed("Research plan", "The meeting starts at midnight.");
+  const storage = f.channels.get(selected.channel);
+  if (!storage) throw new Error("Missing fixture storage");
+  storage.roles = { [f.sam.pubkey]: "owner", [f.viewer.pubkey]: "guest" };
+  docs.push(selected, f.seed("Project outline", "An unrelated document."));
+  render(<WorkingDocsCommunity workspace={f.workspace} />);
+
+  expect(
+    await screen.findByRole("link", { name: "Project outline" }),
+  ).toBeVisible();
+  expect(
+    await screen.findByRole("link", { name: selected.title }),
+  ).toBeVisible();
+  expect(fullReads).toEqual([]);
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "midnight" },
+  });
+  const match = await screen.findByRole("link", { name: selected.title });
+  expect(screen.queryByRole("link", { name: "Project outline" })).toBeNull();
+  expect(fullReads).toEqual([]);
+
+  fireEvent.click(match);
+  expect(
+    await screen.findByRole("region", { name: "Doc contents" }),
+  ).toHaveTextContent(selected.markdown);
+  expect(fullReads).toEqual([[selected.id]]);
 });

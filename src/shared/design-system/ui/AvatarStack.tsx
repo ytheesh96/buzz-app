@@ -4,9 +4,10 @@ import {
   useReducedMotion,
   type HTMLMotionProps,
 } from "motion/react";
-import type { ReactNode } from "react";
+import type { ReactNode, ComponentProps } from "react";
 import { Avatar } from "./Avatar";
 import styles from "./AvatarStack.module.css";
+import { oneOf, pluginProps, records, str, validator } from "../plugin-props";
 
 type StackAvatar = {
   id: string;
@@ -27,7 +28,14 @@ export function AvatarStack({
 }: {
   items: readonly StackAvatar[];
   /** badge: small enough to sit on another avatar's corner. */
-  size?: "compact" | "small" | "mini" | "badge" | "hero" | "hero-large";
+  size?:
+    | "compact"
+    | "small"
+    | "mini"
+    | "badge"
+    | "hero"
+    | "hero-large"
+    | "cluster";
   /** How many avatars show before the overflow count. */
   max?: number;
   /** Playful hero entry, matching the huddle avatar spring. */
@@ -152,3 +160,27 @@ function EntranceItem(props: HTMLMotionProps<"span">) {
     />
   );
 }
+
+export const plugin = pluginProps<ComponentProps<typeof AvatarStack>>()({
+  items: validator((items) =>
+    records(items).flatMap((item) => {
+      const id = str(item.id);
+      const name = str(item.name);
+      if (id === undefined || name === undefined) return [];
+      return [
+        {
+          id,
+          name,
+          src: str(item.src),
+          shape: oneOf("circle", "squircle")(item.shape) ?? "circle",
+        },
+      ];
+    }),
+  ),
+  size: oneOf("compact", "small", "mini", "hero", "hero-large").or("compact"),
+  max: validator((max) =>
+    typeof max === "number" && Number.isInteger(max) && max > 0
+      ? max
+      : undefined,
+  ).or(3),
+});

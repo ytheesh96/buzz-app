@@ -43,6 +43,8 @@ import { setThreadPlacementPreference } from "../../features/messages/thread-pre
 import { SOLO_LABEL } from "../../features/solo/labels";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { ChannelsPage } from "./ChannelsPage";
+import { createConversationFocus } from "./conversation-focus";
+import type { FocusPublisher } from "./useConversationFocus";
 import type { CommunityMembership } from "../moderation/membership";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { BrowserHostView } from "../../features/browser/BrowserHostView";
@@ -127,6 +129,7 @@ async function page(
   uploadAttachment?: (file: File) => Promise<never>,
   linkedPanel?: Partial<RegisteredPanel>,
   menuPanel = false,
+  focus?: FocusPublisher,
 ) {
   const viewer = keypair(),
     authority = keypair();
@@ -295,6 +298,7 @@ async function page(
           createNavigationController(createMemoryHistory()).navigation
         }
         navigation={navigation}
+        focus={focus}
       />
     </ToastProvider>
   );
@@ -550,6 +554,293 @@ it.each([
     host.dispose();
   },
 );
+
+it("reads a linked thread of another joined channel over the conversation, and goes to a channel not joined", async () => {
+  setThreadPlacementPreference("inline");
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page("stream", host.navigation);
+  const alpha: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+    channelId: "alpha",
+  };
+  // The page shows the visit the navigator is on.
+  const present = () => {
+    const { attempt } = host.navigation.snapshot();
+    h.present({
+      entryId: attempt.entry.id,
+      target: attempt.entry.target,
+      signal: attempt.signal,
+      position: () => undefined,
+      savePosition() {},
+      forSession() {
+        return this;
+      },
+      passThrough: () => () => {},
+      complete: (result) => host.complete(attempt, result),
+      resolve: (target) => host.resolve(attempt, target),
+    });
+  };
+  act(() => void host.navigation.open(alpha));
+  present();
+  const root = "b".repeat(64);
+  const reply = "c".repeat(64);
+  const follow = (channel: string) => {
+    act(() => {
+      expect(
+        h.panels.requestOpen({
+          channelId: "alpha",
+          target: `buzz://message?channel=${channel}&id=${reply}&thread=${root}`,
+        }),
+      ).toBe(true);
+    });
+    const { target } = host.navigation.snapshot().attempt.entry;
+    present();
+    return target;
+  };
+  // The reader stays in #Alpha, with #Beta's thread named over it.
+  expect(follow("beta")).toEqual({
+    ...alpha,
+    inline: root,
+    inlineMessage: reply,
+    inlineChannel: "beta",
+  });
+  // A channel the viewer hasn't joined owns its preview and its notice.
+  expect(follow("delta")).toMatchObject({
+    channelId: "delta",
+    messageId: reply,
+    threadRootId: root,
+  });
+  host.dispose();
+});
+
+// A panel read over a thread of another channel, and a second target whose
+// tab is already open, so the panel's own navigation leaves the dialog.
+const first = "https://app.example/first";
+const next = "https://app.example/next";
+const linkPanel: Partial<RegisteredPanel> = {
+  keepOpen: false,
+  addressable: true,
+  matches: (target) => target.startsWith("https://app.example/"),
+};
+// Shows where the panel acts: the conversation and thread it was opened in.
+const Origin: RegisteredPanel["component"] = ({ target, context }) => (
+  <>
+    <p>{`${target} in ${context?.channelId}/${context?.rootId?.slice(0, 8)}`}</p>
+    <button type="button" onClick={() => context?.open(next)}>
+      Open next
+    </button>
+  </>
+);
+async function linkPanels(panel = linkPanel) {
+  setThreadPlacementPreference("inline");
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page(
+    "stream",
+    host.navigation,
+    false,
+    Origin,
+    undefined,
+    undefined,
+    panel,
+  );
+  const root = signed(keypair(), {
+    kind: 9,
+    tags: [["h", "beta"]],
+    content: "Beta thread",
+  });
+  h.events.push(root);
+  const alpha: Extract<OpenTarget, { kind: "conversation" }> = {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+    channelId: "alpha",
+  };
+  // The page shows the visit the navigator is on.
+  const present = () => {
+    const { attempt } = host.navigation.snapshot();
+    h.present({
+      entryId: attempt.entry.id,
+      target: attempt.entry.target,
+      signal: attempt.signal,
+      ...(attempt.traversal && { traversal: attempt.traversal }),
+      position: () => undefined,
+      savePosition() {},
+      forSession() {
+        return this;
+      },
+      passThrough: () => () => {},
+      complete: (result) => host.complete(attempt, result),
+      resolve: (target) => host.resolve(attempt, target),
+    });
+  };
+  const visit = (target: OpenTarget) => {
+    act(() => void host.navigation.open(target));
+    present();
+  };
+  const shown = () => host.navigation.snapshot().attempt.entry.target;
+  const acts = (target: string, channel: string) =>
+    `${target} in ${channel}/${channel === "beta" ? root.id.slice(0, 8) : undefined}`;
+  visit(alpha);
+  return { h, host, root, alpha, present, visit, shown, acts };
+}
+
+it.each([
+  // Read inline over #Alpha: its panels stay beside #Alpha, and act in #Beta.
+  { view: "sheet", lands: "alpha" },
+  // A tab beside #Alpha: its panels go to #Beta, as its links do.
+  { view: "tab", lands: "beta" },
+])(
+  "a panel that leaves its dialog over another channel's thread $view opens in $lands, acting in the thread",
+  async ({ view, lands }) => {
+    const { h, host, root, alpha, present, visit, shown, acts } =
+      await linkPanels();
+    // The second target has its tab, beside #Alpha.
+    act(() => {
+      expect(h.panels.requestOpen({ channelId: "alpha", target: next })).toBe(
+        true,
+      );
+    });
+    present();
+    await screen.findByText(acts(next, "alpha"));
+    const reading: OpenTarget = {
+      ...alpha,
+      ...(view === "sheet" && { inline: root.id, inlineChannel: "beta" }),
+      layer: {
+        target: first,
+        threadId: root.id,
+        channelId: "beta",
+        rootId: root.id,
+      },
+    };
+    visit(reading);
+    const dialog = await screen.findByRole("dialog", { name: "App" });
+    expect(within(dialog).getByText(acts(first, "beta"))).toBeVisible();
+    const detail = (target: string) => ({
+      ...alpha,
+      channelId: lands,
+      detail: {
+        target,
+        rootId: root.id,
+        ...(lands === "alpha" && { channelId: "beta" }),
+      },
+    });
+    // The panel's own navigation: the open tab takes the thread's context.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open next" }));
+    expect(shown()).toEqual(detail(next));
+    present();
+    await screen.findByRole("textbox", {
+      name: lands === "alpha" ? "Message #Alpha" : "Message #Beta",
+    });
+    expect(await screen.findByText(acts(next, "beta"))).toBeVisible();
+    // The dialog again, then Move to side panel.
+    visit(reading);
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "App" })).getByRole(
+        "button",
+        { name: "Move to side panel" },
+      ),
+    );
+    expect(shown()).toEqual(detail(first));
+    present();
+    await screen.findByRole("textbox", {
+      name: lands === "alpha" ? "Message #Alpha" : "Message #Beta",
+    });
+    expect(await screen.findByText(acts(first, "beta"))).toBeVisible();
+    host.dispose();
+  },
+);
+
+it("a panel moved out of a linked thread retargets the open tab it opens to that thread", async () => {
+  // Kept open, so the second target's tab outlives the move.
+  const { h, host, root, alpha, present, visit, shown, acts } =
+    await linkPanels({ ...linkPanel, keepOpen: true });
+  // The second target has its tab, acting in #Alpha.
+  act(() => {
+    expect(h.panels.requestOpen({ channelId: "alpha", target: next })).toBe(
+      true,
+    );
+  });
+  present();
+  await screen.findByText(acts(next, "alpha"));
+  // A panel read over #Beta's thread, inline over #Alpha, moves beside it.
+  visit({
+    ...alpha,
+    inline: root.id,
+    inlineChannel: "beta",
+    layer: {
+      target: first,
+      threadId: root.id,
+      channelId: "beta",
+      rootId: root.id,
+    },
+  });
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "App" })).getByRole(
+      "button",
+      { name: "Move to side panel" },
+    ),
+  );
+  present();
+  const moved = await screen.findByText(acts(first, "beta"));
+  // Its own navigation opens the open tab in the thread it acts in.
+  fireEvent.click(
+    within(moved.parentElement as HTMLElement).getByRole("button", {
+      name: "Open next",
+    }),
+  );
+  expect(shown()).toEqual({
+    ...alpha,
+    detail: { target: next, rootId: root.id, channelId: "beta" },
+  });
+  present();
+  expect(await screen.findByText(acts(next, "beta"))).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Message #Alpha" })).toBeVisible();
+  host.dispose();
+});
+
+it("restores a panel moved beside the conversation in the channel and thread it was opened in", async () => {
+  const { root, alpha, visit, shown, acts } = await linkPanels();
+  // The address alone, as a reload or Back to it applies it.
+  const moved = {
+    ...alpha,
+    detail: { target: first, rootId: root.id, channelId: "beta" },
+  };
+  visit(moved);
+  expect(await screen.findByText(acts(first, "beta"))).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Message #Alpha" })).toBeVisible();
+  expect(shown()).toEqual(moved);
+});
+
+it("keeps a panel's tab open when a link selects the tab that already shows its thread", async () => {
+  const { h, root, present, shown, acts } = await linkPanels();
+  act(() => {
+    expect(h.panels.requestOpen({ channelId: "alpha", target: first })).toBe(
+      true,
+    );
+  });
+  present();
+  await screen.findByText(acts(first, "alpha"));
+  const panel = shown();
+  const tabs = renderHook(() => useChannelTabState(h.session, "alpha"));
+  act(() => tabs.result.current.openThreadTab("beta", root.id, root.id));
+  // The panel is in front again, so the link has a tab to select.
+  act(() => tabs.result.current.select(`fixture:app:${first}`));
+  expect(tabs.result.current.selected).toBe(`fixture:app:${first}`);
+  act(() => {
+    expect(
+      h.panels.requestOpen({
+        channelId: "alpha",
+        target: `buzz://message?channel=beta&id=${root.id}&thread=${root.id}`,
+      }),
+    ).toBe(true);
+  });
+  // The thread's tab is selected; no visit starts and nothing closes.
+  expect(tabs.result.current.selected).toBe(`thread:beta:${root.id}`);
+  expect(shown()).toEqual(panel);
+  expect(screen.getByText(acts(first, "alpha"))).toBeInTheDocument();
+});
 
 it("X on a thread tab retires its visits from before a reload", async () => {
   setThreadPlacementPreference("side");
@@ -1626,8 +1917,184 @@ it("opens another conversation's tab in its channel, but not the current channel
       scope,
       channelId: "beta",
       messageId: other,
-      threadRootId: other,
       context: "channel",
     }),
   );
+});
+
+it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {
+  const focus = createConversationFocus();
+  const h = await page(
+    "stream",
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    focus.publish,
+  );
+  const scope = {
+    viewer: h.viewer,
+    communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
+  };
+  const main = { scope, channelId: "alpha", pane: "main" };
+  const side = { scope, channelId: "beta", pane: "side" };
+  await vi.waitFor(() => expect(focus.service.snapshot()).toEqual(main));
+  const changed = vi.fn();
+  focus.service.subscribe(changed);
+  // Another community's chat is not this page's to open.
+  expect(
+    focus.service.openInSide({
+      scope: { ...scope, communityOrigin: "https://other.test" },
+      channelId: "beta",
+    }),
+  ).toBe(false);
+  expect(changed).not.toHaveBeenCalled();
+  act(() => {
+    expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(true);
+  });
+  expect(
+    await screen.findByRole("tab", { name: "Beta", selected: true }),
+  ).toBeVisible();
+  expect(focus.service.snapshot()).toEqual(side);
+  // Working in the main conversation brings it back into view.
+  await h.user.click(h.composer);
+  expect(focus.service.snapshot()).toEqual(main);
+  await h.user.click(screen.getByRole("tab", { name: "Beta" }));
+  expect(focus.service.snapshot()).toEqual(side);
+  // Opening the main conversation adds no tab.
+  act(() => {
+    expect(focus.service.openInSide({ scope, channelId: "alpha" })).toBe(true);
+  });
+  expect(focus.service.snapshot()).toEqual(main);
+  expect(screen.getAllByRole("tab", { name: "Beta" })).toHaveLength(1);
+  expect(changed).toHaveBeenCalledTimes(4);
+  // Leaving Channels takes it out of view.
+  cleanup();
+  expect(focus.service.snapshot()).toBeUndefined();
+  expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(false);
+});
+
+it("reports a Solo chat in view again once focus returns from its side tab", async () => {
+  const focus = createConversationFocus();
+  const h = await page(
+    "solo",
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    focus.publish,
+  );
+  const scope = {
+    viewer: h.viewer,
+    communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
+  };
+  act(() => {
+    focus.service.openInSide({ scope, channelId: "beta" });
+  });
+  await h.user.click(
+    await screen.findByRole("tab", { name: "Beta", selected: true }),
+  );
+  expect(focus.service.snapshot()).toEqual({
+    scope,
+    channelId: "beta",
+    pane: "side",
+  });
+  await h.user.click(h.composer);
+  expect(focus.service.snapshot()).toEqual({
+    scope,
+    channelId: "alpha",
+    pane: "main",
+  });
+});
+
+it("announces only what is on screen: one new side tab, the conversation over a main thread, nothing behind Settings", async () => {
+  const focus = createConversationFocus();
+  const listeners = new Set<() => void>();
+  let target: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer: "v", communityOrigin: "https://relay.test" },
+    channelId: "alpha",
+  };
+  let snapshot: { attempt: object; entry: { id: string; target: OpenTarget } } =
+    { ...visitSnapshot, entry: { id: "visit", target } };
+  const navigator = {
+    open: vi.fn(async () => ({ status: "opened" as const })),
+    // A stable snapshot per target, as the controller's is.
+    snapshot: () => {
+      if (snapshot.entry.target !== target)
+        snapshot = { ...visitSnapshot, entry: { id: "visit", target } };
+      return snapshot;
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  } as unknown as Navigation;
+  const h = await page(
+    "stream",
+    navigator,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    focus.publish,
+  );
+  const scope = {
+    viewer: h.viewer,
+    communityOrigin: h.scope.slice(0, -(h.viewer.length + 1)),
+  };
+  const main = { scope, channelId: "alpha", pane: "main" };
+  await vi.waitFor(() => expect(focus.service.snapshot()).toEqual(main));
+  const tabs = renderHook(() => useChannelTabState(h.session, "alpha"));
+  act(() =>
+    tabs.result.current.setTabs((items) => [
+      ...items,
+      { id: "conversation:gamma", kind: "conversation", channelId: "gamma" },
+    ]),
+  );
+  act(() => tabs.result.current.select("conversation:gamma"));
+  await screen.findByRole("tab", { name: "Gamma", selected: true });
+  await h.user.click(h.composer);
+  expect(focus.service.snapshot()).toEqual(main);
+  const seen: unknown[] = [];
+  focus.service.subscribe(() => seen.push(focus.service.snapshot()));
+  // An earlier side tab is never announced on the way to the new one.
+  act(() => {
+    focus.service.openInSide({ scope, channelId: "beta" });
+  });
+  await screen.findByRole("tab", { name: "Beta", selected: true });
+  expect(seen).toEqual([{ scope, channelId: "beta", pane: "side" }]);
+  // A thread moved to main gives way to the conversation asked for.
+  const root = "d".repeat(64);
+  act(() =>
+    tabs.result.current.openThreadTab("alpha", root, root, undefined, "main"),
+  );
+  expect(tabs.result.current.mainSelected).toBeDefined();
+  act(() => {
+    focus.service.openInSide({ scope, channelId: "alpha" });
+  });
+  await vi.waitFor(() => expect(focus.service.snapshot()).toEqual(main));
+  expect(tabs.result.current.mainSelected).toBeUndefined();
+  // Settings over the page hides it until it closes.
+  const shown = target;
+  target = { version: 1, kind: "settings" };
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  expect(focus.service.snapshot()).toBeUndefined();
+  expect(focus.service.openInSide({ scope, channelId: "beta" })).toBe(false);
+  target = shown;
+  act(() => {
+    for (const listener of listeners) listener();
+  });
+  expect(focus.service.snapshot()).toEqual(main);
 });

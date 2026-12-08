@@ -141,7 +141,7 @@ export function objectAt(
   return timerObject(record, parsed.id, value, now);
 }
 
-function canonical(value: unknown): unknown {
+export function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object")
     return Object.fromEntries(
@@ -295,6 +295,7 @@ export async function checkedWrite(
   // An interval the owner set stays editable; the agent cannot set a new one.
   if (
     value?.type === "timer" &&
+    value.interval_secs !== undefined &&
     value.interval_secs < MIN_INTERVAL_SECS &&
     !(was?.type === "timer" && was.interval_secs === value.interval_secs)
   )

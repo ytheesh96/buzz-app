@@ -1,4 +1,5 @@
 import type { HourCycle } from "../../shared/clock-preference";
+import { timeZoneLinks } from "./time-zone-links";
 
 // Zone names repeat across a roster; each check constructs a formatter.
 const zones = new Map<string, string | undefined>();
@@ -16,6 +17,23 @@ export function profileTimeZone(value: unknown): string | undefined {
   } catch {}
   zones.set(value, zone);
   return zone;
+}
+
+/** Whether two names are one zone: equal once each is resolved by the engine
+ * and then through the links it may have kept, so an alias such as US/Pacific
+ * or Asia/Kolkata equals its zone in every engine. */
+export function sameTimeZone(a: string, b: string): boolean {
+  const canonical = (zone: string) => {
+    try {
+      const resolved = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+      }).resolvedOptions().timeZone;
+      return timeZoneLinks.get(resolved) ?? resolved;
+    } catch {
+      return zone;
+    }
+  };
+  return canonical(a) === canonical(b);
 }
 
 /** Minutes the zone is ahead of UTC at `at`, including daylight saving;

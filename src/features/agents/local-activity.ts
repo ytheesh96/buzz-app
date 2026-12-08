@@ -1,6 +1,10 @@
 import { toolTitle } from "../../buzz-mcp/tool-titles";
-import type { AgentSessionAssociation } from "./session-admission";
+import type {
+  AgentSessionAssociation,
+  InvocationSubthread,
+} from "./session-admission";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const REPLY_CORRELATION_MS = 120_000;
 
@@ -64,6 +68,8 @@ export type LocalWork = Readonly<{
   /** The synthetic request text supplied to the harness, without truncation. */
   requestText?: string;
   threadRootId: string;
+  /** The containing thread when a routed task has its own activity root. */
+  physicalThreadRootId?: string;
   /** Canonical evidence source: a thread root, or null for a flat conversation. */
   sourceRootId?: string | null;
   /** The work is in this thread; absent means channel-level work. */
@@ -93,6 +99,9 @@ export type LocalWork = Readonly<{
   /** This attempt published a confirmed reply for people, not agent-only coordination. */
   hasUserVisibleReply?: true;
   error?: string;
+  /** The whole error, up to `DETAIL_LIMIT`, when `error` had to be cut. Kept
+   * on this device for the owner; never published. */
+  detail?: string;
   /** Latest live step, as the harness named it; display only. */
   step?: WorkStep;
   /** The owner hid this error here; the outcome remains as evidence. */
@@ -112,14 +121,64 @@ export type LocalDecline = Readonly<{
   messageId: string;
   refusal: MentionRefusal;
 }>;
+/** How much of an error a row shows, and keeps as its detail. */
+const ERROR_LIMIT = 500;
+export const DETAIL_LIMIT = 8_000;
+const EVIDENCE_MESSAGES = 64;
+const EVIDENCE_CHARACTERS = 65_536;
+
+function trimEvidence(
+  messages: LocalVisibleMessage[],
+  omitted: { messages: number; characters: number },
+) {
+  let characters = messages.reduce((n, message) => n + message.text.length, 0);
+  while (
+    messages.length > EVIDENCE_MESSAGES ||
+    characters > EVIDENCE_CHARACTERS
+  ) {
+    const first = messages.shift();
+    if (!first) break;
+    characters -= first.text.length;
+    omitted.messages++;
+    omitted.characters += first.text.length;
+  }
+}
+
+function appendEvidence(
+  messages: readonly LocalVisibleMessage[],
+  omitted: { messages: number; characters: number },
+  item: LocalVisibleMessage,
+) {
+  omitted.characters += Math.max(0, item.text.length - EVIDENCE_CHARACTERS);
+  const next = [
+    ...messages,
+    Object.freeze({ ...item, text: item.text.slice(-EVIDENCE_CHARACTERS) }),
+  ].sort((a, b) => a.order - b.order);
+  trimEvidence(next, omitted);
+  return freezeArray(next);
+}
+
 const settled = (state: LocalWorkState) =>
   state === "done" ||
   state === "error" ||
   state === "superseded" ||
   state === "stopped";
 export const localWorkRoot = (
-  work: Pick<LocalWork, "syntheticMessage" | "thread" | "threadRootId">,
-) => (work.syntheticMessage && !work.thread ? undefined : work.threadRootId);
+  work: Pick<
+    LocalWork,
+    "syntheticMessage" | "thread" | "threadRootId" | "physicalThreadRootId"
+  >,
+) =>
+  work.syntheticMessage && !work.thread
+    ? undefined
+    : (work.physicalThreadRootId ?? work.threadRootId);
+
+export const localWorkMatchesThread = (
+  work: Pick<LocalWork, "threadRootId" | "physicalThreadRootId">,
+  root: string | undefined,
+) =>
+  root !== undefined &&
+  (work.threadRootId === root || work.physicalThreadRootId === root);
 export type LocalAgentSource = {
   work(): readonly LocalWork[];
   /** Mentions declined for who sent them; notified with `subscribeWork`. */
@@ -160,8 +219,8 @@ export function createLocalAgentActivity() {
         visible.delete(id);
         omissions.delete(id);
       }
-    work = Object.freeze([...entries.values()]);
-    declined = Object.freeze([...declines.values()]);
+    work = freezeArray([...entries.values()]);
+    declined = freezeArray([...declines.values()]);
     for (const listener of workListeners) listener();
   };
   const subscribe = (listeners: Set<() => void>, listener: () => void) => {
@@ -285,27 +344,11 @@ export function createLocalAgentActivity() {
           ? (localWorkRoot(input) ?? null)
           : input.sourceRootId;
       let accepted = false;
+      let invocationRoute: InvocationSubthread | undefined;
       const retain = (item: LocalVisibleMessage) => {
         const omitted = omissions.get(id) ?? { messages: 0, characters: 0 };
-        omitted.characters += Math.max(0, item.text.length - 65_536);
-        const messages = [
-          ...(visible.get(id) ?? []),
-          Object.freeze({ ...item, text: item.text.slice(-65_536) }),
-        ];
         // Each work entry and each emitted conversation have the same bounds.
-        let characters = messages.reduce(
-          (n, message) => n + message.text.length,
-          0,
-        );
-        while (messages.length > 64 || characters > 65_536) {
-          const first = messages.shift();
-          if (first) {
-            characters -= first.text.length;
-            omitted.messages++;
-            omitted.characters += first.text.length;
-          }
-        }
-        visible.set(id, Object.freeze(messages));
+        visible.set(id, appendEvidence(visible.get(id) ?? [], omitted, item));
         omissions.set(id, omitted);
       };
       const capture = (
@@ -324,23 +367,12 @@ export function createLocalAgentActivity() {
         const all = matching
           .flatMap(([key]) => visible.get(key) ?? [])
           .sort((a, b) => a.order - b.order);
-        let characters = all.reduce((n, message) => n + message.text.length, 0);
-        let omittedMessages = matching.reduce(
-          (n, [key]) => n + (omissions.get(key)?.messages ?? 0),
-          0,
-        );
-        let omittedCharacters = matching.reduce(
-          (n, [key]) => n + (omissions.get(key)?.characters ?? 0),
-          0,
-        );
-        while (all.length > 64 || characters > 65_536) {
-          const first = all.shift();
-          if (first) {
-            omittedMessages++;
-            omittedCharacters += first.text.length;
-            characters -= first.text.length;
-          }
+        const omitted = { messages: 0, characters: 0 };
+        for (const [key] of matching) {
+          omitted.messages += omissions.get(key)?.messages ?? 0;
+          omitted.characters += omissions.get(key)?.characters ?? 0;
         }
+        trimEvidence(all, omitted);
         entries.set(
           id,
           Object.freeze({
@@ -352,11 +384,8 @@ export function createLocalAgentActivity() {
                 phase,
                 observedAt: Date.now(),
               }),
-              messages: Object.freeze(all),
-              omitted: Object.freeze({
-                messages: omittedMessages,
-                characters: omittedCharacters,
-              }),
+              messages: freezeArray(all),
+              omitted: Object.freeze(omitted),
               history: "local",
             }),
           }),
@@ -444,14 +473,17 @@ export function createLocalAgentActivity() {
           current.step?.origin === next?.origin
         )
           return;
-        const { step: _step, stoppable, ...rest } = current;
+        const { step: _step, stoppable, detail: _detail, ...rest } = current;
         entries.set(
           id,
           Object.freeze({
             ...rest,
             ...(stoppable && !settled(state) ? { stoppable } : {}),
             state,
-            ...(error ? { error: error.slice(0, 500) } : {}),
+            ...(error ? { error: error.slice(0, ERROR_LIMIT) } : {}),
+            ...(error && error.length > ERROR_LIMIT
+              ? { detail: error.slice(0, DETAIL_LIMIT) }
+              : {}),
             ...(next ? { step: next } : {}),
           }),
         );
@@ -460,6 +492,33 @@ export function createLocalAgentActivity() {
       return {
         channelId: input.channelId,
         threadRootId: input.threadRootId,
+        get invocationRoute() {
+          return invocationRoute;
+        },
+        /** Bind the turn and its evidence to the confirmed invocation. */
+        routed: (route: InvocationSubthread) => {
+          const current = entries.get(id);
+          if (!current || accepted || settled(current.state)) return;
+          invocationRoute = route;
+          if (
+            current.thread &&
+            current.threadRootId === route.parent &&
+            current.sourceRootId === route.parent &&
+            current.physicalThreadRootId === route.root
+          )
+            return;
+          entries.set(
+            id,
+            Object.freeze({
+              ...current,
+              thread: true,
+              threadRootId: route.parent,
+              sourceRootId: route.parent,
+              physicalThreadRootId: route.root,
+            }),
+          );
+          publish();
+        },
         requestText: (requestText: string) => {
           const current = entries.get(id);
           if (
@@ -543,17 +602,20 @@ export function createLocalAgentActivity() {
         sending: (text?: string) => {
           const current = entries.get(id);
           if (!current) return () => {};
-          const messageId = crypto.randomUUID();
-          if (text !== undefined)
-            retain({
-              id: messageId,
-              author: current.agent,
-              role: "assistant",
-              text,
-              order: ++order,
-              observedAt: Date.now(),
-              delivery: "pending",
-            });
+          const afterHandoff = current.evidence?.lifecycle.phase === "handoff";
+          const item: LocalVisibleMessage | undefined =
+            text === undefined
+              ? undefined
+              : {
+                  id: crypto.randomUUID(),
+                  author: current.agent,
+                  role: "assistant",
+                  text,
+                  order: ++order,
+                  observedAt: Date.now(),
+                  delivery: "pending",
+                };
+          if (item) retain(item);
           entries.set(
             id,
             Object.freeze({
@@ -567,12 +629,12 @@ export function createLocalAgentActivity() {
             if (!active) return;
             active = false;
             const messages = visible.get(id);
-            if (messages)
+            if (item && messages)
               visible.set(
                 id,
-                Object.freeze(
+                freezeArray(
                   messages.map((message) =>
-                    message.id === messageId
+                    message.id === item.id
                       ? Object.freeze({
                           ...message,
                           delivery:
@@ -590,9 +652,50 @@ export function createLocalAgentActivity() {
             if (!latest?.publishing) return;
             const publishing = latest.publishing - 1;
             const { publishing: _publishing, ...rest } = latest;
+            let evidence = latest.evidence;
+            const captured =
+              published && item && evidence?.lifecycle.phase === "handoff"
+                ? evidence.messages.find((message) => message.id === item.id)
+                : undefined;
+            if (
+              published &&
+              item &&
+              evidence?.lifecycle.phase === "handoff" &&
+              (captured || afterHandoff)
+            ) {
+              // Extend only this handoff's captured transcript. A newer turn
+              // in the same conversation can have its own private evidence.
+              const omitted = { ...evidence.omitted };
+              const messages = captured
+                ? freezeArray(
+                    evidence.messages.map((message) =>
+                      message === captured
+                        ? Object.freeze({ ...message, delivery: "published" })
+                        : message,
+                    ),
+                  )
+                : appendEvidence(evidence.messages, omitted, {
+                    ...item,
+                    delivery: "published",
+                  });
+              evidence = Object.freeze({
+                ...evidence,
+                lifecycle: Object.freeze({
+                  ...evidence.lifecycle,
+                  revision: ++revision,
+                  observedAt: Date.now(),
+                }),
+                messages,
+                omitted: Object.freeze(omitted),
+              });
+            }
             entries.set(
               id,
-              Object.freeze({ ...rest, ...(publishing ? { publishing } : {}) }),
+              Object.freeze({
+                ...rest,
+                ...(evidence ? { evidence } : {}),
+                ...(publishing ? { publishing } : {}),
+              }),
             );
             publish();
           };
@@ -617,7 +720,7 @@ export function createLocalAgentActivity() {
             ),
             Object.freeze({ id: messageId, acknowledgedAt: now }),
           ];
-          const publishedMessageIds = Object.freeze(
+          const publishedMessageIds = freezeArray(
             [
               ...new Set([...(current.publishedMessageIds ?? []), messageId]),
             ].slice(-512),
@@ -773,7 +876,7 @@ export function localActivity(
   const rows = (snapshot?.local ?? []).filter(
     (row) =>
       row.channelId === channelId &&
-      (!threadRootId || row.threadRootId === threadRootId),
+      (!threadRootId || localWorkMatchesThread(row, threadRootId)),
   );
   const agents = new Map<string, LocalWork>();
   const rank = {

@@ -440,6 +440,11 @@ describe("composer Markdown boundary", () => {
       }
     },
   );
+  it("keeps authored source that is too costly to scan", () => {
+    // The scan reads container markers in code too.
+    const source = `\`\`\`\n${"> ".repeat(101)}a*b\n\`\`\`\n\nthen `;
+    expect(serialize(schema.text(source), bold("c"))).toBe(`${source}**c**`);
+  });
   it.each([
     "<https://example.com/a*b>",
     "[a*b](https://example.com/c*d)",

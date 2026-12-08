@@ -20,6 +20,7 @@ import type {
 import * as communityApi from "../features/communities/api";
 import { trackBackgroundProfileWrite } from "../features/communities/profile-saves";
 import * as avatarUpload from "../features/profiles/avatar-upload";
+import { timeZoneAnswer } from "../features/profiles/share-time-zone";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
 import { ProfileSettings } from "./ProfileSettings";
 import { stubAvatarBrowserApis } from "../features/agents/avatar-testing";
@@ -1213,6 +1214,41 @@ it("saves after a background write already handed to the writer, from what it pu
     ),
   );
   expect(await screen.findByText("Profile updated")).toBeVisible();
+});
+
+it("a saved time zone choice answers the change prompt for this device’s zone", async () => {
+  const inspect = vi.spyOn(communityApi, "inspectProfile").mockResolvedValue({
+    exists: true,
+    existing: { tz: "" },
+    profile: { name: "Community name", picture: "", about: "" },
+  });
+  vi.spyOn(communityApi, "publishProfile").mockImplementation(
+    async (_id, profile, existing) => {
+      inspect.mockResolvedValue({ exists: true, existing, profile });
+    },
+  );
+  const service = communities();
+  vi.spyOn(service.relay, "snapshot").mockReturnValue({
+    status: "unavailable",
+    scope: "community-id",
+  } as unknown as ReturnType<Communities["relay"]["snapshot"]>);
+  const user = userEvent.setup();
+  render(
+    <ProfileSettings
+      communities={service}
+      community={{ id: "community-id", name: "Acme" }}
+    />,
+    { wrapper: ToastProvider },
+  );
+  const share = await screen.findByRole("checkbox", {
+    name: "Show my local time on my profile",
+  });
+  await waitFor(() => expect(share).toBeEnabled());
+  expect(timeZoneAnswer("community-id")).toBeUndefined();
+  await user.click(share);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Profile updated")).toBeVisible();
+  expect(timeZoneAnswer("community-id")).toBe(device);
 });
 
 it("a time zone only save keeps fields another client changed since Settings opened", async () => {

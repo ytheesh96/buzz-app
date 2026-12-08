@@ -7,7 +7,6 @@ import {
   createAgentChoices,
   templateAgentChoices,
 } from "./choices";
-import { soloRecipients } from "../solo/recipients";
 import type { IdentityArchiveSnapshot } from "../relay/identity-archives";
 
 const viewer = "aa".repeat(32);
@@ -230,14 +229,6 @@ it.each(["loading", "failed", "partial"])(
     await Promise.resolve();
     if (mode !== "loading") await pending;
     const state = choices.snapshot();
-    const unknownLegacy = "cd".repeat(32);
-    const channel = {
-      id: "chat",
-      name: "Work",
-      channelType: "solo" as const,
-      members: [viewer, agent.pubkey, unknownLegacy],
-    };
-    const profiles = new Map([[unknownLegacy, { name: "Legacy B" }]]);
     expect(state.status).toBe("ready");
     expect(state.complete).toBe(false);
     expect(state.templates).toMatchObject({
@@ -246,12 +237,6 @@ it.each(["loading", "failed", "partial"])(
       pending: false,
     });
     expect(state.templates.error).toBeUndefined();
-    expect(() => soloRecipients(channel, profiles, state, viewer, [])).toThrow(
-      /still loading/,
-    );
-    expect(
-      soloRecipients(channel, profiles, state, viewer, [agent.pubkey]),
-    ).toEqual([agent.pubkey]);
     expect(
       templateAgentChoices(state, { status: "ready", channels: [] }).map(
         (a) => a.pubkey,

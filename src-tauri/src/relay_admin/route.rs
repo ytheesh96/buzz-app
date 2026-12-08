@@ -12,7 +12,7 @@ pub(super) const SUCCESS_CAP: usize = 50 * 1024 * 1024;
 /// `/probe` answers with a handful of fields.
 pub(super) const PROBE_CAP: usize = 8 * 1024;
 /// Error envelopes are small; anything bigger is not the relay's envelope.
-pub(super) const ERROR_CAP: usize = 64 * 1024;
+pub(crate) const ERROR_CAP: usize = 64 * 1024;
 const REASON_MAX: usize = 1000;
 /// beta's admin router refuses larger bodies before its handler runs
 /// (`RequestBodyLimitLayer::new(4096)`), with no API envelope.
@@ -197,7 +197,7 @@ pub(super) fn hex64(value: &str) -> Result<&str> {
     .ok_or_else(|| "Expected a lowercase 64-character hex value".into())
 }
 
-pub(super) fn uuid(value: &str) -> Result<String> {
+pub(crate) fn uuid(value: &str) -> Result<String> {
     uuid::Uuid::parse_str(value)
         .ok()
         .filter(|_| value.len() == 36)

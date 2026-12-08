@@ -32,11 +32,13 @@ and token in both themes.
 | Sidebar or settings navigation | `SidebarNavigation` with `NavigationSection` and `NavigationItem` |
 | Settings | `SettingsGroup` with `PreferenceRow`, `SwitchPreferenceRow` or `Select variant="preference"`; `layout="form"` when it needs an explicit Save |
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
-| Actions from a trigger | `Menu`; `tone="danger"` for destructive items |
+| Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| An introduction that opens on its own, such as a tour | Ask the `tours` service for a turn; see [Introductions](#introductions) |
+| A one-time tip about a control | `EducationHint`: `PreviewCard tone="inverse"`; using the feature marks it seen |
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
 | A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
@@ -44,7 +46,9 @@ and token in both themes.
 
 Use `NavigationSectionHeading` for workspace and channel headings. Its
 `overlay` actions can cover the trailing edge of the label on pointer
-devices. Keep the disclosure caret before the title so it stays clickable.
+devices. Keep a disclosure caret right after its title, and reveal a
+collapsible card's actions in line so the title makes room for them and the
+caret stays visible.
 Use `in-flow` to keep actions clear of the title and any accessory. Heading
 hover or keyboard focus reveals actions in place of passive metadata while
 the accessory stays mounted. Keep the Actions menu beside the title on touch.
@@ -81,6 +85,22 @@ The host owns the outer surface and the sheet's fixed header, including
 
 External plugins use the [panel API in the authoring guide](../../../docs/plugin-authoring-guide.md#ui).
 
+## Introductions
+
+Anything that opens without the person asking, such as a welcome or "what's
+new" tour, is declared to the `tours` service when its plugin starts, then
+waits for a turn ([`useTourTurn`](../../features/tours/react.ts) in React). It
+shows one a day, the most important first. A welcome tour reaches only someone
+new to Buzz, and a "what's new" tour only people who used Buzz before it
+shipped. It never opens over a modal, so a tour is never a modal itself. Call
+`end` when the person finishes or closes it, and Seen remembers it. A replay
+the person asks for, such as from search, calls `end` too, and takes over an
+automatic copy that's already open rather than opening a second one.
+
+Hints that appear only when someone points at or focuses a control don't take
+a turn. Neither does anything the person opened, such as replaying a tour from
+search.
+
 ## Colour structure
 
 | Layer | Example | Used by |
@@ -94,6 +114,27 @@ Roles are named by purpose, emphasis and state: `surface-panel`, `text-subtle`,
 fits, add one with both light and dark values. Tailwind's stock palette is
 removed, and older names such as `text-tertiary` are aliases kept for existing
 callers. Opacity is not how you reach a subtler colour: add the step instead.
+
+External plugins render in Buzz's own document, so every token is in scope,
+but only the `core` roles in `tokens/registry.ts` are a stable contract for
+them. Plugins get components through the `ui` service, never by copying
+these classes or `data-*` attributes. Parts that only fill another control
+stay internal: `ChoiceRow` lays out rows the host's `Menu` and `Select`
+already draw. `NavigationItem` is offered on its own for a plugin's sidebar or
+list; the plugin says which row is `selected`, since no router knows its
+views.
+
+A component file in `ui/` that plugins get exports `plugin`, the list of
+props plugins may pass, made with `pluginProps` from `plugin-props.ts`. To
+offer a component, give it a list, add its props to
+`features/plugin-ui/contract.ts` and its control to the `ui` service.
+The compiler checks that the list and the contract agree.
+
+Buzz's composite views, such as `MessageListRow` and `IdentityRow`, live with
+their features and follow the same rule in their own files. Offer a
+composite only when it works from plain props, or reads through the host's own
+session, which the `ui` service supplies itself. Keep it from plugins when it
+needs the router, app-only state, or acts as the viewer, such as starting a DM.
 
 ## Type
 
@@ -117,6 +158,8 @@ measures every pairing in `tokens.css` in both themes.
 Elevation reads as less translucency, not as a lighter colour: the higher a
 surface sits, the more opaque its glass, with a shadow to separate it. Use the
 shared materials in `styles/materials.css` instead of mixing your own.
+A surface floating over the whole app, such as a tour, uses `shadow-overlay`
+(`Popover elevation="overlay"`).
 
 ## Hover timing
 
@@ -171,6 +214,9 @@ Tabler is the only icon family. Import named icons from `icons/index.ts`. If
 one is missing, add a named `defineIcon("tabler", …)` export there from its
 single Tabler module; no approval is needed. Other icon libraries, and Tabler
 imports anywhere else, fail the checks.
+Plugin icons take their host surface's stroke so each set reads as one: a
+one-colour or `currentColor` SVG page image draws as a text-colour mask at the
+page navigation's 2.5, and inline SVG icons in installed plugins' channel launchers use 2.
 
 ## Checks
 

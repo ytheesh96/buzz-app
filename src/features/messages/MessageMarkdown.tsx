@@ -13,6 +13,8 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import { MessageLink } from "../conversation/MessageLink";
+import { LinkMessageIdContext } from "../conversation/LinkLabelContext";
+import { remarkLinkForms } from "./link-forms";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { labelText } from "./label-text";
@@ -28,19 +30,31 @@ import { profileKey } from "../profiles/target";
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import { remarkSpoilers } from "./remark-spoilers";
-import type { ConversationExtensions } from "../conversation/contracts";
+import type {
+  ConversationExtensions,
+  LinkWritten,
+} from "../conversation/contracts";
 import {
   CodeFence,
   OverflowBatchContext,
   observeTableOverflow,
   observeTableOverflowBatched,
 } from "../markdown/code-blocks";
+import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
 import {
   isMarkdownTooDeep,
+  isOverCellBudget,
+  MAX_MARKDOWN_DEPTH,
+  measureGfmWithoutAutolinks,
   peekGfm,
   remarkCachedTree,
   remarkSingletonGfm,
 } from "../markdown/parse-cache";
+import {
+  inlineWork,
+  MAX_INLINE_WORK,
+  mayHoldAutolink,
+} from "../markdown/parse-cost";
 import { InlineText } from "../conversation/InlineText";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import {
@@ -50,6 +64,7 @@ import {
   messageParts,
 } from "../relay/emoji";
 import {
+  MAX_MARKDOWN_LENGTH,
   appLinkUrl,
   safeLinkUrl,
   scanMarkdown,
@@ -57,6 +72,7 @@ import {
 } from "../relay/message-content";
 import styles from "./Messages.module.css";
 import {
+  checkedHandle,
   profileMentionNames,
   renderedProfileMentionParts,
 } from "./profile-mentions";
@@ -263,6 +279,8 @@ function inlineProtectionKey(
   const mentions = identities.map((id) => [
     id,
     ...profileMentionNames(profiles?.get(id)),
+    // Only a checked handle outranks namesakes, so its status rebinds.
+    checkedHandle(profiles?.get(id)),
   ]);
   const mentioned = new Set(identities);
   const agentNames = agents
@@ -556,28 +574,34 @@ export function MessageMarkdown({
   const prepared = useMemo(() => preparedMarkdown(row.content), [row.content]);
   if (prepared.kind === "plain")
     return (
-      <div className={styles.plainText}>
-        {prepared.content}
+      <div key={prepared.content} className={styles.plainText}>
+        {renderPlainFallback(
+          prepared.content,
+          unparsedSpoilerSpans(prepared.content),
+          interactive,
+        )}
         {edited && <EditedMarker />}
       </div>
     );
   return (
-    <PreparedMessageMarkdown
-      row={row}
-      prepared={prepared}
-      directory={directory}
-      session={session}
-      scope={scope}
-      extensions={extensions}
-      media={media}
-      onOpenLink={onOpenLink}
-      canOpenLink={canOpenLink}
-      participantProfiles={participantProfiles}
-      resolveName={resolveName}
-      largeEmoji={largeEmoji}
-      interactive={interactive}
-      edited={edited}
-    />
+    <LinkMessageIdContext value={interactive ? row.id : undefined}>
+      <PreparedMessageMarkdown
+        row={row}
+        prepared={prepared}
+        directory={directory}
+        session={session}
+        scope={scope}
+        extensions={extensions}
+        media={media}
+        onOpenLink={onOpenLink}
+        canOpenLink={canOpenLink}
+        participantProfiles={participantProfiles}
+        resolveName={resolveName}
+        largeEmoji={largeEmoji}
+        interactive={interactive}
+        edited={edited}
+      />
+    </LinkMessageIdContext>
   );
 }
 
@@ -605,6 +629,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   prepared: Extract<PreparedMarkdown, { kind: "markdown" }>;
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
+  const verbatim = prepared.content === sourceRow.content;
   const row = useMemo(
     () =>
       prepared.content === sourceRow.content
@@ -637,8 +662,25 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
       protectionKey,
     ],
   );
+  const frozenHandles = useMemo(
+    () =>
+      new Map(
+        (sourceRow.mentionLabels ?? []).flatMap(({ id, handle }) =>
+          handle ? [[id, handle] as const] : [],
+        ),
+      ),
+    [sourceRow.mentionLabels],
+  );
   const components = useMemo<MessageComponents>(() => {
-    const renderLink = (url: string, label?: string, children?: ReactNode) => {
+    const renderLink = (
+      url: string,
+      label?: string,
+      children?: ReactNode,
+      form?: {
+        written: LinkWritten;
+        source?: { url: string; occurrence: number } | undefined;
+      },
+    ) => {
       const channel = channelForLink(url, directory.channels);
       return (
         <MessageLink
@@ -646,6 +688,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           label={label}
           directoryLabel={channelLinkLabel(url, directory.channels)}
           registry={extensions?.links}
+          panels={extensions?.linkPanels}
           onOpenLink={onOpenLink}
           canOpenLink={canOpenLink}
           session={session}
@@ -653,6 +696,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           interactive={interactive}
           channelPrivate={!!channel?.private}
           channelSolo={channel?.channelType === "solo"}
+          {...form}
         >
           {children}
         </MessageLink>
@@ -698,19 +742,34 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     };
     // Explicit profile links are identity locators, not signed notification intent.
     // Reuse the same control and availability gate as bound prose mentions.
-    const renderProfile = (text: unknown, target: unknown) => {
+    const renderProfile = (text: unknown, target: unknown, signed = false) => {
       if (typeof text !== "string" || typeof target !== "string")
         return undefined;
       const clickable = interactive && !!canOpenLink?.(target);
+      const key = profileKey(target);
       return (
         <ProfileMention
           text={text}
           target={target}
+          reference={
+            // A forwarded copy's names are all display labels: not this case.
+            // Nor is a thread reply's channel copy, which keeps every name as
+            // a reference so it notifies nobody twice.
+            signed &&
+            !row.mentionLabels &&
+            !row.sentFromThread &&
+            !!key &&
+            !row.mentions.includes(key) &&
+            !!row.mentionReferences?.includes(key)
+          }
           profiles={profiles}
           agents={directory.agents}
           viewer={session?.viewer}
           resolveName={resolveName}
           onOpen={clickable ? onOpenLink : undefined}
+          signed={signed}
+          handles={frozenHandles}
+          media={media}
         />
       );
     };
@@ -722,7 +781,17 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           data-single-emoji={largeEmoji || undefined}
         />
       ),
-      a: ({ href: target, children }) => {
+      a: (props) => {
+        const { href: target, children } = props;
+        const written = props["data-link-written" as keyof typeof props] as
+          | LinkWritten
+          | undefined;
+        const sourceUrl = props["data-link-source" as keyof typeof props] as
+          | string
+          | undefined;
+        const position = Number(
+          props["data-link-occurrence" as keyof typeof props],
+        );
         const href =
           target &&
           (parseBuzzLink(target) ||
@@ -739,11 +808,22 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             href,
           );
         }
+        const plain = labelText(children) === href;
         return href ? (
           renderLink(
             href,
-            labelText(children) === href ? undefined : labelText(children),
-            labelText(children) === href ? undefined : children,
+            plain ? undefined : labelText(children),
+            plain ? undefined : children,
+            written && {
+              written,
+              source:
+                verbatim &&
+                written !== "angle" &&
+                sourceUrl !== undefined &&
+                (written === "bare" || labelText(children) === sourceUrl)
+                  ? { url: sourceUrl, occurrence: position }
+                  : undefined,
+            },
           )
         ) : (
           <span>{children}</span>
@@ -769,7 +849,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           "data-profile-target"?: unknown;
           "data-literal-text"?: unknown;
         };
-        const profile = renderProfile(text, target);
+        const profile = renderProfile(text, target, true);
         if (profile) return profile;
         return typeof text === "string" ? (
           literalText === "true" ? (
@@ -803,6 +883,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     canOpenLink,
     profiles,
     resolveName,
+    frozenHandles,
+    verbatim,
     largeEmoji,
     interactive,
     edited,
@@ -856,6 +938,24 @@ const parsedBodies = recentResults<ReactElement | null>(
   (key, body) =>
     2 + (body ? elementCount(body) : 0) + Math.ceil(key.length / 500),
 );
+const parsedBodyKey = (protectedContent: ProtectedContent) =>
+  JSON.stringify([
+    protectedContent.content,
+    protectedContent.prefix,
+    protectedContent.parts,
+  ]);
+// Whether chat shows a parsed body as its text, for Edit and Copy. A verdict
+// keeps its key: ~1M characters (~2 MB) in all. Unlike the elements, it stays
+// for a body with many elements, such as a large table.
+const shownAsText = recentResults<boolean>(
+  1_000_000,
+  (key) => 100 + key.length,
+);
+/** Whether only GFM tells if chat shows a protected body as its text. Without
+ * GFM syntax, GFM's tree is CommonMark's, which the preparation scanned, with
+ * literal autolinks added. */
+const needsGfmVerdict = (content: string) =>
+  !isPlainProse(content) && mayNestOrTabulate(content);
 
 const MarkdownParagraph = markdownComponents.p as (
   props: ComponentPropsWithoutRef<"p"> & ExtraProps,
@@ -967,6 +1067,19 @@ function spoilerSpans(
   return spans;
 }
 
+/** In a body that is shown as its text because it is past the parse limits,
+ * the text from its first `||` to its last. With no parse to tell a spoiler
+ * delimiter from code, an escape or an unpaired `||`, pairs in order can mask
+ * the wrong text, so one span covers each spoiler that the body can hold. It
+ * masks more than the author marked, never less. A body past the length limit
+ * shows all of its text, as before. */
+function unparsedSpoilerSpans(content: string): readonly [number, number][] {
+  if (content.length > MAX_MARKDOWN_LENGTH) return [];
+  const open = content.indexOf("||");
+  const close = content.lastIndexOf("||");
+  return open >= 0 && close > open + 2 ? [[open, close]] : [];
+}
+
 /** Render raw text for a GFM-too-deep body while still masking any authored
  * `||spoiler||` pairs already verified by `prepareMarkdown` so the row agrees
  * with previews. */
@@ -993,19 +1106,115 @@ function renderPlainFallback(
   return nodes;
 }
 
+/** GFM builds a table only on a delimiter row, which has a `-` and a `|` or,
+ * with no pipes, a `:`. A footnote definition needs `[^`, and strikethrough a
+ * `~`. Without them, GFM's tree is CommonMark's with literal autolinks
+ * added. */
+const mayNestOrTabulate = (content: string) =>
+  (content.includes("-") && (content.includes("|") || content.includes(":"))) ||
+  content.includes("[^") ||
+  content.includes("~");
+
+// A verdict keeps its key, the protected body: ~1M characters (~2 MB) in
+// all, enough for the largest body that protection can make.
+const messageBudgets = recentResults<boolean>(
+  1_000_000,
+  (content) => 100 + content.length,
+);
+/** Whether `parsedMarkdownBody` renders a protected body as Markdown, not as
+ * text, without rendering it: for previews, which must not chip a body that
+ * the conversation shows as text. Without GFM syntax, a CommonMark depth
+ * scan decides; a preview's flatten reads that same scan. With GFM syntax,
+ * GFM without literal autolinks decides, because their parse can take
+ * seconds on crafted text. A preview binds a body that nobody opened, so it
+ * does not pay for a long inline parse either: past `MAX_INLINE_WORK`, the
+ * answer is "text", also where the conversation shows chips. When the body
+ * can hold a literal autolink, the tree must leave a level for the link, and
+ * a body at the limit can show as text here and as Markdown in the
+ * conversation. This does not find text
+ * that GFM nests more than one level deeper: a `www.` or `http(s)://`
+ * autolink takes the text up to the next space, also characters that would
+ * start other inline syntax, such as a backtick, a backslash or a `[`. Then
+ * the text after them can nest differently: the text of a code span or a link
+ * title, or an escaped `*` or `~`, can become emphasis or strikethrough. */
+export const fitsMessageBudget = (content: string) =>
+  isPlainProse(content) ||
+  messageBudgets(content, () => {
+    const maxDepth = mayHoldAutolink(content)
+      ? MAX_MARKDOWN_DEPTH - 1
+      : MAX_MARKDOWN_DEPTH;
+    if (!mayNestOrTabulate(content))
+      return scanMarkdown(content).depth <= maxDepth;
+    // The flatten reads the CommonMark scan, but nothing else reads this
+    // parse. GFM also reads a footnote definition as text, where CommonMark
+    // can read a link definition with a title, so it can cost far more.
+    if (inlineWork(content) > MAX_INLINE_WORK) return false;
+    const measured = measureGfmWithoutAutolinks(content, maxDepth);
+    return (
+      measured !== undefined &&
+      !measured.tooDeep &&
+      measured.tableCells <= DOCUMENT_RENDER_CELLS
+    );
+  });
+
+/** Whether the conversation shows a row's body as its text, with no chips:
+ * past the parse limits, or when GFM nests it deeper than
+ * `MAX_MARKDOWN_DEPTH` or its tables have more than `DOCUMENT_RENDER_CELLS`
+ * cells. Edit and Copy read it, so that they turn names into profile links
+ * only where the conversation shows chips. As for previews, GFM without
+ * literal autolinks decides, so no autolink parse runs. Literal autolinks do
+ * not change tables, so tables over the budget give "text" at any depth. They
+ * can change the depth (see `fitsMessageBudget`). So past the depth limit,
+ * the answer is "text" only when the body cannot hold a literal autolink. A
+ * name that Edit keeps as text in a body that chat shows with chips loses its
+ * mention when the edit is saved. A name that Edit links in a body that chat
+ * shows as text keeps its mention, and chat shows the link syntax, as it does
+ * on main. Before that parse, chat's own result for the same protected body
+ * decides, when chat keeps one: then the answer is what chat shows, and no
+ * parse runs. Edit and Copy open from a row that chat shows, so it usually
+ * has one; one that chat has evicted gets the parse. `scan` is the caller's
+ * scan of `row.content`, if it made one. */
+export function rendersAsText(
+  row: Parameters<typeof protectInlineContent>[0],
+  profiles: ReadonlyMap<string, Profile> | undefined,
+  agents: typeof emptyReferenceDirectory.agents,
+  scan?: Parameters<typeof preparedMarkdown>[2],
+) {
+  const prepared = preparedMarkdown(row.content, undefined, scan);
+  if (prepared.kind === "plain") return true;
+  const protectedContent = protectInlineContent(
+    row,
+    profiles,
+    prepared,
+    agents,
+    prepared.spoilerDelimiters,
+  );
+  const { content } = protectedContent;
+  if (!needsGfmVerdict(content)) return false;
+  // When chat has parsed this body, its result is the answer, and no parse
+  // runs.
+  const shown = shownAsText.peek(parsedBodyKey(protectedContent));
+  if (shown) return shown.value;
+  const measured = measureGfmWithoutAutolinks(content, MAX_MARKDOWN_DEPTH);
+  // Chat's parse has the same cost check.
+  if (!measured || measured.tableCells > DOCUMENT_RENDER_CELLS) return true;
+  // Past the depth limit, a literal autolink can take the characters that
+  // start deeper syntax, so GFM can nest less deeply and chat can show chips.
+  return measured.tooDeep && !mayHoldAutolink(content);
+}
+
 /** Single GFM depth boundary for message rendering: returns `null` when GFM
  * nesting exceeds `MAX_MARKDOWN_DEPTH` (either from a cached `parseGfm` result
  * or a `TOO_DEEP` throw from `remarkSingletonGfm`), and caches that decision
- * so repeated renders do not re-parse. */
+ * so repeated renders do not re-parse. The same parse holds tables to
+ * `DOCUMENT_RENDER_CELLS`: GFM pads every row to its header's width, so a
+ * short sparse table can expand to millions of cells. */
 function parsedMarkdownBody(
   protectedContent: ProtectedContent,
 ): ReactElement | null {
-  return parsedBodies(
-    JSON.stringify([
-      protectedContent.content,
-      protectedContent.prefix,
-      protectedContent.parts,
-    ]),
+  const key = parsedBodyKey(protectedContent);
+  const body = parsedBodies(
+    key,
     // The default export is a hook-free function: calling it keeps its result.
     () => {
       if (isPlainProse(protectedContent.content))
@@ -1015,37 +1224,49 @@ function parsedMarkdownBody(
         !protectedContent.content.includes(placeholder.start)
           ? peekGfm(protectedContent.content)
           : undefined;
-      if (cachedGfm?.tooDeep) return null;
+      if (
+        cachedGfm &&
+        (cachedGfm.tooDeep || cachedGfm.tableCells > DOCUMENT_RENDER_CELLS)
+      )
+        return null;
       const parserPlugin = cachedGfm
         ? [remarkCachedTree, cachedGfm.tree]
-        : remarkSingletonGfm;
+        : [remarkSingletonGfm, { cells: DOCUMENT_RENDER_CELLS }];
+      const bodyText = protectedContent.content;
+      const spoilerTag = `<${protectedContent.prefix}spoiler${placeholder.end}>`;
+      const remarkPlugins: NonNullable<
+        Parameters<typeof Markdown>[0]["remarkPlugins"]
+      > = [
+        parserPlugin as never,
+        [remarkBareLinkEnd, bodyText] as never,
+        remarkBreaks,
+      ];
+      if (bodyText.includes(spoilerTag))
+        remarkPlugins.push([remarkSpoilers, spoilerTag] as never);
+      remarkPlugins.push([remarkInlineContent, protectedContent] as never);
+      if (bodyText.includes("<"))
+        remarkPlugins.push(remarkLiteralHtml as never);
+      remarkPlugins.push([remarkLinkForms, bodyText] as never);
       try {
         return Markdown({
-          remarkPlugins: [
-            parserPlugin as never,
-            [remarkBareLinkEnd, protectedContent.content],
-            remarkBreaks,
-            [
-              remarkSpoilers,
-              `<${protectedContent.prefix}spoiler${placeholder.end}>`,
-            ],
-            [remarkInlineContent, protectedContent],
-            remarkLiteralHtml,
-          ],
+          remarkPlugins,
           rehypePlugins: [rehypeMarkupNewlines, rehypeEditedSlot],
           components: markdownComponents,
           skipHtml: true,
           // The live anchor renderer validates URLs. Cached parsing cannot decide
           // whether a panel contribution is still registered.
           urlTransform: (value) => value,
-          children: protectedContent.content,
+          children: bodyText,
         });
       } catch (error) {
-        if (isMarkdownTooDeep(error)) return null;
+        if (isMarkdownTooDeep(error) || isOverCellBudget(error)) return null;
         throw error;
       }
     },
   );
+  if (needsGfmVerdict(protectedContent.content))
+    shownAsText(key, () => body === null);
+  return body;
 }
 
 function MessageSpoiler({

@@ -42,6 +42,7 @@ import {
   type ReadShortcut,
 } from "./ChannelsPage";
 import { SoloWorkspaces } from "./SoloWorkspaces";
+import { forgetSoloModelPicks } from "../../features/messages/solo-model-picks";
 import type { RelaySession } from "../../features/relay/session";
 import type { RegisteredSidebarRows } from "../../features/channel-navigation/sidebar-rows-service";
 import type { ReadTarget } from "../../features/relay/read-state-model";
@@ -64,6 +65,7 @@ const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  forgetSoloModelPicks();
   for (const owner of owners.splice(0)) owner.dispose();
   vi.unstubAllGlobals();
 });
@@ -1849,7 +1851,7 @@ it("keeps Chat settings in the chat actions menu, not as a separate heading butt
   expect(screen.queryByRole("button", { name: "Chat settings" })).toBeNull();
 });
 
-it("names the owner in the header and offers Shared on the sidebar row", async () => {
+it("names the owner in the header and marks the sidebar row Shared", async () => {
   const person = "e".repeat(64);
   const f = fixture({ placed: false, ownedBy: person, people: [person] });
   f.mountWithSidebar();
@@ -1859,16 +1861,21 @@ it("names the owner in the header and offers Shared on the sidebar row", async (
     name: "Share access to Planning, Teammate’s chat",
   });
   expect(header).toHaveTextContent("Planning");
-  expect(header).toHaveAttribute("title", "Teammate’s chat");
-  const mark = screen.getByRole("button", { name: "Shared" });
-  await user.click(mark);
+  await user.hover(header);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Teammate’s chat",
+  );
+  await user.unhover(header);
+  // The mark is not a control; sharing opens from the header or row menu.
+  expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
+  await user.click(header);
   expect(
     await screen.findByRole("dialog", { name: /Share access/ }),
   ).toBeInTheDocument();
-  // Closing returns focus to the mark, not the row's select button.
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(mark).toHaveFocus();
+  expect(header).toHaveFocus();
 });
 
 it("keeps Share access in the header when an agent started the chat for one person", async () => {

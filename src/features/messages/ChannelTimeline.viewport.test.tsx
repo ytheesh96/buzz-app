@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
 import { ChannelTimeline } from "./ChannelTimeline";
+import { TypingIndicator } from "./TypingIndicator";
 import styles from "./Messages.module.css";
 import { createRelaySession } from "../relay/session";
 import { writeView } from "../../shared/view-state";
@@ -35,7 +36,13 @@ function RecordedTyping({ session }: { session: RelaySession }) {
   return null;
 }
 /** A message's live bubble registers presence in the conversation's store. */
-function LiveBubble({ session }: { session: RelaySession }) {
+function LiveBubble({
+  session,
+  messageId,
+}: {
+  session: RelaySession;
+  messageId: string;
+}) {
   useActivityTypingReplacement(
     {
       session,
@@ -43,6 +50,9 @@ function LiveBubble({ session }: { session: RelaySession }) {
       threadRootId: undefined,
       pubkey: "agent",
       presence: true,
+      messageId,
+      requestId: messageId,
+      liveBubble: true,
     },
     true,
   );
@@ -63,10 +73,14 @@ vi.mock("virtua", async () => {
     Virtualizer: forwardRef(function Virtualizer(
       {
         children,
+        data = [],
         shift,
         cache,
       }: {
-        children: import("react").ReactNode;
+        children:
+          | import("react").ReactNode
+          | ((row: unknown, index: number) => import("react").ReactNode);
+        data?: readonly unknown[];
         shift: boolean;
         cache?: unknown;
       },
@@ -89,7 +103,7 @@ vi.mock("virtua", async () => {
       );
       return (
         <ol aria-label="Virtualized messages" data-shift={shift}>
-          {children}
+          {typeof children === "function" ? data.map(children) : children}
         </ol>
       );
     }),
@@ -351,12 +365,20 @@ it.each([1, 4])(
 );
 
 it.each([
-  [false, false],
-  [true, false],
-  [true, true],
+  ["no row showing the agent", false, undefined, "Reading notes.txt"],
+  // A row that names no message keeps the cue's step to itself, even once the
+  // conversation names its latest message.
+  [
+    "a recorded row showing its steps",
+    true,
+    undefined,
+    "Activity: agent working",
+  ],
+  ["a live bubble on the request", true, "request", "Reading notes.txt"],
+  ["a live bubble on the reply", true, "reply", undefined],
 ])(
-  "keeps ongoing typing in the reply group after completed history (replaced=%s, presented=%s)",
-  (replaced, presented) => {
+  "keeps ongoing typing in the reply group after completed history (%s)",
+  (_case, replaced, presented, cue) => {
     const { owner, updates, content } = activityFixture();
     try {
       const history = updates(2);
@@ -371,10 +393,11 @@ it.each([
             scope: "test",
             agent: reply.authorId,
             channelId: "alpha",
-            messageId: "request",
+            messageId: presented ?? "request",
             threadRootId: "request",
             state: "working" as const,
             startedAt: 1,
+            step: { tool: "Read", target: "notes.txt" },
           },
         ],
       };
@@ -389,31 +412,46 @@ it.each([
         <ActivityIndicatorPresentation>
           <TypingPresentation active>
             {replaced && !presented && <RecordedTyping session={queries} />}
-            {presented && <LiveBubble session={queries} />}
+            {presented && (
+              <LiveBubble session={queries} messageId={presented} />
+            )}
             {content(
               [...history, { ...reply, id: "reply", content: "Main reply" }],
               undefined,
               true,
               queries,
             )}
+            {/* What the composer mounts for its screen-reader status. */}
+            <TypingIndicator
+              audience="humans"
+              session={queries}
+              channelId="alpha"
+            />
           </TypingPresentation>
         </ActivityIndicatorPresentation>,
       );
       expect(screen.queryByText("2 completed steps")).toBeNull();
-      if (presented) {
-        // A live bubble elsewhere shows the agent: no conversation cue, and
-        // the reply does not join one.
+      // The composer's status says what the end of the conversation shows.
+      const status = screen.getByRole("status", {
+        name: "Conversation activity",
+      });
+      if (!cue) {
+        // The latest message's live bubble shows the agent: no conversation
+        // cue, and the reply does not join one. A bubble on an earlier
+        // message leaves the cue at the end, like no bubble at all.
         expect(
-          screen.queryByRole("button", { name: /Activity: .*working/ }),
+          screen.queryByRole("button", {
+            name: /^(Activity: .*working|Reading notes\.txt)$/,
+          }),
         ).toBeNull();
+        expect(status).toBeEmptyDOMElement();
         expect(
           screen.getByText("Main reply").closest("li"),
         ).not.toHaveAttribute("data-stack-next", "true");
         return;
       }
-      expect(
-        screen.getByRole("button", { name: /Activity: .*working/ }),
-      ).toBeVisible();
+      expect(screen.getByRole("button", { name: cue })).toBeVisible();
+      expect(status).toHaveTextContent(/^agent is working$/);
       expect(
         view.container.querySelector(
           "[data-conversation-activity] [data-agent-response-preview]",

@@ -6,6 +6,7 @@ import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import {
   FindCommunityError,
+  failureDetail,
   findCommunity,
   nativeRelayFetch,
   type FindFailure,
@@ -20,12 +21,12 @@ import { communityName } from "./community-name";
 type State =
   | { status: "finding" }
   | { status: "found"; found: FoundCommunity; consentGiven: boolean }
-  | { status: "failed"; failure: FindFailure };
+  | { status: "failed"; failure: FindFailure; detail: string };
 
 /** What the user ticked on Join Community; an invite claim attests `adult`. */
 export type JoinConsent = Readonly<{ adult: boolean; agreed: boolean }>;
 
-/** Classified copy; raw transport errors are never shown. */
+/** Classified copy; the detail line under it comes from `failureDetail`. */
 const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
   unreachable: {
     message: "Could not reach the relay. Check your connection and try again.",
@@ -34,6 +35,15 @@ const FAILURES: Record<FindFailure, { message: string; retry: boolean }> = {
   "not-buzz": { message: "This address isn’t a Buzz community.", retry: false },
   "no-community": {
     message: "No community is set up at this address.",
+    retry: false,
+  },
+  // A failure in Buzz itself: the connection may be fine.
+  unexpected: {
+    message: "Something went wrong in Buzz while looking up this community.",
+    retry: true,
+  },
+  blocked: {
+    message: "This relay is not allowed by this build’s relay policy.",
     retry: false,
   },
 };
@@ -132,15 +142,19 @@ export function FindCommunity({
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
+        const detail = failureDetail(error);
+        // The page shows `detail` too; the log also keeps the original error.
+        console.warn("[find-community] lookup failed", { host, detail }, error);
         setState({
           status: "failed",
           failure:
-            error instanceof FindCommunityError ? error.failure : "unreachable",
+            error instanceof FindCommunityError ? error.failure : "unexpected",
+          detail,
         });
       },
     );
     return () => controller.abort();
-  }, [url, request, state.status]);
+  }, [url, host, request, state.status]);
   const cancel = () => {
     // Nothing from this lookup may land after leaving, even if we stay mounted.
     inFlight.current?.abort();
@@ -182,9 +196,15 @@ export function FindCommunity({
     return (
       <>
         {heading("Couldn’t find community")}
-        <p role="alert" className="text-body text-danger">
-          {message}
-        </p>
+        <div className="flex flex-col gap-1">
+          <p role="alert" className="text-body text-danger">
+            {message}
+          </p>
+          {/* A reference to quote to support; kept out of the alert so screen readers announce only the copy. */}
+          <p className="break-words font-mono text-caption text-subtle">
+            {state.detail}
+          </p>
+        </div>
         <div
           className="flex gap-3"
           data-onboarding-actions={onboarding ? "" : undefined}

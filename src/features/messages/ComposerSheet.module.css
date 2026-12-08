@@ -168,6 +168,23 @@
   z-index: 2;
   padding: var(--space-4);
 }
+/* A thread of another conversation names it beside the title. A long name
+   gives way; the title and the header's controls never do. The name
+   shortens its own label: clipping this line would cut its focus ring. */
+.sheet[data-contained-composer] > .content > .header .name {
+  flex: none;
+}
+/* The two read as one phrase, so the name's smaller text sits on the title's
+   baseline, not at its middle. The name's button is taller than its text;
+   it adds no height to the line, so the title stays where it is without it. */
+.sheet[data-contained-composer] > .content > .header .byline {
+  align-items: baseline;
+}
+.sheet[data-contained-composer] > .content > .header .time {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-block: calc(-1 * var(--space-1));
+}
 .headerMaterial {
   display: block;
   position: absolute;
@@ -344,10 +361,11 @@ html[data-keyboard-navigation] .sheet[data-contained-composer] {
   .name {
   @apply sr-only;
 }
-.sheet[data-reader-only]:has([data-panel-content-heading])
-  > .content
-  > .header
-  > [class~="buzz-dialog-header-actions"] {
+.sheet[data-reader-only]:has(
+  [data-panel-content-heading]
+) > .content > .header > /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid [class~=] with :has() in Chromium. */ :global(
+  .buzz-dialog-header-actions
+) {
   pointer-events: auto;
 }
 .sheet[data-reader-only]:has([data-panel-content-heading])

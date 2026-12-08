@@ -59,4 +59,5 @@ export const rememberAgentsSetting: DeviceSetting = {
   write: (value) => {
     setRememberAgentsPreference(value as boolean);
   },
+  subscribe,
 };

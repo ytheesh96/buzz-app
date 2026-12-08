@@ -308,18 +308,18 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
 }
 export type DeviceIndex = ReturnType<typeof startDeviceIndex>;
 
-/** The device index while `enabled`, for as long as the caller is mounted. */
-export function useDeviceIndex(relay: RelayData | undefined, enabled: boolean) {
+/** The device index for as long as the caller is mounted. */
+export function useDeviceIndex(relay: RelayData | undefined) {
   const [index, setIndex] = useState<DeviceIndex>();
   useEffect(() => {
-    if (!relay || !enabled) return;
+    if (!relay) return;
     const started = startDeviceIndex(relay);
     setIndex(started);
     return () => {
       started.dispose();
       setIndex(undefined);
     };
-  }, [relay, enabled]);
+  }, [relay]);
   return index;
 }
 

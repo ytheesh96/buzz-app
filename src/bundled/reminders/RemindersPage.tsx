@@ -23,7 +23,7 @@ import type { RelaySession } from "../../features/relay/session";
 import type { Reminder, Reminders } from "../../features/relay/reminders";
 import type { Navigation } from "../../features/navigation/controller";
 import {
-  useChannelList,
+  useChannelRoster,
   useProfileGeneration,
 } from "../../features/relay/react";
 import { selectProfiles } from "../../features/relay/profile-selection";
@@ -290,7 +290,7 @@ function ReminderSections({
     () => (authorKey ? authorKey.split(":") : []),
     [authorKey],
   );
-  const { channels } = useChannelList(session.channels);
+  const { channels } = useChannelRoster(session.channels);
   const profiles = useProfiles(session, authorIds);
   const name = useIdentityNames(session.names);
   const row = (reminder: Reminder) => {

@@ -33,8 +33,14 @@ import type {
 } from "../../features/panels/service";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { Navigation } from "../../features/navigation/controller";
+import {
+  useOpenedSession,
+  useOpenTranscript,
+} from "../../features/agents/OpenedConversation";
 import type {
   Agent,
+  AgentConversation,
+  AgentTab,
   Agents,
   ConfigHistory,
   RegisteredAgentType,
@@ -385,7 +391,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
 });
 
 function renderAgentActivity(
-  tabs: { title: string; role?: string }[],
+  tabs: { title: string; role?: string; component?: AgentTab["component"] }[],
   rootId?: string,
   transcript: "opened" | "shown again" | false = false,
   navigation?: Navigation,
@@ -449,71 +455,70 @@ function renderAgentActivity(
         return children;
       },
     }),
-    tabs: tabs.map(({ title, role }) => ({
+    tabs: tabs.map(({ title, role, component }) => ({
       id: title.toLowerCase(),
       title,
       role,
-      component: function Echo({
-        conversation,
-        initialTranscript,
-        openConversation,
-        settingsContent,
-      }: {
-        conversation?: { channelId: string; rootId?: string };
-        initialTranscript?: TranscriptRequest;
-        openConversation?: (channelId: string, threadRootId?: string) => void;
-        settingsContent?: ReactNode;
-      }) {
-        // Like a type's Activity tab: it acts on the request as it shows.
-        const [first] = useState(!!initialTranscript);
-        // Like its transcript: it shows the opening's message.
-        const focus = useContext(TranscriptFocus);
-        // Like a settings section, it can hold an unsaved change.
-        const [dirty, setDirty] = useState(false);
-        useAgentSaveState(dirty, false, role === "settings");
-        // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening.
-        useEffect(() => {
-          if (!initialTranscript) return;
-          offered(initialTranscript.opening);
-          initialTranscript.done();
-        }, [initialTranscript?.opening]);
-        return (
-          <>
-            <p>Echo {title.toLowerCase()}</p>
-            {history && settingsContent}
-            {role === "settings" && (
-              <button type="button" onClick={() => setDirty(true)}>
-                Make a change
-              </button>
-            )}
-            {first && <p>Transcript first</p>}
-            {focus && (
-              <button type="button" onClick={focus.done}>
-                Show {focus.events.join(" and ")}
-              </button>
-            )}
-            {conversation && (
-              <p>
-                Opened from {conversation.channelId}/
-                {conversation.rootId ?? "channel"}
-              </p>
-            )}
-            {openConversation && (
-              <>
-                <button type="button" onClick={() => openConversation("c")}>
-                  Open channel
+      component:
+        component ??
+        function Echo({
+          conversation,
+          initialTranscript,
+          openConversation,
+        }: {
+          conversation?: { channelId: string; rootId?: string };
+          initialTranscript?: TranscriptRequest;
+          openConversation?: (channelId: string, threadRootId?: string) => void;
+        }) {
+          // Like a type's Activity tab: it acts on the request as it shows.
+          const [first] = useState(!!initialTranscript);
+          // Like its transcript: it shows the opening's message.
+          const focus = useContext(TranscriptFocus);
+          // Like a settings section, it can hold an unsaved change.
+          const [dirty, setDirty] = useState(false);
+          useAgentSaveState(dirty, false, role === "settings");
+          // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening.
+          useEffect(() => {
+            if (!initialTranscript) return;
+            offered(initialTranscript.opening);
+            initialTranscript.done();
+          }, [initialTranscript?.opening]);
+          return (
+            <>
+              <p>Echo {title.toLowerCase()}</p>
+              {role === "settings" && (
+                <button type="button" onClick={() => setDirty(true)}>
+                  Make a change
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openConversation("c", threadRoot)}
-                >
-                  Open thread
+              )}
+              {first && <p>Transcript first</p>}
+              {focus && (
+                <button type="button" onClick={focus.done}>
+                  Show {focus.events.join(" and ")}
                 </button>
-              </>
-            )}
-          </>
-        );
-      },
+              )}
+              {conversation && (
+                <p>
+                  Opened from {conversation.channelId}/
+                  {conversation.rootId ?? "channel"}
+                </p>
+              )}
+              {openConversation && (
+                <>
+                  <button type="button" onClick={() => openConversation("c")}>
+                    Open channel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openConversation("c", threadRoot)}
+                  >
+                    Open thread
+                  </button>
+                </>
+              )}
+            </>
+          );
+        },
     })),
   } as unknown as RegisteredAgentType;
   const agent = {
@@ -626,7 +631,7 @@ it("focuses Previous versions when opening recovery from profile Activity", asyn
         version: 0,
       },
     ],
-    settings: { agentType: "test/echo", schema: {} },
+    settings: { agentType: "test/echo", schema: {}, owner: "o" },
   };
   const dispose = renderAgentActivity(
     [
@@ -877,6 +882,60 @@ it("gives each opening's message to its transcript until it is shown", async () 
     // An opening without a message replaces the one not yet shown.
     act(() => void openProfileTranscript(dispose.target, () => true));
     expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+  } finally {
+    dispose();
+  }
+});
+
+it("opens the invocation transcript from a bubble in its parent thread", () => {
+  const parent = "parent-thread";
+  const invocation = "task-thread";
+  const channelId = "originating-channel";
+  const saved = [
+    { key: "Community transcript", channelId, community: true as const },
+    { key: "Parent transcript", channelId, root: parent },
+    { key: "Task transcript", channelId, root: invocation },
+  ];
+  function Activity({
+    conversation,
+    initialTranscript,
+  }: {
+    conversation?: AgentConversation;
+    initialTranscript?: TranscriptRequest;
+  }) {
+    const { session, searching } = useOpenedSession(
+      saved,
+      conversation,
+      async () => undefined,
+      undefined,
+      "community",
+    );
+    const { open } = useOpenTranscript(
+      conversation,
+      (row) => row.key,
+      initialTranscript && {
+        initial: session,
+        searching,
+        ...initialTranscript,
+      },
+    );
+    return <p>{open?.key ?? "Activity overview"}</p>;
+  }
+  const dispose = renderAgentActivity(
+    [{ title: "Activity", role: "activity", component: Activity }],
+    parent,
+  );
+  try {
+    act(
+      () =>
+        void openProfileTranscript(dispose.target, () => true, undefined, {
+          channelId,
+          rootId: invocation,
+        }),
+    );
+    expect(screen.getByText("Task transcript")).toBeVisible();
+    act(() => void openProfileTranscript(dispose.target, () => true));
+    expect(screen.getByText("Community transcript")).toBeVisible();
   } finally {
     dispose();
   }

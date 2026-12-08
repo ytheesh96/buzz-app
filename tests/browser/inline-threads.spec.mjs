@@ -376,6 +376,9 @@ test.describe("Inline", () => {
     for (let index = 0; index < 30; index++) app.reply(long.id, false, false);
     await clickRow(page, viewThread(page, long));
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
+    // Replies already known can show first; wait for the thread's own pages,
+    // which move a following reader to the latest reply as they land.
+    await expect(sheet(page).getByText("New peer reply")).toHaveCount(30);
     // A long one takes the maximum and reads up from its reply box.
     await expect.poll(() => sheet(page).evaluate(room)).toBeLessThan(1);
     await sheet(page)
@@ -476,6 +479,103 @@ test.describe("Inline", () => {
         ["e", root.id, "", "root"],
         ["e", parentId, "", "reply"],
       ]);
+  });
+
+  test("Move inline hands a thread tab and its draft back to the sheet", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    await clickRow(page, viewThread(page, root));
+    await sheet(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(threadTab(page, root)).toBeVisible();
+    await reply(side(page)).click();
+    await page.keyboard.type("Draft from the tab");
+    await side(page)
+      .getByRole("button", { name: "Move inline", exact: true })
+      .click();
+    await expect(threadTab(page, root)).toHaveCount(0);
+    await expect(sheet(page)).toBeVisible();
+    await expect(reply(sheet(page))).toHaveText("Draft from the tab");
+    // The tab's visit retired with it: Back never shows the tab again.
+    await page.goBack();
+    await expect(threadTab(page, root)).toHaveCount(0);
+  });
+
+  // The tab's menu offers it too, for a tab the header doesn't show.
+  test("a thread tab's menu moves it inline", async ({ page, app }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    await clickRow(page, viewThread(page, root));
+    await sheet(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await threadTab(page, root).click({ button: "right" });
+    await page
+      .getByRole("menuitem", { name: "Move inline", exact: true })
+      .click();
+    await expect(threadTab(page, root)).toHaveCount(0);
+    await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
+  });
+
+  // Selecting a tab is local: the visit on screen is still the other thread's.
+  test("Move inline on a tab that isn't the visit on screen opens its sheet", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [first, second] = roots(app);
+    for (const root of [first, second]) {
+      await clickRow(page, viewThread(page, root));
+      await sheet(page)
+        .getByRole("button", { name: "Move to side panel", exact: true })
+        .click();
+      await expect(threadTab(page, root)).toBeVisible();
+    }
+    await threadTab(page, first).click();
+    await expect(threadTab(page, first)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await side(page)
+      .getByRole("button", { name: "Move inline", exact: true })
+      .click();
+    await expect(threadTab(page, first)).toHaveCount(0);
+    await expect(threadTab(page, second)).toBeVisible();
+    await expect(
+      sheet(page).locator(`[data-message-id="${first.id}"]`),
+    ).toBeVisible();
+  });
+
+  test("Move inline from the main pane shows the conversation under the sheet", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    await clickRow(page, viewThread(page, root));
+    await sheet(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    // The moved thread places its New messages line, which can take focus,
+    // before the tab is focused for the shortcut.
+    await expect(
+      side(page).getByRole("region", { name: "Thread messages", exact: true }),
+    ).toHaveAttribute("aria-busy", "false");
+    await threadTab(page, root).focus();
+    await page.keyboard.press("Alt+Shift+ArrowLeft");
+    const main = page.locator("[data-main-workspace]");
+    await expect(threadTab(main, root)).toBeVisible();
+    await expect(history(page)).toBeHidden();
+    await main
+      .getByRole("button", { name: "Move inline", exact: true })
+      .click();
+    await expect(threadTab(page, root)).toHaveCount(0);
+    await expect(history(page)).toBeVisible();
+    await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
   });
 
   // On a cold start the open channel is listed from saved membership until

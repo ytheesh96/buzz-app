@@ -752,17 +752,14 @@ it("shows the turn a message began, its prompt open, instead of the latest, once
         sections: [
           {
             tag: "buzz-event",
-            body: eventBody(
-              {
-                id: id(event),
-                pubkey: "a".repeat(64),
-                kind: 9,
-                created_at: event,
-                content: `Prompt ${n}`,
-                tags: [],
-              },
-              `Prompt ${n}`,
-            ),
+            body: eventBody({
+              id: id(event),
+              pubkey: "a".repeat(64),
+              kind: 9,
+              created_at: event,
+              content: `Prompt ${n}`,
+              tags: [],
+            }),
           },
         ],
         steer: false,
@@ -1326,4 +1323,34 @@ it("titles a Buzz tool's row and leaves another server's tool as sent", async ()
     "PRE",
   );
   expect(screen.queryByText("Read messages")).not.toBeInTheDocument();
+});
+
+it("shows an over-budget agent reply as its exact source instead of Markdown", async () => {
+  // GFM pads the 60 one-cell rows to the header's 200 columns.
+  const body = `|${"h|".repeat(200)}\n|${"-|".repeat(200)}\n${"|x|\n".repeat(60)}`;
+  const at = Date.UTC(2026, 9, 20, 20, 1, 28);
+  const { container } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t",
+            startedAt: at,
+            endedAt: at + 9000,
+            threadRootId: null,
+            config: [],
+            items: [
+              { id: "reply", at: at + 1000, type: "message", text: body },
+            ],
+          } as never,
+        ],
+      }}
+      agentName="Sol"
+      state={() => "ended"}
+    />,
+  );
+  await userEvent.click(screen.getByText("Sol"));
+  const reply = container.querySelector('[class*="plain"]');
+  expect(reply?.textContent).toBe(body);
+  expect(container.querySelector("table")).toBeNull();
 });

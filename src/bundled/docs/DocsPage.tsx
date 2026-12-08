@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
-import { docKey, docUrl, type Doc } from "./model";
-import { plainText } from "../../features/notifications/content";
+import { docKey, docUrl, type DocCard } from "./model";
+import { plainText } from "../../features/markdown/plain-text";
 import {
   ArrowsClockwiseIcon,
   CaretLeftIcon,
@@ -31,24 +31,27 @@ import styles from "./DocsPage.module.css";
 
 // Collection entries keep their identity through search and are replaced on
 // update. Weak keys let excerpts go when their document leaves the collection.
-const excerpts = new WeakMap<Doc, string>();
+const excerpts = new WeakMap<DocCard, string>();
 
-function previewExcerpt(doc: Doc): string {
+function previewExcerpt(doc: DocCard): string {
+  if (doc.markdown === undefined) return doc.preview ?? "";
   const cached = excerpts.get(doc);
   if (cached !== undefined) return cached;
-  const excerpt = plainText(doc.markdown, { limit: 320 });
+  const excerpt = plainText(doc.markdown, { limit: 320, gfm: true });
   excerpts.set(doc, excerpt);
   return excerpt;
 }
 
 export type DocsPageProps = {
   community: string;
-  entries: readonly Doc[];
-  title(doc: Doc): string;
-  author(doc: Doc): Parameters<typeof DocAuthor>[0];
+  entries: readonly DocCard[];
+  title(doc: DocCard): string;
+  author(doc: DocCard): Parameters<typeof DocAuthor>[0];
   items: readonly { id: string; label: string; content: ReactNode }[];
   selected: string;
   query: string;
+  bodyMatches?: ReadonlySet<string> | undefined;
+  bodySearch?: { loading: boolean; error: string | undefined; retry(): void };
   trash: boolean;
   searchRef: RefObject<HTMLElement | null>;
   loaded: boolean;
@@ -61,7 +64,7 @@ export type DocsPageProps = {
   create(): void;
   refresh(): void;
   loadMore(): void;
-  open(doc: Doc): void;
+  open(doc: DocCard): void;
   browse(): void;
 };
 
@@ -74,6 +77,8 @@ export function DocsPage({
   items,
   selected,
   query,
+  bodyMatches,
+  bodySearch,
   trash,
   searchRef,
   loaded,
@@ -97,10 +102,12 @@ export function DocsPage({
   }, [selected]);
   const match = query.toLowerCase();
   const visible = entries
-    .filter((doc) =>
-      `${title(doc)}\n${doc.markdown}\n${doc.event.pubkey}`
-        .toLowerCase()
-        .includes(match),
+    .filter(
+      (doc) =>
+        bodyMatches?.has(docKey(doc)) ||
+        `${title(doc)}\n${doc.markdown ?? ""}\n${doc.event.pubkey}`
+          .toLowerCase()
+          .includes(match),
     )
     .sort(
       (a, b) =>
@@ -192,6 +199,21 @@ export function DocsPage({
                   </Button>
                 </div>
               )}
+              {bodySearch?.loading && (
+                <p className="sr-only" role="status">
+                  Searching doc contents…
+                </p>
+              )}
+              {bodySearch?.error && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <p role="alert" className="m-0">
+                    {bodySearch.error}
+                  </p>
+                  <Button size="sm" variant="subtle" onClick={bodySearch.retry}>
+                    Retry search
+                  </Button>
+                </div>
+              )}
               <LoadingRegion
                 pending={loading}
                 statusVisibility="screen-reader"
@@ -240,11 +262,16 @@ export function DocsPage({
                   )
                 }
               </LoadingRegion>
-              {!loading && !error && query && !visible.length && (
-                <p className={styles.noMatches} role="status">
-                  {trash ? "No matching docs in Trash." : "No matching docs."}
-                </p>
-              )}
+              {!loading &&
+                !error &&
+                !bodySearch?.loading &&
+                !bodySearch?.error &&
+                query &&
+                !visible.length && (
+                  <p className={styles.noMatches} role="status">
+                    {trash ? "No matching docs in Trash." : "No matching docs."}
+                  </p>
+                )}
               {more && (
                 <div>
                   <Button size="sm" loading={loading} onClick={loadMore}>
@@ -297,7 +324,7 @@ function DocPreview({
   href,
   onOpen,
 }: {
-  doc: Doc;
+  doc: DocCard;
   title: string;
   author: Parameters<typeof DocAuthor>[0];
   href: string;

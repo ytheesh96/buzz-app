@@ -46,6 +46,7 @@ import { CodexRuntime } from "./runtime";
 import type { Wire } from "./rpc";
 import type { PreviewHost } from "./voice-preview";
 import { CodexSetup } from "./setup";
+import { noAvatarSources } from "../../features/agents/avatar-testing";
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -85,6 +86,8 @@ function fixture({
   signedIn = true,
   requiresOpenaiAuth = true,
   installed = true,
+  startupError,
+  modelsError,
   saved = {},
   turns = () => ({ result: { data: [] } }),
   rolloutPath,
@@ -115,6 +118,9 @@ function fixture({
   /** Whether the configured model provider needs an OpenAI sign-in. */
   requiresOpenaiAuth?: boolean;
   installed?: boolean;
+  startupError?: string;
+  /** model/list's error, as the model provider answered it. */
+  modelsError?: string;
   saved?: Record<string, unknown>;
   turns?: (threadId: string) => Wire | Promise<Wire>;
   rolloutPath?: () => string | null;
@@ -134,27 +140,32 @@ function fixture({
 } = {}) {
   const processes: { end: ReturnType<typeof vi.fn> }[] = [];
   const items = new Map<string, unknown[]>();
-  // Buzz's copy, as its launcher answers: its `login` step runs until it ends.
-  const disk = { signedIn, installed };
+  // Buzz's copy, as its launcher answers: its sign-in runs until it ends,
+  // or until it is stopped.
+  const disk = { signedIn, installed, startupError };
   const logins: ReturnType<typeof deferred<number | null>>[] = [];
+  const login = vi.fn(
+    async (
+      _output: (text: string) => void,
+      signal?: AbortSignal,
+      _version?: string,
+    ) => {
+      const exit = deferred<number | null>();
+      logins.push(exit);
+      signal?.addEventListener("abort", () => exit.resolve(null));
+      return exit.promise;
+    },
+  );
   const spawn = vi.fn(async (id: string, options?: HostProcessOptions) => {
     const exit = deferred<number | null>();
-    if (id === "read" || id === "read-from" || id === "rollout-stat") {
-      if (id === "rollout-stat") options?.onStdout?.("0 1:1 1");
-      return {
-        write: async () => {},
-        end: async () => {},
-        kill: async () => {},
-        exited: Promise.resolve(0),
-      };
-    }
-    if (id === "codex" || id === "login") {
+    if (id === "codex") {
       const args = options?.args?.join(" ");
-      if (id === "login") logins.push(exit);
-      else if (!disk.installed) exit.resolve(127);
+      if (!disk.installed && !options?.version) exit.resolve(127);
       else if (args === "login status") exit.resolve(disk.signedIn ? 0 : 1);
       else {
-        queueMicrotask(() => options?.onStdout?.("codex-cli 0.162.1\n"));
+        queueMicrotask(() =>
+          options?.onStdout?.(`codex-cli ${options?.version ?? "0.162.1"}\n`),
+        );
         exit.resolve(0);
       }
       return {
@@ -172,6 +183,11 @@ function fixture({
       write: async (text: string) => {
         const wire: Wire = JSON.parse(text);
         if (wire.id == null) return;
+        if (id === "app-server" && disk.startupError) {
+          options?.onStderr?.(disk.startupError);
+          exit.resolve(1);
+          return;
+        }
         if (wire.method === "thread/turns/list") {
           const reply = await turns(
             (wire.params as { threadId: string }).threadId,
@@ -240,6 +256,12 @@ function fixture({
             },
           };
         }
+        if (wire.method === "model/list" && modelsError) {
+          options?.onStdout?.(
+            `${JSON.stringify({ id: wire.id, error: { code: -32603, message: modelsError } })}\n`,
+          );
+          return;
+        }
         if (wire.method === "model/list")
           result = {
             data: [
@@ -280,7 +302,7 @@ function fixture({
     processes.push(process);
     return process;
   });
-  const setup = new CodexSetup(spawn);
+  const setup = new CodexSetup(spawn, undefined, undefined, login);
   const provider = new CodexProvider(spawn, storage, setup, previewHost);
   const relay = {
     snapshot: () => ({
@@ -316,6 +338,7 @@ function fixture({
     provider,
     runtime,
     spawn,
+    noFiles,
     setup,
     async () => inspection ?? binding,
   );
@@ -338,6 +361,7 @@ function fixture({
     tabs,
     props,
     disk,
+    login,
     logins,
   };
 }
@@ -417,6 +441,14 @@ it("lists saved conversations and shows one's Codex thread, or that Codex no lon
   expect(screen.queryByRole("alert")).toBeNull();
   expect(save).not.toHaveBeenCalled();
 });
+
+/** An empty rollout, so transcripts show app-server history only. */
+const noFiles = {
+  stat: async () => ({ size: 0, mtimeMs: 1, ctimeMs: 1, fileId: "1:1" }),
+  readFilePage: async () => {
+    throw new Error("No rollout in these tests");
+  },
+};
 
 function recordedTurn(id: string, count: number, startedAt = 1, live = false) {
   return {
@@ -1775,7 +1807,7 @@ it.each(["unrelated", "thinking", "model"])(
     const onSave = vi.fn(async (_input: NewAgent) => undefined);
     render(
       <AgentCreateDialog
-        agents={{} as Agents}
+        agents={noAvatarSources as unknown as Agents}
         types={[registeredType]}
         onCreated={vi.fn()}
         onClose={vi.fn()}
@@ -1855,7 +1887,7 @@ it("passes the real Codex Thinking choice through Create agent", async () => {
   });
   const view = render(
     <AgentCreateDialog
-      agents={{ create } as unknown as Agents}
+      agents={{ ...noAvatarSources, create } as unknown as Agents}
       types={[registeredType]}
       onCreated={vi.fn()}
       onClose={vi.fn()}
@@ -1916,7 +1948,7 @@ it("returns an unsupported Codex effort to Default after a successful catalog re
   });
   const view = render(
     <AgentCreateDialog
-      agents={{ create } as unknown as Agents}
+      agents={{ ...noAvatarSources, create } as unknown as Agents}
       types={[registeredType]}
       onCreated={vi.fn()}
       onClose={vi.fn()}
@@ -2270,7 +2302,7 @@ it("replaces sign-in with available models after Codex login succeeds", async ()
   fireEvent.click(buttons[0]);
   if (!buttons[1]) throw new Error("Missing second sign-in");
   fireEvent.click(buttons[1]);
-  expect(f.spawn.mock.calls.filter(([id]) => id === "login")).toHaveLength(1);
+  expect(f.login).toHaveBeenCalledOnce();
   expect(
     screen.queryByRole("combobox", { name: "Model" }),
   ).not.toBeInTheDocument();
@@ -2379,6 +2411,104 @@ it("offers to install Codex from its card when Buzz has no copy", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+const REFRESH_ERROR =
+  "failed to load configuration: Your access token could not be refreshed. Please log out and sign in again.";
+
+it("offers sign-in when model discovery rejects stored credentials", async () => {
+  const f = fixture({ startupError: REFRESH_ERROR });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Codex needs you to sign in.",
+  );
+  expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Install integration" }),
+  ).toBeNull();
+});
+
+it("does not mistake an MCP refresh failure for the Codex account", async () => {
+  const error =
+    "MCP OAuth refresh token was rejected; reauthorization required.";
+  const f = fixture({ startupError: error });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("keeps a key error from a provider that needs no OpenAI account", async () => {
+  const error = "Incorrect API key provided: sk-test";
+  const f = fixture({ requiresOpenaiAuth: false, modelsError: error });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("recovers the first install through the open dialog without a second download", async () => {
+  const f = fixture({ installed: false, startupError: REFRESH_ERROR });
+  let downloads = 0;
+  const spawn = f.spawn;
+  const store = {
+    platform: async () => ({ os: "macos", arch: "aarch64" }),
+    install: async () => {
+      downloads++;
+    },
+    use: async () => {
+      f.disk.installed = true;
+    },
+  };
+  const setup = new CodexSetup(
+    spawn,
+    async () => ({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({
+        tag_name: "rust-v0.169.0",
+        assets: [
+          {
+            name: "codex-package-aarch64-apple-darwin.tar.gz",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+        ],
+      }),
+    }),
+    store,
+    f.login,
+  );
+  const provider = new CodexProvider(spawn, localStore(), setup);
+  const { CreateModel } = createTabs(
+    provider,
+    f.runtime,
+    spawn,
+    noFiles,
+    setup,
+  );
+  render(<CreateModel config={defaults} disabled={false} onChange={vi.fn()} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Install integration" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Sign in to Codex",
+  });
+  expect(
+    within(dialog).getByText(
+      "Codex 0.169.0 was downloaded. Sign in again to finish setup.",
+    ),
+  ).toBeVisible();
+  const signIn = within(dialog).getByRole("button", { name: "Sign in" });
+  await waitFor(() => expect(signIn).toBeEnabled());
+  expect(f.disk.installed).toBe(false);
+  fireEvent.click(signIn);
+  await waitFor(() => expect(f.logins).toHaveLength(1));
+  expect(f.login.mock.calls[0]?.[2]).toBe("0.169.0");
+  f.disk.startupError = undefined;
+  f.logins[0]?.resolve(0);
+  expect(await screen.findByRole("combobox", { name: "Model" })).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(f.disk.installed).toBe(true);
+  expect(downloads).toBe(1);
+  provider.dispose();
+});
+
 it("moves the card from Install integration to Sign in once the install succeeds", async () => {
   const f = fixture({ installed: false, signedIn: false });
   // Stands in for the download, which setup.test.ts covers.
@@ -2463,6 +2593,7 @@ it("installs and signs in Buzz's copy of Codex from its provider settings", asyn
     provider,
     f.runtime,
     f.spawn,
+    noFiles,
     f.setup,
   );
   render(<ProviderDialogBody onClose={vi.fn()} />);
@@ -2534,7 +2665,7 @@ it("separates identity fields from runtime settings without changing the stored 
   expect(props.save).not.toHaveBeenCalled();
 });
 
-it("cancels a Codex login from its card and kills the process", async () => {
+it("cancels a Codex login from its card and stops it", async () => {
   const f = fixture({ signedIn: false });
   render(
     <f.tabs.CreateModel
@@ -2545,10 +2676,9 @@ it("cancels a Codex login from its card and kills the process", async () => {
   );
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
   const cancel = await screen.findByRole("button", { name: "Cancel" });
-  const index = f.spawn.mock.calls.findIndex(([id]) => id === "login");
-  const process = await f.spawn.mock.results[index]?.value;
+  const signal = f.login.mock.calls[0]?.[1];
   fireEvent.click(cancel);
-  await waitFor(() => expect(process.kill).toHaveBeenCalledOnce());
+  await waitFor(() => expect(signal?.aborted).toBe(true));
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
 });
 
@@ -2565,10 +2695,9 @@ it("cancels a Codex login when its setup dialog closes", async () => {
   const dialog = await screen.findByRole("dialog", {
     name: "Sign in to Codex",
   });
-  const index = f.spawn.mock.calls.findIndex(([id]) => id === "login");
-  const process = await f.spawn.mock.results[index]?.value;
+  const signal = f.login.mock.calls[0]?.[1];
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(process.kill).toHaveBeenCalledOnce());
+  await waitFor(() => expect(signal?.aborted).toBe(true));
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
@@ -2595,6 +2724,7 @@ it.each(["Identity", "Settings"])(
       controlAttention: () => {},
       memberships: () => [],
       subscribe: () => () => {},
+      avatarSources: noAvatarSources.avatarSources,
     } as unknown as Agents;
     const type = {
       tabs: [
@@ -2821,8 +2951,13 @@ it("refreshes a mounted card after its agent receives an execution binding", asy
   const f = fixture({ installed: false });
   let binding: AgentExecutionBinding | undefined;
   const pending = deferred<AgentExecutionBinding | undefined>();
-  const tabs = createTabs(f.provider, f.runtime, f.spawn, f.setup, async () =>
-    binding ? pending.promise : undefined,
+  const tabs = createTabs(
+    f.provider,
+    f.runtime,
+    f.spawn,
+    noFiles,
+    f.setup,
+    async () => (binding ? pending.promise : undefined),
   );
   const agent = f.props().agent;
   const openSettings = vi.fn();
@@ -2862,7 +2997,14 @@ it("keeps a bound card focused through unrelated agent updates", async () => {
   const f = fixture();
   const binding = { provider: "test/guest" };
   const inspect = vi.fn(async () => binding);
-  const tabs = createTabs(f.provider, f.runtime, f.spawn, f.setup, inspect);
+  const tabs = createTabs(
+    f.provider,
+    f.runtime,
+    f.spawn,
+    noFiles,
+    f.setup,
+    inspect,
+  );
   const agent = { ...f.props().agent, executionBinding: binding };
   const props = {
     config: defaults,
@@ -2977,7 +3119,7 @@ it.each([true, false])(
     const agent = "a".repeat(64);
     const root = "e".repeat(64);
     const place = JSON.stringify(["channel", root]);
-    const prefix = `buzz.codex.sessions.v20:test:${agent}`;
+    const prefix = `buzz.codex.sessions.v21:test:${agent}`;
     const items = new Map([
       [
         prefix,
@@ -3065,7 +3207,7 @@ it.each([false, true])(
       JSON.stringify({ key: "old-session", intent: "existing" }),
     );
     await storage.set(
-      `buzz.codex.sessions.v20:test:${agent}:session:old-session`,
+      `buzz.codex.sessions.v21:test:${agent}:session:old-session`,
       JSON.stringify({
         [place]: { threadId: "old-thread", workspace: "/guest" },
       }),

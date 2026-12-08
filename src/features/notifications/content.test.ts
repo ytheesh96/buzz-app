@@ -1,12 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { expect, it, vi } from "vitest";
+import { plainText, spoilerText } from "../markdown/plain-text";
 import { scanMarkdown } from "../relay/message-content";
 import {
   messageNotificationText,
   messagePreview,
-  plainText,
   pluginNotificationText,
-  spoilerText,
 } from "./content";
 
 vi.mock("mdast-util-from-markdown", async (importOriginal) => {
@@ -121,6 +120,13 @@ it("reads a wrapped link as its conversation renders it", () => {
   expect(messagePreview("see [docs]\\(https://example.org/a) now")).toBe(
     "see docs now",
   );
+});
+
+it("keeps GFM thumbnail text out of the notification preview cache", () => {
+  const markdown = "- [ ] Ship ~~v1~~ v2";
+  expect(messagePreview(markdown)).toBe("[ ] Ship ~~v1~~ v2");
+  expect(plainText(markdown, { gfm: true })).toBe("Ship v1 v2");
+  expect(messagePreview(markdown)).toBe("[ ] Ship ~~v1~~ v2");
 });
 it("bounds source, Unicode output and nesting, with a nonempty fallback", () => {
   expect(messagePreview("😀".repeat(400))).toBe(`${"😀".repeat(199)}…`);

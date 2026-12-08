@@ -6,6 +6,14 @@ import {
 } from "../../../../src/shared/design-system/ui/SettingsGroup";
 import { ValueChip } from "../../../../src/shared/design-system/ui/ValueChip";
 import { EmptyState } from "../../../../src/shared/design-system/ui/EmptyState";
+import {
+  SchematicCard,
+  SchematicGrip,
+  SchematicPointer,
+  SchematicRow,
+  SchematicScene,
+} from "../../../../src/shared/design-system/ui/Schematic";
+import { Tour } from "../../../../src/shared/design-system/ui/Tour";
 import { ExamplePreview } from "./ExamplePreview";
 import { Calendar } from "../../../../src/shared/design-system/ui/Calendar";
 import { FieldButton } from "../../../../src/shared/design-system/ui/FieldButton";
@@ -68,20 +76,15 @@ import {
   SparklesIcon,
 } from "../../../../src/shared/design-system/icons/index";
 import type { ReactNode } from "react";
-import { useId, useState } from "react";
-import {
-  ThemePicker,
-  type ThemeMode,
-} from "../../../../src/shared/design-system/ui/ThemePicker";
+import { useId, useRef, useState } from "react";
 import { KeyboardShortcut } from "../../../../src/shared/design-system/ui/KeyboardShortcut";
 import { CountBadge } from "../../../../src/shared/design-system/ui/CountBadge";
 import { Badge } from "../../../../src/shared/design-system/ui/Badge";
-
-function ThemePickerSpecimen() {
-  const [value, setValue] = useState<ThemeMode>("system");
-  return <ThemePicker value={value} onValueChange={setValue} />;
-}
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
+import {
+  Slider,
+  type SliderOption,
+} from "../../../../src/shared/design-system/ui/Slider";
 import { PreferenceRow } from "../../../../src/shared/design-system/ui/PreferenceRow";
 import { Select } from "../../../../src/shared/design-system/ui/Select";
 import { SwitchPreferenceRow } from "../../../../src/shared/design-system/ui/SwitchPreferenceRow";
@@ -407,6 +410,14 @@ function AvatarSpecimen() {
       size="large"
     />
 
+
+    <Avatar
+      src={avatarUrl}
+      alt="Morgan Martin"
+      fallback="Morgan"
+      size="xlarge"
+    />
+
 </div>`}
       >
         <div className="component-specimen-row">
@@ -427,6 +438,14 @@ function AvatarSpecimen() {
               alt="Morgan Martin"
               fallback="Morgan"
               size="large"
+            />
+          </Specimen>
+          <Specimen prop='size="xlarge"'>
+            <Avatar
+              src={avatarUrl}
+              alt="Morgan Martin"
+              fallback="Morgan"
+              size="xlarge"
             />
           </Specimen>
         </div>
@@ -1929,6 +1948,77 @@ function InlineChipSpecimen() {
 const LONG_MODEL =
   "claude-sonnet-5-5-extended-context-thinking-preview-2026-10";
 
+type SliderSize = "small" | "medium" | "large";
+
+const SLIDER_SIZES: readonly SliderOption<SliderSize>[] = [
+  { value: "small", label: "Small" },
+  { value: "medium", label: "Medium" },
+  { value: "large", label: "Large" },
+];
+
+function SliderSpecimen() {
+  const [size, setSize] = useState<SliderSize>("medium");
+  return (
+    <SpecimenFrame
+      code={`<div className="divide-y divide-line">
+  <PreferenceRow
+    title="Profile picture size"
+    trailing={(labelProps) => (
+      <Slider
+        {...labelProps}
+        value={size}
+        options={[
+          { value: "small", label: "Small" },
+          { value: "medium", label: "Medium" },
+          { value: "large", label: "Large" },
+        ]}
+        onValueChange={setSize}
+      />
+    )}
+  />
+  <PreferenceRow
+    title="Unavailable size"
+    trailing={(labelProps) => (
+      <Slider
+        {...labelProps}
+        value="small"
+        options={SIZES}
+        disabled
+        onValueChange={() => {}}
+      />
+    )}
+  />
+</div>`}
+    >
+      <div className="divide-y divide-line">
+        <PreferenceRow
+          title="Profile picture size"
+          trailing={(labelProps) => (
+            <Slider<SliderSize>
+              {...labelProps}
+              value={size}
+              options={SLIDER_SIZES}
+              onValueChange={setSize}
+            />
+          )}
+        />
+        <PreferenceRow
+          title="Unavailable size"
+          trailing={(labelProps) => (
+            <Slider
+              {...labelProps}
+              value="small"
+              options={SLIDER_SIZES}
+              disabled
+              onValueChange={() => {}}
+            />
+          )}
+        />
+      </div>
+    </SpecimenFrame>
+  );
+}
+
 function SwitchSpecimen() {
   const [checked, setChecked] = useState(false);
   const [busyChecked, setBusyChecked] = useState(true);
@@ -2348,6 +2438,106 @@ function LoadingRegionSpecimen() {
   );
 }
 
+function ResizeScene() {
+  return (
+    <SchematicScene>
+      <SchematicCard
+        visibleRows={2}
+        motion="grow"
+        grip={
+          <SchematicGrip tone="accent">
+            <SchematicPointer motion="drag" />
+          </SchematicGrip>
+        }
+      >
+        <SchematicRow lead="channel" />
+        <SchematicRow lead="person" />
+        <SchematicRow lead="chat" />
+        <SchematicRow lead="channel" />
+      </SchematicCard>
+    </SchematicScene>
+  );
+}
+
+function SchematicSpecimen() {
+  return (
+    <SpecimenFrame
+      code={`<SchematicScene>
+  <SchematicCard
+    visibleRows={2}
+    motion="grow"
+    grip={
+      <SchematicGrip tone="accent">
+        <SchematicPointer motion="drag" />
+      </SchematicGrip>
+    }
+  >
+    <SchematicRow lead="channel" />
+    <SchematicRow lead="person" />
+    <SchematicRow lead="chat" />
+    <SchematicRow lead="channel" />
+  </SchematicCard>
+</SchematicScene>`}
+    >
+      <div className="w-full max-w-sm">
+        <ResizeScene />
+      </div>
+    </SpecimenFrame>
+  );
+}
+
+function TourSpecimen() {
+  const anchor = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <SpecimenFrame
+      code={`<Tour
+  open={open}
+  label="What’s new in the sidebar"
+  anchor={sidebar}
+  onDismiss={() => remember()}
+  pages={[{ id: "resize", title: "Resize a workspace", description: "…", visual: <SchematicScene>…</SchematicScene> }]}
+/>`}
+    >
+      <div ref={anchor}>
+        <Button onClick={() => setOpen(true)}>Show tour</Button>
+      </div>
+      <Tour
+        open={open}
+        label="What’s new"
+        anchor={anchor}
+        side="bottom"
+        align="start"
+        onDismiss={() => setOpen(false)}
+        pages={[
+          {
+            id: "resize",
+            title: "Resize a workspace",
+            description:
+              "Drag the handle under a workspace to show more or fewer rows.",
+            visual: <ResizeScene />,
+          },
+          {
+            id: "anything",
+            title: "Workspaces hold anything",
+            description:
+              "Put chats, channels and DMs together in any workspace.",
+            visual: (
+              <SchematicScene>
+                <SchematicCard>
+                  <SchematicRow lead="channel" />
+                  <SchematicRow lead="person" enter={1} />
+                  <SchematicRow lead="chat" enter={2} />
+                </SchematicCard>
+              </SchematicScene>
+            ),
+          },
+        ]}
+      />
+    </SpecimenFrame>
+  );
+}
+
 export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   "loading-region": LoadingRegionSpecimen,
   "alert-dialog": AlertDialogSpecimen,
@@ -2402,6 +2592,8 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
     </SpecimenFrame>
   ),
   calendar: CalendarSpecimen,
+  tour: TourSpecimen,
+  schematic: SchematicSpecimen,
   "field-button": FieldButtonSpecimen,
   input: InputExamples,
   textarea: TextareaExamples,
@@ -2444,6 +2636,7 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   select: SelectExamples,
   combobox: ComboboxExamples,
   switch: SwitchSpecimen,
+  slider: SliderSpecimen,
   "settings-group": () => (
     <div className="grid gap-8">
       <div>
@@ -2496,7 +2689,6 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
       </ValueChip>
     </p>
   ),
-  "theme-picker": ThemePickerSpecimen,
   badge: () => (
     <div className="flex items-center gap-2">
       <Badge size="xs">Read only</Badge>

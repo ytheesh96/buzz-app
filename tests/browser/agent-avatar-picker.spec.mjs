@@ -83,3 +83,69 @@ test("saves an emoji over a transparent background in a squircle", async ({
   expect(corner).toBe(0);
   expect(painted).toBeLessThan(512 * 512);
 });
+
+// Each tab's box, and the strip's, in page pixels.
+const strip = (page) =>
+  page
+    .getByRole("tablist")
+    .first()
+    .evaluate((list) => {
+      const box = list.getBoundingClientRect();
+      return {
+        client: list.clientWidth,
+        scroll: list.scrollWidth,
+        overflow: [...list.attributes].some(({ name }) =>
+          name.startsWith("data-overflow"),
+        ),
+        box: [box.left, box.right],
+        tabs: [...list.querySelectorAll('[role="tab"]')].map((tab) => {
+          const { left, right } = tab.getBoundingClientRect();
+          return [left, right];
+        }),
+      };
+    });
+
+for (const [label, query, count] of [
+  ["without plugin sources", "", 3],
+  ["with Bitties on", "?bitties", 4],
+])
+  test(`shows every avatar tab whole when they fit, ${label}`, async ({
+    page,
+  }) => {
+    await page.goto(`/tests/fixtures/agent-avatar-picker.html${query}`);
+    await expect(page.getByRole("tab")).toHaveCount(count);
+    const { client, scroll, overflow, box, tabs } = await strip(page);
+    // Tabs that fit never scroll, so no edge fades over one.
+    expect(scroll).toBe(client);
+    expect(overflow).toBe(false);
+    for (const [left, right] of tabs) {
+      expect(left).toBeGreaterThanOrEqual(box[0]);
+      expect(right).toBeLessThanOrEqual(box[1]);
+    }
+  });
+
+test("the keyboard reaches avatar tabs that don't fit", async ({ page }) => {
+  await page.goto("/tests/fixtures/agent-avatar-picker.html?bitties");
+  const list = page.getByRole("tablist").first();
+  await list.evaluate((element) => {
+    const root = element.closest(".buzz-tabs");
+    root.style.width = root.style.maxWidth = "96px";
+  });
+  await expect
+    .poll(async () => {
+      const { client, scroll } = await strip(page);
+      return scroll - client;
+    })
+    .toBeGreaterThan(0);
+  await page.getByRole("tab", { name: "Gloopies" }).focus();
+  for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowRight");
+  const last = page.getByRole("tab", { name: "Bitties", exact: true });
+  await expect(last).toBeFocused();
+  await expect
+    .poll(async () => {
+      const { box, tabs } = await strip(page);
+      const [left, right] = tabs.at(-1);
+      return left >= box[0] - 0.5 && right <= box[1] + 0.5;
+    })
+    .toBe(true);
+});

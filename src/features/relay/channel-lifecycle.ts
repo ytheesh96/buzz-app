@@ -21,6 +21,7 @@ import {
   type ChannelLifecycleCommand,
   type ChannelLifecycleSettings,
 } from "./channel-lifecycle-protocol";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** No automatic or same-dialog retry after a request may have reached the relay. */
 export class ChannelLifecycleUnconfirmed extends Error {
@@ -99,7 +100,7 @@ export function createChannelLifecycle({
   const removalListeners = new Set<(channelId: string) => void>();
   let snapshot: DmVisibility = Object.freeze({
     status: "idle",
-    hidden: Object.freeze([]),
+    hidden: freezeArray([]),
   });
   let visibility: RelayEvent | undefined;
   let refresh: Promise<void> | undefined;
@@ -306,10 +307,9 @@ export function createChannelLifecycle({
         });
       if (newer(visibility, record) === record) {
         visibility = record;
-        emit({ status: "ready", hidden: Object.freeze([...new Set(hidden)]) });
+        emit({ status: "ready", hidden: freezeArray([...new Set(hidden)]) });
       }
-    } else if (!visibility)
-      emit({ status: "ready", hidden: Object.freeze([]) });
+    } else if (!visibility) emit({ status: "ready", hidden: freezeArray([]) });
     if (snapshot.status !== "ready")
       emit({ status: "ready", hidden: snapshot.hidden });
     return snapshot.hidden;
@@ -635,7 +635,7 @@ export function createChannelLifecycle({
       trailingStrong = false;
       refreshedAt = undefined;
       visibility = undefined;
-      emit({ status: "idle", hidden: Object.freeze([]) });
+      emit({ status: "idle", hidden: freezeArray([]) });
     },
     dispose() {
       closed = true;

@@ -14,6 +14,8 @@ import {
   terminalOutcome,
   type ObserverFrame,
 } from "./observer";
+import { controlResult, type ControlResult } from "./agent-control";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 export const ACTIVITY_RECORD_LIMIT = 200;
 export const ACTIVITY_BYTE_LIMIT = 2 * 1024 * 1024;
@@ -85,7 +87,9 @@ const sameEntries = <T>(before: readonly T[], after: readonly T[]) =>
   before.length === after.length &&
   before.every((value, index) => value === after[index]);
 const keepEntries = <T>(before: readonly T[], after: readonly T[]) =>
-  sameEntries(before, after) ? before : Object.freeze(after);
+  sameEntries(before, after) ? before : freezeArray(after);
+const keepStable = <T>(before: readonly T[], after: readonly T[]) =>
+  sameEntries(before, after) ? before : publishStable(after);
 function sameTypers(
   before: readonly TypingEntry[],
   after: readonly TypingEntry[],
@@ -172,6 +176,7 @@ export function createAgentActivity(
     (agent: string, request: Record<string, unknown>) => void
   >();
   const workingListeners = new Set<() => void>();
+  const controlListeners = new Set<(result: ControlResult) => void>();
   const channelListeners = new Map<string, Set<() => void>>();
   let channels = new Map<string, Snapshot>();
   const projectedTurns = new WeakMap<Turn, ActivityTurn>();
@@ -216,8 +221,8 @@ export function createAgentActivity(
     const changed = new Set<string>();
     for (const [id, entry] of evidence) {
       const prior = channelSnapshot(id);
-      const records = keepEntries(prior.records, entry.records);
-      const turns = keepEntries(prior.turns, entry.turns);
+      const records = keepStable(prior.records, entry.records);
+      const turns = keepStable(prior.turns, entry.turns);
       const local = keepEntries(prior.local ?? [], entry.local);
       const declined = keepEntries(prior.declined ?? [], entry.declined);
       // Only remote request evidence uses these loss flags. Keep the exact
@@ -280,7 +285,7 @@ export function createAgentActivity(
       );
     }
     turn.unresolvedTriggers = unresolved;
-    turn.requests = Object.freeze(requests);
+    turn.requests = freezeArray(requests);
   }
   function publish() {
     const localWork =
@@ -404,11 +409,11 @@ export function createAgentActivity(
       return;
     snapshot = Object.freeze({
       status,
-      records: Object.freeze(records),
-      turns: Object.freeze(visible),
-      local: Object.freeze(localWork),
-      declined: Object.freeze(declined),
-      typing: Object.freeze(typers),
+      records: publishStable(records),
+      turns: publishStable(visible),
+      local: freezeArray(localWork),
+      declined: freezeArray(declined),
+      typing: freezeArray(typers),
       trimmed,
       turnsTrimmed,
     });
@@ -554,7 +559,14 @@ export function createAgentActivity(
       },
     );
   }
-  function admit(input: ObserverFrame, receivedAt: number) {
+  /** An agent may ship its answer inside a batch with other telemetry. */
+  function answer(agent: string, items: readonly unknown[]) {
+    for (const item of items) {
+      const result = controlResult(agent, item);
+      if (result) for (const listener of controlListeners) listener(result);
+    }
+  }
+  function admit(input: ObserverFrame, receivedAt: number, stale: boolean) {
     let frame: ObserverFrame, raw: unknown;
     try {
       frame = observerFrame(input);
@@ -576,12 +588,18 @@ export function createAgentActivity(
     const items = Array.isArray(children) ? children : [raw];
     // A denied child cannot leak through an otherwise visible raw batch.
     if (!channelsAllowed(raw, canAccess)) return;
+    if (stale) {
+      // Dated before the route started: only an answer to a stop is read.
+      answer(frame.agent, items);
+      return;
+    }
     if (records.some((record) => record.id === frame.id)) {
       publish();
       return;
     }
     liveAgents.add(frame.agent);
     for (const item of items) fold(frame.agent, item);
+    answer(frame.agent, items);
     const record = Object.freeze({
       id: frame.id,
       agent: frame.agent,
@@ -589,7 +607,7 @@ export function createAgentActivity(
       plaintext: frame.plaintext,
       receivedAt,
       kind: text(envelope?.kind) ? envelope.kind : "unknown",
-      channelIds: Object.freeze([
+      channelIds: freezeArray([
         ...new Set(
           [raw, ...items].flatMap((value) => {
             const channelId = object(value)?.channelId;
@@ -659,6 +677,16 @@ export function createAgentActivity(
           throw new Error("This request can't be retried here");
         local.source.retry({ scope: local.scope, agent, messageId });
       },
+      /** Whether telemetry from `agent` reached this session since it last
+       * started listening. The relay sends an agent's telemetry only to its
+       * owner, so this proves the viewer owns it. */
+      reports: (agent: string) => liveAgents.has(agent),
+      /** Hears each answer to a stop an agent sends the viewer. */
+      controlResults(listener: (result: ControlResult) => void) {
+        if (closed) return () => {};
+        controlListeners.add(listener);
+        return () => controlListeners.delete(listener);
+      },
       workingSnapshot: () => workingChannels,
       subscribeWorking(listener: () => void) {
         if (closed) return () => {};
@@ -718,7 +746,7 @@ export function createAgentActivity(
         };
       },
     }),
-    receive(input: ObserverFrame, current: number) {
+    receive(input: ObserverFrame, current: number, stale = false) {
       if (closed || !available || leases === 0 || current !== generation)
         return;
       let frame: ObserverFrame, raw: unknown;
@@ -742,7 +770,7 @@ export function createAgentActivity(
         })
       )
         return;
-      if (leases > 0) admit(frame, Date.now());
+      if (leases > 0) admit(frame, Date.now(), stale);
     },
     /** Trigger messages may arrive after telemetry. Resolve at content admission,
      * not on the freshness timer, without retaining or fetching more messages. */
@@ -872,6 +900,7 @@ export function createAgentActivity(
       restart();
       listeners.clear();
       workingListeners.clear();
+      controlListeners.clear();
       channelListeners.clear();
     },
   };

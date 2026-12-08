@@ -30,7 +30,8 @@ export function canRetryPlugin(
 
 export type BundledPlugin = {
   manifest: PluginManifest;
-  module: PluginModule;
+  module?: PluginModule;
+  load?: () => Promise<PluginModule>;
   enabledByDefault?: boolean;
 };
 
@@ -73,22 +74,33 @@ export function createPluginManager(
     ({ manifest }) => manifest,
   );
   let configuration: ConfigurationState = { status: "loading" };
+  const lazyBundledIds = new Set(
+    [...bundled, ...builtIn]
+      .filter(({ module, load }) => !module && !!load)
+      .map(({ manifest }) => manifest.id),
+  );
+  const loadedBundled = new Set<string>();
+  const loadModule = createModuleLoader(
+    Object.fromEntries(
+      [...bundled, ...builtIn].flatMap(({ manifest, module, load }) => {
+        const source = module ?? load;
+        return source ? [[manifest.id, source] as const] : [];
+      }),
+    ),
+    storage.readModule,
+  );
+  let preloading = false;
+  let pendingKey: string | null = null;
+  let reconcileSeq = 0;
   const runtime = new PluginRuntime(
     ctx,
-    createModuleLoader(
-      Object.fromEntries(
-        [...bundled, ...builtIn].map(({ manifest, module }) => [
-          manifest.id,
-          module,
-        ]),
-      ),
-      storage.readModule,
-    ),
+    loadModule,
     undefined,
-    // Reading, or retrying a read that failed: recovery the user must act on
-    // is settled.
+    // Reading, preloading enabled lazy chunks, or retrying a read that failed:
+    // recovery the user must act on is settled.
     () =>
       configuration.status === "loading" ||
+      preloading ||
       (configuration.status === "recovery" && !configuration.canReset),
   );
   let busy = false;
@@ -117,15 +129,60 @@ export function createPluginManager(
   const unsubscribe = runtime.subscribe(publish);
 
   function accept(next: StorageResult) {
-    if (JSON.stringify(configuration) === JSON.stringify(next) && !refreshError)
+    const nextKey = JSON.stringify(next);
+    if (nextKey === pendingKey && !refreshError) return;
+    if (nextKey === JSON.stringify(configuration) && !refreshError) {
+      if (preloading) {
+        ++reconcileSeq;
+        pendingKey = null;
+        preloading = false;
+        publish();
+      }
       return;
-    configuration = next;
-    refreshError = null;
-    runtime.reconcile(desiredPlugins());
-    publish();
+    }
+    const desired = desiredPlugins(next);
+    const pendingLazy = desired.filter(
+      (plugin) =>
+        plugin.source === "bundled" &&
+        lazyBundledIds.has(plugin.manifest.id) &&
+        !loadedBundled.has(plugin.manifest.id),
+    );
+    const seq = ++reconcileSeq;
+    if (!pendingLazy.length) {
+      pendingKey = null;
+      preloading = false;
+      configuration = next;
+      refreshError = null;
+      runtime.reconcile(desired);
+      publish();
+      return;
+    }
+    pendingKey = nextKey;
+    preloading = true;
+    // Load enabled lazy bundled chunks in parallel before committing
+    // configuration and reconciling activation so contributions register in
+    // catalog order and readers never see ready configuration without activations.
+    void Promise.allSettled(
+      pendingLazy.map((plugin) =>
+        withTimeout(
+          loadModule(plugin),
+          "Plugin loading timed out",
+          10_000,
+        ).then(() => {
+          loadedBundled.add(plugin.manifest.id);
+        }),
+      ),
+    ).then(() => {
+      if (closed || seq !== reconcileSeq) return;
+      pendingKey = null;
+      preloading = false;
+      configuration = next;
+      refreshError = null;
+      runtime.reconcile(desiredPlugins());
+      publish();
+    });
   }
-  function desiredPlugins() {
-    const current = configuration;
+  function desiredPlugins(current: ConfigurationState = configuration) {
     const optional =
       current.status === "ready"
         ? current.catalog.plugins.filter(

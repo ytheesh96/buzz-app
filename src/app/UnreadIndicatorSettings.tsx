@@ -23,7 +23,7 @@ export function UnreadIndicatorSettings({
         <p className="text-body-sm text-subtle">
           {state.permission === "unavailable"
             ? "Dock badges require a bundled macOS app and aren’t available from the development server."
-            : "Shows a dot for unread activity in the selected community. It doesn’t show a message count."}
+            : "Shows a dot for unread activity in the selected community. An enabled plugin can replace it with its own attention count."}
         </p>
         {state.permission !== "unavailable" && (
           <p role="status" className="text-body-sm text-muted">
@@ -34,10 +34,8 @@ export function UnreadIndicatorSettings({
                     "Allow notifications and badges to show the unread dot.",
                   setup: "Set up Dock badges to show the unread dot.",
                   enabled: "Buzz can show Dock badges.",
-                  disabled:
-                    "Dock badges are off. Turn them on in macOS System Settings.",
-                  denied:
-                    "Notifications are off. Turn them on in macOS System Settings.",
+                  disabled: "Dock badges for Buzz are off in System Settings.",
+                  denied: "Notifications for Buzz are off in System Settings.",
                 }[state.permission]}
           </p>
         )}
@@ -53,6 +51,12 @@ export function UnreadIndicatorSettings({
                 {state.permission === "setup"
                   ? "Set up Dock badges"
                   : "Allow notifications and badges"}
+              </Button>
+            )}
+            {(state.permission === "disabled" ||
+              state.permission === "denied") && (
+              <Button type="button" onClick={indicator.openSettings}>
+                Open System Settings
               </Button>
             )}
             <Button

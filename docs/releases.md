@@ -58,13 +58,20 @@ install, or restart. Use **Check for updates**, or wait for the next hourly chec
 The choice is unavailable during download or installation. Checks already in
 flight cannot offer an update from the old channel after a switch.
 
-Only versions newer than the running version are offered. Switching from a
-beta to stable therefore waits until the stable feed has a newer version;
-it does not downgrade the app or its local data. An unsupported saved channel
-or unreadable choice pauses checks until the user selects a supported channel.
-A failed save leaves the active choice unchanged and shows an error.
-Builds without `BUZZ_UPDATER_CHANNELS` continue to use their fixed endpoint and
-ignore any saved choice.
+An explicit **Check for updates** can offer a different version from the
+selected channel. Buzz identifies an
+older version before the user chooses to install it, and verifies the package
+with the updater signing key. Automatic checks and fixed-feed builds offer
+only newer releases. When publishing a Beta build, follow the
+[Beta → Stable compatibility rule](../AGENTS.md#product-rules) for shared data.
+An unsupported or unreadable saved choice pauses checks until the user selects
+a supported channel. A failed save keeps the previous choice and shows an error.
+
+Older builds that only support interval timers can lose calendar timer wake
+history when they save an agent record. Buzz offers an older release only when
+the feed has a top-level JSON field `"preservesCalendarTimerHistory": true`.
+Set it only for a verified release that preserves this history on ordinary
+saves. Older releases without confirmation stay unavailable for installation.
 
 ## Previews
 

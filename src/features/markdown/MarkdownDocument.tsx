@@ -5,6 +5,7 @@ import {
   useContext,
   useLayoutEffect,
   useMemo,
+  useState,
   type ComponentPropsWithoutRef,
   type ReactElement,
   type ReactNode,
@@ -21,12 +22,19 @@ import type {
 import { MessageLink } from "../conversation/MessageLink";
 import { labelText } from "../messages/label-text";
 import { recentResults } from "../messages/markdown-preparation";
+import { ImageIcon } from "../../shared/design-system/icons";
 import type { RelaySession } from "../relay/session";
+import { safeMessageUrl } from "../relay/message-content";
 import {
   CodeFence,
   flushOverflowChecks,
   observeTableOverflowBatched,
 } from "./code-blocks";
+import type { Parent, Root } from "mdast";
+import {
+  MARKDOWN_IMAGE_LIMIT,
+  type MarkdownImageOptions,
+} from "./image-options";
 import { isGfmOnlySyntax, parseGfm, remarkCachedTree } from "./parse-cache";
 import type { MarkdownProfile } from "./profiles";
 import styles from "./Markdown.module.css";
@@ -39,6 +47,8 @@ export type MarkdownCapabilities = Readonly<{
   /** Routes links through `MessageLink`; without it links open externally. */
   openLink?: ((url: string) => boolean) | undefined;
   session?: RelaySession | undefined;
+  /** Enables HTTPS images, using the session for authenticated relay media. */
+  images?: MarkdownImageOptions | undefined;
   /** Plugin code-block renderers; without them blocks stay plain. */
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
   /** A copy action on code blocks. */
@@ -56,6 +66,86 @@ type CodeCapabilities = Readonly<{
 
 const LinkCapabilitiesContext = createContext<LinkCapabilities>({});
 const CodeCapabilitiesContext = createContext<CodeCapabilities>({});
+const ImageCapabilitiesContext = createContext<
+  MarkdownImageOptions | undefined
+>(undefined);
+
+export function MarkdownImage({
+  src,
+  alt,
+  title,
+  images,
+}: {
+  src?: string | undefined;
+  alt?: string | undefined;
+  title?: string | undefined;
+  images?: MarkdownImageOptions | undefined;
+}) {
+  const safe = images && src ? safeMessageUrl(src) : undefined;
+  const source = safe && (images?.session ? images.session.media(safe) : safe);
+  if (!source)
+    return alt ? <span className={styles.imageAlt}>{alt}</span> : null;
+  if (source === safe && images?.hideDirect)
+    return <HiddenMarkdownImage source={source} alt={alt} />;
+  return (
+    <MarkdownImagePreview
+      key={source}
+      source={source}
+      alt={alt}
+      title={title}
+    />
+  );
+}
+
+function HiddenMarkdownImage({
+  source,
+  alt,
+}: {
+  source: string;
+  alt: string | undefined;
+}) {
+  const label = alt?.trim();
+  return (
+    <span className={`${styles.imagePlaceholder} text-caption`}>
+      <span className={styles.imagePlaceholderContent}>
+        <ImageIcon size={16} aria-hidden="true" />
+        <span className={styles.imagePlaceholderDetails}>
+          <span>{label || "Image hidden"}</span>
+          <bdi className="text-metadata">{new URL(source).host}</bdi>
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function MarkdownImagePreview({
+  source,
+  alt,
+  title,
+}: {
+  source: string;
+  alt: string | undefined;
+  title: string | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    <span className={styles.imageAlt}>
+      {alt?.trim() ? alt : "Image unavailable"}
+    </span>
+  ) : (
+    <img
+      className={styles.image}
+      src={source}
+      alt={alt ?? ""}
+      title={title}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
 
 const SCALES: Record<HeadingScale, string | undefined> = {
   message: styles.message,
@@ -76,6 +166,7 @@ export function MarkdownTable({
 export const sharedComponents: Components = {
   a: function SharedLink({ href, children }) {
     const { openLink, session } = useContext(LinkCapabilitiesContext);
+    const showImages = useContext(ImageCapabilitiesContext) !== undefined;
     if (!href) return children;
     if (!openLink)
       return (
@@ -84,7 +175,7 @@ export const sharedComponents: Components = {
         </a>
       );
     // A raw autolink shows its destination's name, as in messages.
-    const label = labelText(children);
+    const label = labelText(children, showImages);
     const raw = label === href;
     return (
       <MessageLink
@@ -98,8 +189,17 @@ export const sharedComponents: Components = {
       </MessageLink>
     );
   },
-  img: ({ alt }) =>
-    alt ? <span className={styles.imageAlt}>{alt}</span> : null,
+  img: function SharedImage({ src, alt, title }) {
+    const images = useContext(ImageCapabilitiesContext);
+    return (
+      <MarkdownImage
+        src={typeof src === "string" ? src : undefined}
+        alt={alt}
+        title={title}
+        images={images}
+      />
+    );
+  },
   pre: function SharedCode(props) {
     const { codeBlocks, copy } = useContext(CodeCapabilitiesContext);
     return <CodeFence {...props} copy={copy} registry={codeBlocks} />;
@@ -136,11 +236,27 @@ const parsedDocuments = recentResults<ReactElement>(
   (key, body) => 2 + documentElementCount(body) + Math.ceil(key.length / 500),
 );
 
+function remarkLimitImages(limit: number) {
+  return (tree: Root) => {
+    let remaining = limit;
+    const visit = (parent: Parent) => {
+      for (const [index, node] of parent.children.entries()) {
+        if (node.type === "image" || node.type === "imageReference") {
+          if (remaining > 0) remaining--;
+          else parent.children[index] = { type: "text", value: node.alt ?? "" };
+        } else if ("children" in node) visit(node);
+      }
+    };
+    visit(tree);
+  };
+}
+
 function renderDocumentBody(
   content: string,
   profile: MarkdownProfile,
   components: Components,
   transform: UrlTransform | undefined,
+  imageLimit: number | undefined,
 ): ReactElement {
   let remarkPlugins: NonNullable<
     Parameters<typeof Markdown>[0]["remarkPlugins"]
@@ -160,6 +276,8 @@ function renderDocumentBody(
   } else {
     remarkPlugins = [...profile.syntax, ...profile.transforms];
   }
+  if (imageLimit !== undefined)
+    remarkPlugins.push([remarkLimitImages, imageLimit]);
   return Markdown({
     remarkPlugins,
     components,
@@ -174,21 +292,29 @@ const MarkdownDocumentBody = memo(function MarkdownDocumentBody({
   profile,
   urlTransform,
   components,
+  imageLimit,
 }: {
   content: string;
   profile: MarkdownProfile;
   urlTransform?: UrlTransform | undefined;
   components: Components;
+  imageLimit: number | undefined;
 }) {
   const transform = urlTransform ?? profile.urlTransform;
   // Per-instance urlTransform closures are memoized by their caller (so `memo`
   // above skips re-renders) and share `parseGfm`; keep `parsedDocuments` free
   // of single-instance closure keys.
   if (urlTransform !== undefined)
-    return renderDocumentBody(content, profile, components, transform);
-  const key = `${objectId(profile)}:${objectId(components)}\0${content}`;
+    return renderDocumentBody(
+      content,
+      profile,
+      components,
+      transform,
+      imageLimit,
+    );
+  const key = `${objectId(profile)}:${objectId(components)}:${imageLimit ?? ""}\0${content}`;
   return parsedDocuments(key, () =>
-    renderDocumentBody(content, profile, components, transform),
+    renderDocumentBody(content, profile, components, transform, imageLimit),
   );
 });
 
@@ -203,6 +329,7 @@ export function MarkdownDocument({
   capabilities,
   scale,
   className,
+  imageLimit = MARKDOWN_IMAGE_LIMIT,
 }: {
   content: string;
   profile: MarkdownProfile;
@@ -213,6 +340,8 @@ export function MarkdownDocument({
   scale: HeadingScale;
   /** The host's layout and spacing only. */
   className?: string | undefined;
+  /** The remaining preview budget when rendering part of a document. */
+  imageLimit?: number;
 }): ReactElement {
   useLayoutEffect(() => {
     flushOverflowChecks();
@@ -221,6 +350,9 @@ export function MarkdownDocument({
   const session = capabilities?.session;
   const codeBlocks = capabilities?.codeBlocks;
   const copy = capabilities?.copy;
+  const showImages = capabilities?.images !== undefined;
+  const imageSession = capabilities?.images?.session;
+  const hideDirect = capabilities?.images?.hideDirect;
   const linkCaps = useMemo<LinkCapabilities>(
     () => ({ openLink, session }),
     [openLink, session],
@@ -228,6 +360,10 @@ export function MarkdownDocument({
   const codeCaps = useMemo<CodeCapabilities>(
     () => ({ codeBlocks, copy }),
     [codeBlocks, copy],
+  );
+  const imageCaps = useMemo<MarkdownImageOptions | undefined>(
+    () => (showImages ? { session: imageSession, hideDirect } : undefined),
+    [showImages, imageSession, hideDirect],
   );
   return (
     <div
@@ -237,12 +373,15 @@ export function MarkdownDocument({
     >
       <LinkCapabilitiesContext value={linkCaps}>
         <CodeCapabilitiesContext value={codeCaps}>
-          <MarkdownDocumentBody
-            content={content}
-            profile={profile}
-            urlTransform={urlTransform}
-            components={components}
-          />
+          <ImageCapabilitiesContext value={imageCaps}>
+            <MarkdownDocumentBody
+              content={content}
+              profile={profile}
+              urlTransform={urlTransform}
+              components={components}
+              imageLimit={showImages ? imageLimit : undefined}
+            />
+          </ImageCapabilitiesContext>
         </CodeCapabilitiesContext>
       </LinkCapabilitiesContext>
     </div>
