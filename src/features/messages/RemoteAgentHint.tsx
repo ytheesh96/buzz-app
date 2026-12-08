@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { remoteExecutionDetail } from "../agents/execution-location";
-import { useRemoteMachineForAgent } from "../agents/remote-machines";
+import { useAgentHostLocation } from "../agents/agent-host-location";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import type { ComposerSession } from "./composer-session";
 import { CloudIcon } from "../../shared/design-system/icons";
@@ -19,8 +19,8 @@ type RemoteAgentProps = {
 function useRemoteDetail({ session, viewer, pubkey }: RemoteAgentProps) {
   const choices =
     viewer && viewer === session?.viewer ? session?.agentChoices : undefined;
-  const machine = useRemoteMachineForAgent(pubkey);
-  return useSyncExternalStore(
+  const location = useAgentHostLocation(pubkey);
+  const detail = useSyncExternalStore(
     choices?.subscribe ?? noSubscribe,
     () => {
       const agent = choices
@@ -29,18 +29,31 @@ function useRemoteDetail({ session, viewer, pubkey }: RemoteAgentProps) {
       return remoteExecutionDetail(
         agent?.execution,
         agent?.runtime,
-        machine?.name,
+        location.local ? undefined : location.machineName,
       );
     },
     () => undefined,
   );
+  if (!detail) return undefined;
+  // A buzz-host agent on the computer this app runs on is not remote.
+  return location.local
+    ? {
+        label: location.label,
+        detail: location.machineName
+          ? `Runs on this computer (${location.machineName})`
+          : "Runs on this computer",
+        local: true,
+      }
+    : { label: location.label, detail, local: false };
 }
 
 export function RemoteWorkIcon({
   active,
   ...props
 }: RemoteAgentProps & { active: boolean }) {
-  return useRemoteDetail(props) ? (
+  // The cloud marks work running elsewhere; this computer's agents have none.
+  const remote = useRemoteDetail(props);
+  return remote && !remote.local ? (
     <CloudIcon
       className={iconStyles.cloud}
       data-active={active || undefined}
@@ -51,16 +64,16 @@ export function RemoteWorkIcon({
 }
 
 export function RemoteAgentHint(props: RemoteAgentProps) {
-  const detail = useRemoteDetail(props);
-  return detail ? (
-    <Tooltip content={detail}>
+  const remote = useRemoteDetail(props);
+  return remote ? (
+    <Tooltip content={remote.detail}>
       <span
         className={styles.authorOwner}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need access to the execution details in the tooltip.
         tabIndex={0}
       >
         <span aria-hidden="true">· </span>
-        Remote
+        {remote.label}
       </span>
     </Tooltip>
   ) : null;
