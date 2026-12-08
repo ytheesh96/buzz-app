@@ -30,6 +30,7 @@ import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { Select } from "../../shared/design-system/ui/Select";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
+import { pluginAgentUi } from "./plugin-agent-ui";
 
 export const inject = [
   "pages",
@@ -71,6 +72,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ModelPicker,
       AgentInstructions,
       AgentSaveButton,
+      // Local patch: Switch, Menu, EmptyState, ProfileAvatar, AttentionSonar,
+      // a few icons and the Attention tab's layout classes, so an agent tab
+      // can match Buzz's Attention tab (buzz-host's Orchestrator tab does).
+      ...pluginAgentUi(relay),
     }),
   );
   ctx.provide("publishedActivity", {
