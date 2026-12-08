@@ -3,6 +3,7 @@ import { registerAttention } from "../../features/agents/attention-command";
 import { registerDiscovery } from "../../features/agents/attention-discovery";
 import { registerDecideTool } from "../../features/decisions/agent-tool";
 import { AgentsPage } from "./AgentsPage";
+import { AgentMcpServers } from "./AgentMcpServers";
 import { AgentCardAttachment, isAgentCard } from "./AgentCardAttachment";
 import {
   AgentCardLink,
@@ -57,10 +58,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // and creation fields, as Buzz's built-in harnesses compose them (Harness,
   // Model and Thinking rows in a SettingsGroup, AgentInstructions, the shared
   // save bar), read with ctx.reflect.get("agentUi"). Props as in buzz-app.
+  // Version 2 adds AgentMcpServers, with a `backend` for agents whose MCP
+  // servers live where they run; every version 1 key stays.
   ctx.provide(
     "agentUi",
     Object.freeze({
-      version: 1,
+      version: 2,
+      AgentMcpServers,
       SettingsGroup,
       PreferenceRow,
       Select,
