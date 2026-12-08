@@ -933,14 +933,22 @@ function Timeline({
     [queries, channelId, extensions?.timelineItems, canOpenLink, openViewLink],
   );
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
+  // The latest message a live bubble answers. A membership notice is not one:
+  // "Agent added by you" lands just after the request that added the agent, and
+  // the request's live bubble above it already shows that work, so the cue at
+  // the end must not show it a second time.
+  const latestWorkMessage = newestRow(
+    rows,
+    (row) => row.audience !== "agents" && !row.membership,
+  );
   // The composer's working status follows the same latest message as the cue.
-  useLatestMessageName(queries, channelId, undefined, lastPublicMessage?.id);
+  useLatestMessageName(queries, channelId, undefined, latestWorkMessage?.id);
   const liveAgents = useLiveConversationAgents(
     queries,
     channelId,
     undefined,
     false,
-    lastPublicMessage?.id,
+    latestWorkMessage?.id,
   );
   const intent = useRef(0);
   // Keep expansion pending with scroll restoration until the saved row arrives.
@@ -3037,7 +3045,7 @@ function Timeline({
           inFlow
           session={queries}
           channelId={channelId}
-          latestMessageId={lastPublicMessage?.id}
+          latestMessageId={latestWorkMessage?.id}
           previousAuthor={
             lastPublicMessage && !lastPublicMessage.membership
               ? lastPublicMessage.authorId

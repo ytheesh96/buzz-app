@@ -468,6 +468,84 @@ it.each([
 );
 
 it.each([
+  ["a membership notice", true, undefined],
+  ["a newer message", false, "Reading notes.txt"],
+])(
+  "shows a request's live work once when %s follows it",
+  (_case, membership, cue) => {
+    const { owner, content } = activityFixture();
+    try {
+      const request: ChannelMessage = {
+        id: "request",
+        channelId: "alpha",
+        authorId: "viewer",
+        createdAt: 100,
+        content: "Here are my notes",
+        mentions: [],
+        attachments: [],
+        reactions: [],
+        participants: [],
+        replyCount: 0,
+      };
+      // Starting a chat with an agent adds it just after the first request:
+      // the relay's "agent added by you" notice is the newest row.
+      const after: ChannelMessage = membership
+        ? {
+            ...request,
+            id: "added",
+            authorId: "viewer",
+            createdAt: 101,
+            content: "",
+            membership: {
+              type: "member_joined",
+              actor: "viewer",
+              target: "agent",
+            },
+          }
+        : { ...request, id: "newer", createdAt: 101, content: "Newer" };
+      const activity = owner.session.agentActivity.snapshot();
+      const snapshot = {
+        ...activity,
+        local: [
+          {
+            scope: "test",
+            agent: "agent",
+            channelId: "alpha",
+            messageId: "request",
+            threadRootId: "request",
+            state: "working" as const,
+            startedAt: 1,
+            step: { tool: "Read", target: "notes.txt" },
+          },
+        ],
+      };
+      const queries = {
+        ...owner.session,
+        agentActivity: {
+          ...owner.session.agentActivity,
+          snapshot: () => snapshot,
+        },
+      };
+      render(
+        <ActivityIndicatorPresentation>
+          <TypingPresentation active>
+            <LiveBubble session={queries} messageId="request" />
+            {content([request, after], undefined, true, queries)}
+          </TypingPresentation>
+        </ActivityIndicatorPresentation>,
+      );
+      const cues = screen.queryAllByRole("button", {
+        name: /^(Activity: .*working|Reading notes\.txt)$/,
+      });
+      if (!cue) expect(cues).toHaveLength(0);
+      else expect(screen.getByRole("button", { name: cue })).toBeVisible();
+    } finally {
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
   { anchor: "activity-8", expanded: true },
   { anchor: "activity-0", expanded: true },
 ])(
