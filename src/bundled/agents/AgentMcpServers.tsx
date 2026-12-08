@@ -6,7 +6,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DotsThreeIcon, PlusIcon } from "../../shared/design-system/icons";
+import {
+  DotsThreeIcon,
+  PlusIcon,
+  XIcon,
+} from "../../shared/design-system/icons";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -803,8 +807,9 @@ export function AgentMcpServers({
 }
 
 /** Which of a server's tools the agent gets: every one, only those picked,
- * or all but those. The names come from `backend.toolNames` for a saved
- * server; any can be typed, with `*` and `?` as wildcards. */
+ * or all but those. A saved server's known tools (`backend.toolNames`) are
+ * checkboxes; other names, and patterns with `*` and `?`, are added as
+ * chips. */
 function ToolsDisclosure({
   draft: d,
   server,
@@ -856,6 +861,24 @@ function ToolsDisclosure({
         "\n",
       ),
     });
+  // Known tools are checkboxes; any other picked name, such as a wildcard,
+  // is a chip.
+  const known = found ?? [];
+  const patterns = picked.filter((n) => !known.includes(n));
+  const [typed, setTyped] = useState("");
+  const wanting = typed.trim();
+  const typedProblem = !wanting
+    ? undefined
+    : !TOOL.test(wanting)
+      ? "Use letters, numbers, ., :, /, -, _, * and ? in tool names"
+      : picked.length >= MAX_TOOLS && !picked.includes(wanting)
+        ? `List at most ${MAX_TOOLS} tools`
+        : undefined;
+  const add = () => {
+    if (!wanting || typedProblem) return;
+    if (!picked.includes(wanting)) pick(wanting, true);
+    setTyped("");
+  };
   const summary =
     d.toolMode === "all"
       ? "All tools"
@@ -883,24 +906,16 @@ function ToolsDisclosure({
         />
         {d.toolMode !== "all" && (
           <>
-            {!server ? (
-              <p className="m-0 text-caption text-subtle">
-                Save the server to pick from its tools, or type their names.
-              </p>
-            ) : loading ? (
+            {loading ? (
               <p role="status" className="m-0 text-caption text-subtle">
                 Listing its tools…
               </p>
-            ) : failed ? (
-              <p className="m-0 text-caption text-subtle">
-                {`Couldn't list its tools (${failed}). Type their names.`}
-              </p>
-            ) : found?.length ? (
+            ) : known.length ? (
               <fieldset
                 aria-label="Tools"
                 className="m-0 flex max-h-48 min-w-0 flex-col gap-1 overflow-y-auto border-0 p-0"
               >
-                {found.map((name) => (
+                {known.map((name) => (
                   <Checkbox
                     key={name}
                     size="sm"
@@ -913,20 +928,69 @@ function ToolsDisclosure({
               </fieldset>
             ) : (
               <p className="m-0 text-caption text-subtle">
-                {load
-                  ? "No tools known yet: it lists them once a session starts it. Type their names."
-                  : "Type the tools' names."}
+                {failed
+                  ? `Couldn't list its tools (${failed}). Add their names below.`
+                  : load
+                    ? "Its tools are listed here once the server has run. Until then, add their names."
+                    : "Add the tools' names."}
               </p>
             )}
-            <Textarea
-              aria-label="Tool names, one per line"
-              placeholder="Tool names, one per line (* matches any)"
-              value={d.tools}
-              disabled={disabled}
-              onChange={(e) =>
-                onChange({ toolMode: d.toolMode, tools: e.target.value })
-              }
-            />
+            {patterns.length > 0 && (
+              <ul
+                aria-label={known.length ? "Patterns" : "Tool names"}
+                className="m-0 flex list-none flex-wrap gap-1 p-0"
+              >
+                {patterns.map((name) => (
+                  <li key={name}>
+                    <Badge>
+                      <span className="font-mono">{name}</span>
+                      <button
+                        type="button"
+                        className="-me-1 ms-1 inline-flex cursor-default items-center border-0 bg-transparent p-0 text-subtle hover:text-primary disabled:opacity-50"
+                        aria-label={`Remove ${name}`}
+                        disabled={disabled}
+                        onClick={() => pick(name, false)}
+                      >
+                        <XIcon aria-hidden="true" className="size-3" />
+                      </button>
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={known.length ? "Add pattern" : "Add tool"}
+                controlSize="sm"
+                placeholder={
+                  known.length
+                    ? "Add a pattern, such as archive_*"
+                    : "Add a tool name or pattern, such as archive_*"
+                }
+                value={typed}
+                disabled={disabled}
+                autoCapitalize="off"
+                autoComplete="off"
+                spellCheck={false}
+                onValueChange={(value) => setTyped(value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  add();
+                }}
+              />
+              <Button
+                variant="subtle"
+                size="sm"
+                disabled={disabled || !wanting || Boolean(typedProblem)}
+                onClick={add}
+              >
+                Add
+              </Button>
+            </div>
+            {typedProblem && (
+              <p className="m-0 text-caption text-subtle">{typedProblem}</p>
+            )}
           </>
         )}
       </div>
