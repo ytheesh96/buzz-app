@@ -173,10 +173,12 @@ import {
   type ProviderConfig,
 } from "./gateway";
 import {
+  codexTools,
   EMPTY_LIST,
   type McpInherited,
   type McpList,
   mcpFailureNote,
+  mcpToolNames,
   mcpValues,
   mcpPaused,
   reportMcpFailures,
@@ -4363,6 +4365,7 @@ export class CodexRuntime {
           startList(settings, Object.keys(own));
     const on = new Set(list?.enabledInherited);
     const values = list?.servers.length ? await mcpValues(agent.pubkey) : {};
+    const known = mcpToolNames(agent.pubkey);
     const mcp = {
       ...Object.fromEntries(
         Object.entries(own).map(([name, server]) => [
@@ -4385,8 +4388,17 @@ export class CodexRuntime {
         (list?.servers ?? []).map((s) => [
           s.name,
           s.transport === "stdio"
-            ? { command: s.command, args: s.args, env: valuesOf(s, values) }
-            : { url: s.url, http_headers: valuesOf(s, values) },
+            ? {
+                command: s.command,
+                args: s.args,
+                env: valuesOf(s, values),
+                ...codexTools(s, known[s.name]),
+              }
+            : {
+                url: s.url,
+                http_headers: valuesOf(s, values),
+                ...codexTools(s, known[s.name]),
+              },
         ]),
       ),
     };
