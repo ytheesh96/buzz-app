@@ -1,3 +1,4 @@
+import { freezeArray } from "../../shared/freeze-array";
 import {
   Channel,
   invoke,
@@ -524,7 +525,7 @@ export function createLocalBuzzHostController(
     adoptedMachineId: null,
     attested: false,
     download: null,
-    logs: Object.freeze([]),
+    logs: freezeArray([]),
     error: null,
     note: desktop ? null : "Local Buzz Host requires the Buzz desktop app.",
     tailscalePending: false,

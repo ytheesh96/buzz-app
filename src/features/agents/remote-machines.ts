@@ -1,3 +1,4 @@
+import { freezeArray } from "../../shared/freeze-array";
 import { useSyncExternalStore } from "react";
 import {
   irohTunnelDisconnect,
@@ -569,7 +570,7 @@ function writeMachinesToStorage(
   syncLegacyKeys(store, machines, preferredId);
   cachedMachinesRaw = serialized;
   cachedMachines = machines.length
-    ? Object.freeze([...machines])
+    ? freezeArray([...machines])
     : EMPTY_MACHINES;
   dispatchLocalEvent(REMOTE_MACHINES_CHANGED);
 }
