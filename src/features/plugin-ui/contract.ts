@@ -84,8 +84,8 @@ export type PluginDialogProps = Readonly<{
   children?: ReactNode;
   /** Footer buttons: Cancel first, then the completing action. */
   actions?: ReactNode;
-  /** Default `default`. */
-  size?: "compact" | "default" | undefined;
+  /** Default `default`. `wide` suits a detail view with lists or tables. */
+  size?: "compact" | "default" | "wide" | undefined;
   /** Default `true`. Set `false` when it holds a draft that a stray click would lose. */
   dismissOnOutsideClick?: boolean | undefined;
   /** Blocks every way of dismissing it, for example while saving. */
@@ -121,6 +121,99 @@ export type PluginMenuProps = Readonly<
   )
 >;
 
+/**
+ * A row in the Plugins page's list: icon, bold name with badges, description,
+ * an optional meta line, and actions at its end. The row is one button; keep
+ * `icon`, `badges`, `description` and `meta` non-interactive and put controls
+ * in `actions`. Place rows in a `SettingsGroup`.
+ */
+export type PluginListRowProps = Readonly<{
+  title: ReactNode;
+  /** Shown framed like a plugin icon; an `<img>` fills the frame. */
+  icon?: ReactNode;
+  /** After the name, e.g. a small status Badge. */
+  badges?: ReactNode;
+  description?: ReactNode;
+  /** A quieter line under the description (who made it, where it runs). */
+  meta?: ReactNode;
+  /** Buttons, Switches or a Menu at the row's end. */
+  actions?: ReactNode;
+  onClick?: (() => void) | undefined;
+  /** Marks the row whose details are open. */
+  selected?: boolean | undefined;
+  /** Dims the row, like a disabled plugin. */
+  muted?: boolean | undefined;
+  /** Default `default`. `compact` fits a narrow side panel. */
+  density?: "default" | "compact" | undefined;
+  "aria-label"?: string | undefined;
+}>;
+
+/** A quiet boundary for related rows, as on the Plugins page. */
+export type PluginSettingsGroupProps = Readonly<{
+  children?: ReactNode;
+  /** Default `rows`. `cards` gives each child its own bordered card. */
+  layout?: "rows" | "form" | "cards" | undefined;
+}>;
+
+/** Row content only (icon, label, description, trailing text) for a parent that owns the action. */
+export type PluginChoiceRowProps = Readonly<{
+  label: ReactNode;
+  description?: ReactNode;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+}>;
+
+/** A section heading, like a Plugins page category, with optional actions at its end. */
+export type PluginSectionHeaderProps = Readonly<{
+  title: ReactNode;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  id?: string | undefined;
+  /** Default `3`. */
+  level?: 3 | 4 | undefined;
+}>;
+
+export type PluginEmptyStateProps = Readonly<{
+  icon: ReactNode;
+  title: string;
+  description?: ReactNode;
+  action?: ReactNode;
+  /** Default `card`. `none` inside a surface that already frames it. */
+  frame?: "card" | "none" | undefined;
+}>;
+
+/** Non-interactive metadata. */
+export type PluginBadgeProps = Readonly<{
+  children?: ReactNode;
+  /** Default `neutral`. */
+  tone?: "neutral" | "success" | undefined;
+}>;
+
+export type PluginSearchFieldProps = Readonly<{
+  value: string;
+  onValueChange: (value: string) => void;
+  /** The accessible name. Default "Search". */
+  label?: string | undefined;
+  placeholder?: string | undefined;
+}>;
+
+export type PluginSegmentedItem = Readonly<{
+  value: string;
+  label: string;
+  disabled?: boolean | undefined;
+}>;
+
+/** A segmented control for two to four exclusive choices; renders no panel. */
+export type PluginSegmentedProps = Readonly<{
+  value: string;
+  items: readonly PluginSegmentedItem[];
+  /** The accessible name of the group. */
+  label: string;
+  onValueChange: (value: string) => void;
+  /** Default `sm`. */
+  size?: "sm" | "md" | undefined;
+}>;
+
 export type PluginUi = Readonly<{
   Button: (props: PluginButtonProps) => ReactElement;
   Input: (props: PluginInputProps) => ReactElement;
@@ -129,6 +222,19 @@ export type PluginUi = Readonly<{
   Dialog: (props: PluginDialogProps) => ReactElement;
   /** Absent on hosts from before it was added; fall back when it is missing. */
   Menu?: ((props: PluginMenuProps) => ReactElement) | undefined;
+  // The Plugins page's own pieces. Absent on older hosts; check before use.
+  ListRow?: ((props: PluginListRowProps) => ReactElement) | undefined;
+  SettingsGroup?:
+    | ((props: PluginSettingsGroupProps) => ReactElement)
+    | undefined;
+  ChoiceRow?: ((props: PluginChoiceRowProps) => ReactElement) | undefined;
+  SectionHeader?:
+    | ((props: PluginSectionHeaderProps) => ReactElement)
+    | undefined;
+  EmptyState?: ((props: PluginEmptyStateProps) => ReactElement) | undefined;
+  Badge?: ((props: PluginBadgeProps) => ReactElement) | undefined;
+  SearchField?: ((props: PluginSearchFieldProps) => ReactElement) | undefined;
+  Segmented?: ((props: PluginSegmentedProps) => ReactElement) | undefined;
 }>;
 
 declare module "@deepseek-ai/cordis" {

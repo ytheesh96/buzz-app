@@ -15,8 +15,23 @@ import {
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import { Switch } from "../../shared/design-system/ui/Switch";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { InlineHeader } from "../../shared/design-system/ui/Header";
+import { SearchField } from "../../shared/design-system/ui/SearchField";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { Tabs } from "../../shared/design-system/ui/Tabs";
+import { PluginListRow } from "./ListRow";
 import type {
+  PluginBadgeProps,
   PluginButtonProps,
+  PluginChoiceRowProps,
+  PluginEmptyStateProps,
+  PluginSearchFieldProps,
+  PluginSectionHeaderProps,
+  PluginSegmentedProps,
+  PluginSettingsGroupProps,
   PluginDialogProps,
   PluginFieldProps,
   PluginInputProps,
@@ -178,7 +193,7 @@ export const pluginUi: PluginUi = Object.freeze({
         initialFocus={initialFocus(anchor)}
         description={props.description}
         actions={props.actions}
-        size={oneOf(props.size, ["compact", "default"]) ?? "default"}
+        size={oneOf(props.size, ["compact", "default", "wide"]) ?? "default"}
         dismissOnOutsideClick={props.dismissOnOutsideClick !== false}
         preventClose={props.preventClose === true}
       >
@@ -243,6 +258,83 @@ export const pluginUi: PluginUi = Object.freeze({
           })}
         </MenuPopup>
       </MenuRoot>
+    );
+  },
+  ListRow: PluginListRow,
+  SettingsGroup: (props: PluginSettingsGroupProps) => (
+    <SettingsGroup
+      layout={oneOf(props.layout, ["rows", "form", "cards"]) ?? "rows"}
+    >
+      {props.children}
+    </SettingsGroup>
+  ),
+  ChoiceRow: (props: PluginChoiceRowProps) => (
+    <ChoiceRow
+      label={props.label}
+      description={props.description}
+      leading={props.leading}
+      trailing={props.trailing}
+    />
+  ),
+  SectionHeader: (props: PluginSectionHeaderProps) => {
+    const id = str(props.id);
+    return (
+      <InlineHeader
+        title={props.title}
+        subtitle={props.subtitle}
+        actions={props.actions}
+        {...(id === undefined ? {} : { id })}
+        level={props.level === 4 ? 4 : 3}
+      />
+    );
+  },
+  EmptyState: (props: PluginEmptyStateProps) => (
+    <EmptyState
+      icon={props.icon}
+      title={str(props.title) ?? ""}
+      description={props.description}
+      action={props.action}
+      frame={props.frame === "none" ? "none" : "card"}
+    />
+  ),
+  Badge: (props: PluginBadgeProps) => (
+    <Badge tone={props.tone === "success" ? "success" : "neutral"}>
+      {props.children}
+    </Badge>
+  ),
+  SearchField: (props: PluginSearchFieldProps) => {
+    const onValueChange = fn(props.onValueChange);
+    return (
+      <SearchField
+        value={str(props.value) ?? ""}
+        onValueChange={(value) => onValueChange?.(value)}
+        label={str(props.label) ?? "Search"}
+        placeholder={str(props.placeholder) ?? "Search"}
+      />
+    );
+  },
+  Segmented: (props: PluginSegmentedProps) => {
+    const onValueChange = fn(props.onValueChange);
+    const items = (Array.isArray(props.items) ? props.items : []).flatMap(
+      (item: unknown) => {
+        if (typeof item !== "object" || item === null) return [];
+        const { value, label, disabled } = item as Record<string, unknown>;
+        const v = str(value);
+        const l = str(label);
+        return v === undefined || l === undefined
+          ? []
+          : [{ value: v, label: l, disabled: disabled === true }];
+      },
+    );
+    return (
+      <Tabs<string>
+        label={str(props.label) ?? ""}
+        variant="segmented"
+        size={oneOf(props.size, ["sm", "md"]) ?? "sm"}
+        value={str(props.value) ?? null}
+        items={items}
+        onValueChange={(value) => onValueChange?.(value)}
+      />
     );
   },
 });

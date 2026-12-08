@@ -68,6 +68,7 @@ import { BackdropsService } from "../features/backdrops/service";
 import { NoticesService } from "../features/notices/service";
 import { SubjectLiftService } from "../features/messages/subject-lift";
 import { pluginUi } from "../features/plugin-ui/service";
+import { machineSections } from "../features/machine-sections/registry";
 import { Context } from "@deepseek-ai/cordis";
 import { BrowserService } from "../features/browser/service";
 import { PagesService } from "../features/pages/service";
@@ -135,6 +136,7 @@ export function createServices() {
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
   ctx.provide("ui", pluginUi);
+  ctx.provide("machineSections", machineSections);
   const accountActions = new AccountActionsService(ctx);
   const conversation = new ConversationService(ctx);
   const settingsCards = new SettingsCardsService(ctx);

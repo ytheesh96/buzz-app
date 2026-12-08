@@ -1,0 +1,53 @@
+@reference "../../shared/styles/globals.css";
+
+/* Additions to the Plugins page row (app/Settings.module.css) for plugin
+   lists: a meta line, rows without actions, and a compact density for a
+   narrow side panel such as the Machines inspector. */
+
+.meta {
+  display: block;
+  overflow: hidden;
+  color: var(--text-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  @apply text-caption;
+}
+
+.row[data-actions="none"] {
+  padding-right: var(--settings-group-inset);
+}
+
+.row[data-density="compact"] {
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  padding-right: calc(3.5rem + var(--settings-group-inset));
+}
+
+.row[data-density="compact"][data-actions="none"] {
+  padding-right: var(--settings-group-inset);
+}
+
+.row[data-density="compact"] .icon {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.action[data-density="compact"] {
+  padding-block: var(--space-2);
+}
+
+.row[aria-current="true"] {
+  background: color-mix(in srgb, var(--surface-control) 30%, transparent);
+}
+
+.icon img,
+.icon svg {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* The Plugins page enables only buttons in the overlay; a plugin's Switch
+   or Menu trigger may wrap its button, so enable every direct child. */
+.action > * {
+  pointer-events: auto;
+}

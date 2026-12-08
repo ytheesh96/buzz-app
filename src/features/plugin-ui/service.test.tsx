@@ -290,3 +290,111 @@ it("treats plain-JS values of the wrong type as absent", async () => {
   expect(item).not.toHaveAttribute("aria-disabled");
   await user.click(item);
 });
+
+it("lets a plugin build a list like the Plugins page: rows, a group, a header, an empty state", async () => {
+  const host = new Context();
+  host.provide("ui", pluginUi);
+  const ui = (await readUi(host)) ?? fail("ui was not provided");
+  const {
+    ListRow,
+    SettingsGroup,
+    SectionHeader,
+    EmptyState,
+    Badge,
+    SearchField,
+    Segmented,
+    Switch,
+  } = ui;
+  if (
+    !ListRow ||
+    !SettingsGroup ||
+    !SectionHeader ||
+    !EmptyState ||
+    !Badge ||
+    !SearchField ||
+    !Segmented
+  )
+    throw new Error("Plugins-page pieces missing");
+  const opened = vi.fn();
+  const toggled = vi.fn();
+  const picked = vi.fn();
+  const searched = vi.fn();
+  const user = userEvent.setup();
+  render(
+    h(
+      "div",
+      null,
+      h(SectionHeader, { title: "Servers", subtitle: "On this machine" }),
+      h(
+        SettingsGroup,
+        null,
+        h(ListRow, {
+          title: "GitHub",
+          icon: h("svg", { "data-testid": "mark" }),
+          badges: h(Badge, null, "HTTP"),
+          description: "2 agents · 26 tools",
+          meta: "Runs on omarchy",
+          onClick: opened,
+          "aria-label": "GitHub details",
+          actions: h(Switch, {
+            "aria-label": "GitHub on",
+            onCheckedChange: toggled,
+          }),
+        }),
+        h(ListRow, {
+          title: "Filesystem",
+          density: "compact",
+          muted: true,
+        }),
+      ),
+      h(Segmented, {
+        label: "Runs as",
+        value: "stdio",
+        items: [
+          { value: "stdio", label: "Local command" },
+          { value: "http", label: "HTTP" },
+          { value: 3 as unknown as string, label: "dropped" },
+        ],
+        onValueChange: picked,
+      }),
+      h(SearchField, {
+        label: "Filter tools",
+        value: "",
+        onValueChange: searched,
+      }),
+      h(EmptyState, {
+        icon: h("svg"),
+        title: "No MCP servers yet",
+        description: "Add one",
+      }),
+    ),
+  );
+  expect(screen.getByRole("heading", { name: "Servers" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "GitHub details" }));
+  expect(opened).toHaveBeenCalledTimes(1);
+  // The row's actions are separate controls, not part of the row's button.
+  await user.click(screen.getByRole("switch", { name: "GitHub on" }));
+  expect(toggled).toHaveBeenCalledWith(true);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("2 agents · 26 tools")).toBeInTheDocument();
+  expect(screen.getByText("Runs on omarchy")).toBeInTheDocument();
+  // A row without onClick is not a button.
+  expect(screen.queryByRole("button", { name: /Filesystem/ })).toBeNull();
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Local command",
+    "HTTP",
+  ]);
+  await user.click(screen.getByRole("tab", { name: "HTTP" }));
+  expect(picked).toHaveBeenCalledWith("http");
+  await user.type(screen.getByRole("searchbox", { name: "Filter tools" }), "g");
+  expect(searched).toHaveBeenCalledWith("g");
+  expect(
+    screen.getByRole("heading", { name: "No MCP servers yet" }),
+  ).toBeInTheDocument();
+  // The Switch keeps Base UI's hidden form input; no visible checkbox or select.
+  expect(
+    document.querySelector(
+      'select, input[type=checkbox]:not([aria-hidden="true"])',
+    ),
+  ).toBeNull();
+});
