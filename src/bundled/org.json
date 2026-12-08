@@ -37,6 +37,19 @@
   },
   {
     "manifest": {
+      "id": "local.buzz-host.connectors",
+      "name": "Connectors",
+      "apiVersion": 1,
+      "description": "Add MCP servers once per machine and give them to the self-hosted agents you choose, with secrets kept on the machine and per-agent tool lists.",
+      "discovery": {
+        "category": "agent-tools",
+        "tags": ["self-hosted", "mcp"]
+      }
+    },
+    "enabledByDefault": true
+  },
+  {
+    "manifest": {
       "id": "local.buzz-host.viewport",
       "name": "Viewport",
       "apiVersion": 1,

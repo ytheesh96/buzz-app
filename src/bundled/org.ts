@@ -7,6 +7,7 @@
 // no README.
 import type { PluginManifest, PluginModule } from "../plugins/api";
 import type { BundledPlugin } from "../plugins/manager";
+import * as connectors from "../../plugins/connectors/plugin.js";
 import * as orchestrator from "../../plugins/orchestrator/plugin.js";
 import * as remoteAgents from "../../plugins/remote-agents/plugin.js";
 import * as sharing from "../../plugins/sharing/plugin.js";
@@ -21,6 +22,7 @@ const modules: Readonly<Record<string, PluginModule>> = {
   "local.buzz-host": withSelfHostedProvider(remoteAgents),
   "local.buzz-host.sharing": sharing,
   "local.buzz-host.orchestrator": orchestrator,
+  "local.buzz-host.connectors": connectors,
   "local.buzz-host.viewport": viewport,
 };
 

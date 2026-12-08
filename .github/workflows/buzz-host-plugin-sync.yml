@@ -1,5 +1,5 @@
 # Keeps the bundled buzz-host plugins (plugins/{remote-agents,sharing,
-# orchestrator,viewport}) in step with public ytheesh96/buzz-host main.
+# orchestrator,connectors,viewport}) in step with public ytheesh96/buzz-host main.
 #
 # Every 15 minutes it looks up the newest buzz-host commit that changed a
 # plugin bundle. If `patched` (or the open sync PR) doesn't already carry that
@@ -59,6 +59,7 @@ jobs:
             plugin/plugin.js plugin/manifest.json plugin/README.md plugin/icon.png \
             plugins/sharing/plugin.js plugins/sharing/manifest.json plugins/sharing/README.md plugins/sharing/icon.png \
             plugins/orchestrator/plugin.js plugins/orchestrator/manifest.json plugins/orchestrator/README.md plugins/orchestrator/icon.png \
+            plugins/connectors/plugin.js plugins/connectors/manifest.json plugins/connectors/README.md plugins/connectors/icon.png \
             plugins/viewport/plugin.js plugins/viewport/manifest.json plugins/viewport/README.md plugins/viewport/icon.png \
             tools/sync-public-plugin.sh)"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
