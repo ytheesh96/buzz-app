@@ -1193,6 +1193,17 @@ export type Models = Readonly<{
   /** Send displayed defaults as per-turn picks even when untouched. Opt in only
    * when explicit defaults preserve this provider's running-turn semantics. */
   sendDefaults?: boolean;
+  /** Picks for this conversation are saved as its own setting with the
+   * type's `savePick`, not for the next run only. */
+  savesPicks?: boolean;
+  /** The conversation's saved picks, apart from the defaults in `current`. */
+  saved?: Readonly<{ model?: string; effort?: string }>;
+}>;
+/** A runtime, model and effort pick for one agent's run or conversation. */
+export type ConversationPick = Readonly<{
+  runtime?: string;
+  model?: string;
+  effort?: string;
 }>;
 export type AgentProviderSnapshot = Readonly<{
   readiness: "checking" | "ready" | "attention";
@@ -1394,6 +1405,15 @@ export type AgentType<Config = unknown> = {
     place?: SessionPlace,
     runtime?: string,
   ): Models | Promise<Models>;
+  /** Saves a composer pick as the conversation's own setting, so every later
+   * run there uses it, whoever starts it, and `models` for that place lists it
+   * in `saved`. Only the fields given change; null resets the conversation's
+   * model and effort. Offered where `models` answers `savesPicks`. */
+  savePick?(
+    agent: Agent<Config>,
+    place: SessionPlace,
+    pick: ConversationPick | null,
+  ): Promise<void>;
   /** Offers immediate controls for the agent's session scope: under `channel`
    * a channel's top-level message joins the channel's one session, and under
    * `thread` it starts a thread of its own, with no session to act on. A DM or
@@ -2348,6 +2368,13 @@ export type Agents = {
   hostedAttention(agent: AgentKey): HostedAttention | undefined;
   /** Session controls are available only in the copy holding this agent. */
   sessionState(agent: AgentKey, place: SessionPlace): SessionState;
+  /** Saves a composer pick as the conversation's setting where the agent's
+   * type offers `savePick`; false where it doesn't. */
+  savePick?(
+    agent: AgentKey,
+    place: SessionPlace,
+    pick: ConversationPick | null,
+  ): Promise<boolean>;
   session(
     agent: AgentKey,
     place: SessionPlace,
@@ -7087,6 +7114,18 @@ export class AgentsService extends Service implements Agents {
         this.sessionPlace(agent, type, place),
       ) ?? "unavailable"
     );
+  }
+  async savePick(
+    key: AgentKey,
+    place: SessionPlace,
+    pick: ConversationPick | null,
+  ) {
+    // Only the selected community's agent, as its composer shows it.
+    const agent = this.state.agents.find((item) => item.key === key);
+    const type = agent && this.types().find((kind) => kind.key === agent.type);
+    if (!agent || !type?.savePick) return false;
+    await type.savePick(agent, this.sessionPlace(agent, type, place), pick);
+    return true;
   }
   async session(
     key: AgentKey,
