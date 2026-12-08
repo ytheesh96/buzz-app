@@ -132,6 +132,11 @@ export type {
   OutgoingMessage,
   SendGate,
   TargetOpener,
+  TimelineItem,
+  TimelineItemSource,
+  TimelineNoticePart,
+  TimelineNoticeProps,
+  TimelineScope,
 } from "../features/conversation/contracts";
 export type { RelayData, RelaySnapshot } from "../features/relay/service";
 export type {

@@ -2056,6 +2056,11 @@ button.mediaPreview {
 html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   --link-text: var(--text-link);
 }
+/* A plugin system line's failure word (TimelineNotice). */
+.membership .timelineNoticeDanger {
+  color: var(--text-danger);
+  font-weight: var(--type-weight-medium);
+}
 .membershipPeople {
   max-height: min(20rem, 50vh);
   overflow-y: auto;

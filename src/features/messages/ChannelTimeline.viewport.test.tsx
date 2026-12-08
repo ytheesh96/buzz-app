@@ -1732,3 +1732,61 @@ it("folds a run of relayed messages into one line that opens to each message", (
     owner.dispose();
   }
 });
+
+it("draws a plugin's timeline item after the message it follows, without adding a row", () => {
+  const { owner, content } = activityFixture();
+  const empty = { snapshot: () => [], subscribe: () => () => {} };
+  const source = {
+    id: "lines",
+    title: "Lines",
+    key: "plugin/lines",
+    pluginId: "plugin",
+    revision: "1",
+    items: () => [{ id: "started", at: 0, after: "ask" }],
+    subscribe: () => () => {},
+    component: () => <p>Giraffe started Po</p>,
+  };
+  const sources = [source];
+  const row = (id: string, createdAt: number): ChannelMessage => ({
+    id,
+    channelId: "alpha",
+    authorId: "owner",
+    createdAt,
+    content: id,
+    mentions: [],
+    attachments: [],
+    reactions: [],
+    participants: [],
+    replyCount: 0,
+  });
+  try {
+    render(
+      cloneElement(content([row("ask", 100), row("reply", 200)]), {
+        extensions: {
+          tools: empty,
+          inline: empty,
+          timelineItems: {
+            snapshot: () => sources,
+            subscribe: empty.subscribe,
+          },
+        },
+      }),
+    );
+    const line = screen.getByText("Giraffe started Po");
+    const ask = screen.getByText("ask");
+    const reply = screen.getByText("reply");
+    expect(
+      ask.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      line.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(
+        screen.getByRole("list", { name: "Virtualized messages" }),
+      ).getAllByText(/^(ask|reply)$/),
+    ).toHaveLength(2);
+  } finally {
+    owner.dispose();
+  }
+});

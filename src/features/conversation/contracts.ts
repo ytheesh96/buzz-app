@@ -314,6 +314,67 @@ export type LinkPreviewSettings = Readonly<{
   subscribe(listener: () => void): () => void;
   open(section: string): void;
 }>;
+/** A plugin's line in a conversation's top-level timeline, among its
+ * messages. Items are local presentation: nothing is published, saved or
+ * counted as unread, and they never move the reader. */
+export type TimelineItem = Readonly<{
+  /** Unique among its source's items in this conversation. */
+  id: string;
+  /** When it happened, in Unix milliseconds. Without a loaded `after`
+   * message, it follows the last loaded message sent at or before then. */
+  at: number;
+  /** The message it follows directly, when that message is loaded. */
+  after?: string | undefined;
+  /** The source's own data for its component. */
+  data?: unknown;
+}>;
+/** The conversation a source is asked about. */
+export type TimelineScope = Readonly<{
+  session: RelaySession;
+  channelId: string;
+}>;
+/** Items a plugin adds to conversation timelines. The host asks `items` for
+ * each top-level timeline it shows, and subscribes while it shows it, so a
+ * source can poll only for conversations on screen. `items` must be cheap
+ * and not throw; the host redraws an item when its id, `at`, `after` or
+ * `data` (by identity) changes. Items before
+ * the loaded history appear once the reader loads back to the start; the
+ * host draws nothing for an item whose time it can't place. */
+export type TimelineItemSource = Readonly<{
+  id: string;
+  title: string;
+  items(scope: TimelineScope): readonly TimelineItem[];
+  /** Calls `listener` whenever `items(scope)` may have changed; returns the cleanup. */
+  subscribe(scope: TimelineScope, listener: () => void): () => void;
+  /** Draws one item. Use `ui.TimelineNotice` for the host's system-line look. */
+  component: ComponentType<
+    TargetOpener & TimelineScope & { item: TimelineItem }
+  >;
+}>;
+/** A word or name in a `ui.TimelineNotice`. A part with `onClick` is a
+ * button that reads like a member name in a membership line. */
+export type TimelineNoticePart =
+  | string
+  | Readonly<{
+      text: string;
+      onClick?: (() => void) | undefined;
+      /** Accessible name for a clickable part. */
+      label?: string | undefined;
+      /** `strong`: medium weight, like a name; `danger`: an error word. */
+      tone?: "strong" | "danger" | undefined;
+    }>;
+export type TimelineNoticeProps = Readonly<{
+  session: RelaySession;
+  /** Up to three avatars before the text: profile pictures, else `name`'s initial. */
+  avatars?: readonly Readonly<{
+    pubkey: string;
+    name?: string | undefined;
+    agent?: boolean | undefined;
+  }>[];
+  parts: readonly TimelineNoticePart[];
+  /** Hover text for the whole line. */
+  title?: string | undefined;
+}>;
 export type ConversationExtensions = Readonly<{
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
@@ -330,6 +391,7 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  timelineItems?: ContributionReader<TimelineItemSource>;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the

@@ -83,7 +83,7 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A Team sidebar section | `register({ version: 1, id, title, icon, rows, select })` |
-| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink`, `registerLinkPreview` (a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, DocumentEditor, ImageViewer, ReviewViewer, Chat, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink`, `registerLinkPreview` (a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, `registerTimelineItems` (below), and host components under `ctx.conversation.ui` (Markdown, DocumentEditor, ImageViewer, ReviewViewer, Chat, MembersDialog, Workspace, TimelineNotice) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
@@ -97,6 +97,25 @@ Each line is the main call. Read the types for every field.
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
+
+### Timeline items
+
+`ctx.conversation.registerTimelineItems({ id, title, items, subscribe, component })`
+adds local lines among a conversation's top-level messages, such as "Giraffe
+started Po". Nothing is published: items aren't messages, aren't unread, and
+never move the reader.
+
+- `items({ session, channelId })` returns `{ id, at, after?, data? }[]`. `at`
+  is Unix milliseconds. An item follows its `after` message when that message
+  is loaded, else the last loaded message sent at or before `at`. Items outside
+  the loaded history wait until the reader loads it.
+- `subscribe(scope, listener)` runs while that conversation is on screen; call
+  `listener` when `items(scope)` changes. Poll here, not on every `items` call.
+- `component` gets `item`, `session`, `channelId`, `canOpen` and `open`. Draw
+  `ctx.conversation.ui.TimelineNotice` for the membership-line look: `avatars`
+  (`{ pubkey, name?, agent? }`) and `parts`, strings or `{ text, onClick?,
+  label?, tone? }`; a part with `onClick` reads like a member name. Check that
+  `registerTimelineItems` exists first; older hosts lack it.
 
 In a Solo region, check `ctx.soloNavigation.independentWorkspaces === true`
 before registering a source without `composeWorkspaces: true` when you want
