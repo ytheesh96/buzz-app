@@ -15,9 +15,20 @@ import {
 } from "./desktop.js";
 import { isSelfHostedAgent } from "../self-hosted-agents/config.js";
 
-export { VIEWPORT_PAGE_ID, parseViewportRoute, previewKeys, validateViewportRoute };
+export {
+  VIEWPORT_PAGE_ID,
+  parseViewportRoute,
+  previewKeys,
+  validateViewportRoute,
+};
 
-export const inject = ["react", "agents", "conversation", "pages", "navigation"];
+export const inject = [
+  "react",
+  "agents",
+  "conversation",
+  "pages",
+  "navigation",
+];
 
 export function apply(ctx) {
   const React = ctx.react;
@@ -50,7 +61,10 @@ export function apply(ctx) {
     // elsewhere the component that opens the popup draws it.
     let overlay = false;
     try {
-      scope.pages.registerOverlay({ id: "desktop-popup", component: DesktopPopupHost });
+      scope.pages.registerOverlay({
+        id: "desktop-popup",
+        component: DesktopPopupHost,
+      });
       setOverlayHost();
       overlay = true;
     } catch {}
@@ -80,7 +94,10 @@ export function apply(ctx) {
     }
     // A dot on agent cards while the agent's desktop is running.
     if (typeof scope.agents.registerCardStatus === "function") {
-      scope.agents.registerCardStatus({ id: "desktop-live", component: DesktopStatusDot });
+      scope.agents.registerCardStatus({
+        id: "desktop-live",
+        component: DesktopStatusDot,
+      });
     }
 
     function DesktopTab({ agent }) {

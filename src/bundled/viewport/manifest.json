@@ -8,10 +8,6 @@
   },
   "discovery": {
     "category": "agent-tools",
-    "tags": [
-      "desktop",
-      "vnc",
-      "self-hosted"
-    ]
+    "tags": ["desktop", "vnc", "self-hosted"]
   }
 }

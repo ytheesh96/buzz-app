@@ -8,25 +8,47 @@ import { modelChoices, profileOptions, useModels, useProfiles } from "./ui.js";
 
 export { EMPTY_RECOVERY, normalizeRecoveryDraft };
 /** Runtimes the native runner drives: a backup must be one of these (whatever the harness). */
-export const NATIVE_RUNTIMES = Object.freeze(["claude", "hermes", "antigravity"]);
+export const NATIVE_RUNTIMES = Object.freeze([
+  "claude",
+  "hermes",
+  "antigravity",
+]);
 /** An agent's harness when the server doesn't name one: native for a native runtime, else acp (Codex). */
-export const harnessFor = (agent) => agent?.harness || (NATIVE_RUNTIMES.includes(agent?.runtime) ? "native" : "acp");
+export const harnessFor = (agent) =>
+  agent?.harness ||
+  (NATIVE_RUNTIMES.includes(agent?.runtime) ? "native" : "acp");
 const POLL_MS = 15_000;
 const runtimeTitle = (id) => RUNTIMES.find((r) => r.id === id)?.title ?? id;
 
 export function recoveryChanged(a, b) {
   const x = normalizeRecoveryDraft(a);
   const y = normalizeRecoveryDraft(b);
-  return x.autoResume !== y.autoResume || x.backupRuntime !== y.backupRuntime || x.backupModel.trim() !== y.backupModel.trim() || x.backupProfile !== y.backupProfile;
+  return (
+    x.autoResume !== y.autoResume ||
+    x.backupRuntime !== y.backupRuntime ||
+    x.backupModel.trim() !== y.backupModel.trim() ||
+    x.backupProfile !== y.backupProfile
+  );
 }
 
 /** Backup choices: "None" plus the allowed native runtimes other than the primary. */
 export function backupOptions({ primary, serverInfo } = {}) {
-  const allowed = serverInfo?.role === "guest" && Array.isArray(serverInfo.limits?.allowedRuntimes) && serverInfo.limits.allowedRuntimes.length
-    ? new Set(serverInfo.limits.allowedRuntimes)
-    : null;
-  const runtimes = RUNTIMES.filter((r) => r.id !== primary && (!allowed || allowed.has(r.id)) && NATIVE_RUNTIMES.includes(r.id));
-  return [{ value: "", label: "None (wait for reset)" }, ...runtimes.map((r) => ({ value: r.id, label: r.title }))];
+  const allowed =
+    serverInfo?.role === "guest" &&
+    Array.isArray(serverInfo.limits?.allowedRuntimes) &&
+    serverInfo.limits.allowedRuntimes.length
+      ? new Set(serverInfo.limits.allowedRuntimes)
+      : null;
+  const runtimes = RUNTIMES.filter(
+    (r) =>
+      r.id !== primary &&
+      (!allowed || allowed.has(r.id)) &&
+      NATIVE_RUNTIMES.includes(r.id),
+  );
+  return [
+    { value: "", label: "None (wait for reset)" },
+    ...runtimes.map((r) => ({ value: r.id, label: r.title })),
+  ];
 }
 
 /** "8:00 PM" today, else "Dec 2, 8:00 PM" (local time). */
@@ -35,7 +57,12 @@ export function formatResetClock(ms, now = Date.now(), timeZone) {
   const date = new Date(ms);
   const sameDay = date.toDateString() === new Date(now).toDateString();
   try {
-    return date.toLocaleString("en-US", { ...(timeZone ? { timeZone } : {}), ...(sameDay ? {} : { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+    return date.toLocaleString("en-US", {
+      ...(timeZone ? { timeZone } : {}),
+      ...(sameDay ? {} : { month: "short", day: "numeric" }),
+      hour: "numeric",
+      minute: "2-digit",
+    });
   } catch {
     return date.toISOString();
   }
@@ -52,16 +79,25 @@ export function formatResetRelative(ms, now = Date.now()) {
   left -= hr * 3_600;
   const m = Math.floor(left / 60);
   const s = left - m * 60;
-  const parts = d ? [`${d}d`, hr && `${hr}h`] : hr ? [`${hr}h`, m && `${m}m`] : m ? [`${m}m`] : [`${s}s`];
+  const parts = d
+    ? [`${d}d`, hr && `${hr}h`]
+    : hr
+      ? [`${hr}h`, m && `${m}m`]
+      : m
+        ? [`${m}m`]
+        : [`${s}s`];
   return `in ${parts.filter(Boolean).join(" ")}`;
 }
 
 const holdName = (hold) => {
   const [runtime, kind, rest] = String(hold?.holdKey ?? "").split(":");
   const title = runtimeTitle(hold?.runtime || runtime);
-  if (kind === "family" && rest) return `${title} (${rest === "shared" ? "Claude/GPT models" : rest})`;
-  if (kind === "model" && rest) return `${title} (${rest.replace(/^seven_day_/, "")} weekly)`;
-  if (runtime === "hermes" && rest && rest !== "engine") return `${title} (${rest})`;
+  if (kind === "family" && rest)
+    return `${title} (${rest === "shared" ? "Claude/GPT models" : rest})`;
+  if (kind === "model" && rest)
+    return `${title} (${rest.replace(/^seven_day_/, "")} weekly)`;
+  if (runtime === "hermes" && rest && rest !== "engine")
+    return `${title} (${rest})`;
   return title;
 };
 
@@ -70,23 +106,42 @@ const holdName = (hold) => {
  * label, lines, active, holds, pending, failovers }`.
  */
 export function summarizeRecoveryStatus(status, now = Date.now()) {
-  if (!status) return { tone: "muted", label: "…", lines: [], active: false, holds: [], pending: [], failovers: [] };
+  if (!status)
+    return {
+      tone: "muted",
+      label: "…",
+      lines: [],
+      active: false,
+      holds: [],
+      pending: [],
+      failovers: [],
+    };
   const settings = normalizeRecoveryDraft(status.settings);
-  const holds = (status.holds ?? []).filter((hold) => hold.active !== false && (hold.nextProbeAtMs ?? 0) > now);
+  const holds = (status.holds ?? []).filter(
+    (hold) => hold.active !== false && (hold.nextProbeAtMs ?? 0) > now,
+  );
   const pending = status.pendingResumes ?? [];
   const failovers = status.failovers ?? [];
   const active = holds.length > 0 || pending.length > 0 || failovers.length > 0;
   const lines = [];
   for (const hold of holds) {
-    const when = hold.resetsAtMs ? `resets ${formatResetClock(hold.resetsAtMs, now)} (${formatResetRelative(hold.resetsAtMs, now)})` : hold.exhausted ? "auto-resume paused after retries" : "no reset time given";
+    const when = hold.resetsAtMs
+      ? `resets ${formatResetClock(hold.resetsAtMs, now)} (${formatResetRelative(hold.resetsAtMs, now)})`
+      : hold.exhausted
+        ? "auto-resume paused after retries"
+        : "no reset time given";
     lines.push(`${holdName(hold)} at its usage limit · ${when}`);
   }
   for (const failover of failovers) {
-    lines.push(`${failover.channelId ? "A chat" : "Chat"} on ${runtimeTitle(failover.backup?.runtime)} until ${runtimeTitle(failover.primary?.runtime)} resets`);
+    lines.push(
+      `${failover.channelId ? "A chat" : "Chat"} on ${runtimeTitle(failover.backup?.runtime)} until ${runtimeTitle(failover.primary?.runtime)} resets`,
+    );
   }
   if (pending.length) {
     const next = Math.min(...pending.map((entry) => entry.resumeAtMs));
-    lines.push(`${pending.length} conversation${pending.length === 1 ? "" : "s"} will resume ${formatResetRelative(next, now)} (${formatResetClock(next, now)})`);
+    lines.push(
+      `${pending.length} conversation${pending.length === 1 ? "" : "s"} will resume ${formatResetRelative(next, now)} (${formatResetClock(next, now)})`,
+    );
   }
   let tone = "ok";
   let label = "Ready";
@@ -112,7 +167,8 @@ export function summarizeRecoveryStatus(status, now = Date.now()) {
 const looksTheSame = (drawn, status) =>
   !drawn.error &&
   JSON.stringify(drawn.status) === JSON.stringify(status) &&
-  JSON.stringify(summarizeRecoveryStatus(status, drawn.shownAt)) === JSON.stringify(summarizeRecoveryStatus(status));
+  JSON.stringify(summarizeRecoveryStatus(status, drawn.shownAt)) ===
+    JSON.stringify(summarizeRecoveryStatus(status));
 
 /** `recovery.status` for an agent: loaded once; refreshed every 15s only while something is held, queued or failed over. */
 export function useRecoveryStatus(React, client, pubkey, enabled = true) {
@@ -123,10 +179,19 @@ export function useRecoveryStatus(React, client, pubkey, enabled = true) {
     let controller;
     read.current = () => {
       controller?.abort();
-      const { signal } = (controller = new AbortController());
+      controller = new AbortController();
+      const { signal } = controller;
       client.call("recovery.status", { pubkey }, { signal }).then(
-        (status) => !signal.aborted && setState((prev) => (looksTheSame(prev, status) ? prev : { status, error: "", shownAt: Date.now() })),
-        (e) => !signal.aborted && setState((prev) => ({ ...prev, error: String(e.message ?? e) })),
+        (status) =>
+          !signal.aborted &&
+          setState((prev) =>
+            looksTheSame(prev, status)
+              ? prev
+              : { status, error: "", shownAt: Date.now() },
+          ),
+        (e) =>
+          !signal.aborted &&
+          setState((prev) => ({ ...prev, error: String(e.message ?? e) })),
       );
     };
     read.current();
@@ -140,7 +205,11 @@ export function useRecoveryStatus(React, client, pubkey, enabled = true) {
     if (!enabled || !active) return undefined;
     return whileVisible(() => read.current(), POLL_MS);
   }, [enabled, active]);
-  return { ...state, refresh: () => read.current(), setStatus: (status) => setState({ status, error: "" }) };
+  return {
+    ...state,
+    refresh: () => read.current(),
+    setStatus: (status) => setState({ status, error: "" }),
+  };
 }
 
 export function Switch({ h, on, label, disabled, onToggle }) {
@@ -159,35 +228,64 @@ export function Switch({ h, on, label, disabled, onToggle }) {
       disabled,
       onClick: () => onToggle(!on),
     },
-    h("span", { className: "buzz-switch-thumb", "data-checked": on ? "" : undefined }),
+    h("span", {
+      className: "buzz-switch-thumb",
+      "data-checked": on ? "" : undefined,
+    }),
   );
 }
 
-const HARNESS_HINT = "Quota recovery runs on the native harness; this agent is on the legacy acp harness (Codex, or rolled back with buzz-host harness set <agent> acp). These settings are saved now and apply once the agent runs on native.";
-const AUTO_SUBTITLE = "Automatically continue interrupted turns once the provider's usage window resets. Cancels if you send a message, run /stop, or switch models.";
-const BACKUP_SUBTITLE = "Temporarily route turns to another runtime while the primary is rate-limited, then switch back automatically after reset.";
+const HARNESS_HINT =
+  "Quota recovery runs on the native harness; this agent is on the legacy acp harness (Codex, or rolled back with buzz-host harness set <agent> acp). These settings are saved now and apply once the agent runs on native.";
+const AUTO_SUBTITLE =
+  "Automatically continue interrupted turns once the provider's usage window resets. Cancels if you send a message, run /stop, or switch models.";
+const BACKUP_SUBTITLE =
+  "Temporarily route turns to another runtime while the primary is rate-limited, then switch back automatically after reset.";
 
 /**
  * The "Quota recovery" rows for Buzz's agentUi: the auto-resume switch, the
  * backup runtime, and (with a backup) its Hermes profile and model.
  * `draft` is the whole agent draft; `onChange(quotaRecovery)`.
  */
-export function QuotaRecoveryRows({ React, ui, client, draft, onChange, disabled, serverInfo, harness = "acp", machineId = "" }) {
+export function QuotaRecoveryRows({
+  React,
+  ui,
+  client,
+  draft,
+  onChange,
+  disabled,
+  serverInfo,
+  harness = "acp",
+  machineId = "",
+}) {
   const h = React.createElement;
   const value = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
   const isGuest = serverInfo?.role === "guest";
   const hostRunner = (draft.runner || "host") === "host";
-  const hermesBackup = value.backupRuntime === "hermes" && hostRunner && !isGuest;
-  const { profiles, error: profileError } = useProfiles(React, client, hermesBackup, machineId);
+  const hermesBackup =
+    value.backupRuntime === "hermes" && hostRunner && !isGuest;
+  const { profiles, error: profileError } = useProfiles(
+    React,
+    client,
+    hermesBackup,
+    machineId,
+  );
   const one = (options) => [{ label: "", options }];
-  const set = (patch) => onChange(normalizeRecoveryDraft({ ...value, ...patch }, draft.runtime));
+  const set = (patch) =>
+    onChange(normalizeRecoveryDraft({ ...value, ...patch }, draft.runtime));
   return h(
     React.Fragment,
     null,
     h(ui.PreferenceRow, {
       title: "Auto-resume after quota reset",
       subtitle: AUTO_SUBTITLE,
-      trailing: h(Switch, { h, on: value.autoResume, label: "Auto-resume after quota reset", disabled, onToggle: (autoResume) => set({ autoResume }) }),
+      trailing: h(Switch, {
+        h,
+        on: value.autoResume,
+        label: "Auto-resume after quota reset",
+        disabled,
+        onToggle: (autoResume) => set({ autoResume }),
+      }),
     }),
     h(ui.Select, {
       label: "Backup runtime on quota hold",
@@ -196,7 +294,8 @@ export function QuotaRecoveryRows({ React, ui, client, draft, onChange, disabled
       disabled,
       description: BACKUP_SUBTITLE,
       groups: one(backupOptions({ primary: draft.runtime, serverInfo })),
-      onValueChange: (backupRuntime) => set({ backupRuntime, backupModel: "", backupProfile: "" }),
+      onValueChange: (backupRuntime) =>
+        set({ backupRuntime, backupModel: "", backupProfile: "" }),
     }),
     hermesBackup &&
       h(ui.Select, {
@@ -204,9 +303,12 @@ export function QuotaRecoveryRows({ React, ui, client, draft, onChange, disabled
         variant: "preference",
         value: value.backupProfile,
         disabled: disabled || profiles === undefined,
-        ...(profileError ? { description: `Profile list unavailable: ${profileError}` } : {}),
+        ...(profileError
+          ? { description: `Profile list unavailable: ${profileError}` }
+          : {}),
         groups: one(profileOptions(profiles, value.backupProfile)),
-        onValueChange: (backupProfile) => set({ backupProfile, backupModel: "" }),
+        onValueChange: (backupProfile) =>
+          set({ backupProfile, backupModel: "" }),
       }),
     value.backupRuntime &&
       h(BackupModelPicker, {
@@ -221,13 +323,30 @@ export function QuotaRecoveryRows({ React, ui, client, draft, onChange, disabled
         disabled,
         onChange: (backupModel) => set({ backupModel }),
       }),
-    harness !== "native" && h(ui.PreferenceRow, { title: "Native harness", subtitle: HARNESS_HINT }),
+    harness !== "native" &&
+      h(ui.PreferenceRow, { title: "Native harness", subtitle: HARNESS_HINT }),
   );
 }
 
 /** The backup runtime's model list (loaded only once a backup is chosen). */
-function BackupModelPicker({ React, ui, client, runtime, profile, machineId, value, disabled, onChange }) {
-  const { models, error } = useModels(React, client, runtime, profile, machineId);
+function BackupModelPicker({
+  React,
+  ui,
+  client,
+  runtime,
+  profile,
+  machineId,
+  value,
+  disabled,
+  onChange,
+}) {
+  const { models, error } = useModels(
+    React,
+    client,
+    runtime,
+    profile,
+    machineId,
+  );
   const choice = modelChoices(models);
   return React.createElement(ui.ModelPicker, {
     label: "Backup model",
@@ -252,40 +371,119 @@ const TONE_STYLE = {
 };
 
 /** Live status: a badge, what is held / failed over / queued, and the two actions. `compact` for the Identity banner. */
-export function RecoveryStatusCard({ React, ui, status, error = "", busy = "", onReleaseHold, onCancelResumes, onRefresh, compact = false, now = Date.now() }) {
+export function RecoveryStatusCard({
+  React,
+  ui,
+  status,
+  error = "",
+  busy = "",
+  onReleaseHold,
+  onCancelResumes,
+  onRefresh,
+  compact = false,
+  now = Date.now(),
+}) {
   const h = React.createElement;
   const summary = summarizeRecoveryStatus(status, now);
   if (compact && !summary.active) return null;
   const { Button } = ui;
-  const badge = h("span", { className: "text-body-sm", "data-recovery-tone": summary.tone, style: TONE_STYLE[summary.tone] }, summary.label);
+  const badge = h(
+    "span",
+    {
+      className: "text-body-sm",
+      "data-recovery-tone": summary.tone,
+      style: TONE_STYLE[summary.tone],
+    },
+    summary.label,
+  );
   const rows = [];
-  rows.push(h(ui.PreferenceRow, {
-    key: "badge",
-    title: "Quota recovery",
-    subtitle: error || (summary.lines.length ? summary.lines.join(" · ") : status?.live === false ? "The agent isn't running; showing its saved state." : "No usage limits right now."),
-    trailing: compact ? badge : h("span", { style: { display: "inline-flex", gap: "var(--space-2)", alignItems: "center" } }, badge, onRefresh && h(Button, { size: "sm", type: "button", disabled: Boolean(busy), onClick: onRefresh }, "Refresh")),
-  }));
+  rows.push(
+    h(ui.PreferenceRow, {
+      key: "badge",
+      title: "Quota recovery",
+      subtitle:
+        error ||
+        (summary.lines.length
+          ? summary.lines.join(" · ")
+          : status?.live === false
+            ? "The agent isn't running; showing its saved state."
+            : "No usage limits right now."),
+      trailing: compact
+        ? badge
+        : h(
+            "span",
+            {
+              style: {
+                display: "inline-flex",
+                gap: "var(--space-2)",
+                alignItems: "center",
+              },
+            },
+            badge,
+            onRefresh &&
+              h(
+                Button,
+                {
+                  size: "sm",
+                  type: "button",
+                  disabled: Boolean(busy),
+                  onClick: onRefresh,
+                },
+                "Refresh",
+              ),
+          ),
+    }),
+  );
   if (summary.holds.length || summary.failovers.length) {
-    rows.push(h(ui.PreferenceRow, {
-      key: "primary",
-      title: "Try primary now",
-      subtitle: "Clear the usage-limit hold so the next turn (and any queued resume) tries the primary runtime right away.",
-      trailing: h(Button, { size: "sm", type: "button", disabled: Boolean(busy), onClick: () => onReleaseHold?.() }, busy === "release" ? "Trying…" : "Try primary now"),
-    }));
+    rows.push(
+      h(ui.PreferenceRow, {
+        key: "primary",
+        title: "Try primary now",
+        subtitle:
+          "Clear the usage-limit hold so the next turn (and any queued resume) tries the primary runtime right away.",
+        trailing: h(
+          Button,
+          {
+            size: "sm",
+            type: "button",
+            disabled: Boolean(busy),
+            onClick: () => onReleaseHold?.(),
+          },
+          busy === "release" ? "Trying…" : "Try primary now",
+        ),
+      }),
+    );
   }
   if (summary.pending.length) {
-    rows.push(h(ui.PreferenceRow, {
-      key: "cancel",
-      title: "Cancel auto-resume",
-      subtitle: `${summary.pending.length} conversation${summary.pending.length === 1 ? "" : "s"} waiting to resume.`,
-      trailing: h(Button, { size: "sm", type: "button", disabled: Boolean(busy), onClick: () => onCancelResumes?.() }, busy === "cancel" ? "Cancelling…" : "Cancel auto-resume"),
-    }));
+    rows.push(
+      h(ui.PreferenceRow, {
+        key: "cancel",
+        title: "Cancel auto-resume",
+        subtitle: `${summary.pending.length} conversation${summary.pending.length === 1 ? "" : "s"} waiting to resume.`,
+        trailing: h(
+          Button,
+          {
+            size: "sm",
+            type: "button",
+            disabled: Boolean(busy),
+            onClick: () => onCancelResumes?.(),
+          },
+          busy === "cancel" ? "Cancelling…" : "Cancel auto-resume",
+        ),
+      }),
+    );
   }
   return h(ui.SettingsGroup, null, ...rows);
 }
 
 /** Actions for the card: release every hold / cancel every resume, then re-read. */
-export function recoveryActions({ client, pubkey, recovery, setBusy, setError }) {
+export function recoveryActions({
+  client,
+  pubkey,
+  recovery,
+  setBusy,
+  setError,
+}) {
   const run = (label, task) => async () => {
     setBusy(label);
     setError?.("");
@@ -299,8 +497,12 @@ export function recoveryActions({ client, pubkey, recovery, setBusy, setError })
     }
   };
   return {
-    onReleaseHold: run("release", () => client.call("recovery.releaseHold", { pubkey, all: true })),
-    onCancelResumes: run("cancel", () => client.call("recovery.cancel", { pubkey, all: true })),
+    onReleaseHold: run("release", () =>
+      client.call("recovery.releaseHold", { pubkey, all: true }),
+    ),
+    onCancelResumes: run("cancel", () =>
+      client.call("recovery.cancel", { pubkey, all: true }),
+    ),
     onRefresh: () => recovery.refresh(),
   };
 }

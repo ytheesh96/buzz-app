@@ -31,7 +31,12 @@ const RECORD_METHODS = new Set(["settings.set", "activate"]);
 export function communityOrigin(url) {
   try {
     const u = new URL(String(url ?? "").trim());
-    const scheme = u.protocol === "https:" || u.protocol === "wss:" ? "wss:" : u.protocol === "http:" || u.protocol === "ws:" ? "ws:" : "";
+    const scheme =
+      u.protocol === "https:" || u.protocol === "wss:"
+        ? "wss:"
+        : u.protocol === "http:" || u.protocol === "ws:"
+          ? "ws:"
+          : "";
     return scheme && u.host ? `${scheme}//${u.host.toLowerCase()}` : "";
   } catch {
     return "";
@@ -45,7 +50,11 @@ export function newestByD(events) {
     const d = event?.tags?.find?.((tag) => tag[0] === "d")?.[1];
     if (!d) continue;
     const prior = heads.get(d);
-    if (!prior || event.created_at > prior.created_at || (event.created_at === prior.created_at && event.id < prior.id)) {
+    if (
+      !prior ||
+      event.created_at > prior.created_at ||
+      (event.created_at === prior.created_at && event.id < prior.id)
+    ) {
       heads.set(d, event);
     }
   }
@@ -72,11 +81,14 @@ export function nextAgentRecord(head, record) {
   } catch {
     return null;
   }
-  if (!content || typeof content !== "object" || Array.isArray(content)) return null;
+  if (!content || typeof content !== "object" || Array.isArray(content))
+    return null;
   const allowlist = record.respond_to === "allowlist";
   if (
     content.respond_to === record.respond_to &&
-    (allowlist ? sameKeys(content.respond_to_allowlist, record.respond_to_allowlist) : !("respond_to_allowlist" in content))
+    (allowlist
+      ? sameKeys(content.respond_to_allowlist, record.respond_to_allowlist)
+      : !("respond_to_allowlist" in content))
   ) {
     return null;
   }
@@ -84,12 +96,16 @@ export function nextAgentRecord(head, record) {
   const next = {
     ...rest,
     respond_to: record.respond_to,
-    ...(allowlist ? { respond_to_allowlist: [...record.respond_to_allowlist] } : {}),
+    ...(allowlist
+      ? { respond_to_allowlist: [...record.respond_to_allowlist] }
+      : {}),
   };
   return {
     kind: KIND_AGENT,
     content: JSON.stringify(next),
-    tags: (head.tags ?? []).filter((tag) => tag[0] !== "client-id").map((tag) => [...tag]),
+    tags: (head.tags ?? [])
+      .filter((tag) => tag[0] !== "client-id")
+      .map((tag) => [...tag]),
     supersedes: head.created_at,
   };
 }
@@ -105,8 +121,11 @@ function settled(outbox, id) {
       resolve(ok);
     };
     const inspect = () => {
-      const item = outbox.snapshot?.().find?.((entry) => entry.event?.id === id);
-      if (!item || item.delivery === "accepted" || item.delivery === "seen") finish(true);
+      const item = outbox
+        .snapshot?.()
+        .find?.((entry) => entry.event?.id === id);
+      if (!item || item.delivery === "accepted" || item.delivery === "seen")
+        finish(true);
       else if (item.delivery !== "sending") finish(false);
     };
     stop = outbox.subscribe?.(inspect) ?? (() => {});
@@ -119,7 +138,12 @@ function settled(outbox, id) {
  * this plugin's buzz-host client, `relay` Buzz's relay service
  * (`ctx.reflect.get("relay")`).
  */
-export function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTERVAL_MS, log = console }) {
+export function createAgentRecordSync({
+  client,
+  relay,
+  intervalMs = RECORD_INTERVAL_MS,
+  log = console,
+}) {
   let stopped = false;
   let running = null;
   let again = false;
@@ -134,10 +158,21 @@ export function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTER
     const outbox = session?.outbox;
     const viewer = String(snap?.viewer ?? "").toLowerCase();
     const origin = communityOrigin(snap?.origin);
-    if (snap?.status !== "ready" || snap.cached || !HEX64.test(viewer) || !origin) return;
-    if (!outbox?.supports?.(KIND_AGENT) || typeof session.read !== "function") return;
+    if (
+      snap?.status !== "ready" ||
+      snap.cached ||
+      !HEX64.test(viewer) ||
+      !origin
+    )
+      return;
+    if (!outbox?.supports?.(KIND_AGENT) || typeof session.read !== "function")
+      return;
     if (!client.listMachines?.().length) return;
-    const { agents = [] } = await client.call("list", {}, { allMachines: true, timeoutMs: LIST_TIMEOUT_MS });
+    const { agents = [] } = await client.call(
+      "list",
+      {},
+      { allMachines: true, timeoutMs: LIST_TIMEOUT_MS },
+    );
     const wanted = new Map();
     for (const agent of agents) {
       const pubkey = String(agent?.pubkey ?? "").toLowerCase();
@@ -148,21 +183,36 @@ export function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTER
     }
     if (!wanted.size || stopped) return;
     const events = await session.read(
-      [{ kinds: [KIND_AGENT], authors: [viewer], "#d": [...wanted.keys()], limit: wanted.size * 4 }],
+      [
+        {
+          kinds: [KIND_AGENT],
+          authors: [viewer],
+          "#d": [...wanted.keys()],
+          limit: wanted.size * 4,
+        },
+      ],
       { priority: "background", fresh: true },
     );
     if (stopped || relay.snapshot?.()?.session !== session) return;
-    const heads = newestByD((events ?? []).filter((e) => e?.kind === KIND_AGENT && e.pubkey === viewer));
+    const heads = newestByD(
+      (events ?? []).filter(
+        (e) => e?.kind === KIND_AGENT && e.pubkey === viewer,
+      ),
+    );
     await outbox.ready?.();
     for (const [pubkey, record] of wanted) {
       const next = nextAgentRecord(heads.get(pubkey), record);
       if (!next || stopped) continue;
       const id = outbox.send(next, undefined, () => !stopped);
       if (await settled(outbox, id)) {
-        log.info?.(`Self-hosted Agents: agent ${pubkey.slice(0, 8)} record now says respond_to ${record.respond_to}`);
+        log.info?.(
+          `Self-hosted Agents: agent ${pubkey.slice(0, 8)} record now says respond_to ${record.respond_to}`,
+        );
         await outbox.dismiss?.(id)?.catch?.(() => {});
       } else {
-        log.warn?.(`Self-hosted Agents: agent ${pubkey.slice(0, 8)} record was not updated`);
+        log.warn?.(
+          `Self-hosted Agents: agent ${pubkey.slice(0, 8)} record was not updated`,
+        );
       }
     }
   }
@@ -175,7 +225,11 @@ export function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTER
       return running;
     }
     running = pass()
-      .catch((error) => log.warn?.(`Self-hosted Agents: agent records not synced (${error?.message ?? error})`))
+      .catch((error) =>
+        log.warn?.(
+          `Self-hosted Agents: agent records not synced (${error?.message ?? error})`,
+        ),
+      )
       .finally(() => {
         running = null;
         if (again && !stopped) {
@@ -216,7 +270,10 @@ export function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTER
       // community switch): the one-time backfill and catch-up after being offline.
       const onRelay = () => {
         const snap = relay?.snapshot?.();
-        const key = snap?.status === "ready" && !snap.cached ? `${snap.origin}|${snap.viewer}|${snap.generation}` : "";
+        const key =
+          snap?.status === "ready" && !snap.cached
+            ? `${snap.origin}|${snap.viewer}|${snap.generation}`
+            : "";
         if (key && key !== lastReady) request(SAVE_DELAY_MS);
         lastReady = key;
       };

@@ -23,12 +23,30 @@ export const HOST_NOTE = HOST_SHARED_NOTE;
 export const SAVE_NOTE = "Saving restarts the agent.";
 
 /** The settings.set params for a picked mode and people (owner and agent left out). */
-export function shareParams(pubkey, respondTo, picked, { owner = "", agent = "", previous = "" } = {}) {
-  const drop = new Set([String(owner).toLowerCase(), String(agent).toLowerCase()]);
-  const list = respondTo === "allowlist" ? [...new Set(picked.map((pk) => String(pk).toLowerCase()))].filter((pk) => HEX64.test(pk) && !drop.has(pk)) : [];
+export function shareParams(
+  pubkey,
+  respondTo,
+  picked,
+  { owner = "", agent = "", previous = "" } = {},
+) {
+  const drop = new Set([
+    String(owner).toLowerCase(),
+    String(agent).toLowerCase(),
+  ]);
+  const list =
+    respondTo === "allowlist"
+      ? [...new Set(picked.map((pk) => String(pk).toLowerCase()))].filter(
+          (pk) => HEX64.test(pk) && !drop.has(pk),
+        )
+      : [];
   // An allowlist of no one is owner-only (buzz-acp always admits the owner), or stays
   // owner-agents ("Me and my agents"), which this dialog has no word for.
-  if (respondTo === "allowlist" && !list.length) return { pubkey, respondTo: previous === "owner-agents" ? "owner-agents" : "owner-only", respondToAllowlist: [] };
+  if (respondTo === "allowlist" && !list.length)
+    return {
+      pubkey,
+      respondTo: previous === "owner-agents" ? "owner-agents" : "owner-only",
+      respondToAllowlist: [],
+    };
   return { pubkey, respondTo, respondToAllowlist: list };
 }
 
@@ -59,14 +77,25 @@ export function createShareAccess({ client }) {
   const shareAccess = {
     saveNote: SAVE_NOTE,
     async read(agent, signal) {
-      return accessFromSettings(await client.call("settings.get", { pubkey: agent.pubkey }, { signal }));
+      return accessFromSettings(
+        await client.call("settings.get", { pubkey: agent.pubkey }, { signal }),
+      );
     },
     async write(agent, next) {
       const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
-      const previous = respondTo === "allowlist" && !(next.people ?? []).length
-        ? (await client.call("settings.get", { pubkey: agent.pubkey }).catch(() => null))?.respondTo ?? ""
-        : "";
-      const params = shareParams(agent.pubkey, respondTo, next.people ?? [], { owner: agent.owner, agent: agent.pubkey, previous });
+      const previous =
+        respondTo === "allowlist" && !(next.people ?? []).length
+          ? ((
+              await client
+                .call("settings.get", { pubkey: agent.pubkey })
+                .catch(() => null)
+            )?.respondTo ?? "")
+          : "";
+      const params = shareParams(agent.pubkey, respondTo, next.people ?? [], {
+        owner: agent.owner,
+        agent: agent.pubkey,
+        previous,
+      });
       await client.call("settings.set", params);
       for (const listener of listeners) listener(params);
     },

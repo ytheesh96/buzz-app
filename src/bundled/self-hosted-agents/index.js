@@ -6,7 +6,7 @@
 // is closed. Transport is JSON over wss:// (tailscale serve) or Iroh.
 //
 // This plugin owns the one buzz-host client. It provides a facade of it as the
-// `buzzHostClient` service for Host Sharing, Orchestrator and Viewport, and
+// `buzzHostClient` service for Orchestrator and Viewport, and
 // alone closes it when disabled.
 
 import { createClient } from "./client.js";
@@ -21,9 +21,17 @@ import { CLIENT_SERVICE, createClientService } from "./service.js";
 import { createAgentRecordSync } from "./agent-records.js";
 import { createShareAccess } from "./share.js";
 import { createMachineSharing } from "./machine-share.js";
-import { createMcpMachineSection, registerMcpMachineSection } from "./mcp-machine.js";
+import {
+  createMcpMachineSection,
+  registerMcpMachineSection,
+} from "./mcp-machine.js";
 
-export { catalogKey, catalogParams, chatPickParams, composerModels } from "./composer.js";
+export {
+  catalogKey,
+  catalogParams,
+  chatPickParams,
+  composerModels,
+} from "./composer.js";
 
 export const inject = ["react", "agents", "settingsCards", "navigation"];
 
@@ -36,7 +44,10 @@ export function apply(ctx) {
   // (agent-records.js); saves through any consumer of the client request a pass.
   // Its own reads go through the facade, which refuses calls once closed.
   const records = createAgentRecordSync({
-    client: { call: (...args) => client.call(...args), listMachines: () => client.listMachines() },
+    client: {
+      call: (...args) => client.call(...args),
+      listMachines: () => client.listMachines(),
+    },
     relay,
   });
   const owner = createClientService(records.observe(createClient()));
@@ -51,15 +62,17 @@ export function apply(ctx) {
     return () => records.stop();
   });
 
-  const { invalidateCatalog, hostedModels, hostedSessions, savePick } = createComposer({ client, ctx });
+  const { invalidateCatalog, hostedModels, hostedSessions, savePick } =
+    createComposer({ client, ctx });
   const { ActivityTab } = createActivity({ React, ctx });
-  const { InviteOverlay, InviteMessageCard, matchesInviteMessage } = createInviteFeature({
-    React,
-    client,
-    relay,
-    uiKit,
-    Btn,
-  });
+  const { InviteOverlay, InviteMessageCard, matchesInviteMessage } =
+    createInviteFeature({
+      React,
+      client,
+      relay,
+      uiKit,
+      Btn,
+    });
 
   const { shareAccess, onShared } = createShareAccess({ client });
   // Buzz's Machines page draws machine sharing; this reads and writes it.
@@ -81,8 +94,8 @@ export function apply(ctx) {
   });
 
   // ----- Attention tab: Buzz's own Attention tab, fed from buzz-host -----
-  // Shown only where Buzz's Attention plugin offers its tab to hosted types
-  // (patch 0005); the agent's watches and timers run on the server either way.
+  // Shown only where Buzz's Attention plugin offers its tab to hosted types;
+  // the agent's watches and timers run on the server either way.
   const attention = createAttention({ React, client, ctx, Icon });
   if (typeof ctx.agents.registerTab === "function") {
     ctx.agents.registerTab({
@@ -96,12 +109,12 @@ export function apply(ctx) {
   // Machines (connect, share, per-agent desktops) live on Buzz's Machines
   // page, so this plugin adds no Settings card of its own.
 
-  // ----- Machines page: each machine's MCP servers, read only (plan D6) -----
+  // ----- Machines page: each machine's MCP servers, read only -----
   const { McpMachineSection } = createMcpMachineSection({ React, client, ctx });
   ctx.effect(() => registerMcpMachineSection(ctx, McpMachineSection));
 
   // ----- Passive 1:1 DM invites: inline card + automatic Accept overlay -----
-  // Recipient side only, so invites can be accepted while Host Sharing is off.
+  // Recipient side only; the Machines page's Share dialog sends them.
   ctx.inject?.(["conversation"], (scope) => {
     scope.conversation?.registerMessage?.({
       id: "guest-invite",

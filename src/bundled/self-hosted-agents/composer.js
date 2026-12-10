@@ -14,7 +14,9 @@ export const CATALOG_CACHE_CAP = 200;
 
 /** Cache key for an agent's composer catalog, scoped to conversation and optional runtime preview. */
 export function catalogKey(pubkey, place, runtime) {
-  const base = place?.channelId ? `${pubkey}|${place.channelId}|${place.root ?? ""}` : pubkey;
+  const base = place?.channelId
+    ? `${pubkey}|${place.channelId}|${place.root ?? ""}`
+    : pubkey;
   return runtime ? `${base}|rt:${runtime}` : base;
 }
 
@@ -22,7 +24,9 @@ export function catalogKey(pubkey, place, runtime) {
 export function catalogParams(pubkey, place, runtime) {
   return {
     pubkey,
-    ...(place?.channelId ? { channelId: place.channelId, threadRootId: place.root ?? null } : {}),
+    ...(place?.channelId
+      ? { channelId: place.channelId, threadRootId: place.root ?? null }
+      : {}),
     ...(runtime ? { runtime } : {}),
   };
 }
@@ -31,10 +35,17 @@ export function catalogParams(pubkey, place, runtime) {
 export function chatPickParams(pubkey, place, pick) {
   const fields = pick
     ? Object.fromEntries(
-        ["runtime", "model", "effort"].flatMap((name) => (pick[name] ? [[name, pick[name]]] : [])),
+        ["runtime", "model", "effort"].flatMap((name) =>
+          pick[name] ? [[name, pick[name]]] : [],
+        ),
       )
     : { model: null, effort: null };
-  return { pubkey, channelId: place.channelId, threadRootId: place.root ?? null, ...fields };
+  return {
+    pubkey,
+    channelId: place.channelId,
+    threadRootId: place.root ?? null,
+    ...fields,
+  };
 }
 
 /** buzz-host's catalog answer as Buzz's `Models`, and how long to keep it.
@@ -107,13 +118,18 @@ export function createComposer({ client, ctx }) {
     if (hit?.pending) return hit.value ?? hit.pending;
     const prevValue = hit?.value;
     const pending = client
-      .call("catalog", catalogParams(agent.pubkey, place, runtime), { timeoutMs: 180000 })
+      .call("catalog", catalogParams(agent.pubkey, place, runtime), {
+        timeoutMs: 180000,
+      })
       .then((answer) => {
         const { models: value, ttlMs } = composerModels(answer);
         if (catalogCache.get(key)?.pending === pending) {
           const ts = Date.now();
           setCatalogEntry(key, { at: ts, checkedAt: ts, value, ttlMs });
-          if (prevValue && JSON.stringify(prevValue) !== JSON.stringify(value)) {
+          if (
+            prevValue &&
+            JSON.stringify(prevValue) !== JSON.stringify(value)
+          ) {
             notifyCatalog();
           }
           // Other runtimes still being probed: have Buzz read again then.
@@ -124,7 +140,12 @@ export function createComposer({ client, ctx }) {
       .catch((error) => {
         if (catalogCache.get(key)?.pending === pending) {
           if (prevValue)
-            setCatalogEntry(key, { at: hit.at, checkedAt: Date.now(), value: prevValue, ttlMs: hit.ttlMs });
+            setCatalogEntry(key, {
+              at: hit.at,
+              checkedAt: Date.now(),
+              value: prevValue,
+              ttlMs: hit.ttlMs,
+            });
           else catalogCache.delete(key);
         }
         if (!prevValue) throw error;
@@ -144,7 +165,8 @@ export function createComposer({ client, ctx }) {
     let timer;
     let polling = false;
     let stopWatching;
-    const keyOf = (pubkey, place) => `${pubkey}|${place.channelId}|${place.root ?? ""}`;
+    const keyOf = (pubkey, place) =>
+      `${pubkey}|${place.channelId}|${place.root ?? ""}`;
     const emit = () => {
       for (const listener of [...listeners]) listener();
     };
@@ -152,7 +174,11 @@ export function createComposer({ client, ctx }) {
       try {
         const r = await client.call(
           "session.state",
-          { pubkey: a.pubkey, channelId: a.channelId, threadRootId: a.root ?? null },
+          {
+            pubkey: a.pubkey,
+            channelId: a.channelId,
+            threadRootId: a.root ?? null,
+          },
           { timeoutMs: 10000 },
         );
         if (r?.chat && typeof r.chat === "object") {
@@ -166,7 +192,10 @@ export function createComposer({ client, ctx }) {
             if (oldest !== undefined) knownChat.delete(oldest);
           }
           if (prev !== undefined && prev !== sig) {
-            invalidateCatalog(a.pubkey, { channelId: a.channelId, root: a.root });
+            invalidateCatalog(a.pubkey, {
+              channelId: a.channelId,
+              root: a.root,
+            });
           }
         }
         return r?.state ?? "unavailable";
@@ -178,7 +207,9 @@ export function createComposer({ client, ctx }) {
       clearTimeout(timer);
       timer = undefined;
       if (!asked.size || !listeners.size || !pageVisible()) return;
-      const busy = [...known.values()].some((s) => s === "active" || s === "compacting");
+      const busy = [...known.values()].some(
+        (s) => s === "active" || s === "compacting",
+      );
       timer = setTimeout(poll, ms ?? (busy ? 2000 : 5000));
     };
     async function poll() {
@@ -212,7 +243,12 @@ export function createComposer({ client, ctx }) {
       state(agent, place) {
         const key = keyOf(agent.pubkey, place);
         const first = !asked.has(key);
-        asked.set(key, { pubkey: agent.pubkey, channelId: place.channelId, root: place.root, at: Date.now() });
+        asked.set(key, {
+          pubkey: agent.pubkey,
+          channelId: place.channelId,
+          root: place.root,
+          at: Date.now(),
+        });
         if (first && !polling) schedule(0);
         return known.get(key) ?? "unavailable";
       },
@@ -226,11 +262,23 @@ export function createComposer({ client, ctx }) {
         try {
           await client.call(
             "session.control",
-            { pubkey: agent.pubkey, channelId: place.channelId, threadRootId: place.root ?? null, action },
+            {
+              pubkey: agent.pubkey,
+              channelId: place.channelId,
+              threadRootId: place.root ?? null,
+              action,
+            },
             { timeoutMs: action === "compact" ? 17 * 60_000 : 20000 },
           );
         } finally {
-          known.set(key, await fetchState({ pubkey: agent.pubkey, channelId: place.channelId, root: place.root }));
+          known.set(
+            key,
+            await fetchState({
+              pubkey: agent.pubkey,
+              channelId: place.channelId,
+              root: place.root,
+            }),
+          );
           emit();
         }
       },

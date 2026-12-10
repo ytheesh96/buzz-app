@@ -13,20 +13,43 @@ export function schedulersOffered(draft, serverInfo) {
 
 /** `settings.get`'s `schedulerDenials` as one line ("" when nothing was blocked today). */
 export function formatDenials(summary) {
-  const tools = Object.entries(summary?.tools ?? {}).filter(([, slot]) => Number(slot?.count) > 0);
+  const tools = Object.entries(summary?.tools ?? {}).filter(
+    ([, slot]) => Number(slot?.count) > 0,
+  );
   if (!tools.length) return "";
   return `Blocked today: ${tools.map(([tool, slot]) => `${tool} ×${slot.count}`).join(", ")}.`;
 }
 
-const subtitleOf = (draft, denials) => [SCHEDULERS_WARNING, formatDenials(denials)].filter(Boolean).join(" ");
+const subtitleOf = (denials) =>
+  [SCHEDULERS_WARNING, formatDenials(denials)].filter(Boolean).join(" ");
 
 /** Buzz agentUi rows. `draft.allowRuntimeSchedulers`; `onChange(boolean)`. */
-export function RuntimeSchedulerRows({ React, ui, draft, onChange, disabled, serverInfo, denials }) {
+export function RuntimeSchedulerRows({
+  React,
+  ui,
+  draft,
+  onChange,
+  disabled,
+  serverInfo,
+  denials,
+}) {
   const h = React.createElement;
-  if (!schedulersOffered(draft, serverInfo)) return formatDenials(denials) ? h(ui.PreferenceRow, { title: "Runtime schedulers", subtitle: formatDenials(denials) }) : null;
+  if (!schedulersOffered(draft, serverInfo))
+    return formatDenials(denials)
+      ? h(ui.PreferenceRow, {
+          title: "Runtime schedulers",
+          subtitle: formatDenials(denials),
+        })
+      : null;
   return h(ui.PreferenceRow, {
     title: SCHEDULERS_TITLE,
-    subtitle: subtitleOf(draft, denials),
-    trailing: h(Switch, { h, on: draft.allowRuntimeSchedulers === true, label: SCHEDULERS_TITLE, disabled, onToggle: (on) => onChange(on) }),
+    subtitle: subtitleOf(denials),
+    trailing: h(Switch, {
+      h,
+      on: draft.allowRuntimeSchedulers === true,
+      label: SCHEDULERS_TITLE,
+      disabled,
+      onToggle: (on) => onChange(on),
+    }),
   });
 }

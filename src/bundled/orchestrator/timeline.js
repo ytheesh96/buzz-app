@@ -19,8 +19,17 @@
 // the app's `conversation.registerTimelineItems` contribution, fed by
 // `orchestrator.tasks` reads while the chat is on screen.
 
-import { onVisibility, pageVisible, whileVisible } from "../self-hosted-agents/visible.js";
-import { ORCH_LIVE_STATUSES, formatElapsed, orchestratorCalls, taskElapsed, workerChannelOf } from "./orchestrator.js";
+import {
+  onVisibility,
+  pageVisible,
+  whileVisible,
+} from "../self-hosted-agents/visible.js";
+import {
+  ORCH_LIVE_STATUSES,
+  formatElapsed,
+  taskElapsed,
+  workerChannelOf,
+} from "./orchestrator.js";
 
 /** Re-read a chat's tasks this often while one is live, and while none is. */
 export const LINES_POLL_LIVE_MS = 4000;
@@ -43,7 +52,9 @@ export function chatOrchestrators(session, channelId, agents) {
   if (!agents?.size || !channelId) return [];
   let channel;
   try {
-    channel = session?.channels?.list?.()?.channels?.find((c) => c.id === channelId);
+    channel = session?.channels
+      ?.list?.()
+      ?.channels?.find((c) => c.id === channelId);
   } catch {
     channel = undefined;
   }
@@ -53,18 +64,38 @@ export function chatOrchestrators(session, channelId, agents) {
       .filter((m) => typeof m === "string")
       .map((m) => m.toLowerCase()),
   );
-  return [...members].filter((m) => agents.has(m)).map((pubkey) => ({ pubkey, name: agents.get(pubkey).name }));
+  return [...members]
+    .filter((m) => agents.has(m))
+    .map((pubkey) => ({ pubkey, name: agents.get(pubkey).name }));
 }
 
 /** The fields a line shows; a task whose fields are unchanged keeps its items. */
 const lineKey = (t, agent, place) =>
-  [place, t.status, t.label, t.workerName, t.workerPubkey, t.createdAt, t.startedAt, t.endedAt, t.channelId, t.threadRootId, t.originEventId, workerChannelOf(t), t.link, agent.name, t.error].join("\u0000");
+  [
+    place,
+    t.status,
+    t.label,
+    t.workerName,
+    t.workerPubkey,
+    t.createdAt,
+    t.startedAt,
+    t.endedAt,
+    t.channelId,
+    t.threadRootId,
+    t.originEventId,
+    workerChannelOf(t),
+    t.link,
+    agent.name,
+    t.error,
+  ].join("\u0000");
 
 /** The buzz:// link to the message that asked for a task, in the orchestrating chat. */
 export function originLink(task) {
   const channel = typeof task?.channelId === "string" ? task.channelId : "";
   const id = typeof task?.originEventId === "string" ? task.originEventId : "";
-  return channel && /^[0-9a-f]{64}$/i.test(id) ? `buzz://message?channel=${channel}&id=${id.toLowerCase()}` : "";
+  return channel && /^[0-9a-f]{64}$/i.test(id)
+    ? `buzz://message?channel=${channel}&id=${id.toLowerCase()}`
+    : "";
 }
 
 /**
@@ -98,13 +129,19 @@ export function delegationItems(entries, previous = new Map()) {
           {
             id: `${t.taskId}:start`,
             at,
-            ...(typeof t.originEventId === "string" && t.originEventId ? { after: t.originEventId } : {}),
+            ...(typeof t.originEventId === "string" && t.originEventId
+              ? { after: t.originEventId }
+              : {}),
             data: { ...data, line: "start" },
           },
         ];
     const ended = Number(t.endedAt) || 0;
     if (!ORCH_LIVE_STATUSES.has(t.status) && ended)
-      items.push({ id: `${t.taskId}:${worker ? "done" : "end"}`, at: ended, data: { ...data, line: worker ? "done" : "end" } });
+      items.push({
+        id: `${t.taskId}:${worker ? "done" : "end"}`,
+        at: ended,
+        data: { ...data, line: worker ? "done" : "end" },
+      });
     next.set(id, { key, items });
   }
   return next;
@@ -115,7 +152,12 @@ const BAD = new Set(["failed", "timed_out", "interrupted"]);
 const CHAT_NAME_MAX = 32;
 const shortName = (name) => {
   const chars = [...String(name ?? "")];
-  return chars.length > CHAT_NAME_MAX ? `${chars.slice(0, CHAT_NAME_MAX - 1).join("").trimEnd()}…` : chars.join("");
+  return chars.length > CHAT_NAME_MAX
+    ? `${chars
+        .slice(0, CHAT_NAME_MAX - 1)
+        .join("")
+        .trimEnd()}…`
+    : chars.join("");
 };
 
 /**
@@ -124,36 +166,89 @@ const shortName = (name) => {
  * "chat" the worker's Solo chat, "origin" the asking message in the
  * orchestrating chat (`chatName` names that chat on a "from" line).
  */
-export function lineParts({ line, task: t, agent, chatName }, now = Date.now()) {
+export function lineParts(
+  { line, task: t, agent, chatName },
+  now = Date.now(),
+) {
   const worker = t.workerName || "A worker";
   const label = t.label || "a task";
   const inWorkerChat = line === "from" || line === "done";
   // The task label alone shortens on a narrow line (the host's TimelineNotice
   // keeps a line with a `truncate` part to one line); names, verb and time
   // never. A long chat name is cut to CHAT_NAME_MAX characters instead.
-  const quote = { text: `“${label}”`, ref: inWorkerChat ? "origin" : "chat", truncate: true };
+  const quote = {
+    text: `“${label}”`,
+    ref: inWorkerChat ? "origin" : "chat",
+    truncate: true,
+  };
   const clock = () =>
-    t.status === "queued" ? " · waiting for a free worker" : ORCH_LIVE_STATUSES.has(t.status) ? ` · running ${formatRunning(taskElapsed(t, now))}` : "";
+    t.status === "queued"
+      ? " · waiting for a free worker"
+      : ORCH_LIVE_STATUSES.has(t.status)
+        ? ` · running ${formatRunning(taskElapsed(t, now))}`
+        : "";
   if (line === "start" || line === "from") {
     const parts =
       line === "start"
-        ? [{ text: agent.name || "An agent", ref: "agent", name: true }, " started ", { text: worker, ref: "worker", name: true }, " on ", quote]
-        : [{ text: agent.name || "An agent", ref: "agent", name: true }, " delegated ", quote, " from ", { text: shortName(chatName) || "its chat", ref: "origin", name: true }];
+        ? [
+            { text: agent.name || "An agent", ref: "agent", name: true },
+            " started ",
+            { text: worker, ref: "worker", name: true },
+            " on ",
+            quote,
+          ]
+        : [
+            { text: agent.name || "An agent", ref: "agent", name: true },
+            " delegated ",
+            quote,
+            " from ",
+            {
+              text: shortName(chatName) || "its chat",
+              ref: "origin",
+              name: true,
+            },
+          ];
     const suffix = clock();
     if (suffix) parts.push(suffix);
     return parts;
   }
   const took = ` · ${formatElapsed(taskElapsed(t, now))}`;
-  if (t.status === "completed") return [{ text: worker, ref: "worker", name: true }, " finished ", quote, took];
-  if (t.status === "cancelled") return [{ text: worker, ref: "worker", name: true }, " was cancelled on ", quote, took];
-  const verb = t.status === "timed_out" ? "timed out" : t.status === "interrupted" ? "was interrupted" : "failed";
-  return [{ text: worker, ref: "worker", name: true }, " ", { text: verb, tone: BAD.has(t.status) ? "danger" : undefined }, " on ", quote, took];
+  if (t.status === "completed")
+    return [
+      { text: worker, ref: "worker", name: true },
+      " finished ",
+      quote,
+      took,
+    ];
+  if (t.status === "cancelled")
+    return [
+      { text: worker, ref: "worker", name: true },
+      " was cancelled on ",
+      quote,
+      took,
+    ];
+  const verb =
+    t.status === "timed_out"
+      ? "timed out"
+      : t.status === "interrupted"
+        ? "was interrupted"
+        : "failed";
+  return [
+    { text: worker, ref: "worker", name: true },
+    " ",
+    { text: verb, tone: BAD.has(t.status) ? "danger" : undefined },
+    " on ",
+    quote,
+    took,
+  ];
 }
 
 /** A chat's name as the viewer's channel list has it, or "". */
 export function chatName(session, channelId) {
   try {
-    const channel = session?.channels?.list?.()?.channels?.find((c) => c.id === channelId);
+    const channel = session?.channels
+      ?.list?.()
+      ?.channels?.find((c) => c.id === channelId);
     return typeof channel?.name === "string" ? channel.name.trim() : "";
   } catch {
     return "";
@@ -194,11 +289,15 @@ export function createDelegationLines({
         .then((r) => {
           const next = new Map(
             (r?.agents ?? [])
-              .filter((a) => a?.orchestrate === true && typeof a.pubkey === "string")
+              .filter(
+                (a) => a?.orchestrate === true && typeof a.pubkey === "string",
+              )
               .map((a) => [a.pubkey.toLowerCase(), { name: a.name || "" }]),
           );
           checkedAt = Date.now();
-          const same = next.size === agents.size && [...next].every(([p, a]) => agents.get(p)?.name === a.name);
+          const same =
+            next.size === agents.size &&
+            [...next].every(([p, a]) => agents.get(p)?.name === a.name);
           if (!same) {
             agents = next;
             for (const l of [...listeners]) l();
@@ -249,7 +348,8 @@ export function createDelegationLines({
     let lookupUntil = 0;
     let lookupAgents = null;
     const lookingUp = () => !origin && clock() < lookupUntil;
-    const originLive = () => !!origin && ORCH_LIVE_STATUSES.has(origin.task.status);
+    const originLive = () =>
+      !!origin && ORCH_LIVE_STATUSES.has(origin.task.status);
     const startLookup = () => {
       const all = orchAgents.snapshot();
       if (origin || !all.size || all === lookupAgents) return;
@@ -258,10 +358,23 @@ export function createDelegationLines({
     };
     const readOrigin = async (agent, params, signal) => {
       try {
-        const r = await client.call("orchestrator.tasks", { pubkey: agent.pubkey, ...params }, { signal, timeoutMs: 15000 });
+        const r = await client.call(
+          "orchestrator.tasks",
+          { pubkey: agent.pubkey, ...params },
+          { signal, timeoutMs: 15000 },
+        );
         // A host without the workerChannelId filter returns all of the agent's tasks.
-        const found = (Array.isArray(r?.tasks) ? r.tasks : []).filter((t) => t?.channelId !== channelId && workerChannelOf(t) === channelId);
-        return found.length ? { agent, task: found.reduce((a, b) => ((Number(b.createdAt) || 0) > (Number(a.createdAt) || 0) ? b : a)) } : null;
+        const found = (Array.isArray(r?.tasks) ? r.tasks : []).filter(
+          (t) => t?.channelId !== channelId && workerChannelOf(t) === channelId,
+        );
+        return found.length
+          ? {
+              agent,
+              task: found.reduce((a, b) =>
+                (Number(b.createdAt) || 0) > (Number(a.createdAt) || 0) ? b : a,
+              ),
+            }
+          : null;
       } catch {
         return undefined;
       }
@@ -269,10 +382,14 @@ export function createDelegationLines({
 
     const rebuild = () => {
       const entries = [];
-      for (const agent of agents) for (const task of tasks.get(agent.pubkey) ?? []) if (task?.channelId === channelId) entries.push({ task, agent });
+      for (const agent of agents)
+        for (const task of tasks.get(agent.pubkey) ?? [])
+          if (task?.channelId === channelId) entries.push({ task, agent });
       if (origin) entries.push({ ...origin, place: "worker" });
       const next = delegationItems(entries, lines);
-      const changed = next.size !== lines.size || [...next].some(([id, v]) => lines.get(id) !== v);
+      const changed =
+        next.size !== lines.size ||
+        [...next].some(([id, v]) => lines.get(id) !== v);
       lines = next;
       if (!changed) return;
       const all = [...next.values()].flatMap((v) => v.items);
@@ -287,29 +404,47 @@ export function createDelegationLines({
     const schedule = (live) => {
       clear();
       if (stopped || !pageVisible()) return;
-      timer = timers.setTimeout(poll, live ? LINES_POLL_LIVE_MS : LINES_POLL_IDLE_MS);
+      timer = timers.setTimeout(
+        poll,
+        live ? LINES_POLL_LIVE_MS : LINES_POLL_IDLE_MS,
+      );
     };
     async function poll() {
       clear();
       if (stopped) return;
       startLookup();
-      if (!pageVisible() || (!agents.length && !lookingUp() && !originLive())) return schedule(false);
+      if (!pageVisible() || (!agents.length && !lookingUp() && !originLive()))
+        return schedule(false);
       controller?.abort();
       const mine = new AbortController();
       controller = mine;
       const originRead = origin
         ? originLive()
-          ? readOrigin(origin.agent, { taskId: origin.task.taskId }, mine.signal).then((r) => (r === null ? origin : r))
+          ? readOrigin(
+              origin.agent,
+              { taskId: origin.task.taskId },
+              mine.signal,
+            ).then((r) => (r === null ? origin : r))
           : Promise.resolve(origin)
         : lookingUp()
           ? Promise.all(
-              [...orchAgents.snapshot()].map(([pubkey, a]) => readOrigin({ pubkey, name: a.name }, { workerChannelId: channelId }, mine.signal)),
+              [...orchAgents.snapshot()].map(([pubkey, a]) =>
+                readOrigin(
+                  { pubkey, name: a.name },
+                  { workerChannelId: channelId },
+                  mine.signal,
+                ),
+              ),
             ).then((found) => found.find(Boolean) ?? null)
           : Promise.resolve(null);
       const reads = await Promise.all(
         agents.map(async (agent) => {
           try {
-            const r = await client.call("orchestrator.tasks", { pubkey: agent.pubkey, channelId }, { signal: mine.signal, timeoutMs: 15000 });
+            const r = await client.call(
+              "orchestrator.tasks",
+              { pubkey: agent.pubkey, channelId },
+              { signal: mine.signal, timeoutMs: 15000 },
+            );
             return [agent.pubkey, Array.isArray(r?.tasks) ? r.tasks : []];
           } catch {
             return [agent.pubkey, undefined]; // keep what we had
@@ -322,19 +457,33 @@ export function createDelegationLines({
       for (const [pubkey, list] of reads) if (list) tasks.set(pubkey, list);
       if (foundOrigin) origin = foundOrigin;
       rebuild();
-      schedule(originLive() || [...tasks.values()].some((list) => list.some((t) => ORCH_LIVE_STATUSES.has(t.status))));
+      schedule(
+        originLive() ||
+          [...tasks.values()].some((list) =>
+            list.some((t) => ORCH_LIVE_STATUSES.has(t.status)),
+          ),
+      );
     }
 
     const refreshAgents = () => {
       const next = chatOrchestrators(session, channelId, orchAgents.snapshot());
-      const same = next.length === agents.length && next.every((a, i) => a.pubkey === agents[i].pubkey && a.name === agents[i].name);
-      if (!origin && orchAgents.snapshot() !== lookupAgents && orchAgents.snapshot().size) {
+      const same =
+        next.length === agents.length &&
+        next.every(
+          (a, i) => a.pubkey === agents[i].pubkey && a.name === agents[i].name,
+        );
+      if (
+        !origin &&
+        orchAgents.snapshot() !== lookupAgents &&
+        orchAgents.snapshot().size
+      ) {
         startLookup();
         if (same) return void poll();
       }
       if (same) return;
       agents = next;
-      for (const pubkey of [...tasks.keys()]) if (!agents.some((a) => a.pubkey === pubkey)) tasks.delete(pubkey);
+      for (const pubkey of [...tasks.keys()])
+        if (!agents.some((a) => a.pubkey === pubkey)) tasks.delete(pubkey);
       rebuild();
       void poll();
     };
@@ -358,62 +507,124 @@ export function createDelegationLines({
     };
   }
 
-  const chatKey = (scope) => `${scope.session?.viewer ?? ""}:${scope.channelId}`;
+  const chatKey = (scope) =>
+    `${scope.session?.viewer ?? ""}:${scope.channelId}`;
 
   function Line({ item, session, canOpen, open }) {
     const data = item.data;
     const [now, setNow] = React.useState(() => Date.now());
-    const live = (data?.line === "start" || data?.line === "from") && ORCH_LIVE_STATUSES.has(data.task?.status);
+    const live =
+      (data?.line === "start" || data?.line === "from") &&
+      ORCH_LIVE_STATUSES.has(data.task?.status);
     React.useEffect(() => {
       if (!live) return undefined;
       setNow(Date.now());
       const shown = (at) => formatRunning(taskElapsed(data.task, at));
-      return whileVisible(() => setNow((at) => (shown(at) === shown(Date.now()) ? at : Date.now())), 1000, timers);
+      return whileVisible(
+        () =>
+          setNow((at) => (shown(at) === shown(Date.now()) ? at : Date.now())),
+        1000,
+        timers,
+      );
     }, [live, data]);
     const Notice = notice();
     if (!data?.task || !Notice) return null;
     const { task, agent } = data;
     const worker = task.workerName || "the worker";
     const link = typeof task.link === "string" ? task.link : "";
-    const openWorker = link && canOpen(link) ? () => open(link) : canOpenChat(task) ? () => openChat(task) : null;
+    const openWorker =
+      link && canOpen(link)
+        ? () => open(link)
+        : canOpenChat(task)
+          ? () => openChat(task)
+          : null;
     // In the worker's chat: back to the asking message, else to its chat.
-    const back = data.line === "from" || data.line === "done" ? originLink(task) : "";
-    const parentName = data.line === "from" || data.line === "done" ? chatName(session, task.channelId) : "";
+    const back =
+      data.line === "from" || data.line === "done" ? originLink(task) : "";
+    const parentName =
+      data.line === "from" || data.line === "done"
+        ? chatName(session, task.channelId)
+        : "";
     const openOrigin =
-      back && canOpen(back) ? () => open(back) : task.channelId && canOpenParentChat(task) ? () => openParentChat(task) : null;
+      back && canOpen(back)
+        ? () => open(back)
+        : task.channelId && canOpenParentChat(task)
+          ? () => openParentChat(task)
+          : null;
     // A name or avatar opens that agent's profile panel (the app's own
     // `buzz:agent-profile:` target, as everywhere else); the task label opens
     // the worker's Solo chat.
     const profileOpener = (pubkey) => {
-      const target = /^[0-9a-f]{64}$/i.test(String(pubkey ?? "")) ? `buzz:agent-profile:${String(pubkey).toLowerCase()}` : "";
+      const target = /^[0-9a-f]{64}$/i.test(String(pubkey ?? ""))
+        ? `buzz:agent-profile:${String(pubkey).toLowerCase()}`
+        : "";
       return target && canOpen(target) ? () => open(target) : null;
     };
     const openAgent = profileOpener(agent.pubkey);
     const openWorkerProfile = profileOpener(task.workerPubkey);
-    const openers = { agent: openAgent, worker: openWorkerProfile, chat: openWorker, origin: openOrigin };
+    const openers = {
+      agent: openAgent,
+      worker: openWorkerProfile,
+      chat: openWorker,
+      origin: openOrigin,
+    };
     const labelOf = (part) =>
-      part.ref === "chat" ? `Open ${worker}'s chat` : part.ref === "origin" ? `Back to ${parentName || "the delegating chat"}` : `View ${part.text} profile`;
-    const parts = lineParts({ ...data, chatName: parentName }, now).map((part) => {
-      if (typeof part === "string") return part;
-      const onClick = openers[part.ref] ?? null;
-      const truncate = part.truncate ? { truncate: true } : {};
-      if (onClick) return { text: part.text, onClick, label: labelOf(part), ...truncate };
-      return { text: part.text, tone: part.tone ?? (part.name ? "strong" : undefined), ...truncate };
-    });
+      part.ref === "chat"
+        ? `Open ${worker}'s chat`
+        : part.ref === "origin"
+          ? `Back to ${parentName || "the delegating chat"}`
+          : `View ${part.text} profile`;
+    const parts = lineParts({ ...data, chatName: parentName }, now).map(
+      (part) => {
+        if (typeof part === "string") return part;
+        const onClick = openers[part.ref] ?? null;
+        const truncate = part.truncate ? { truncate: true } : {};
+        if (onClick)
+          return {
+            text: part.text,
+            onClick,
+            label: labelOf(part),
+            ...truncate,
+          };
+        return {
+          text: part.text,
+          tone: part.tone ?? (part.name ? "strong" : undefined),
+          ...truncate,
+        };
+      },
+    );
     // Avatars: the start line shows the orchestrating agent and its worker,
     // the finish line the worker (each falls back to its initial).
     // Each opens its agent's profile, like its name.
-    const avatarOf = (pubkey, name, onClick) => ({ pubkey, name, agent: true, ...(onClick ? { onClick, label: `View ${name} profile` } : {}) });
-    const workerAvatar = task.workerPubkey ? [avatarOf(task.workerPubkey, worker, openWorkerProfile)] : [];
+    const avatarOf = (pubkey, name, onClick) => ({
+      pubkey,
+      name,
+      agent: true,
+      ...(onClick ? { onClick, label: `View ${name} profile` } : {}),
+    });
+    const workerAvatar = task.workerPubkey
+      ? [avatarOf(task.workerPubkey, worker, openWorkerProfile)]
+      : [];
     // A "from" line in the worker's chat shows the orchestrating agent alone.
-    const agentAvatar = agent.pubkey ? [avatarOf(agent.pubkey, agent.name, openAgent)] : [];
+    const agentAvatar = agent.pubkey
+      ? [avatarOf(agent.pubkey, agent.name, openAgent)]
+      : [];
     const avatars =
       data.line === "start"
-        ? [...agentAvatar, ...workerAvatar.filter((w) => w.pubkey.toLowerCase() !== String(agent.pubkey).toLowerCase())]
+        ? [
+            ...agentAvatar,
+            ...workerAvatar.filter(
+              (w) =>
+                w.pubkey.toLowerCase() !== String(agent.pubkey).toLowerCase(),
+            ),
+          ]
         : data.line === "from"
           ? agentAvatar
           : workerAvatar;
-    const when = new Date(item.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const when = new Date(item.at).toLocaleString([], {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
     return h(
       "div",
       { "data-orch-line": data.line, "data-orch-task": task.taskId },

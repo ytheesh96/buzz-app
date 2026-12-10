@@ -30,8 +30,16 @@ export const RESPOND_TO_OPTIONS = [
  * to an agent that has some, or is set to it.
  */
 export const accessOptions = (people = [], respondTo = "") =>
-  RESPOND_TO_OPTIONS.filter((o) => o.value !== "allowlist" || people.length > 0 || respondTo === "allowlist").map((o) =>
-    o.value === "allowlist" ? { ...o, label: `${people.length} ${people.length === 1 ? "person" : "people"} you added` } : o,
+  RESPOND_TO_OPTIONS.filter(
+    (o) =>
+      o.value !== "allowlist" || people.length > 0 || respondTo === "allowlist",
+  ).map((o) =>
+    o.value === "allowlist"
+      ? {
+          ...o,
+          label: `${people.length} ${people.length === 1 ? "person" : "people"} you added`,
+        }
+      : o,
   );
 /**
  * The access part of a Settings save: nothing unless it was changed there, so
@@ -39,10 +47,19 @@ export const accessOptions = (people = [], respondTo = "") =>
  */
 export function accessPatch(draft, loaded) {
   const respondTo = draft?.respondTo || "owner-only";
-  return respondTo === (loaded?.respondTo || "owner-only") ? {} : { respondTo, respondToAllowlist: respondTo === "allowlist" ? parseAllowlistText(draft.respondToAllowlist) : [] };
+  return respondTo === (loaded?.respondTo || "owner-only")
+    ? {}
+    : {
+        respondTo,
+        respondToAllowlist:
+          respondTo === "allowlist"
+            ? parseAllowlistText(draft.respondToAllowlist)
+            : [],
+      };
 }
 /** True when people other than the owner can start this agent's turns. */
-export const sharedWithPeople = (respondTo) => respondTo === "allowlist" || respondTo === "anyone";
+export const sharedWithPeople = (respondTo) =>
+  respondTo === "allowlist" || respondTo === "anyone";
 /** Shown wherever a host agent is shared: informational, it blocks nothing. */
 export const HOST_SHARED_NOTE =
   "This agent runs on the host: people you share it with can run commands on this computer as you.";
@@ -51,20 +68,37 @@ export const DEFAULT_CONCURRENCY = 2;
 export const CONCURRENCY_VALUES = [1, 2, 4, 6, 8, 12, 16];
 export const CONCURRENCY_OPTIONS = CONCURRENCY_VALUES.map((n) => ({
   value: String(n),
-  label: n === 1 ? "1 (sequential)" : n === DEFAULT_CONCURRENCY ? `${n} (default)` : `${n} parallel`,
+  label:
+    n === 1
+      ? "1 (sequential)"
+      : n === DEFAULT_CONCURRENCY
+        ? `${n} (default)`
+        : `${n} parallel`,
 }));
-export const EMPTY_RECOVERY = { autoResume: true, backupRuntime: "", backupModel: "", backupProfile: "" };
+export const EMPTY_RECOVERY = {
+  autoResume: true,
+  backupRuntime: "",
+  backupModel: "",
+  backupProfile: "",
+};
 
 /** A draft's quota-recovery settings: auto-resume on unless explicitly false; a backup equal to the primary is cleared. */
 export function normalizeRecoveryDraft(raw, primaryRuntime = "") {
   const value = raw && typeof raw === "object" ? raw : {};
-  let backupRuntime = typeof value.backupRuntime === "string" ? value.backupRuntime : "";
+  let backupRuntime =
+    typeof value.backupRuntime === "string" ? value.backupRuntime : "";
   if (backupRuntime && backupRuntime === primaryRuntime) backupRuntime = "";
   return {
     autoResume: value.autoResume !== false,
     backupRuntime,
-    backupModel: backupRuntime && typeof value.backupModel === "string" ? value.backupModel : "",
-    backupProfile: backupRuntime === "hermes" && typeof value.backupProfile === "string" ? value.backupProfile : "",
+    backupModel:
+      backupRuntime && typeof value.backupModel === "string"
+        ? value.backupModel
+        : "",
+    backupProfile:
+      backupRuntime === "hermes" && typeof value.backupProfile === "string"
+        ? value.backupProfile
+        : "",
   };
 }
 
@@ -97,11 +131,15 @@ export function isSelfHostedAgent(agent) {
 }
 
 export function parseAllowlistText(value) {
-  const items = Array.isArray(value) ? value : String(value ?? "").split(/[\s,]+/);
+  const items = Array.isArray(value)
+    ? value
+    : String(value ?? "").split(/[\s,]+/);
   const seen = new Set();
   const out = [];
   for (const raw of items) {
-    const clean = String(raw ?? "").trim().toLowerCase();
+    const clean = String(raw ?? "")
+      .trim()
+      .toLowerCase();
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
     out.push(clean);
@@ -145,10 +183,12 @@ export function applyRunnerChange(draft, runner) {
 export function applyGuestConstraints(draft, serverInfo) {
   if (serverInfo?.role !== "guest") return draft;
   const limits = serverInfo.limits ?? {};
-  const allowedRuntimes = Array.isArray(limits.allowedRuntimes) && limits.allowedRuntimes.length
-    ? limits.allowedRuntimes
-    : RUNTIMES.map((r) => r.id);
-  const maxConcurrency = Number(limits.maxConcurrency) > 0 ? Number(limits.maxConcurrency) : 2;
+  const allowedRuntimes =
+    Array.isArray(limits.allowedRuntimes) && limits.allowedRuntimes.length
+      ? limits.allowedRuntimes
+      : RUNTIMES.map((r) => r.id);
+  const maxConcurrency =
+    Number(limits.maxConcurrency) > 0 ? Number(limits.maxConcurrency) : 2;
   const allowHostDesktop = limits.allowHostDesktop === true;
   const next = { ...draft };
   if (allowHostDesktop) {
@@ -166,17 +206,25 @@ export function applyGuestConstraints(draft, serverInfo) {
   if (next.quotaRecovery) {
     // A guest's backup must be one of the token's runtimes; never a host Hermes profile.
     const qr = normalizeRecoveryDraft(next.quotaRecovery, next.runtime);
-    next.quotaRecovery = allowedRuntimes.includes(qr.backupRuntime) ? { ...qr, backupProfile: "" } : { ...qr, backupRuntime: "", backupModel: "", backupProfile: "" };
+    next.quotaRecovery = allowedRuntimes.includes(qr.backupRuntime)
+      ? { ...qr, backupProfile: "" }
+      : { ...qr, backupRuntime: "", backupModel: "", backupProfile: "" };
   }
   return next;
 }
 
 export const asConfig = (value) => {
-  const merged = { ...EMPTY, ...(value && typeof value === "object" ? value : {}) };
+  const merged = {
+    ...EMPTY,
+    ...(value && typeof value === "object" ? value : {}),
+  };
   merged.runner = merged.runner || "host";
   merged.respondTo = merged.respondTo || "owner-only";
   merged.respondToAllowlist = parseAllowlistText(merged.respondToAllowlist);
-  merged.quotaRecovery = normalizeRecoveryDraft(merged.quotaRecovery, merged.runtime);
+  merged.quotaRecovery = normalizeRecoveryDraft(
+    merged.quotaRecovery,
+    merged.runtime,
+  );
   return merged;
 };
 
@@ -217,7 +265,11 @@ export function machineWssUrl(machine) {
   if (!machine || typeof machine !== "object") return "";
   if (Array.isArray(machine.routes)) {
     for (const route of machine.routes) {
-      if (route?.type === "wss" && typeof route.url === "string" && route.url.trim()) {
+      if (
+        route?.type === "wss" &&
+        typeof route.url === "string" &&
+        route.url.trim()
+      ) {
         return route.url.trim();
       }
     }
@@ -230,11 +282,17 @@ export function machineIrohRoute(machine) {
   if (!machine || typeof machine !== "object") return null;
   if (Array.isArray(machine.routes)) {
     for (const route of machine.routes) {
-      if (route?.type === "iroh" && typeof route.endpointAddr === "string" && route.endpointAddr.trim()) {
+      if (
+        route?.type === "iroh" &&
+        typeof route.endpointAddr === "string" &&
+        route.endpointAddr.trim()
+      ) {
         return {
           type: "iroh",
           endpointAddr: route.endpointAddr.trim(),
-          ...(typeof route.nodeId === "string" && route.nodeId.trim() ? { nodeId: route.nodeId.trim() } : {}),
+          ...(typeof route.nodeId === "string" && route.nodeId.trim()
+            ? { nodeId: route.nodeId.trim() }
+            : {}),
         };
       }
     }
@@ -298,11 +356,14 @@ export async function resolveMachineWsCandidates(machine, { path } = {}) {
       }
     } else if (typeof globalThis.__TAURI_INTERNALS__?.invoke === "function") {
       try {
-        const resolved = await globalThis.__TAURI_INTERNALS__.invoke("iroh_tunnel_endpoint", {
-          machineId: machine.id,
-          endpointAddr: iroh.endpointAddr,
-          path: path ?? null,
-        });
+        const resolved = await globalThis.__TAURI_INTERNALS__.invoke(
+          "iroh_tunnel_endpoint",
+          {
+            machineId: machine.id,
+            endpointAddr: iroh.endpointAddr,
+            path: path ?? null,
+          },
+        );
         if (typeof resolved === "string" && resolved.trim()) {
           irohUrl = resolved.trim();
         }
@@ -325,17 +386,29 @@ function normalizeStoredMachine(entry) {
   if (!entry || typeof entry !== "object") return null;
   const id = typeof entry.id === "string" ? entry.id.trim() : "";
   const url = machineWssUrl(entry);
-  if (!id || (!url && !(Array.isArray(entry.routes) && entry.routes.length))) return null;
+  if (!id || (!url && !(Array.isArray(entry.routes) && entry.routes.length)))
+    return null;
   return {
     id,
-    name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : id,
+    name:
+      typeof entry.name === "string" && entry.name.trim()
+        ? entry.name.trim()
+        : id,
     url,
     token: typeof entry.token === "string" ? entry.token.trim() : "",
-    routes: Array.isArray(entry.routes) ? entry.routes : url ? [{ type: "wss", url }] : [],
+    routes: Array.isArray(entry.routes)
+      ? entry.routes
+      : url
+        ? [{ type: "wss", url }]
+        : [],
     platform: typeof entry.platform === "string" ? entry.platform : undefined,
     host: typeof entry.host === "string" ? entry.host : undefined,
-    role: entry.role === "admin" || entry.role === "guest" ? entry.role : undefined,
-    capabilities: entry.capabilities && typeof entry.capabilities === "object" ? entry.capabilities : undefined,
+    role:
+      entry.role === "admin" || entry.role === "guest" ? entry.role : undefined,
+    capabilities:
+      entry.capabilities && typeof entry.capabilities === "object"
+        ? entry.capabilities
+        : undefined,
   };
 }
 
@@ -375,9 +448,13 @@ export function storedMachines() {
 export function machineNameFromUrl(url) {
   try {
     const { hostname } = new URL(url);
-    if (/^\d+(\.\d+){3}$/.test(hostname) || hostname.includes(":")) return hostname.replace(/^\[|\]$/g, "");
+    if (/^\d+(\.\d+){3}$/.test(hostname) || hostname.includes(":"))
+      return hostname.replace(/^\[|\]$/g, "");
     const words = hostname.split(".")[0].split(/[-_]+/).filter(Boolean);
-    return words.map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") || hostname;
+    return (
+      words.map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") ||
+      hostname
+    );
   } catch {
     return "Remote machine";
   }
@@ -400,16 +477,24 @@ export function saveStoredMachine(machine) {
     } catch {}
   } else {
     // Not migrated yet: the legacy machine goes in first, as Buzz would put it.
-    list = storedMachines().map((m) => ({ ...m, name: machineNameFromUrl(m.url), source: "manual" }));
+    list = storedMachines().map((m) => ({
+      ...m,
+      name: machineNameFromUrl(m.url),
+      source: "manual",
+    }));
   }
   const at = list.findIndex((m) => m?.id === machine.id);
-  list = at < 0 ? [...list, machine] : list.map((m, i) => (i === at ? { ...m, ...machine } : m));
+  list =
+    at < 0
+      ? [...list, machine]
+      : list.map((m, i) => (i === at ? { ...m, ...machine } : m));
   localStorage.setItem(MACHINES_KEY, JSON.stringify(list));
   if (activeMachine()?.id === machine.id) {
     setStoredUrl(machineWssUrl(machine));
     setStoredToken(machine.token);
   }
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(MACHINES_CHANGED_EVENT));
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(MACHINES_CHANGED_EVENT));
 }
 
 export function machineById(id) {
@@ -436,10 +521,16 @@ export function storedAgentHosts() {
     const raw = localStorage.getItem(AGENT_HOSTS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {};
     const out = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (typeof k === "string" && typeof v === "string" && k.trim() && v.trim()) {
+      if (
+        typeof k === "string" &&
+        typeof v === "string" &&
+        k.trim() &&
+        v.trim()
+      ) {
         out[k.trim().toLowerCase()] = v.trim();
       }
     }
@@ -450,7 +541,8 @@ export function storedAgentHosts() {
 }
 
 export function setStoredAgentHost(pubkey, machineId) {
-  const cleanPubkey = typeof pubkey === "string" ? pubkey.trim().toLowerCase() : "";
+  const cleanPubkey =
+    typeof pubkey === "string" ? pubkey.trim().toLowerCase() : "";
   const cleanId = typeof machineId === "string" ? machineId.trim() : "";
   if (!cleanPubkey || !cleanId) return;
   try {

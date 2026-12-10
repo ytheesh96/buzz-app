@@ -1,6 +1,7 @@
 // Timers that rest while Buzz's window is hidden.
 
-export const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+export const pageVisible = () =>
+  typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /** Calls `listener` each time the window is hidden or shown. Returns a stop function. */
 export function onVisibility(listener) {

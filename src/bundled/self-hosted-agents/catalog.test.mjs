@@ -2,7 +2,13 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import { pluginSource } from "./test-helpers.mjs";
-import { apply, catalogKey, catalogParams, chatPickParams, composerModels } from "./index.js";
+import {
+  apply,
+  catalogKey,
+  catalogParams,
+  chatPickParams,
+  composerModels,
+} from "./index.js";
 
 const source = pluginSource("self-hosted-agents");
 
@@ -10,8 +16,18 @@ test("other runtimes' models pass through grouped; a pending answer is kept brie
   const answer = {
     current: "opus",
     models: [
-      { id: "opus", label: "Claude Code · Opus 5.5", group: "Claude Code", efforts: [] },
-      { id: "codex::gpt-5", label: "Codex · GPT-5", group: "Codex", efforts: [{ id: "low", label: "Low" }] },
+      {
+        id: "opus",
+        label: "Claude Code · Opus 5.5",
+        group: "Claude Code",
+        efforts: [],
+      },
+      {
+        id: "codex::gpt-5",
+        label: "Codex · GPT-5",
+        group: "Codex",
+        efforts: [{ id: "low", label: "Low" }],
+      },
     ],
   };
   const done = composerModels(answer);
@@ -26,19 +42,29 @@ test("a composer pick saves as the conversation's setting: only the fields picke
   const pubkey = "a".repeat(64);
   const root = "b".repeat(64);
   const channelId = "11111111-2222-4333-8444-555555555555";
-  assert.deepEqual(chatPickParams(pubkey, { channelId }, { model: "opus", effort: "high" }), {
-    pubkey,
-    channelId,
-    threadRootId: null,
-    model: "opus",
-    effort: "high",
-  });
-  assert.deepEqual(chatPickParams(pubkey, { channelId, root }, { runtime: "hermes:work", type: "x/omarchy" }), {
-    pubkey,
-    channelId,
-    threadRootId: root,
-    runtime: "hermes:work",
-  });
+  assert.deepEqual(
+    chatPickParams(pubkey, { channelId }, { model: "opus", effort: "high" }),
+    {
+      pubkey,
+      channelId,
+      threadRootId: null,
+      model: "opus",
+      effort: "high",
+    },
+  );
+  assert.deepEqual(
+    chatPickParams(
+      pubkey,
+      { channelId, root },
+      { runtime: "hermes:work", type: "x/omarchy" },
+    ),
+    {
+      pubkey,
+      channelId,
+      threadRootId: root,
+      runtime: "hermes:work",
+    },
+  );
   assert.deepEqual(chatPickParams(pubkey, { channelId }, null), {
     pubkey,
     channelId,
@@ -48,11 +74,24 @@ test("a composer pick saves as the conversation's setting: only the fields picke
   });
   // The RPC the plugin calls, and the catalog it drops so the pill reads it back.
   assert.match(source, /"chat\.settings\.set",\s*chatPickParams\(/);
-  assert.match(source, /chatPickParams\(agent\.pubkey, place, pick\)[\s\S]{0,120}invalidateCatalog\(agent\.pubkey, place\)/);
+  assert.match(
+    source,
+    /chatPickParams\(agent\.pubkey, place, pick\)[\s\S]{0,120}invalidateCatalog\(agent\.pubkey, place\)/,
+  );
 });
 
 test("an older buzz-host's single-runtime answer is used as it is", () => {
-  const old = { current: "go:flash", models: [{ id: "go:flash", label: "OpenCode Go · flash", group: "OpenCode Go", efforts: [] }] };
+  const old = {
+    current: "go:flash",
+    models: [
+      {
+        id: "go:flash",
+        label: "OpenCode Go · flash",
+        group: "OpenCode Go",
+        efforts: [],
+      },
+    ],
+  };
   assert.deepEqual(composerModels(old), { models: old, ttlMs: 5 * 60_000 });
 });
 
@@ -72,7 +111,11 @@ test("the type registers with models, session controls and saved picks", () => {
     assert.equal(calls[0].id, "omarchy");
     assert.equal(typeof calls[0].models, "function");
     assert.ok(calls[0].sessionControls);
-    assert.equal(typeof calls[0].savePick, "function", "picks save as the chat's setting");
+    assert.equal(
+      typeof calls[0].savePick,
+      "function",
+      "picks save as the chat's setting",
+    );
   } finally {
     for (const fn of cleanups) fn?.();
   }
@@ -109,21 +152,35 @@ test("catalogKey and catalogParams scope requests to channel/thread when place i
   assert.deepEqual(catalogParams(pubkey), { pubkey });
 
   assert.equal(catalogKey(pubkey, { channelId }), `${pubkey}|${channelId}|`);
-  assert.deepEqual(catalogParams(pubkey, { channelId }), { pubkey, channelId, threadRootId: null });
+  assert.deepEqual(catalogParams(pubkey, { channelId }), {
+    pubkey,
+    channelId,
+    threadRootId: null,
+  });
 
-  assert.equal(catalogKey(pubkey, { channelId, root }), `${pubkey}|${channelId}|${root}`);
-  assert.deepEqual(catalogParams(pubkey, { channelId, root }), { pubkey, channelId, threadRootId: root });
+  assert.equal(
+    catalogKey(pubkey, { channelId, root }),
+    `${pubkey}|${channelId}|${root}`,
+  );
+  assert.deepEqual(catalogParams(pubkey, { channelId, root }), {
+    pubkey,
+    channelId,
+    threadRootId: root,
+  });
 
   assert.equal(
     catalogKey(pubkey, { channelId, root }, "hermes:career-lead"),
     `${pubkey}|${channelId}|${root}|rt:hermes:career-lead`,
   );
-  assert.deepEqual(catalogParams(pubkey, { channelId, root }, "hermes:career-lead"), {
-    pubkey,
-    channelId,
-    threadRootId: root,
-    runtime: "hermes:career-lead",
-  });
+  assert.deepEqual(
+    catalogParams(pubkey, { channelId, root }, "hermes:career-lead"),
+    {
+      pubkey,
+      channelId,
+      threadRootId: root,
+      runtime: "hermes:career-lead",
+    },
+  );
 });
 
 test("hostedModels caches per conversation and invalidates when session.state reports a chat change", async () => {
@@ -151,21 +208,40 @@ test("hostedModels caches per conversation and invalidates when session.state re
         const current =
           msg.params.runtime === "hermes:career-lead"
             ? "go:flash"
-            : msg.params.threadRootId === thA && threadAChat.runtime === "antigravity"
+            : msg.params.threadRootId === thA &&
+                threadAChat.runtime === "antigravity"
               ? "antigravity::gemini-4-neon"
               : "default";
         result = {
           current,
           models: [
-            { id: "default", label: "Claude Code · Default", group: "Claude Code", efforts: [] },
-            { id: "antigravity::gemini-4-neon", label: "Antigravity · Gemini 4 Neon", group: "Antigravity", efforts: [] },
-            { id: "go:flash", label: "OpenCode Go · flash", group: "OpenCode Go", efforts: [] },
+            {
+              id: "default",
+              label: "Claude Code · Default",
+              group: "Claude Code",
+              efforts: [],
+            },
+            {
+              id: "antigravity::gemini-4-neon",
+              label: "Antigravity · Gemini 4 Neon",
+              group: "Antigravity",
+              efforts: [],
+            },
+            {
+              id: "go:flash",
+              label: "OpenCode Go · flash",
+              group: "OpenCode Go",
+              efforts: [],
+            },
           ],
         };
       } else if (msg.method === "session.state") {
         result = {
           state: "idle",
-          chat: msg.params.threadRootId === thA ? { ...threadAChat } : { runtime: "claude", model: "", effort: "" },
+          chat:
+            msg.params.threadRootId === thA
+              ? { ...threadAChat }
+              : { runtime: "claude", model: "", effort: "" },
         };
       } else {
         result = {};
@@ -184,7 +260,9 @@ test("hostedModels caches per conversation and invalidates when session.state re
   globalThis.WebSocket = FakeWebSocket;
   // The plugin has no built-in server URL; configure one like a paired user would.
   const prevStorage = globalThis.localStorage;
-  const store = new Map([["local.buzz-host.url", "wss://buzz.example.test:8447"]]);
+  const store = new Map([
+    ["local.buzz-host.url", "wss://buzz.example.test:8447"],
+  ]);
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -230,12 +308,24 @@ test("hostedModels caches per conversation and invalidates when session.state re
     // Seed session.state for thread A (fires immediate poll).
     registered.sessionControls.state(agent, placeA);
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal(notified, 0, "initial chat state does not spuriously invalidate");
+    assert.equal(
+      notified,
+      0,
+      "initial chat state does not spuriously invalidate",
+    );
 
     // Simulate switching thread A to Antigravity on the server, then a session action poll.
-    threadAChat = { runtime: "antigravity", model: "gemini-4-neon", effort: "" };
+    threadAChat = {
+      runtime: "antigravity",
+      model: "gemini-4-neon",
+      effort: "",
+    };
     await registered.sessionControls.run(agent, placeA, "new");
-    assert.equal(notified, 1, "chat change invalidates thread A and notifies Buzz");
+    assert.equal(
+      notified,
+      1,
+      "chat change invalidates thread A and notifies Buzz",
+    );
 
     // Thread A re-fetches and returns Antigravity; thread B stays cached (no extra catalog call).
     const a2 = await registered.models(agent, placeA);
@@ -245,7 +335,11 @@ test("hostedModels caches per conversation and invalidates when session.state re
     assert.equal(calls.filter((c) => c.method === "catalog").length, 3);
 
     // Runtime preview caches independently per runtime and is invalidated with the chat.
-    const preview = await registered.models(agent, placeA, "hermes:career-lead");
+    const preview = await registered.models(
+      agent,
+      placeA,
+      "hermes:career-lead",
+    );
     assert.equal(preview.current, "go:flash");
     assert.equal(calls.at(-1).params.runtime, "hermes:career-lead");
 

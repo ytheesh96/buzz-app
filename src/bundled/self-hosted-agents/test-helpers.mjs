@@ -63,7 +63,8 @@ export async function renderer() {
     },
     async click(label) {
       const button = buttons().find(
-        (b) => b.getAttribute("aria-label") === label || b.textContent === label,
+        (b) =>
+          b.getAttribute("aria-label") === label || b.textContent === label,
       );
       assert.ok(
         button,

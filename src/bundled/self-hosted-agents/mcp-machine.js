@@ -8,7 +8,9 @@ import { mcpUnsupported } from "./mcp.js";
 export const MACHINE_SECTION_ID = "buzz-host.mcp-servers";
 
 /** An agent's name, or the start of its key. */
-export const agentName = (pubkey, agents) => (agents ?? []).find((a) => a.pubkey === pubkey)?.name || `${pubkey.slice(0, 8)}…`;
+export const agentName = (pubkey, agents) =>
+  (agents ?? []).find((a) => a.pubkey === pubkey)?.name ||
+  `${pubkey.slice(0, 8)}…`;
 
 /** Buzz's Agents page with `pubkey` open on its Settings tab (an agent route's `revision` picks that tab). */
 export const agentSettingsTarget = (pubkey) => ({
@@ -25,13 +27,22 @@ export function serversLine(servers) {
     .map((s) => {
       const notes = [];
       if (!s.enabled) notes.push("off");
-      if (s.tools) notes.push(s.tools.mode === "allow" ? `only ${s.tools.count} ${s.tools.count === 1 ? "tool" : "tools"}` : `${s.tools.count} ${s.tools.count === 1 ? "tool" : "tools"} off`);
+      if (s.tools)
+        notes.push(
+          s.tools.mode === "allow"
+            ? `only ${s.tools.count} ${s.tools.count === 1 ? "tool" : "tools"}`
+            : `${s.tools.count} ${s.tools.count === 1 ? "tool" : "tools"} off`,
+        );
       return notes.length ? `${s.name} (${notes.join(", ")})` : s.name;
     })
     .join(", ");
 }
 
-const RUNTIME_LABEL = { claude: "Claude Code", hermes: "Hermes", antigravity: "Antigravity" };
+const RUNTIME_LABEL = {
+  claude: "Claude Code",
+  hermes: "Hermes",
+  antigravity: "Antigravity",
+};
 
 export function createMcpMachineSection({ React, client, ctx }) {
   const h = React.createElement;
@@ -46,16 +57,49 @@ export function createMcpMachineSection({ React, client, ctx }) {
       Button = ctx?.reflect?.get?.("agentUi")?.Button;
     } catch {}
     if (!Button || typeof ctx.navigation?.open !== "function") return name;
-    const open = () => void Promise.resolve(ctx.navigation.open(agentSettingsTarget(pubkey))).catch(() => {});
-    return h(Button, { variant: "link", size: "text", style: { font: "inherit", textDecoration: "underline" }, "aria-label": `Open ${name}'s settings`, onClick: open }, name);
+    const open = () =>
+      void Promise.resolve(
+        ctx.navigation.open(agentSettingsTarget(pubkey)),
+      ).catch(() => {});
+    return h(
+      Button,
+      {
+        variant: "link",
+        size: "text",
+        style: { font: "inherit", textDecoration: "underline" },
+        "aria-label": `Open ${name}'s settings`,
+        onClick: open,
+      },
+      name,
+    );
   }
 
   function Row({ title, subtitle, trailing, mono = true }) {
     return h(
       "div",
       { className: row, role: "listitem" },
-      h("span", { className: "flex min-w-0 flex-col" }, h("span", { className: `truncate text-body-sm${mono ? " font-mono" : ""}`, title: typeof title === "string" ? title : undefined }, title), subtitle ? h("span", { className: "text-caption text-subtle" }, subtitle) : null),
-      trailing ? h("span", { className: "shrink-0 text-right text-caption text-subtle" }, trailing) : null,
+      h(
+        "span",
+        { className: "flex min-w-0 flex-col" },
+        h(
+          "span",
+          {
+            className: `truncate text-body-sm${mono ? " font-mono" : ""}`,
+            title: typeof title === "string" ? title : undefined,
+          },
+          title,
+        ),
+        subtitle
+          ? h("span", { className: "text-caption text-subtle" }, subtitle)
+          : null,
+      ),
+      trailing
+        ? h(
+            "span",
+            { className: "shrink-0 text-right text-caption text-subtle" },
+            trailing,
+          )
+        : null,
     );
   }
 
@@ -69,25 +113,61 @@ export function createMcpMachineSection({ React, client, ctx }) {
       }
       let live = true;
       setState({ loading: true });
-      client.call("mcp.machine", {}, machine.id ? { machineId: machine.id } : {}).then(
-        (view) => live && setState({ view }),
-        (error) => live && setState(mcpUnsupported(error) ? { unsupported: true } : { error: String(error?.message ?? error) }),
-      );
+      client
+        .call("mcp.machine", {}, machine.id ? { machineId: machine.id } : {})
+        .then(
+          (view) => live && setState({ view }),
+          (error) =>
+            live &&
+            setState(
+              mcpUnsupported(error)
+                ? { unsupported: true }
+                : { error: String(error?.message ?? error) },
+            ),
+        );
       return () => {
         live = false;
       };
     }, [machine?.id, machine?.online, revision]);
 
-    if (state.offline) return h("p", { className: caption }, "Offline. Its MCP servers show when it's back.");
-    if (state.unsupported) return h("p", { className: caption }, "This machine's buzz-host doesn't list MCP servers yet. Update it to see them here.");
+    if (state.offline)
+      return h(
+        "p",
+        { className: caption },
+        "Offline. Its MCP servers show when it's back.",
+      );
+    if (state.unsupported)
+      return h(
+        "p",
+        { className: caption },
+        "This machine's buzz-host doesn't list MCP servers yet. Update it to see them here.",
+      );
     if (state.error)
       return h(
         "div",
         { className: "flex items-center justify-between gap-3" },
-        h("p", { role: "alert", className: "m-0 text-body-sm" }, `Couldn't read its MCP servers: ${state.error}`),
-        h("button", { type: "button", className: "buzz-button", "data-size": "sm", onClick: () => setRevision((r) => r + 1) }, "Retry"),
+        h(
+          "p",
+          { role: "alert", className: "m-0 text-body-sm" },
+          `Couldn't read its MCP servers: ${state.error}`,
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "buzz-button",
+            "data-size": "sm",
+            onClick: () => setRevision((r) => r + 1),
+          },
+          "Retry",
+        ),
       );
-    if (!state.view) return h("p", { role: "status", className: caption }, "Loading MCP servers…");
+    if (!state.view)
+      return h(
+        "p",
+        { role: "status", className: caption },
+        "Loading MCP servers…",
+      );
 
     const { inherited = [], agents = [] } = state.view;
     const own = agents.filter((a) => a.servers?.length || a.listError);
@@ -97,7 +177,11 @@ export function createMcpMachineSection({ React, client, ctx }) {
       h(
         "div",
         { className: "flex flex-col" },
-        h("h4", { className: "m-0 text-body-sm font-medium" }, "From this machine's harness configs"),
+        h(
+          "h4",
+          { className: "m-0 text-body-sm font-medium" },
+          "From this machine's harness configs",
+        ),
         inherited.length
           ? h(
               "div",
@@ -108,17 +192,31 @@ export function createMcpMachineSection({ React, client, ctx }) {
                   title: i.name,
                   subtitle: `${RUNTIME_LABEL[i.runtime] ?? i.runtime} · ${i.source}`,
                   trailing: i.usedBy.length
-                    ? ["On for ", ...i.usedBy.flatMap((pubkey, at) => [at ? ", " : "", h(AgentLink, { key: pubkey, pubkey, agents })])]
+                    ? [
+                        "On for ",
+                        ...i.usedBy.flatMap((pubkey, at) => [
+                          at ? ", " : "",
+                          h(AgentLink, { key: pubkey, pubkey, agents }),
+                        ]),
+                      ]
                     : "Off for every agent",
                 }),
               ),
             )
-          : h("p", { className: caption }, "None. Servers in a harness's own config (like ~/.claude.json) show here."),
+          : h(
+              "p",
+              { className: caption },
+              "None. Servers in a harness's own config (like ~/.claude.json) show here.",
+            ),
       ),
       h(
         "div",
         { className: "flex flex-col" },
-        h("h4", { className: "m-0 text-body-sm font-medium" }, "Agents' own servers"),
+        h(
+          "h4",
+          { className: "m-0 text-body-sm font-medium" },
+          "Agents' own servers",
+        ),
         own.length
           ? h(
               "div",
@@ -129,13 +227,26 @@ export function createMcpMachineSection({ React, client, ctx }) {
                   mono: false,
                   title: h(AgentLink, { pubkey: a.pubkey, agents }),
                   subtitle: a.listError ? a.listError : serversLine(a.servers),
-                  trailing: [RUNTIME_LABEL[a.runtime] ?? a.runtime, a.sandboxed ? "sandboxed" : ""].filter(Boolean).join(" · "),
+                  trailing: [
+                    RUNTIME_LABEL[a.runtime] ?? a.runtime,
+                    a.sandboxed ? "sandboxed" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
                 }),
               ),
             )
-          : h("p", { className: caption }, "No agent here has MCP servers of its own."),
+          : h(
+              "p",
+              { className: caption },
+              "No agent here has MCP servers of its own.",
+            ),
       ),
-      h("p", { className: caption }, "Choose an agent to add or change its servers."),
+      h(
+        "p",
+        { className: caption },
+        "Choose an agent to add or change its servers.",
+      ),
     );
   }
 
@@ -150,6 +261,12 @@ export function registerMcpMachineSection(ctx, component) {
   } catch {
     return undefined;
   }
-  if (sections?.version !== 1 || typeof sections.register !== "function") return undefined;
-  return sections.register({ id: MACHINE_SECTION_ID, title: "MCP servers", component, order: 10 });
+  if (sections?.version !== 1 || typeof sections.register !== "function")
+    return undefined;
+  return sections.register({
+    id: MACHINE_SECTION_ID,
+    title: "MCP servers",
+    component,
+    order: 10,
+  });
 }
