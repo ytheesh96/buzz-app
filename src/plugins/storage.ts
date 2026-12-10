@@ -61,8 +61,7 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
         const id = plugin.manifest.id;
         flags[id] ??=
           (plugin.enabled && !(existing && id === "buzz.bestie")) ||
-          (existing &&
-            (id === "buzz.reminders" || id === "buzz.workflows"));
+          (existing && (id === "buzz.reminders" || id === "buzz.workflows"));
         plugin.enabled = flags[id];
       }
       const saved = JSON.stringify({ version: 3, enabled: flags });
