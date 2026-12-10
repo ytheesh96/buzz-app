@@ -1570,7 +1570,7 @@ export async function refreshRemoteMachine(
     await connection.openBestRoute();
     if (signal?.aborted) return undefined;
     const result = await checkMachine((method) =>
-      connection.call(method, {}, { signal, timeoutMs, retry: true }),
+      connection.call(method, {}, { signal, timeoutMs }),
     );
     recordProbe(id, result, connection.snapshot().routeType ?? "wss");
     return result;
