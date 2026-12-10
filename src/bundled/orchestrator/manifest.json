@@ -8,10 +8,6 @@
   },
   "discovery": {
     "category": "agent-tools",
-    "tags": [
-      "orchestration",
-      "workers",
-      "self-hosted"
-    ]
+    "tags": ["orchestration", "workers", "self-hosted"]
   }
 }

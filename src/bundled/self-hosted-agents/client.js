@@ -35,7 +35,15 @@ function createMachineSocket({ machine, onState }) {
   let next = 1;
   let generation = 0;
   const pending = new Map();
-  let state = { id, status: "idle", url: wssUrl, routeType: null, token, error: "", session: null };
+  let state = {
+    id,
+    status: "idle",
+    url: wssUrl,
+    routeType: null,
+    token,
+    error: "",
+    session: null,
+  };
 
   const set = (patch) => {
     state = { ...state, ...patch };
@@ -50,8 +58,14 @@ function createMachineSocket({ machine, onState }) {
     pending.clear();
   }
 
-  function sendRaw(ws, method, params = {}, { signal, timeoutMs = 120000 } = {}) {
-    if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  function sendRaw(
+    ws,
+    method,
+    params = {},
+    { signal, timeoutMs = 120000 } = {},
+  ) {
+    if (signal?.aborted)
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
     const reqId = next++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -124,7 +138,12 @@ function createMachineSocket({ machine, onState }) {
         }
         if (token) {
           try {
-            const auth = await sendRaw(ws, "auth", { token }, { timeoutMs: 15000 });
+            const auth = await sendRaw(
+              ws,
+              "auth",
+              { token },
+              { timeoutMs: 15000 },
+            );
             if (gen !== generation) {
               settled = true;
               try {
@@ -137,7 +156,8 @@ function createMachineSocket({ machine, onState }) {
             resolve({ ws, auth });
           } catch (error) {
             settled = true;
-            const err = error instanceof Error ? error : new Error(String(error));
+            const err =
+              error instanceof Error ? error : new Error(String(error));
             try {
               ws.close();
             } catch {}
@@ -173,7 +193,8 @@ function createMachineSocket({ machine, onState }) {
   }
 
   function open() {
-    if (socket && socket.readyState === WebSocket.OPEN) return Promise.resolve(socket);
+    if (socket && socket.readyState === WebSocket.OPEN)
+      return Promise.resolve(socket);
     if (opening) return opening;
     const gen = generation;
     opening = (async () => {
@@ -185,7 +206,13 @@ function createMachineSocket({ machine, onState }) {
         const error = new Error(
           "No buzz-host server configured yet. Open Settings → Agent setup → Machines and paste your server URL or pairing link.",
         );
-        set({ status: "idle", url: "", routeType: null, error: error.message, session: null });
+        set({
+          status: "idle",
+          url: "",
+          routeType: null,
+          error: error.message,
+          session: null,
+        });
         throw error;
       }
       let lastError = null;
@@ -193,7 +220,12 @@ function createMachineSocket({ machine, onState }) {
         if (gen !== generation) {
           throw new Error("Connection to buzz-host closed");
         }
-        set({ status: "connecting", url: candidate.url, routeType: candidate.routeType, error: "" });
+        set({
+          status: "connecting",
+          url: candidate.url,
+          routeType: candidate.routeType,
+          error: "",
+        });
         try {
           const { ws, auth } = await dialCandidate(candidate, gen);
           if (gen !== generation) {
@@ -217,7 +249,12 @@ function createMachineSocket({ machine, onState }) {
               },
             });
           } else {
-            set({ status: "connected", url: candidate.url, routeType: candidate.routeType, error: "" });
+            set({
+              status: "connected",
+              url: candidate.url,
+              routeType: candidate.routeType,
+              error: "",
+            });
           }
           return ws;
         } catch (error) {
@@ -235,7 +272,8 @@ function createMachineSocket({ machine, onState }) {
   }
 
   async function call(method, params = {}, options = {}) {
-    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (options.signal?.aborted)
+      throw new DOMException("Aborted", "AbortError");
     const ws = await open();
     const result = await sendRaw(ws, method, params, options);
     if (method === "hello" && result && typeof result === "object") {
@@ -413,7 +451,8 @@ export function createClient() {
           rawAgents.map((a) => a.pubkey).filter(Boolean),
         );
         const sessionCaps = conn.snapshot().session?.capabilities;
-        const platform = machine.platform ?? conn.snapshot().session?.platform ?? undefined;
+        const platform =
+          machine.platform ?? conn.snapshot().session?.platform ?? undefined;
         const desktopSupported =
           machine.capabilities?.desktop !== undefined
             ? machine.capabilities.desktop !== false
@@ -449,7 +488,10 @@ export function createClient() {
         errors.push({
           machineId: machine.id,
           machineName: machine.name,
-          error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+          error:
+            outcome.reason instanceof Error
+              ? outcome.reason.message
+              : String(outcome.reason),
         });
       }
     }
@@ -460,7 +502,8 @@ export function createClient() {
   }
 
   async function call(method, params = {}, options = {}) {
-    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (options.signal?.aborted)
+      throw new DOMException("Aborted", "AbortError");
     if (method === "list" && options.allMachines) {
       return callAllList(params, options);
     }
@@ -488,7 +531,11 @@ export function createClient() {
       return pool.get(id)?.snapshot().session ?? null;
     },
     machineFor(pubkeyOrId) {
-      return machineForAgent(pubkeyOrId) ?? machineById(pubkeyOrId) ?? activeMachine();
+      return (
+        machineForAgent(pubkeyOrId) ??
+        machineById(pubkeyOrId) ??
+        activeMachine()
+      );
     },
     urlForAgent(pubkey) {
       const machine = machineForAgent(pubkey) ?? activeMachine();
@@ -496,7 +543,10 @@ export function createClient() {
     },
     resolveUrlsForAgent(pubkey, wsPath) {
       const machine = machineForAgent(pubkey) ?? fallbackTarget();
-      return resolveMachineWsCandidates(machine, wsPath ? { path: wsPath } : undefined);
+      return resolveMachineWsCandidates(
+        machine,
+        wsPath ? { path: wsPath } : undefined,
+      );
     },
     listMachines: () => storedMachines(),
     subscribe(listener) {
@@ -526,7 +576,13 @@ export function createClient() {
       for (const conn of pool.values()) conn.close();
       pool.clear();
       const target = fallbackTarget();
-      set({ url: machineWssUrl(target), routeType: null, machineId: target.id, session: null, epoch: state.epoch + 1 });
+      set({
+        url: machineWssUrl(target),
+        routeType: null,
+        machineId: target.id,
+        session: null,
+        epoch: state.epoch + 1,
+      });
       return getSocket(target).open();
     },
     close() {

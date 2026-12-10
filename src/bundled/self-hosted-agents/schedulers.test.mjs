@@ -1,14 +1,25 @@
-// TMPDIR=/tmp node --test plugin/schedulers.test.mjs
 // Self-hosted Agents: the owner-only "Allow runtime schedulers" switch (#1) and today's blocked attempts (#2).
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { formatDenials, schedulersOffered, SCHEDULERS_WARNING } from "./schedulers.js";
+import {
+  formatDenials,
+  schedulersOffered,
+  SCHEDULERS_WARNING,
+} from "./schedulers.js";
 
 test("the switch is offered to the owner for host agents only", () => {
   assert.equal(schedulersOffered({ runner: "host" }, { role: "admin" }), true);
   assert.equal(schedulersOffered({}, null), true, "host is the default runner");
-  assert.equal(schedulersOffered({ runner: "docker" }, { role: "admin" }), false, "sandboxed agents always block");
-  assert.equal(schedulersOffered({ runner: "host" }, { role: "guest" }), false, "guests never");
+  assert.equal(
+    schedulersOffered({ runner: "docker" }, { role: "admin" }),
+    false,
+    "sandboxed agents always block",
+  );
+  assert.equal(
+    schedulersOffered({ runner: "host" }, { role: "guest" }),
+    false,
+    "guests never",
+  );
 });
 
 test("the warning says what turning it on costs", () => {
@@ -20,5 +31,14 @@ test("the warning says what turning it on costs", () => {
 test("today's blocked attempts read as one line", () => {
   assert.equal(formatDenials(null), "");
   assert.equal(formatDenials({ tools: {} }), "");
-  assert.equal(formatDenials({ tools: { CronCreate: { count: 3 }, schedule: { count: 1 }, x: { count: 0 } } }), "Blocked today: CronCreate ×3, schedule ×1.");
+  assert.equal(
+    formatDenials({
+      tools: {
+        CronCreate: { count: 3 },
+        schedule: { count: 1 },
+        x: { count: 0 },
+      },
+    }),
+    "Blocked today: CronCreate ×3, schedule ×1.",
+  );
 });

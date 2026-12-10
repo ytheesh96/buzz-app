@@ -12,9 +12,28 @@ test("people are live guest tokens only; admin, delegate and revoked tokens are 
   const people = machineShares([
     { id: "a", role: "admin", label: "My laptop" },
     { id: "d", role: "delegate", label: "from omarchy" },
-    { id: "r", role: "guest", label: "Old", ownerPubkey: ROBIN, revokedAt: "2026-12-01T00:00:00Z" },
-    { id: "p", role: "guest", label: "Robin", ownerPubkey: ROBIN, maxAgents: 3 },
-    { id: "u", role: "guest", label: "Bea", ownerPubkey: ROBIN, agentCount: 1, maxConcurrency: 4 },
+    {
+      id: "r",
+      role: "guest",
+      label: "Old",
+      ownerPubkey: ROBIN,
+      revokedAt: "2026-12-01T00:00:00Z",
+    },
+    {
+      id: "p",
+      role: "guest",
+      label: "Robin",
+      ownerPubkey: ROBIN,
+      maxAgents: 3,
+    },
+    {
+      id: "u",
+      role: "guest",
+      label: "Bea",
+      ownerPubkey: ROBIN,
+      agentCount: 1,
+      maxConcurrency: 4,
+    },
     { id: "l", role: "guest", label: "Invite link" },
   ]);
   assert.deepEqual(
@@ -29,15 +48,29 @@ test("people are live guest tokens only; admin, delegate and revoked tokens are 
   assert.equal(people[1].limits.maxConcurrency, 4);
 });
 
-function stubClient({ role = "admin", publicGuestUrl = "https://h.example/_buzz-host" } = {}) {
+function stubClient({
+  role = "admin",
+  publicGuestUrl = "https://h.example/_buzz-host",
+} = {}) {
   const calls = [];
   return {
     calls,
     async call(method, params) {
       calls.push({ method, params });
-      if (method === "hello") return { role, publicGuestUrl, sharedBy: OWNER, runtimes: [{ id: "claude", title: "Claude" }] };
+      if (method === "hello")
+        return {
+          role,
+          publicGuestUrl,
+          sharedBy: OWNER,
+          runtimes: [{ id: "claude", title: "Claude" }],
+        };
       if (method === "tokens.list") return { tokens: [] };
-      if (method === "tokens.create") return { token: "bht_x", record: { id: "t1", label: params.label }, inviteUrl: "https://h/#x" };
+      if (method === "tokens.create")
+        return {
+          token: "bht_x",
+          record: { id: "t1", label: params.label },
+          inviteUrl: "https://h/#x",
+        };
       return {};
     },
   };
@@ -45,7 +78,10 @@ function stubClient({ role = "admin", publicGuestUrl = "https://h.example/_buzz-
 
 test("invites and limit changes never ask for host access or a role, and record the inviter", async () => {
   const client = stubClient();
-  const sharing = createMachineSharing({ client, relay: { snapshot: () => ({ status: "disconnected" }) } });
+  const sharing = createMachineSharing({
+    client,
+    relay: { snapshot: () => ({ status: "disconnected" }) },
+  });
   const result = await sharing.invite(MACHINE, {
     pubkey: ROBIN,
     name: "Robin",
@@ -55,7 +91,10 @@ test("invites and limit changes never ask for host access or a role, and record 
   // The relay is down, so the DM fails but the invite stays, with its link to copy.
   assert.equal(result.sent, false);
   assert.equal(result.inviteUrl, "https://h/#x");
-  await sharing.update(MACHINE, "t1", { maxConcurrency: 2, allowHostDesktop: true });
+  await sharing.update(MACHINE, "t1", {
+    maxConcurrency: 2,
+    allowHostDesktop: true,
+  });
   const writes = client.calls.filter((c) => c.method.startsWith("tokens."));
   assert.deepEqual(writes[0].params, {
     label: "Robin",
@@ -71,6 +110,9 @@ test("invites and limit changes never ask for host access or a role, and record 
 test("a guest reads only who shared the machine", async () => {
   const client = stubClient({ role: "guest" });
   const state = await createMachineSharing({ client }).read(MACHINE);
-  assert.deepEqual([state.role, state.sharedBy, state.people], ["guest", OWNER, []]);
+  assert.deepEqual(
+    [state.role, state.sharedBy, state.people],
+    ["guest", OWNER, []],
+  );
   assert.ok(!client.calls.some((c) => c.method === "tokens.list"));
 });

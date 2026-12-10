@@ -15,7 +15,11 @@
 
 import { formatInviteMessage, sendInviteDm } from "./invite-send.js";
 
-const DEFAULT_LIMITS = Object.freeze({ maxAgents: 2, maxConcurrency: 2, allowSandboxDesktop: true });
+const DEFAULT_LIMITS = Object.freeze({
+  maxAgents: 2,
+  maxConcurrency: 2,
+  allowSandboxDesktop: true,
+});
 const RELAY_DISCONNECTED = { status: "disconnected" };
 
 /** The limits Buzz shows and edits for a guest token. */
@@ -23,7 +27,9 @@ export function shareLimits(t) {
   return {
     maxAgents: Number(t?.maxAgents) || DEFAULT_LIMITS.maxAgents,
     maxConcurrency: Number(t?.maxConcurrency) || DEFAULT_LIMITS.maxConcurrency,
-    allowedRuntimes: Array.isArray(t?.allowedRuntimes) ? [...t.allowedRuntimes] : [],
+    allowedRuntimes: Array.isArray(t?.allowedRuntimes)
+      ? [...t.allowedRuntimes]
+      : [],
     allowSandboxDesktop: t?.allowSandboxDesktop !== false,
   };
 }
@@ -55,16 +61,20 @@ export function machineShares(tokens) {
 export function limitParams(limits = {}) {
   const out = {};
   if (limits.maxAgents !== undefined) out.maxAgents = Number(limits.maxAgents);
-  if (limits.maxConcurrency !== undefined) out.maxConcurrency = Number(limits.maxConcurrency);
+  if (limits.maxConcurrency !== undefined)
+    out.maxConcurrency = Number(limits.maxConcurrency);
   if (Array.isArray(limits.allowedRuntimes) && limits.allowedRuntimes.length)
     out.allowedRuntimes = [...limits.allowedRuntimes];
-  if (limits.allowSandboxDesktop !== undefined) out.allowSandboxDesktop = limits.allowSandboxDesktop !== false;
+  if (limits.allowSandboxDesktop !== undefined)
+    out.allowSandboxDesktop = limits.allowSandboxDesktop !== false;
   return out;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const cleanKey = (k) => {
-  const key = String(k ?? "").trim().toLowerCase();
+  const key = String(k ?? "")
+    .trim()
+    .toLowerCase();
   return HEX64.test(key) ? key : undefined;
 };
 
@@ -74,7 +84,11 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
     const snap = relay?.snapshot?.() ?? RELAY_DISCONNECTED;
     return snap?.status === "ready" ? snap.session : undefined;
   };
-  const on = (machine, signal) => ({ machineId: machine.id, ...(signal ? { signal } : {}), timeoutMs });
+  const on = (machine, signal) => ({
+    machineId: machine.id,
+    ...(signal ? { signal } : {}),
+    timeoutMs,
+  });
 
   async function hello(machine, signal) {
     return client.call("hello", {}, on(machine, signal));
@@ -93,7 +107,12 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
         .filter((r) => r?.available !== false)
         .map((r) => ({ id: r.id, title: r.title || r.id }));
       if (info?.role !== "admin") {
-        return { role: "guest", sharedBy: cleanKey(info?.sharedBy) ?? null, people: [], runtimes };
+        return {
+          role: "guest",
+          sharedBy: cleanKey(info?.sharedBy) ?? null,
+          people: [],
+          runtimes,
+        };
       }
       const listed = await client.call("tokens.list", {}, on(machine, signal));
       return {
@@ -114,7 +133,9 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
       if (!recipient) throw new Error("Choose a community member to invite.");
       const info = await hello(machine, signal);
       if (!info?.publicGuestUrl) {
-        throw new Error("This machine has no public guest address (publicGuestUrl), so friends can't reach it yet.");
+        throw new Error(
+          "This machine has no public guest address (publicGuestUrl), so friends can't reach it yet.",
+        );
       }
       const created = await client.call(
         "tokens.create",
@@ -146,7 +167,11 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
     },
 
     /** A one-person invite link to send another way. Whoever connects first owns it. */
-    async createLink(machine, { label = "Invite link", limits, invitedBy } = {}, signal) {
+    async createLink(
+      machine,
+      { label = "Invite link", limits, invitedBy } = {},
+      signal,
+    ) {
       const created = await client.call(
         "tokens.create",
         {
@@ -157,13 +182,19 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
         on(machine, signal),
       );
       if (!created?.inviteUrl) {
-        throw new Error("This machine has no public guest address (publicGuestUrl), so there is no link to copy.");
+        throw new Error(
+          "This machine has no public guest address (publicGuestUrl), so there is no link to copy.",
+        );
       }
       return { id: created.record?.id, inviteUrl: created.inviteUrl };
     },
 
     async update(machine, id, limits, signal) {
-      await client.call("tokens.update", { id, ...limitParams(limits) }, on(machine, signal));
+      await client.call(
+        "tokens.update",
+        { id, ...limitParams(limits) },
+        on(machine, signal),
+      );
     },
 
     /** Remove someone: revoke their token (their connections close, their desktops stop). */

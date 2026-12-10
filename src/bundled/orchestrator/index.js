@@ -12,7 +12,12 @@
 import { ui } from "../self-hosted-agents/ui.js";
 import { isSelfHostedAgent } from "../self-hosted-agents/config.js";
 import { withBuzzHostClient } from "../self-hosted-agents/service.js";
-import { ORCH_LIVE_STATUSES, chatTarget, createOrchestrator, workerChatTarget } from "./orchestrator.js";
+import {
+  ORCH_LIVE_STATUSES,
+  chatTarget,
+  createOrchestrator,
+  workerChatTarget,
+} from "./orchestrator.js";
 import { createDelegationLines } from "./timeline.js";
 
 export { ORCH_LIVE_STATUSES };
@@ -40,7 +45,9 @@ export function apply(ctx) {
       return undefined;
     }
   };
-  const canOpenChat = (task) => typeof ctx.navigation?.open === "function" && workerChatTarget(task, relaySnapshot()) !== null;
+  const canOpenChat = (task) =>
+    typeof ctx.navigation?.open === "function" &&
+    workerChatTarget(task, relaySnapshot()) !== null;
   const navigate = (target) => {
     if (!target || typeof ctx.navigation?.open !== "function") return false;
     void Promise.resolve(ctx.navigation.open(target)).catch(() => {});
@@ -48,8 +55,11 @@ export function apply(ctx) {
   };
   const openChat = (task) => navigate(workerChatTarget(task, relaySnapshot()));
   // The chat that delegated a task (from its worker's chat).
-  const canOpenParentChat = (task) => typeof ctx.navigation?.open === "function" && chatTarget(task?.channelId, relaySnapshot()) !== null;
-  const openParentChat = (task) => navigate(chatTarget(task?.channelId, relaySnapshot()));
+  const canOpenParentChat = (task) =>
+    typeof ctx.navigation?.open === "function" &&
+    chatTarget(task?.channelId, relaySnapshot()) !== null;
+  const openParentChat = (task) =>
+    navigate(chatTarget(task?.channelId, relaySnapshot()));
 
   withBuzzHostClient(ctx, (scope, client) => {
     const { OrchestratorTab } = createOrchestrator({
@@ -85,7 +95,8 @@ export function apply(ctx) {
       s.conversation.registerTimelineItems(lines.source);
       s.effect?.(() => () => lines.stopAll());
     };
-    if (typeof scope.inject === "function") scope.inject(["conversation"], registerLines);
+    if (typeof scope.inject === "function")
+      scope.inject(["conversation"], registerLines);
     else if (scope.conversation) registerLines(scope);
   });
 }

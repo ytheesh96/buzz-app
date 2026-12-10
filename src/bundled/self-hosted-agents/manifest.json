@@ -8,9 +8,6 @@
   },
   "discovery": {
     "category": "agents",
-    "tags": [
-      "self-hosted",
-      "remote"
-    ]
+    "tags": ["self-hosted", "remote"]
   }
 }

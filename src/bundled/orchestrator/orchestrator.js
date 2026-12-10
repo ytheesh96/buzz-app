@@ -11,7 +11,11 @@
 // ticking elapsed time; a task's title opens the worker's Solo chat and the
 // worker's name its agent profile.
 
-import { onVisibility, pageVisible, whileVisible } from "../self-hosted-agents/visible.js";
+import {
+  onVisibility,
+  pageVisible,
+  whileVisible,
+} from "../self-hosted-agents/visible.js";
 
 export const ORCH_LIVE_STATUSES = new Set(["queued", "starting", "running"]);
 
@@ -26,12 +30,24 @@ const RESULT_MAX_CHARS = 140;
  * the shared client routes it to the machine hosting that agent.
  */
 export function orchestratorCalls(client, pubkey) {
-  const tasks = (signal) => client.call("orchestrator.tasks", { pubkey }, { signal, timeoutMs: 30000 });
-  const set = (enabled) => client.call("orchestrator.set", { pubkey, enabled }, { timeoutMs: 90000 });
-  const cancel = (taskId) => client.call("orchestrator.cancel", { pubkey, taskId }, { timeoutMs: 20000 });
-  const retry = (taskId) => client.call("orchestrator.retry", { pubkey, taskId }, { timeoutMs: 90000 });
+  const tasks = (signal) =>
+    client.call("orchestrator.tasks", { pubkey }, { signal, timeoutMs: 30000 });
+  const set = (enabled) =>
+    client.call("orchestrator.set", { pubkey, enabled }, { timeoutMs: 90000 });
+  const cancel = (taskId) =>
+    client.call(
+      "orchestrator.cancel",
+      { pubkey, taskId },
+      { timeoutMs: 20000 },
+    );
+  const retry = (taskId) =>
+    client.call("orchestrator.retry", { pubkey, taskId }, { timeoutMs: 90000 });
   const stopAll = (list) =>
-    Promise.all((list ?? []).filter((t) => ORCH_LIVE_STATUSES.has(t.status)).map((t) => cancel(t.taskId)));
+    Promise.all(
+      (list ?? [])
+        .filter((t) => ORCH_LIVE_STATUSES.has(t.status))
+        .map((t) => cancel(t.taskId)),
+    );
   return { tasks, set, cancel, retry, stopAll };
 }
 
@@ -63,11 +79,16 @@ const STATUS_TEXT = {
   interrupted: "Interrupted",
 };
 export function statusText(status) {
-  return STATUS_TEXT[status] ?? (status ? status[0].toUpperCase() + status.slice(1) : "Unknown");
+  return (
+    STATUS_TEXT[status] ??
+    (status ? status[0].toUpperCase() + status.slice(1) : "Unknown")
+  );
 }
 
 function clip(text, max) {
-  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  const clean = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
@@ -76,25 +97,39 @@ export function taskStep(task) {
   if (ORCH_LIVE_STATUSES.has(task.status)) {
     const step = clip(task.latestStep?.title, STEP_MAX_CHARS);
     if (step) return step;
-    return task.status === "queued" ? "Waiting for a free worker…" : "Starting the worker…";
+    return task.status === "queued"
+      ? "Waiting for a free worker…"
+      : "Starting the worker…";
   }
   if (task.error) return clip(task.error, RESULT_MAX_CHARS);
-  return clip(task.result?.text, RESULT_MAX_CHARS) || clip(task.stopReason, RESULT_MAX_CHARS);
+  return (
+    clip(task.result?.text, RESULT_MAX_CHARS) ||
+    clip(task.stopReason, RESULT_MAX_CHARS)
+  );
 }
 
 /** "Running · 4m 12s · Running vitest shard 3 of 8" / "Done · 7m 02s · PR #12 opened". */
 export function taskActivity(task, now = Date.now()) {
-  return [statusText(task.status), formatElapsed(taskElapsed(task, now)), taskStep(task)].filter(Boolean).join(" · ");
+  return [
+    statusText(task.status),
+    formatElapsed(taskElapsed(task, now)),
+    taskStep(task),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** Who runs it: worker agent, harness, model. */
 export function taskSubtitle(task) {
-  return [task.workerName, task.runtime, task.model].filter(Boolean).join(" · ");
+  return [task.workerName, task.runtime, task.model]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** The worker's Solo-chat channel: workerChannelId, else the channel in its buzz:// link. */
 export function workerChannelOf(task) {
-  if (typeof task?.workerChannelId === "string" && task.workerChannelId) return task.workerChannelId;
+  if (typeof task?.workerChannelId === "string" && task.workerChannelId)
+    return task.workerChannelId;
   if (typeof task?.link !== "string" || !task.link) return "";
   try {
     return new URL(task.link).searchParams.get("channel") || "";
@@ -115,9 +150,20 @@ export function workerChatTarget(task, relaySnapshot) {
 export function chatTarget(channelId, relaySnapshot) {
   const viewer = String(relaySnapshot?.viewer ?? "").toLowerCase();
   const origin = relaySnapshot?.origin;
-  if (!channelId || relaySnapshot?.status !== "ready" || !/^[0-9a-f]{64}$/.test(viewer) || typeof origin !== "string" || !origin)
+  if (
+    !channelId ||
+    relaySnapshot?.status !== "ready" ||
+    !/^[0-9a-f]{64}$/.test(viewer) ||
+    typeof origin !== "string" ||
+    !origin
+  )
     return null;
-  return { version: 1, kind: "conversation", scope: { viewer, communityOrigin: origin }, channelId };
+  return {
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin: origin },
+    channelId,
+  };
 }
 
 /**
@@ -132,7 +178,10 @@ export function createTaskPoller({
   onError,
   intervalMs = POLL_LIVE_MS,
   isVisible = pageVisible,
-  timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) },
+  timers = {
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id),
+  },
 }) {
   let stopped = false;
   let timer = null;
@@ -163,7 +212,9 @@ export function createTaskPoller({
       const info = await load(mine.signal);
       if (stopped || mine.signal.aborted) return;
       const next = new Set(
-        (info?.tasks ?? []).filter((t) => t && ORCH_LIVE_STATUSES.has(t.status)).map((t) => t.taskId),
+        (info?.tasks ?? [])
+          .filter((t) => t && ORCH_LIVE_STATUSES.has(t.status))
+          .map((t) => t.taskId),
       );
       finished = [...live].some((id) => !next.has(id));
       live = next;
@@ -184,7 +235,8 @@ export function createTaskPoller({
     visibilityChanged() {
       if (stopped) return;
       if (!isVisible()) clear();
-      else if (live.size > 0 && timer === null && controller === null) void refresh();
+      else if (live.size > 0 && timer === null && controller === null)
+        void refresh();
     },
     stop() {
       stopped = true;
@@ -229,7 +281,10 @@ export function taskSummary(task) {
   if (ORCH_LIVE_STATUSES.has(task.status)) return taskStep(task);
   if (task.error) return clip(task.error, RESULT_MAX_CHARS);
   if (task.status === "completed" && task.result?.text) return "";
-  return clip(task.stopReason && task.stopReason !== task.status ? task.stopReason : "", RESULT_MAX_CHARS);
+  return clip(
+    task.stopReason && task.stopReason !== task.status ? task.stopReason : "",
+    RESULT_MAX_CHARS,
+  );
 }
 
 /** "4m ago", "2h ago", "Dec 3": when a task was handed out. */
@@ -240,11 +295,15 @@ export function startedAgo(task, now = Date.now()) {
   if (secs < 60) return "just now";
   if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
   if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
-  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
+  return new Date(at).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 /** Failed, stopped or finished tasks can run again (the same brief, worker and chat). */
-export const canRetry = (task) => Boolean(task) && !ORCH_LIVE_STATUSES.has(task.status);
+export const canRetry = (task) =>
+  Boolean(task) && !ORCH_LIVE_STATUSES.has(task.status);
 
 // Only what the Attention tab's shared classes (Buzz's AttentionPage.css,
 // exposed with agentUi) don't already cover.
@@ -275,7 +334,15 @@ const TAB_CSS = [
  * did; `canOpenChat(task)` says whether it can. Either may be absent.
  * `isEligible(agent)` gates the tab (self-hosted agents only).
  */
-export function createOrchestrator({ React, client, uiKit, agentUi, openChat, canOpenChat, isEligible }) {
+export function createOrchestrator({
+  React,
+  client,
+  uiKit,
+  agentUi,
+  openChat,
+  canOpenChat,
+  isEligible,
+}) {
   const { h, Note } = uiKit;
 
   /** The app's Button when it has one, else a plain button. */
@@ -288,16 +355,43 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const tone = taskTone(task);
     // Queued waits for a worker: Attention's Paused grey, no pulse.
     const queued = task.status === "queued";
-    const style = { color: queued ? TONE_COLOR.stopped : TONE_COLOR[tone], flex: "none" };
+    const style = {
+      color: queued ? TONE_COLOR.stopped : TONE_COLOR[tone],
+      flex: "none",
+    };
     const common = {
       "data-buzz-orch-dot": tone,
       role: "img",
       "aria-label": statusText(task.status),
-      ...(queued ? { "data-queued": "" } : tone === "live" ? { "data-accent": "citrus", "data-color-mode": "light" } : {}),
+      ...(queued
+        ? { "data-queued": "" }
+        : tone === "live"
+          ? { "data-accent": "citrus", "data-color-mode": "light" }
+          : {}),
     };
     const Circle = ui?.icons?.CircleIcon;
-    if (Circle) return h("span", { ...common, style: { display: "inline-flex", ...style } }, h(Circle, { size: 12, fill: "currentColor", strokeWidth: 0, "aria-hidden": "true" }));
-    return h("span", { ...common, style: { ...style, display: "inline-block", width: 8, height: 8, borderRadius: 999, background: "currentColor" } });
+    if (Circle)
+      return h(
+        "span",
+        { ...common, style: { display: "inline-flex", ...style } },
+        h(Circle, {
+          size: 12,
+          fill: "currentColor",
+          strokeWidth: 0,
+          "aria-hidden": "true",
+        }),
+      );
+    return h("span", {
+      ...common,
+      style: {
+        ...style,
+        display: "inline-block",
+        width: 8,
+        height: 8,
+        borderRadius: 999,
+        background: "currentColor",
+      },
+    });
   }
 
   /** The status chip (as Attention's Active / Paused): a menu of the task's actions where the app has menus. */
@@ -307,7 +401,13 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const chip = (props = {}) =>
       h(
         Btn,
-        { ui, variant: "subtle", size: "xs", "data-buzz-orch-status": task.status, ...props },
+        {
+          ui,
+          variant: "subtle",
+          size: "xs",
+          "data-buzz-orch-status": task.status,
+          ...props,
+        },
         h(Dot, { ui, task }),
         text,
       );
@@ -317,12 +417,42 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
         { className: "attention-actions" },
         ...actions.map((a) =>
           a.href
-            ? h("a", { key: a.id, href: a.href, className: "text-body-sm", "aria-label": a.aria }, a.text)
-            : h(Btn, { key: a.id, ui, variant: "ghost", size: "sm", disabled: a.disabled, "aria-label": a.aria, onClick: a.onClick }, a.text),
+            ? h(
+                "a",
+                {
+                  key: a.id,
+                  href: a.href,
+                  className: "text-body-sm",
+                  "aria-label": a.aria,
+                },
+                a.text,
+              )
+            : h(
+                Btn,
+                {
+                  key: a.id,
+                  ui,
+                  variant: "ghost",
+                  size: "sm",
+                  disabled: a.disabled,
+                  "aria-label": a.aria,
+                  onClick: a.onClick,
+                },
+                a.text,
+              ),
         ),
         h(
           "span",
-          { "data-buzz-orch-status": task.status, className: "text-body-sm", style: { display: "inline-flex", alignItems: "center", gap: "var(--space-1)", whiteSpace: "nowrap" } },
+          {
+            "data-buzz-orch-status": task.status,
+            className: "text-body-sm",
+            style: {
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "var(--space-1)",
+              whiteSpace: "nowrap",
+            },
+          },
           h(Dot, { ui, task }),
           text,
         ),
@@ -332,24 +462,45 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const danger = actions.filter((a) => a.danger);
     const item = (a) =>
       a.href
-        ? h(Menu.Item, { key: a.id, onClick: () => window.open?.(a.href) }, a.text)
-        : h(Menu.Item, { key: a.id, tone: a.danger ? "danger" : undefined, disabled: a.disabled, onClick: a.onClick }, a.text);
+        ? h(
+            Menu.Item,
+            { key: a.id, onClick: () => window.open?.(a.href) },
+            a.text,
+          )
+        : h(
+            Menu.Item,
+            {
+              key: a.id,
+              tone: a.danger ? "danger" : undefined,
+              disabled: a.disabled,
+              onClick: a.onClick,
+            },
+            a.text,
+          );
     return h(
       "div",
       { className: "attention-actions buzz-orch-chip" },
       h(
         Menu.Root,
         null,
-        h(Menu.Trigger, { render: chip({ "aria-label": `Task status for ${label}` }) }),
+        h(Menu.Trigger, {
+          render: chip({ "aria-label": `Task status for ${label}` }),
+        }),
         h(
           Menu.Popup,
-          { size: "compact", align: "end", "aria-label": `Task status for ${label}` },
+          {
+            size: "compact",
+            align: "end",
+            "aria-label": `Task status for ${label}`,
+          },
           h(
             Menu.Group,
             null,
             h(Menu.GroupLabel, null, "Task"),
             ...safe.map(item),
-            safe.length > 0 && danger.length > 0 ? h(Menu.Separator, { key: "sep" }) : null,
+            safe.length > 0 && danger.length > 0
+              ? h(Menu.Separator, { key: "sep" })
+              : null,
             ...danger.map(item),
           ),
         ),
@@ -361,11 +512,29 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const name = task.workerName || "Worker";
     const avatar =
       ui?.ProfileAvatar && task.workerPubkey
-        ? h(ui.ProfileAvatar, { pubkey: task.workerPubkey, name, agent: true, size: "compact" })
+        ? h(ui.ProfileAvatar, {
+            pubkey: task.workerPubkey,
+            name,
+            agent: true,
+            size: "compact",
+          })
         : null;
-    const inner = [avatar, h("span", { key: "n", className: "text-body-sm" }, name)];
-    if (!openProfile) return h("span", { className: "buzz-orch-worker" }, ...inner);
-    return h("button", { type: "button", className: "buzz-orch-worker", "aria-label": `View ${name} profile`, onClick: openProfile }, ...inner);
+    const inner = [
+      avatar,
+      h("span", { key: "n", className: "text-body-sm" }, name),
+    ];
+    if (!openProfile)
+      return h("span", { className: "buzz-orch-worker" }, ...inner);
+    return h(
+      "button",
+      {
+        type: "button",
+        className: "buzz-orch-worker",
+        "aria-label": `View ${name} profile`,
+        onClick: openProfile,
+      },
+      ...inner,
+    );
   }
 
   /** One delegated task, as Attention shows an Interest: title and status, summary, a table row, and a disclosure. */
@@ -373,13 +542,27 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const label = t.label || t.taskId;
     const summary = taskSummary(t);
     const tone = taskTone(t);
-    const result = !ORCH_LIVE_STATUSES.has(t.status) ? String(t.result?.text ?? "").trim() : "";
+    const result = !ORCH_LIVE_STATUSES.has(t.status)
+      ? String(t.result?.text ?? "").trim()
+      : "";
     const preview = result.split("\n").find((line) => line.trim()) ?? "";
-    const caret = ui?.icons?.CaretRightIcon ? h(ui.icons.CaretRightIcon, { size: 16, "aria-hidden": true }) : null;
-    const runtime = [t.runtime, t.model, t.host?.name ? `on ${t.host.name}` : ""].filter(Boolean).join(" · ");
+    const caret = ui?.icons?.CaretRightIcon
+      ? h(ui.icons.CaretRightIcon, { size: 16, "aria-hidden": true })
+      : null;
+    const runtime = [
+      t.runtime,
+      t.model,
+      t.host?.name ? `on ${t.host.name}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
     const card = h(
       "section",
-      { className: "attention-interest", "aria-label": `Task ${label}`, "data-buzz-orch-task": t.taskId },
+      {
+        className: "attention-interest",
+        "aria-label": `Task ${label}`,
+        "data-buzz-orch-task": t.taskId,
+      },
       h(
         "div",
         { className: "attention-interest-head buzz-orch-head" },
@@ -387,7 +570,16 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
           "h4",
           { className: "text-label" },
           openTitle
-            ? h("button", { type: "button", className: "buzz-orch-title", "aria-label": `Open the worker chat for ${label}`, onClick: openTitle }, label)
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "buzz-orch-title",
+                  "aria-label": `Open the worker chat for ${label}`,
+                  onClick: openTitle,
+                },
+                label,
+              )
             : label,
         ),
         h(StatusChip, { ui, task: t, label, actions }),
@@ -395,7 +587,12 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
       summary
         ? h(
             "p",
-            { className: "attention-interest-summary buzz-orch-summary text-body-sm text-subtle", "data-tone": tone, "data-buzz-orch-activity": "" },
+            {
+              className:
+                "attention-interest-summary buzz-orch-summary text-body-sm text-subtle",
+              "data-tone": tone,
+              "data-buzz-orch-activity": "",
+            },
             summary,
           )
         : null,
@@ -405,7 +602,11 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
         h("h5", { className: "text-caption" }, "Worker"),
         h("span", null, "Runtime"),
         h("span", null, "Started"),
-        h("span", { style: { textAlign: "end" } }, ORCH_LIVE_STATUSES.has(t.status) ? "Elapsed" : "Took"),
+        h(
+          "span",
+          { style: { textAlign: "end" } },
+          ORCH_LIVE_STATUSES.has(t.status) ? "Elapsed" : "Took",
+        ),
       ),
       h(
         "ul",
@@ -416,30 +617,75 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
           h(
             "div",
             { className: "attention-table-row" },
-            h("span", { className: "buzz-orch-cell" }, h(Worker, { ui, task: t, openProfile })),
-            h("span", { className: "buzz-orch-cell text-body-sm text-subtle", title: runtime }, runtime || "—"),
-            h("span", { className: "buzz-orch-cell text-body-sm text-subtle" }, startedAgo(t, now) || "—"),
-            h("span", { className: "buzz-orch-time text-body-sm text-subtle" }, formatElapsed(taskElapsed(t, now))),
+            h(
+              "span",
+              { className: "buzz-orch-cell" },
+              h(Worker, { ui, task: t, openProfile }),
+            ),
+            h(
+              "span",
+              {
+                className: "buzz-orch-cell text-body-sm text-subtle",
+                title: runtime,
+              },
+              runtime || "—",
+            ),
+            h(
+              "span",
+              { className: "buzz-orch-cell text-body-sm text-subtle" },
+              startedAgo(t, now) || "—",
+            ),
+            h(
+              "span",
+              { className: "buzz-orch-time text-body-sm text-subtle" },
+              formatElapsed(taskElapsed(t, now)),
+            ),
           ),
         ),
       ),
       result
-        ? h(React.Fragment, null,
-            h("h5", { className: "attention-section-label text-caption text-subtle" }, t.resultTruncated ? "Result (start)" : "Result"),
+        ? h(
+            React.Fragment,
+            null,
+            h(
+              "h5",
+              { className: "attention-section-label text-caption text-subtle" },
+              t.resultTruncated ? "Result (start)" : "Result",
+            ),
             h(
               "details",
               { className: "attention-instructions" },
               h(
                 "summary",
                 { className: "attention-disclosure text-body-sm text-subtle" },
-                h("span", { className: "attention-instructions-preview" }, clip(preview, RESULT_MAX_CHARS)),
+                h(
+                  "span",
+                  { className: "attention-instructions-preview" },
+                  clip(preview, RESULT_MAX_CHARS),
+                ),
                 caret,
               ),
-              h("div", { className: "attention-markdown" }, h("p", { className: "buzz-orch-result text-body-sm" }, result)),
-            ))
+              h(
+                "div",
+                { className: "attention-markdown" },
+                h("p", { className: "buzz-orch-result text-body-sm" }, result),
+              ),
+            ),
+          )
         : null,
     );
-    return ui?.SettingsGroup ? h(ui.SettingsGroup, { layout: "cards" }, card) : h("div", { style: { border: "1px solid var(--border-standard)", borderRadius: 12 } }, card);
+    return ui?.SettingsGroup
+      ? h(ui.SettingsGroup, { layout: "cards" }, card)
+      : h(
+          "div",
+          {
+            style: {
+              border: "1px solid var(--border-standard)",
+              borderRadius: 12,
+            },
+          },
+          card,
+        );
   }
 
   function OrchestratorSettings({ ui, agent, open, canOpen }) {
@@ -451,7 +697,10 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const [error, setError] = React.useState("");
     const [showAll, setShowAll] = React.useState(false);
     const [now, setNow] = React.useState(() => Date.now());
-    const calls = React.useMemo(() => orchestratorCalls(client, pubkey), [pubkey]);
+    const calls = React.useMemo(
+      () => orchestratorCalls(client, pubkey),
+      [pubkey],
+    );
     const poller = React.useRef(null);
 
     React.useEffect(() => {
@@ -477,7 +726,9 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const refresh = React.useCallback(() => poller.current?.refresh(), []);
 
     const tasks = info?.tasks ?? [];
-    const liveCount = tasks.filter((t) => ORCH_LIVE_STATUSES.has(t.status)).length;
+    const liveCount = tasks.filter((t) =>
+      ORCH_LIVE_STATUSES.has(t.status),
+    ).length;
 
     // Elapsed times count up between reads, while something is live and on screen.
     React.useEffect(() => {
@@ -485,7 +736,12 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
       return whileVisible(() => setNow(Date.now()), 1000);
     }, [liveCount]);
 
-    if (!eligible) return h(Note, null, "Orchestrator is available for self-hosted agents only.");
+    if (!eligible)
+      return h(
+        Note,
+        null,
+        "Orchestrator is available for self-hosted agents only.",
+      );
 
     const act = async (label, task) => {
       setBusy(label);
@@ -524,13 +780,16 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const opener = (t) => {
       const link = typeof t.link === "string" ? t.link : "";
       if (link && open && canOpen?.(link)) return () => open(link);
-      if (openChat && (canOpenChat?.(t) ?? true) && workerChannelOf(t)) return () => openChat(t);
+      if (openChat && (canOpenChat?.(t) ?? true) && workerChannelOf(t))
+        return () => openChat(t);
       return null;
     };
     // The worker's name and avatar open its agent profile, as on delegation lines.
     const profileOpener = (t) => {
       const pk = String(t.workerPubkey ?? "").toLowerCase();
-      const target = /^[0-9a-f]{64}$/.test(pk) ? `buzz:agent-profile:${pk}` : "";
+      const target = /^[0-9a-f]{64}$/.test(pk)
+        ? `buzz:agent-profile:${pk}`
+        : "";
       return target && open && canOpen?.(target) ? () => open(target) : null;
     };
 
@@ -543,9 +802,19 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
       const live = ORCH_LIVE_STATUSES.has(t.status);
       return [
         openFn
-          ? { id: "open", text: "Open worker chat", aria: `Open the worker chat for ${title}`, onClick: openFn }
+          ? {
+              id: "open",
+              text: "Open worker chat",
+              aria: `Open the worker chat for ${title}`,
+              onClick: openFn,
+            }
           : link
-            ? { id: "open", text: "Open worker chat", aria: `Open the worker chat for ${title}`, href: link }
+            ? {
+                id: "open",
+                text: "Open worker chat",
+                aria: `Open the worker chat for ${title}`,
+                href: link,
+              }
             : null,
         live && {
           id: "cancel",
@@ -555,29 +824,41 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
           disabled: working,
           onClick: () => void cancel(t.taskId),
         },
-        canRetry(t) && on && {
-          id: "retry",
-          text: busy === `retry:${t.taskId}` ? "Starting…" : t.status === "completed" ? "Run again" : "Retry",
-          aria: `${t.status === "completed" ? "Run again" : "Retry"} ${title}`,
-          disabled: working,
-          onClick: () => void retry(t.taskId),
-        },
+        canRetry(t) &&
+          on && {
+            id: "retry",
+            text:
+              busy === `retry:${t.taskId}`
+                ? "Starting…"
+                : t.status === "completed"
+                  ? "Run again"
+                  : "Retry",
+            aria: `${t.status === "completed" ? "Run again" : "Retry"} ${title}`,
+            disabled: working,
+            onClick: () => void retry(t.taskId),
+          },
       ].filter(Boolean);
     };
 
-    const subtitle = error && !info
-      ? error
-      : !info
-        ? "Reading from buzz-host…"
-        : busy === "toggle"
-          ? `Restarting ${name}…`
-          : on
-            ? `${name} hands self-contained tasks to Solo-chat workers on your self-hosted agents (itself included), on Claude, Codex, Hermes or Antigravity. Turning it off restarts ${name}.`
-            : `Off: ${name} has no orchestration tools. Turning it on restarts ${name} and adds the orch_* tools to its sessions.`;
+    const subtitle =
+      error && !info
+        ? error
+        : !info
+          ? "Reading from buzz-host…"
+          : busy === "toggle"
+            ? `Restarting ${name}…`
+            : on
+              ? `${name} hands self-contained tasks to Solo-chat workers on your self-hosted agents (itself included), on Claude, Codex, Hermes or Antigravity. Turning it off restarts ${name}.`
+              : `Off: ${name} has no orchestration tools. Turning it on restarts ${name} and adds the orch_* tools to its sessions.`;
 
     const switchControl = info
       ? ui?.Switch
-        ? h(ui.Switch, { "aria-label": `Orchestrator for ${name}`, checked: on, disabled: working, onCheckedChange: () => void toggle() })
+        ? h(ui.Switch, {
+            "aria-label": `Orchestrator for ${name}`,
+            checked: on,
+            disabled: working,
+            onCheckedChange: () => void toggle(),
+          })
         : h(
             "button",
             {
@@ -593,7 +874,10 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
               disabled: working,
               onClick: () => void toggle(),
             },
-            h("span", { className: "buzz-switch-thumb", "data-checked": on ? "" : undefined }),
+            h("span", {
+              className: "buzz-switch-thumb",
+              "data-checked": on ? "" : undefined,
+            }),
           )
       : error
         ? h(Btn, { ui, size: "sm", onClick: () => refresh() }, "Retry")
@@ -606,34 +890,85 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
         : liveCount > 0 && ui?.AttentionSonar
           ? h(ui.AttentionSonar, { name, picture: agent.picture })
           : ui?.ProfileAvatar && pubkey
-            ? h("span", { className: "buzz-orch-avatar" }, h(ui.ProfileAvatar, { pubkey, name, picture: agent.picture, agent: true, size: "default" }))
+            ? h(
+                "span",
+                { className: "buzz-orch-avatar" },
+                h(ui.ProfileAvatar, {
+                  pubkey,
+                  name,
+                  picture: agent.picture,
+                  agent: true,
+                  size: "default",
+                }),
+              )
             : null;
     const header = h(
       "section",
       { className: "attention-setting", "aria-label": "Orchestrator settings" },
       headerArt,
       ui?.PreferenceRow
-        ? h(ui.PreferenceRow, { title: "Orchestrator", subtitle, trailing: switchControl })
+        ? h(ui.PreferenceRow, {
+            title: "Orchestrator",
+            subtitle,
+            trailing: switchControl,
+          })
         : h(
             "div",
-            { style: { display: "flex", gap: "var(--space-3)", alignItems: "center", justifyContent: "space-between", flex: 1, minWidth: 0 } },
-            h("div", { style: { display: "grid", gap: 2, minWidth: 0 } }, h("strong", null, "Orchestrator"), h(Note, { tone: error ? "error" : undefined }, subtitle)),
+            {
+              style: {
+                display: "flex",
+                gap: "var(--space-3)",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flex: 1,
+                minWidth: 0,
+              },
+            },
+            h(
+              "div",
+              { style: { display: "grid", gap: 2, minWidth: 0 } },
+              h("strong", null, "Orchestrator"),
+              h(Note, { tone: error ? "error" : undefined }, subtitle),
+            ),
             switchControl,
           ),
     );
 
     const recent = tasks.length - liveCount;
-    const counts = [liveCount > 0 && `${liveCount} running`, recent > 0 && `${recent} finished`].filter(Boolean).join(" · ");
+    const counts = [
+      liveCount > 0 && `${liveCount} running`,
+      recent > 0 && `${recent} finished`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     const toolbar =
       tasks.length > 0
         ? h(
             "div",
             { className: "attention-agent-head" },
-            h("h3", { className: "text-label" }, "Worker tasks", counts ? h("span", { className: "text-body-sm text-subtle" }, ` · ${counts}`) : null),
+            h(
+              "h3",
+              { className: "text-label" },
+              "Worker tasks",
+              counts
+                ? h(
+                    "span",
+                    { className: "text-body-sm text-subtle" },
+                    ` · ${counts}`,
+                  )
+                : null,
+            ),
             liveCount > 0
               ? h(
                   Btn,
-                  { ui, variant: "ghost", size: "sm", disabled: working, "aria-label": `Stop all ${liveCount} running or queued workers`, onClick: () => void stopAll() },
+                  {
+                    ui,
+                    variant: "ghost",
+                    size: "sm",
+                    disabled: working,
+                    "aria-label": `Stop all ${liveCount} running or queued workers`,
+                    onClick: () => void stopAll(),
+                  },
                   busy === "stop" ? "Stopping…" : "Stop all",
                 )
               : null,
@@ -649,7 +984,16 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
               "section",
               { "aria-label": "No worker tasks" },
               h(ui.EmptyState, {
-                icon: ui.ProfileAvatar && pubkey ? h(ui.ProfileAvatar, { pubkey, name, picture: agent.picture, agent: true, size: "large" }) : null,
+                icon:
+                  ui.ProfileAvatar && pubkey
+                    ? h(ui.ProfileAvatar, {
+                        pubkey,
+                        name,
+                        picture: agent.picture,
+                        agent: true,
+                        size: "large",
+                      })
+                    : null,
                 title: "Orchestrator",
                 description: on
                   ? `${name} hasn't handed out any tasks yet. Ask ${name} to give a self-contained task to a worker, and it shows up here with its worker, status and result.`
@@ -663,8 +1007,16 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
       "div",
       { className: "attention-agent", "data-buzz-orch-tab": "" },
       h("style", null, TAB_CSS),
-      ui?.SettingsGroup ? h(ui.SettingsGroup, { layout: "cards" }, header) : header,
-      error && info ? h("p", { className: "text-body-sm text-danger", role: "alert" }, error) : null,
+      ui?.SettingsGroup
+        ? h(ui.SettingsGroup, { layout: "cards" }, header)
+        : header,
+      error && info
+        ? h(
+            "p",
+            { className: "text-body-sm text-danger", role: "alert" },
+            error,
+          )
+        : null,
       toolbar,
       ...shown.map((t) =>
         h(TaskCard, {
@@ -678,7 +1030,17 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
         }),
       ),
       hidden > 0
-        ? h(Btn, { ui, variant: "ghost", size: "sm", className: "buzz-orch-more", onClick: () => setShowAll(true) }, `Show ${hidden} more`)
+        ? h(
+            Btn,
+            {
+              ui,
+              variant: "ghost",
+              size: "sm",
+              className: "buzz-orch-more",
+              onClick: () => setShowAll(true),
+            },
+            `Show ${hidden} more`,
+          )
         : null,
       empty,
     );
@@ -691,8 +1053,16 @@ export function createOrchestrator({ React, client, uiKit, agentUi, openChat, ca
     const ui = agentUi?.();
     return h(
       "section",
-      { "data-buzz-ui": "", className: "attention-page", "aria-label": "Orchestrator" },
-      h("div", { className: "attention-content" }, h(OrchestratorSettings, { ui, agent, open, canOpen })),
+      {
+        "data-buzz-ui": "",
+        className: "attention-page",
+        "aria-label": "Orchestrator",
+      },
+      h(
+        "div",
+        { className: "attention-content" },
+        h(OrchestratorSettings, { ui, agent, open, canOpen }),
+      ),
     );
   }
 

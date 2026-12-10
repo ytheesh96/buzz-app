@@ -1,11 +1,11 @@
 // Attention tab for self-hosted agents: Buzz's own Attention tab, fed from buzz-host.
 // buzz-host runs Buzz's Attention for the agent and keeps its record in Buzz's
-// format. Buzz's Attention plugin (bundled `buzz.watching`, with the owner's
-// patch 0005) provides the tab as `attentionTab`; this module gives it the
+// format. Buzz's Attention plugin (bundled `buzz.watching`)
+// provides the tab as `attentionTab`; this module gives it the
 // agent's record (`attention.view`), applies its edits (`attention.change`),
 // and adds the on/off switch (a self-hosted agent restarts to gain or lose its
-// tools) and a list of recent wakes on the server. Without that provider (stock
-// Buzz, or Attention turned off) self-hosted agents show no Attention tab;
+// tools) and a list of recent wakes on the server. Without that provider
+// (Attention turned off) self-hosted agents show no Attention tab;
 // their watches and timers still run on the server.
 
 import { whileVisible } from "./visible.js";
@@ -16,10 +16,20 @@ export const relative = (at) => {
   if (secs < 60) return "just now";
   if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
   if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
-  return new Date(at * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+  return new Date(at * 1000).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+  });
 };
 
-export const WAKE_OUTCOME = { ok: "done", error: "failed", cancelled: "stopped", timeout: "timed out", lost: "lost", dropped: "dropped (busy)" };
+export const WAKE_OUTCOME = {
+  ok: "done",
+  error: "failed",
+  cancelled: "stopped",
+  timeout: "timed out",
+  lost: "lost",
+  dropped: "dropped (busy)",
+};
 
 /** Buzz's Attention tab factory, when this Buzz offers one. */
 export function attentionTabFactory(ctx) {
@@ -48,7 +58,12 @@ export function createAttention({ React, client, ctx, Icon }) {
     let agent;
     let error = "";
     let busy = false;
-    let snapshot = Object.freeze({ status: "loading", classifier: "unavailable", running: [], agents: [] });
+    let snapshot = Object.freeze({
+      status: "loading",
+      classifier: "unavailable",
+      running: [],
+      agents: [],
+    });
     let state = Object.freeze({ view, error });
     const listeners = new Set();
     let stopPolling;
@@ -69,7 +84,12 @@ export function createAttention({ React, client, ctx, Icon }) {
         ...(r.sourceRuns ? { sourceRuns: r.sourceRuns } : {}),
       });
       // buzz-host runs no message filters yet (Buzz then says so above them).
-      snapshot = Object.freeze({ status: "ready", classifier: "unavailable", running: [shown], agents: [shown] });
+      snapshot = Object.freeze({
+        status: "ready",
+        classifier: "unavailable",
+        running: [shown],
+        agents: [shown],
+      });
     };
     const changed = () => {
       shownAs = "";
@@ -78,14 +98,23 @@ export function createAttention({ React, client, ctx, Icon }) {
     };
     // After a read: redraw for news, or for "3m ago" to move on.
     const changedSince = () => {
-      const now = JSON.stringify([view, error, busy, Math.floor(Date.now() / 60_000)]);
+      const now = JSON.stringify([
+        view,
+        error,
+        busy,
+        Math.floor(Date.now() / 60_000),
+      ]);
       if (now === shownAs) return;
       changed();
       shownAs = now;
     };
     const refresh = async () => {
       try {
-        view = await client.call("attention.view", { pubkey }, { timeoutMs: 30000 });
+        view = await client.call(
+          "attention.view",
+          { pubkey },
+          { timeoutMs: 30000 },
+        );
         error = "";
       } catch (e) {
         error = String(e.message ?? e);
@@ -110,7 +139,11 @@ export function createAttention({ React, client, ctx, Icon }) {
       error = "";
       changed();
       try {
-        await client.call("attention.set", { pubkey, enabled: !view.enabled }, { timeoutMs: 90000 });
+        await client.call(
+          "attention.set",
+          { pubkey, enabled: !view.enabled },
+          { timeoutMs: 90000 },
+        );
       } catch (e) {
         error = String(e.message ?? e);
       }
@@ -120,7 +153,10 @@ export function createAttention({ React, client, ctx, Icon }) {
     const setting = (shown) => {
       const name = shown.name || "the agent";
       const on = view?.enabled === true;
-      const work = on && view && (view.queued > 0 || view.inFlight.length > 0) ? ` ${view.inFlight.length} running · ${view.queued} waiting.` : "";
+      const work =
+        on && view && (view.queued > 0 || view.inFlight.length > 0)
+          ? ` ${view.inFlight.length} running · ${view.queued} waiting.`
+          : "";
       return {
         subtitle: error
           ? error
@@ -144,7 +180,10 @@ export function createAttention({ React, client, ctx, Icon }) {
             disabled: busy,
             onClick: () => void toggle(),
           },
-          h("span", { className: "buzz-switch-thumb", "data-checked": on ? "" : undefined }),
+          h("span", {
+            className: "buzz-switch-thumb",
+            "data-checked": on ? "" : undefined,
+          }),
         ),
       };
     };
@@ -153,7 +192,11 @@ export function createAttention({ React, client, ctx, Icon }) {
         snapshot: () => snapshot,
         subscribe,
         async save(_key, change) {
-          view = await client.call("attention.change", { pubkey, change }, { timeoutMs: 60000 });
+          view = await client.call(
+            "attention.change",
+            { pubkey, change },
+            { timeoutMs: 60000 },
+          );
           changed();
         },
       },
@@ -171,15 +214,38 @@ export function createAttention({ React, client, ctx, Icon }) {
   function NativeAttention({ agent, factory }) {
     const pubkey = agent.pubkey;
     const store = React.useMemo(() => hostedAttention(pubkey), [pubkey]);
-    const Tab = React.useMemo(() => factory.create(store.source, store.setting), [factory, store]);
+    const Tab = React.useMemo(
+      () => factory.create(store.source, store.setting),
+      [factory, store],
+    );
     React.useEffect(() => store.setAgent(agent), [store, agent]);
-    const { view, error } = React.useSyncExternalStore(store.subscribe, store.state, store.state);
+    const { view, error } = React.useSyncExternalStore(
+      store.subscribe,
+      store.state,
+      store.state,
+    );
     const page = (children) =>
-      h("section", { "data-buzz-ui": "", className: "attention-page", "aria-label": "Attention on your server" }, h("div", { className: "attention-content" }, children));
+      h(
+        "section",
+        {
+          "data-buzz-ui": "",
+          className: "attention-page",
+          "aria-label": "Attention on your server",
+        },
+        h("div", { className: "attention-content" }, children),
+      );
     return h(
       React.Fragment,
       null,
-      !view && error && page(h("p", { role: "alert", className: "text-body-sm text-danger" }, error)),
+      !view &&
+        error &&
+        page(
+          h(
+            "p",
+            { role: "alert", className: "text-body-sm text-danger" },
+            error,
+          ),
+        ),
       h(Tab, { agent: { key: agent.key } }),
       view?.history.length > 0 &&
         page(
@@ -189,9 +255,17 @@ export function createAttention({ React, client, ctx, Icon }) {
             h(
               "summary",
               { className: "attention-disclosure text-body-sm text-subtle" },
-              h("span", { className: "attention-disclosure-icon" }, h(Icon, { name: "clock" })),
+              h(
+                "span",
+                { className: "attention-disclosure-icon" },
+                h(Icon, { name: "clock" }),
+              ),
               "Recent wakes on your server",
-              h("span", { className: "attention-detail-preview" }, `${view.history.length}`),
+              h(
+                "span",
+                { className: "attention-detail-preview" },
+                `${view.history.length}`,
+              ),
               h(Icon, { name: "caret" }),
             ),
             h(
@@ -200,17 +274,32 @@ export function createAttention({ React, client, ctx, Icon }) {
               ...view.history.slice(0, 30).map((wake, i) =>
                 h(
                   "li",
-                  { key: wake.id ?? i, className: "attention-timeline-event" },
+                  {
+                    key: wake.id ?? i,
+                    className: "attention-timeline-event",
+                  },
                   h(
                     "div",
                     { className: "attention-activity-row" },
-                    h(Icon, { name: wake.type === "timer" ? "clock" : "chat" }),
+                    h(Icon, {
+                      name: wake.type === "timer" ? "clock" : "chat",
+                    }),
                     h(
                       "span",
-                      { className: "attention-activity-summary text-body-sm text-secondary" },
-                      `${wake.type === "timer" ? "Timer" : wake.type === "catch-up" ? `Catch-up (${wake.count} missed)` : "Watch"} ${String(wake.slug).replace(/^watch\//, "")} · ${wake.outcome ? WAKE_OUTCOME[wake.outcome] ?? wake.outcome : "running…"}${wake.text ? ` · ${wake.text}` : ""}`,
+                      {
+                        className:
+                          "attention-activity-summary text-body-sm text-secondary",
+                      },
+                      `${wake.type === "timer" ? "Timer" : wake.type === "catch-up" ? `Catch-up (${wake.count} missed)` : "Watch"} ${String(wake.slug).replace(/^watch\//, "")} · ${wake.outcome ? (WAKE_OUTCOME[wake.outcome] ?? wake.outcome) : "running…"}${wake.text ? ` · ${wake.text}` : ""}`,
                     ),
-                    h("span", { className: "attention-activity-time text-caption text-subtle" }, relative(wake.at)),
+                    h(
+                      "span",
+                      {
+                        className:
+                          "attention-activity-time text-caption text-subtle",
+                      },
+                      relative(wake.at),
+                    ),
                   ),
                 ),
               ),
@@ -220,5 +309,9 @@ export function createAttention({ React, client, ctx, Icon }) {
     );
   }
 
-  return { AttentionTab, available: () => !!attentionTabFactory(ctx), hostedAttention };
+  return {
+    AttentionTab,
+    available: () => !!attentionTabFactory(ctx),
+    hostedAttention,
+  };
 }

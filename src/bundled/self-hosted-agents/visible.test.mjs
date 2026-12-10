@@ -10,10 +10,22 @@ import { createDelegationLines } from "../orchestrator/timeline.js";
 
 /** A window to hide and show, and a clock to move. */
 function setup(t) {
-  const doc = Object.assign(new EventTarget(), { visibilityState: "visible", createElement: () => ({}) });
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    createElement: () => ({}),
+  });
   globalThis.document = doc;
   t.onTestFinished(() => delete globalThis.document);
-  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "Date"], now: 1_800_000_000_000 });
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "setInterval",
+      "clearTimeout",
+      "clearInterval",
+      "Date",
+    ],
+    now: 1_800_000_000_000,
+  });
   t.onTestFinished(() => vi.useRealTimers());
   const settle = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -65,7 +77,12 @@ test("whileVisible: rests while hidden, catches up once when shown, and stops", 
 test("composer: session state rests while hidden, and every open chat is read again when shown", async (t) => {
   const { hide, show, wait } = setup(t);
   let reads = 0;
-  const client = { call: async () => (reads++, { state: "active" }) };
+  const client = {
+    call: async () => {
+      reads++;
+      return { state: "active" };
+    },
+  };
   const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
   const read = () => hostedSessions.state({ pubkey: "p" }, { channelId: "c" });
   const stop = hostedSessions.subscribe(read); // Buzz reads again on each change
@@ -93,8 +110,24 @@ test("attention: a read with nothing new redraws nothing until the minute turns"
   const { hide, show, wait, settle } = setup(t);
   let record = { attention: {} };
   let reads = 0;
-  const client = { call: async (method) => (method === "attention.view" ? (reads++, { enabled: true, record: structuredClone(record), history: [], queued: 0, inFlight: [] }) : {}) };
-  const store = createAttention({ React: { createElement: () => null }, client, ctx: {} }).hostedAttention("p");
+  const client = {
+    call: async (method) => {
+      if (method !== "attention.view") return {};
+      reads++;
+      return {
+        enabled: true,
+        record: structuredClone(record),
+        history: [],
+        queued: 0,
+        inFlight: [],
+      };
+    },
+  };
+  const store = createAttention({
+    React: { createElement: () => null },
+    client,
+    ctx: {},
+  }).hostedAttention("p");
   store.setAgent({ name: "Po" });
   let draws = 0;
   const stop = store.subscribe(() => draws++);
@@ -123,10 +156,23 @@ test("attention: a read with nothing new redraws nothing until the minute turns"
 test("attention: the switch shows it is done, even when nothing else changed", async (t) => {
   const { settle } = setup(t);
   let button;
-  const React = { createElement: (type, props) => (type === "button" && (button = props), null) };
-  const view = { enabled: true, record: { attention: {} }, history: [], queued: 0, inFlight: [] };
+  const React = {
+    createElement: (type, props) => {
+      if (type === "button") button = props;
+      return null;
+    },
+  };
+  const view = {
+    enabled: true,
+    record: { attention: {} },
+    history: [],
+    queued: 0,
+    inFlight: [],
+  };
   const client = { call: async () => structuredClone(view) };
-  const store = createAttention({ React, client, ctx: {} }).hostedAttention("p");
+  const store = createAttention({ React, client, ctx: {} }).hostedAttention(
+    "p",
+  );
   const subtitles = [];
   const draw = () => subtitles.push(store.setting({ name: "Po" }).subtitle);
   const stop = store.subscribe(draw);
@@ -145,13 +191,31 @@ test("delegation lines: showing the window again doesn't start a second round of
   let reads = 0;
   const client = {
     async call(method) {
-      if (method === "list") return { agents: [{ pubkey: giraffe, name: "Giraffe", orchestrate: true }] };
+      if (method === "list")
+        return {
+          agents: [{ pubkey: giraffe, name: "Giraffe", orchestrate: true }],
+        };
       reads++;
-      return { tasks: [{ taskId: "t", channelId: "dm", status: "running", createdAt: 1 }] };
+      return {
+        tasks: [
+          { taskId: "t", channelId: "dm", status: "running", createdAt: 1 },
+        ],
+      };
     },
   };
-  const lines = createDelegationLines({ React: { createElement: () => null }, client, openChat: () => false, canOpenChat: () => false, notice: () => null });
-  const session = { viewer: "v", channels: { list: () => ({ channels: [{ id: "dm", members: [giraffe] }] }) } };
+  const lines = createDelegationLines({
+    React: { createElement: () => null },
+    client,
+    openChat: () => false,
+    canOpenChat: () => false,
+    notice: () => null,
+  });
+  const session = {
+    viewer: "v",
+    channels: {
+      list: () => ({ channels: [{ id: "dm", members: [giraffe] }] }),
+    },
+  };
   const stop = lines.source.subscribe({ session, channelId: "dm" }, () => {});
   await settle();
   await wait(70_000); // past the lookup for a task that opened this chat
@@ -184,14 +248,20 @@ test("desktop preview: rests while hidden, redraws only for a new picture, and k
   let draws = 0;
   const React = {
     Fragment: "Fragment",
-    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    createElement: (type, props, ...children) => ({
+      type,
+      props: { ...props, children },
+    }),
     useState: (init) => {
       const value = typeof init === "function" ? init() : init;
-      return [value, (next) => {
-        const last = still;
-        still = typeof next === "function" ? next(still) : next;
-        if (still !== last) draws++;
-      }];
+      return [
+        value,
+        (next) => {
+          const last = still;
+          still = typeof next === "function" ? next(still) : next;
+          if (still !== last) draws++;
+        },
+      ];
     },
     useRef: (current) => ({ current }),
     useMemo: (make) => make(),
@@ -200,28 +270,68 @@ test("desktop preview: rests while hidden, redraws only for a new picture, and k
   };
   const client = {
     async call(method) {
-      if (method === "list") return { agents: [{ pubkey: pk, name: "Desk", desktop: true }] };
+      if (method === "list")
+        return { agents: [{ pubkey: pk, name: "Desk", desktop: true }] };
       snapshots++;
-      return { running: true, lastUse: { at: Date.now() }, image, etag: image, width: 480, height: 300, at: Date.now(), lease: null };
+      return {
+        running: true,
+        lastUse: { at: Date.now() },
+        image,
+        etag: image,
+        width: 480,
+        height: 300,
+        at: Date.now(),
+        lease: null,
+      };
     },
   };
-  const desktop = createDesktop({ React, client, ctx: { effect() {} }, uiKit: { h: React.createElement, Note: () => null }, Btn: () => null, Icon: () => null });
+  const desktop = createDesktop({
+    React,
+    client,
+    ctx: { effect() {} },
+    uiKit: { h: React.createElement, Note: () => null },
+    Btn: () => null,
+    Icon: () => null,
+  });
   desktop.subscribeDesktopAgents(() => {});
   await settle();
-  const session = { agentActivity: { snapshot: () => ({ turns, records: [] }), subscribe: () => () => {} } };
+  const session = {
+    agentActivity: {
+      snapshot: () => ({ turns, records: [] }),
+      subscribe: () => () => {},
+    },
+  };
   /** Draw the turn's card, and start it. */
   const draw = (turnId) => {
-    turns = [{ turnId, agent: pk, channelId: "c", triggeringEventIds: ["m"], timestamp: 1, state: "working" }];
-    const rows = desktop.DesktopPreview({ session, channelId: "c", message: { id: "m" } });
+    turns = [
+      {
+        turnId,
+        agent: pk,
+        channelId: "c",
+        triggeringEventIds: ["m"],
+        timestamp: 1,
+        state: "working",
+      },
+    ];
+    const rows = desktop.DesktopPreview({
+      session,
+      channelId: "c",
+      message: { id: "m" },
+    });
     const [card] = rows.type(rows.props).props.children;
     effects = [];
     const drawn = card.type(card.props);
     const stops = effects.map((fn) => fn());
-    return { drawn, stop: () => stops.forEach((fn) => fn?.()) };
+    return {
+      drawn,
+      stop: () => {
+        for (const fn of stops) fn?.();
+      },
+    };
   };
 
   still = undefined;
-  let card = draw("turn-0");
+  const card = draw("turn-0");
   assert.equal(card.drawn, null, "no picture yet");
   await settle();
   assert.equal(draws, 1);

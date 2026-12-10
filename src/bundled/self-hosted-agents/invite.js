@@ -1,10 +1,12 @@
 // Passive 1:1 DM guest invites (recipient side): invite parsing/validation,
 // saved accept/decline decisions, the automatic Accept & Connect overlay and
-// the inline DM card. Lives in Self-hosted Agents so an invitee can accept an
-// invite while Host Sharing is off. Creating and sending invites belongs to
-// Host Sharing (see invite-send.js).
+// the inline DM card. Sending them is invite-send.js's.
 
-import { machineNameFromUrl, saveStoredMachine, storedMachines } from "./config.js";
+import {
+  machineNameFromUrl,
+  saveStoredMachine,
+  storedMachines,
+} from "./config.js";
 
 export const INVITE_FENCE = "buzz-host-invite";
 export const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
@@ -35,7 +37,9 @@ function readDecisionMap() {
     const raw = localStorage.getItem(INVITE_STATE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {};
   } catch {
     return {};
   }
@@ -46,7 +50,10 @@ function writeDecisionMap(map) {
     const entries = Object.entries(map)
       .sort((a, b) => (Number(b[1]?.at) || 0) - (Number(a[1]?.at) || 0))
       .slice(0, MAX_STORED_DECISIONS);
-    localStorage.setItem(INVITE_STATE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    localStorage.setItem(
+      INVITE_STATE_KEY,
+      JSON.stringify(Object.fromEntries(entries)),
+    );
   } catch {}
 }
 
@@ -76,7 +83,9 @@ export function extractHost(url) {
 }
 
 export function normalizeWsUrl(raw) {
-  const clean = String(raw ?? "").trim().replace(/#.*$/, "");
+  const clean = String(raw ?? "")
+    .trim()
+    .replace(/#.*$/, "");
   if (!clean) return "";
   try {
     const parsed = new URL(clean);
@@ -88,7 +97,8 @@ export function normalizeWsUrl(raw) {
 }
 
 export function parseInviteMessage(content) {
-  if (typeof content !== "string" || !content.includes(INVITE_FENCE)) return null;
+  if (typeof content !== "string" || !content.includes(INVITE_FENCE))
+    return null;
   const match = FENCE_RE.exec(content);
   if (!match) return null;
   let data;
@@ -103,11 +113,20 @@ export function parseInviteMessage(content) {
   const token = typeof data.token === "string" ? data.token.trim() : "";
   if (!TOKEN_RE.test(token)) return null;
   let ownerPubkey;
-  if (data.ownerPubkey !== undefined && data.ownerPubkey !== null && data.ownerPubkey !== "") {
-    if (typeof data.ownerPubkey !== "string" || !HEX64.test(data.ownerPubkey.trim())) return null;
+  if (
+    data.ownerPubkey !== undefined &&
+    data.ownerPubkey !== null &&
+    data.ownerPubkey !== ""
+  ) {
+    if (
+      typeof data.ownerPubkey !== "string" ||
+      !HEX64.test(data.ownerPubkey.trim())
+    )
+      return null;
     ownerPubkey = data.ownerPubkey.trim().toLowerCase();
   }
-  const label = typeof data.label === "string" ? data.label.trim().slice(0, 80) : "";
+  const label =
+    typeof data.label === "string" ? data.label.trim().slice(0, 80) : "";
   const host = extractHost(url);
   return {
     v: 1,
@@ -132,22 +151,30 @@ export function isOneToOneDm(channel) {
 export function isInviteForViewer(invite, viewer, authorId) {
   if (!invite || typeof viewer !== "string" || !viewer) return false;
   const me = viewer.toLowerCase();
-  if (typeof authorId === "string" && authorId.toLowerCase() === me) return false;
-  if (invite.ownerPubkey && invite.ownerPubkey.toLowerCase() !== me) return false;
+  if (typeof authorId === "string" && authorId.toLowerCase() === me)
+    return false;
+  if (invite.ownerPubkey && invite.ownerPubkey.toLowerCase() !== me)
+    return false;
   return true;
 }
 
 const machineHasUrl = (machine, url) =>
-  [machine.url, ...machine.routes.filter((r) => r?.type === "wss").map((r) => r.url)].some((u) => normalizeWsUrl(u) === url);
+  [
+    machine.url,
+    ...machine.routes.filter((r) => r?.type === "wss").map((r) => r.url),
+  ].some((u) => normalizeWsUrl(u) === url);
 
 /** The saved machine this invite already connects to, or undefined. */
 export function configuredMachine(invite, machines = storedMachines()) {
   if (!invite) return undefined;
   const url = normalizeWsUrl(invite.url);
-  return machines.find((m) => m.token === invite.token && machineHasUrl(m, url));
+  return machines.find(
+    (m) => m.token === invite.token && machineHasUrl(m, url),
+  );
 }
 
-export const isAlreadyConfigured = (invite, machines) => Boolean(configuredMachine(invite, machines));
+export const isAlreadyConfigured = (invite, machines) =>
+  Boolean(configuredMachine(invite, machines));
 
 /**
  * Connect to the invited machine and, once it answers, add it to the saved
@@ -161,15 +188,23 @@ export async function acceptInvite(client, invite, messageId) {
   const machines = storedMachines();
   const current = configuredMachine(invite, machines);
   const hello = await client.tryMachine(
-    current ?? { id: "invite", url, token: invite.token, routes: [{ type: "wss", url }] },
+    current ?? {
+      id: "invite",
+      url,
+      token: invite.token,
+      routes: [{ type: "wss", url }],
+    },
   );
   if (current) {
     await client.reconnect(current.id);
   } else {
-    const renewed = machines.find((m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url));
+    const renewed = machines.find(
+      (m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url),
+    );
     const ids = new Set(machines.map((m) => m.id));
     let id = renewed?.id;
-    while (!id || (!renewed && ids.has(id))) id = `m_${crypto.randomUUID().slice(0, 8)}`;
+    while (!id || (!renewed && ids.has(id)))
+      id = `m_${crypto.randomUUID().slice(0, 8)}`;
     saveStoredMachine(
       renewed
         ? { id, url: renewed.url, routes: renewed.routes, token: invite.token }
@@ -184,7 +219,9 @@ export async function acceptInvite(client, invite, messageId) {
             ...(hello?.machineId ? { machineId: hello.machineId } : {}),
             ...(hello?.host ? { host: hello.host } : {}),
             ...(hello?.platform ? { platform: hello.platform } : {}),
-            ...(hello?.capabilities ? { capabilities: hello.capabilities } : {}),
+            ...(hello?.capabilities
+              ? { capabilities: hello.capabilities }
+              : {}),
           },
     );
   }
@@ -215,15 +252,15 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 
   function useRelaySnapshot() {
     return React.useSyncExternalStore(
-      (onStoreChange) => (relay?.subscribe ? relay.subscribe(onStoreChange) : () => {}),
+      (onStoreChange) =>
+        relay?.subscribe ? relay.subscribe(onStoreChange) : () => {},
       () => relay?.snapshot?.() ?? { status: "disconnected" },
     );
   }
 
   function useDecision(messageId) {
-    return React.useSyncExternalStore(
-      subscribeInviteDecisions,
-      () => getInviteDecision(messageId),
+    return React.useSyncExternalStore(subscribeInviteDecisions, () =>
+      getInviteDecision(messageId),
     );
   }
 
@@ -239,7 +276,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 
   function InviteOverlay() {
     const relaySnap = useRelaySnapshot();
-    const session = relaySnap?.status === "ready" ? relaySnap.session : undefined;
+    const session =
+      relaySnap?.status === "ready" ? relaySnap.session : undefined;
     const viewer = relaySnap?.status === "ready" ? relaySnap.viewer : undefined;
     const [queue, setQueue] = React.useState([]);
     const [busy, setBusy] = React.useState(false);
@@ -248,12 +286,16 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     const dismissedThisRunRef = React.useRef(new Set());
 
     const enqueue = React.useCallback((entry) => {
-      if (!entry?.messageId || dismissedThisRunRef.current.has(entry.messageId)) return;
+      if (!entry?.messageId || dismissedThisRunRef.current.has(entry.messageId))
+        return;
       if (getInviteDecision(entry.messageId)) return;
       if (isAlreadyConfigured(entry.invite)) return;
       setQueue((prev) => {
-        if (prev.some((item) => item.messageId === entry.messageId)) return prev;
-        return [entry, ...prev].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        if (prev.some((item) => item.messageId === entry.messageId))
+          return prev;
+        return [entry, ...prev].sort(
+          (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+        );
       });
     }, []);
 
@@ -261,7 +303,9 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     React.useEffect(
       () =>
         subscribeInviteDecisions(() => {
-          setQueue((prev) => prev.filter((item) => !getInviteDecision(item.messageId)));
+          setQueue((prev) =>
+            prev.filter((item) => !getInviteDecision(item.messageId)),
+          );
         }),
       [],
     );
@@ -280,12 +324,24 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         const ch = findChannel(session, channelId);
         if (ch) {
           if (isOneToOneDm(ch)) {
-            enqueue({ channelId, messageId, authorId, invite, createdAt: createdAt || 0 });
+            enqueue({
+              channelId,
+              messageId,
+              authorId,
+              invite,
+              createdAt: createdAt || 0,
+            });
           }
           return;
         }
         // Brand-new DM: wait for the channel roster entry to land.
-        awaitingChannel.set(messageId, { channelId, messageId, authorId, invite, createdAt: createdAt || 0 });
+        awaitingChannel.set(messageId, {
+          channelId,
+          messageId,
+          authorId,
+          invite,
+          createdAt: createdAt || 0,
+        });
         session.channels?.ensureList?.();
       };
 
@@ -303,26 +359,39 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         if (disposed || !Array.isArray(messages)) return;
         for (const msg of messages) {
           if (!msg?.channelId || !msg?.messageId) continue;
-          tryAdmit(msg.channelId, msg.messageId, msg.authorId, msg.previewContent, msg.createdAt);
+          tryAdmit(
+            msg.channelId,
+            msg.messageId,
+            msg.authorId,
+            msg.previewContent,
+            msg.createdAt,
+          );
         }
       });
 
       const scannedDms = new Set();
       const scanDmWindow = (channelId) => {
-        if (disposed || scannedDms.has(channelId) || !session.channels?.window) return;
+        if (disposed || scannedDms.has(channelId) || !session.channels?.window)
+          return;
         scannedDms.add(channelId);
         const nowSecs = Math.floor(Date.now() / 1000);
         const inspect = () => {
           if (disposed) return true;
           const win = session.channels.window(channelId);
-          if (!win || win.status === "idle" || win.status === "loading") return false;
+          if (!win || win.status === "idle" || win.status === "loading")
+            return false;
           if (win.status === "ready" && Array.isArray(win.rows)) {
             const recentInvites = [];
             for (const row of win.rows) {
               if (!row?.id || !row?.content) continue;
-              if (row.createdAt && nowSecs - row.createdAt > INVITE_MAX_AGE_SECS) continue;
+              if (
+                row.createdAt &&
+                nowSecs - row.createdAt > INVITE_MAX_AGE_SECS
+              )
+                continue;
               const invite = parseInviteMessage(row.content);
-              if (!invite || !isInviteForViewer(invite, viewer, row.authorId)) continue;
+              if (!invite || !isInviteForViewer(invite, viewer, row.authorId))
+                continue;
               recentInvites.push({
                 channelId,
                 messageId: row.id,
@@ -331,9 +400,15 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                 createdAt: row.createdAt || 0,
               });
             }
-            recentInvites.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            recentInvites.sort(
+              (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+            );
             const newest = recentInvites[0];
-            if (newest && !getInviteDecision(newest.messageId) && !isAlreadyConfigured(newest.invite)) {
+            if (
+              newest &&
+              !getInviteDecision(newest.messageId) &&
+              !isAlreadyConfigured(newest.invite)
+            ) {
               enqueue(newest);
             }
           }
@@ -367,10 +442,15 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         const dms = list.channels
           .filter((ch) => isOneToOneDm(ch))
           .filter((ch) => {
-            const unreadCount = session.unread?.snapshot?.({ kind: "channel", channelId: ch.id })?.observedCount ?? 0;
+            const unreadCount =
+              session.unread?.snapshot?.({ kind: "channel", channelId: ch.id })
+                ?.observedCount ?? 0;
             if (unreadCount > 0) return true;
             if (hasConfiguredServer) return false;
-            return !ch.lastActivityAt || nowSecs - ch.lastActivityAt <= INVITE_MAX_AGE_SECS;
+            return (
+              !ch.lastActivityAt ||
+              nowSecs - ch.lastActivityAt <= INVITE_MAX_AGE_SECS
+            );
           })
           .sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0))
           .slice(0, 5);
@@ -403,7 +483,9 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       if (!active) return;
       dismissedThisRunRef.current.add(active.messageId);
       setError("");
-      setQueue((prev) => prev.filter((item) => item.messageId !== active.messageId));
+      setQueue((prev) =>
+        prev.filter((item) => item.messageId !== active.messageId),
+      );
     }, [active, busy, connected]);
 
     React.useEffect(() => {
@@ -422,9 +504,18 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       setBusy(true);
       setError("");
       try {
-        const { hello } = await acceptInvite(client, active.invite, active.messageId);
-        setQueue((prev) => prev.filter((item) => item.messageId !== active.messageId));
-        setConnected({ host: active.invite.host, label: hello?.label || active.invite.label || "" });
+        const { hello } = await acceptInvite(
+          client,
+          active.invite,
+          active.messageId,
+        );
+        setQueue((prev) =>
+          prev.filter((item) => item.messageId !== active.messageId),
+        );
+        setConnected({
+          host: active.invite.host,
+          label: hello?.label || active.invite.label || "",
+        });
       } catch (e) {
         setError(String(e?.message ?? e));
       } finally {
@@ -436,7 +527,9 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       if (!active || busy) return;
       setInviteDecision(active.messageId, "declined");
       setError("");
-      setQueue((prev) => prev.filter((item) => item.messageId !== active.messageId));
+      setQueue((prev) =>
+        prev.filter((item) => item.messageId !== active.messageId),
+      );
     };
 
     return h(
@@ -469,7 +562,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
             gap: "var(--space-3, 12px)",
             padding: "var(--space-5, 20px)",
             borderRadius: "var(--radius-modal, 14px)",
-            background: "var(--surface-elevated, var(--surface-panel, #1e1e22))",
+            background:
+              "var(--surface-elevated, var(--surface-panel, #1e1e22))",
             color: "var(--text-standard)",
             border: "1px solid var(--border-standard)",
             boxShadow: "0 18px 48px rgba(0, 0, 0, 0.35)",
@@ -477,8 +571,21 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         },
         h(
           "div",
-          { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)" } },
-          h("strong", { style: { fontSize: "1.05rem" } }, connected ? "Connected to Self-hosted Agents" : "Self-hosted Agents invite"),
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "var(--space-2)",
+            },
+          },
+          h(
+            "strong",
+            { style: { fontSize: "1.05rem" } },
+            connected
+              ? "Connected to Self-hosted Agents"
+              : "Self-hosted Agents invite",
+          ),
           h(
             "button",
             {
@@ -510,7 +617,13 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
               ),
               h(
                 "div",
-                { style: { display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" } },
+                {
+                  style: {
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    gap: "var(--space-2)",
+                  },
+                },
                 h(Btn, { variant: "primary", onClick: dismissForNow }, "Done"),
               ),
             )
@@ -533,11 +646,26 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
               error && h(Note, { tone: "error" }, error),
               h(
                 "div",
-                { style: { display: "flex", justifyContent: "flex-end", gap: "var(--space-2)", marginTop: "var(--space-1)" } },
-                h(Btn, { variant: "subtle", disabled: busy, onClick: handleDecline }, "Decline"),
+                {
+                  style: {
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    gap: "var(--space-2)",
+                    marginTop: "var(--space-1)",
+                  },
+                },
                 h(
                   Btn,
-                  { variant: "primary", disabled: busy, onClick: () => void handleAccept() },
+                  { variant: "subtle", disabled: busy, onClick: handleDecline },
+                  "Decline",
+                ),
+                h(
+                  Btn,
+                  {
+                    variant: "primary",
+                    disabled: busy,
+                    onClick: () => void handleAccept(),
+                  },
                   busy ? "Connecting…" : "Accept & Connect",
                 ),
               ),
@@ -548,7 +676,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 
   function InviteMessageCard({ message }) {
     const relaySnap = useRelaySnapshot();
-    const session = relaySnap?.status === "ready" ? relaySnap.session : undefined;
+    const session =
+      relaySnap?.status === "ready" ? relaySnap.session : undefined;
     const viewer = relaySnap?.status === "ready" ? relaySnap.viewer : undefined;
     // Renders again when the saved machines change.
     React.useSyncExternalStore(client.subscribe, client.snapshot);
@@ -570,9 +699,16 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     const channel = findChannel(session, message?.channelId);
     const channelKnown = Boolean(channel);
     const isDm = isOneToOneDm(channel);
-    const isOwn = Boolean(viewer && message?.authorId && message.authorId.toLowerCase() === viewer.toLowerCase());
+    const isOwn = Boolean(
+      viewer &&
+        message?.authorId &&
+        message.authorId.toLowerCase() === viewer.toLowerCase(),
+    );
     const wrongRecipient = Boolean(
-      !isOwn && invite.ownerPubkey && viewer && invite.ownerPubkey.toLowerCase() !== viewer.toLowerCase(),
+      !isOwn &&
+        invite.ownerPubkey &&
+        viewer &&
+        invite.ownerPubkey.toLowerCase() !== viewer.toLowerCase(),
     );
     const configuredNow = isAlreadyConfigured(invite);
 
@@ -607,8 +743,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         : decision === "accepted"
           ? "Accepted"
           : decision === "declined"
-          ? "Declined"
-          : "";
+            ? "Declined"
+            : "";
 
     return h(
       "div",
@@ -625,8 +761,21 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       },
       h(
         "div",
-        { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)" } },
-        h("strong", null, isOwn ? "Self-hosted Agents invite sent" : "Self-hosted Agents invite"),
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "var(--space-2)",
+          },
+        },
+        h(
+          "strong",
+          null,
+          isOwn
+            ? "Self-hosted Agents invite sent"
+            : "Self-hosted Agents invite",
+        ),
         statusBadge &&
           h(
             "span",
@@ -651,52 +800,78 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                 { tone: "error" },
                 "For safety, Self-hosted Agents invites can only be accepted in a 1:1 direct message.",
               )
-          : wrongRecipient
-            ? h(Note, null, "This invite is bound to a different Buzz account.")
-            : h(
-                React.Fragment,
-                null,
-                h(
+            : wrongRecipient
+              ? h(
                   Note,
                   null,
-                  configuredNow
-                    ? `Connected to ${invite.host}.`
-                    : `${senderName} invited you to host agents on ${invite.host}.`,
-                ),
-                okNote && h(Note, null, okNote),
-                error && h(Note, { tone: "error" }, error),
-                h(
-                  "div",
-                  { style: { display: "flex", gap: "var(--space-2)", flexWrap: "wrap" } },
-                  configuredNow
-                    ? h(
-                        Btn,
-                        { variant: "subtle", size: "sm", disabled: busy, onClick: () => void handleAccept() },
-                        busy ? "Reconnecting…" : "Reconnect",
-                      )
-                    : h(
-                        React.Fragment,
-                        null,
-                        h(
+                  "This invite is bound to a different Buzz account.",
+                )
+              : h(
+                  React.Fragment,
+                  null,
+                  h(
+                    Note,
+                    null,
+                    configuredNow
+                      ? `Connected to ${invite.host}.`
+                      : `${senderName} invited you to host agents on ${invite.host}.`,
+                  ),
+                  okNote && h(Note, null, okNote),
+                  error && h(Note, { tone: "error" }, error),
+                  h(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        gap: "var(--space-2)",
+                        flexWrap: "wrap",
+                      },
+                    },
+                    configuredNow
+                      ? h(
                           Btn,
-                          { variant: "primary", size: "sm", disabled: busy, onClick: () => void handleAccept() },
-                          busy ? "Connecting…" : "Accept & Connect",
-                        ),
-                        decision !== "declined" &&
+                          {
+                            variant: "subtle",
+                            size: "sm",
+                            disabled: busy,
+                            onClick: () => void handleAccept(),
+                          },
+                          busy ? "Reconnecting…" : "Reconnect",
+                        )
+                      : h(
+                          React.Fragment,
+                          null,
                           h(
                             Btn,
-                            { variant: "subtle", size: "sm", disabled: busy, onClick: handleDecline },
-                            "Decline",
+                            {
+                              variant: "primary",
+                              size: "sm",
+                              disabled: busy,
+                              onClick: () => void handleAccept(),
+                            },
+                            busy ? "Connecting…" : "Accept & Connect",
                           ),
-                      ),
+                          decision !== "declined" &&
+                            h(
+                              Btn,
+                              {
+                                variant: "subtle",
+                                size: "sm",
+                                disabled: busy,
+                                onClick: handleDecline,
+                              },
+                              "Decline",
+                            ),
+                        ),
+                  ),
                 ),
-              ),
     );
   }
 
   return {
     InviteOverlay,
     InviteMessageCard,
-    matchesInviteMessage: (message) => Boolean(parseInviteMessage(message?.content)),
+    matchesInviteMessage: (message) =>
+      Boolean(parseInviteMessage(message?.content)),
   };
 }
