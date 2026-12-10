@@ -40,8 +40,8 @@ export function ConnectChoice({
           Connect to your community
         </h1>
         <p className="mt-2 text-body text-subtle">
-          New to Buzz? Create a key on this computer. You don’t need an
-          account. If you’ve used Buzz before, use the key you have
+          New to Buzz? Create a key on this computer. You don’t need an account.
+          If you’ve used Buzz before, use the key you have
           {onConnect ? " or sign in" : ""}, so you stay the same person.
         </p>
       </div>
