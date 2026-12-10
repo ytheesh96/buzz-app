@@ -36,6 +36,7 @@ import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
+import { visibleInterval } from "../../shared/visible-interval";
 import {
   ArrowLeftIcon,
   CloudIcon,
@@ -86,8 +87,6 @@ import {
   type MachineView,
 } from "./MachineInspector";
 import styles from "./MachinesMap.module.css";
-
-export const MACHINES_PAGE_ID = "machines";
 
 const THIS_COMPUTER = "this-computer";
 const ADD_MACHINE = "add-machine";
@@ -478,7 +477,7 @@ function StatusPill({
   );
 }
 
-/** Re-reads each online Iroh machine's path while the page is open. */
+/** Re-reads each online Iroh machine's path while the page is on screen. */
 function usePathPolling(
   machines: readonly RemoteMachine[],
   statuses: Readonly<Record<string, RemoteMachineStatus>>,
@@ -496,8 +495,7 @@ function usePathPolling(
       for (const id of ids.split(" ")) void measureMachinePath(id);
     };
     measure();
-    const timer = setInterval(measure, PATH_POLL_MS);
-    return () => clearInterval(timer);
+    return visibleInterval(measure, PATH_POLL_MS);
   }, [ids]);
 }
 

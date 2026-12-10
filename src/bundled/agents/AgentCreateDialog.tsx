@@ -68,7 +68,7 @@ import {
   useRemoteMachines,
   useRemoteMachineStatuses,
 } from "../../features/agents/remote-machines";
-import { MachineEditorDialog } from "../../app/RemoteMachinesSettings";
+import { MachineEditorDialog } from "../machines/lazy";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
