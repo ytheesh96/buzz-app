@@ -329,8 +329,7 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
     typeof item.url === "string" && !hasSshRoute(item) ? item.url.trim() : "";
   const routes = normalizeRoutes(item.routes, rawUrl);
   // A machine whose only route was SSH stays listed, without a route.
-  const routeless =
-    Array.isArray(item.routes) && item.routes.every(isSshRoute);
+  const routeless = Array.isArray(item.routes) && item.routes.every(isSshRoute);
   if (!id || (routes.length === 0 && !routeless)) return null;
   const wssRoute = routes.find((route) => route.type === "wss");
   const url = rawUrl || wssRoute?.url || "";
