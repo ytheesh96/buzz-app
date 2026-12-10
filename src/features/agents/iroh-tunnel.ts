@@ -8,7 +8,7 @@ export type MachineWebSocketCandidate = Readonly<{
   url: string;
 }>;
 
-type TunnelMachine = Pick<RemoteMachine, "id" | "url" | "routes">;
+type TunnelMachine = Pick<RemoteMachine, "id" | "url" | "routes" | "token">;
 
 let available: Promise<boolean> | undefined;
 
@@ -90,21 +90,26 @@ function withPath(wssUrl: string, path: string | undefined): string {
 
 /**
  * WebSocket URLs to try for a machine, best first: the Iroh tunnel when it is
- * available and the machine advertises an endpoint, then its `wss` route.
+ * available and the machine advertises an endpoint, then its `wss` route. The
+ * tunnel ends at buzz-host's token-gated listener, so a machine without a
+ * token (a tailnet-only one) uses its `wss` route.
  */
 export async function resolveMachineWebSocketCandidates(
   machine: TunnelMachine,
-  options?: Readonly<{ path?: string; irohAvailable?: boolean }>,
+  options?: Readonly<{ path?: string }>,
 ): Promise<readonly MachineWebSocketCandidate[]> {
   const path = options?.path;
   const candidates: MachineWebSocketCandidate[] = [];
+  const wss =
+    machine.routes.find((route) => route.type === "wss")?.url ?? machine.url;
   const iroh = machine.routes.find(
     (route) => route.type === "iroh" && route.endpointAddr,
   );
   if (
     iroh?.type === "iroh" &&
     iroh.endpointAddr &&
-    (options?.irohAvailable ?? (await irohTunnelAvailable()))
+    (machine.token || !wss) &&
+    (await irohTunnelAvailable())
   ) {
     try {
       const url = await irohTunnelEndpoint(machine.id, iroh.endpointAddr, path);
@@ -113,8 +118,6 @@ export async function resolveMachineWebSocketCandidates(
       // An endpoint the relay policy rejects falls back to wss.
     }
   }
-  const wss =
-    machine.routes.find((route) => route.type === "wss")?.url ?? machine.url;
   if (wss) {
     candidates.push(
       Object.freeze({ routeType: "wss", url: withPath(wss, path) }),
@@ -122,35 +125,6 @@ export async function resolveMachineWebSocketCandidates(
   }
   return Object.freeze(candidates);
 }
-
-export type IrohTunnelBridge = Readonly<{
-  isAvailable(): Promise<boolean>;
-  resolveUrl(machine: TunnelMachine, path?: string): Promise<string | null>;
-  resolveCandidates(
-    machine: TunnelMachine,
-    path?: string,
-  ): Promise<readonly MachineWebSocketCandidate[]>;
-}>;
-
-declare global {
-  var __BUZZ_IROH_TUNNEL__: IrohTunnelBridge | undefined;
-}
-
-/** Lets bundled plugins (Remote Agents, Viewport) resolve the same routes. */
-export const irohTunnelBridge: IrohTunnelBridge = Object.freeze({
-  isAvailable: irohTunnelAvailable,
-  resolveCandidates: (machine: TunnelMachine, path?: string) =>
-    resolveMachineWebSocketCandidates(machine, path ? { path } : undefined),
-  resolveUrl: async (machine: TunnelMachine, path?: string) =>
-    (
-      await resolveMachineWebSocketCandidates(
-        machine,
-        path ? { path } : undefined,
-      )
-    )[0]?.url ?? null,
-});
-
-globalThis.__BUZZ_IROH_TUNNEL__ = irohTunnelBridge;
 
 /** Forget the cached availability (for tests). */
 export function resetIrohTunnelCache(): void {

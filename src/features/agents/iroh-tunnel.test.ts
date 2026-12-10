@@ -14,7 +14,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
   irohTunnelAvailable,
-  irohTunnelBridge,
   irohTunnelDisconnect,
   irohTunnelEndpoint,
   resetIrohTunnelCache,
@@ -24,6 +23,7 @@ import {
 const dualMachine = {
   id: "m_studio",
   url: "wss://studio.example.org/_buzz-host",
+  token: "bha_token",
   routes: [
     {
       type: "iroh" as const,
@@ -37,6 +37,7 @@ const dualMachine = {
 const irohOnlyMachine = {
   id: "m_iroh_only",
   url: "",
+  token: "bha_token",
   routes: [
     {
       type: "iroh" as const,
@@ -58,17 +59,6 @@ afterEach(() => {
 });
 
 describe("iroh-tunnel", () => {
-  it("registers the global bridge for plugins", () => {
-    expect(globalThis.__BUZZ_IROH_TUNNEL__).toBe(irohTunnelBridge);
-    expect(typeof globalThis.__BUZZ_IROH_TUNNEL__?.isAvailable).toBe(
-      "function",
-    );
-    expect(typeof globalThis.__BUZZ_IROH_TUNNEL__?.resolveUrl).toBe("function");
-    expect(typeof globalThis.__BUZZ_IROH_TUNNEL__?.resolveCandidates).toBe(
-      "function",
-    );
-  });
-
   it("falls back cleanly outside Tauri (browser mode)", async () => {
     tauriMock.isTauri.mockReturnValue(false);
 
@@ -93,7 +83,6 @@ describe("iroh-tunnel", () => {
     expect(await resolveMachineWebSocketCandidates(irohOnlyMachine)).toEqual(
       [],
     );
-    expect(await irohTunnelBridge.resolveUrl(irohOnlyMachine)).toBeNull();
   });
 
   it("caches native availability and clears cache on reset", async () => {
@@ -140,26 +129,6 @@ describe("iroh-tunnel", () => {
       endpointAddr: "eyJpZCI6ImFiYyJ9",
       path: "/desktop?ticket=xyz",
     });
-
-    expect(
-      await globalThis.__BUZZ_IROH_TUNNEL__?.resolveUrl(
-        irohOnlyMachine,
-        "/desktop",
-      ),
-    ).toBe("ws://127.0.0.1:41234/t/secret/m_iroh_only/desktop");
-
-    expect(
-      await globalThis.__BUZZ_IROH_TUNNEL__?.resolveCandidates(dualMachine),
-    ).toEqual([
-      {
-        routeType: "iroh",
-        url: "ws://127.0.0.1:41234/t/secret/m_studio",
-      },
-      {
-        routeType: "wss",
-        url: "wss://studio.example.org/_buzz-host",
-      },
-    ]);
   });
 
   it("falls back to wss when iroh_tunnel_endpoint rejects (e.g. relay policy) or lacks endpointAddr", async () => {
@@ -179,6 +148,7 @@ describe("iroh-tunnel", () => {
     const nodeIdOnly = {
       id: "m_node",
       url: "wss://node.example.org/_buzz-host",
+      token: "bha_token",
       routes: [
         { type: "iroh" as const, nodeId: "node-without-endpoint-addr" },
         { type: "wss" as const, url: "wss://node.example.org/_buzz-host" },
@@ -194,12 +164,13 @@ describe("iroh-tunnel", () => {
     );
   });
 
-  it("respects explicit irohAvailable: false override and handles disconnect errors gracefully", async () => {
+  it("keeps a machine without a token on its wss route, and handles disconnect errors gracefully", async () => {
     tauriMock.isTauri.mockReturnValue(true);
     tauriMock.invoke.mockRejectedValue(new Error("disconnect failed"));
 
-    const candidates = await resolveMachineWebSocketCandidates(dualMachine, {
-      irohAvailable: false,
+    const candidates = await resolveMachineWebSocketCandidates({
+      ...dualMachine,
+      token: "",
     });
     expect(candidates).toEqual([
       { routeType: "wss", url: "wss://studio.example.org/_buzz-host" },

@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { resetIrohTunnelCache } from "./iroh-tunnel";
+import { closeMachineConnections } from "./machine-connection";
 import {
   ACTIVE_MACHINE_KEY,
   DISCOVERY_FRESHNESS_MS,
@@ -107,12 +108,15 @@ beforeEach(() => {
   tauriMock.isTauri.mockReset();
   tauriMock.isTauri.mockReturnValue(false);
   tauriMock.invoke.mockReset();
+  vi.stubGlobal("WebSocket", FakeWebSocket);
   FakeWebSocket.instances = [];
   FakeWebSocket.openImmediately = true;
   FakeWebSocket.handler = () => {};
 });
 
 afterEach(() => {
+  closeMachineConnections();
+  vi.unstubAllGlobals();
   localStorage.clear();
   resetRemoteMachinesCache();
   resetIrohTunnelCache();
@@ -354,9 +358,7 @@ describe("remote-machines", () => {
       token: "bha_testtoken",
     });
 
-    const result = await refreshRemoteMachine(machine.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    const result = await refreshRemoteMachine(machine.id);
     expect(result).toMatchObject({
       host: "mac-mini.local",
       platform: "darwin",
@@ -390,7 +392,6 @@ describe("remote-machines", () => {
     };
     const result = await probeRemoteMachine({
       url: "wss://fs.example.org/_buzz-host",
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     });
     expect(result.capabilities).toEqual({ fs: true });
   });
@@ -406,7 +407,6 @@ describe("remote-machines", () => {
     };
     const result = await probeRemoteMachine({
       url: "wss://fswrite.example.org/_buzz-host",
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     });
     expect(result.capabilities).toEqual({ fs: true, fsWrite: true });
   });
@@ -420,9 +420,7 @@ describe("remote-machines", () => {
       url: "wss://broken.example.org/_buzz-host",
       token: "bha_bad",
     });
-    const result = await refreshRemoteMachine(machine.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    const result = await refreshRemoteMachine(machine.id);
     expect(result).toBeUndefined();
     expect(remoteMachineStatusesSnapshot()[machine.id]).toMatchObject({
       state: "offline",
@@ -433,7 +431,6 @@ describe("remote-machines", () => {
       probeRemoteMachine({
         url: "wss://broken.example.org/_buzz-host",
         token: "bha_bad",
-        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
       }),
     ).rejects.toThrow("invalid token");
 
@@ -589,9 +586,7 @@ describe("remote-machines", () => {
       name: "Manual Box",
       url: "wss://manual.example.org/_buzz-host",
     });
-    await refreshRemoteMachine(manual.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    await refreshRemoteMachine(manual.id);
     expect(remoteMachineStatusesSnapshot()[manual.id]?.state).toBe("online");
 
     updateDiscoveredMachineStatus("disc-1", {
@@ -629,14 +624,12 @@ describe("remote-machines", () => {
     await expect(
       probeRemoteMachine({
         url: "ws://localhost:44444",
-        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
       }),
     ).resolves.toMatchObject({ host: "iroh-box" });
 
     const probed = await probeRemoteMachine({
       url: loopbackUrl,
       allowLoopbackTunnel: true,
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     });
     expect(probed).toMatchObject({ host: "iroh-box", platform: "linux" });
 
@@ -644,14 +637,12 @@ describe("remote-machines", () => {
     await expect(
       probeRemoteMachine({
         url: "ws://evil.example.org:44444/other",
-        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
       }),
     ).rejects.toThrow(/wss:\/\//);
     await expect(
       probeRemoteMachine({
         url: "ws://evil.example.org/t/deadbeef/m_1",
         allowLoopbackTunnel: true,
-        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
       }),
     ).rejects.toThrow(/wss:\/\//);
   });
@@ -690,9 +681,7 @@ describe("remote-machines", () => {
     expect(remoteMachinesSnapshot()).toMatchObject(expected);
 
     // The token never goes to whatever now owns the old local port.
-    await refreshRemoteMachine("m_ssh", {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    await refreshRemoteMachine("m_ssh");
     expect(FakeWebSocket.instances).toHaveLength(0);
     expect(remoteMachineStatusesSnapshot().m_ssh).toMatchObject({
       state: "offline",
@@ -742,9 +731,7 @@ describe("remote-machines", () => {
       ],
     });
 
-    const result = await refreshRemoteMachine(machine.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    const result = await refreshRemoteMachine(machine.id);
     expect(result).toMatchObject({ host: "omarchy.iroh", platform: "linux" });
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(FakeWebSocket.instances[0]?.url).toBe(
@@ -808,9 +795,7 @@ describe("remote-machines", () => {
       ],
     });
 
-    const result = await refreshRemoteMachine(machine.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    const result = await refreshRemoteMachine(machine.id);
     expect(result).toMatchObject({ host: "fallback.example.org" });
     expect(FakeWebSocket.instances.map((ws) => ws.url)).toEqual([
       "ws://127.0.0.1:51235/t/secret123/m_fallback",
@@ -842,9 +827,7 @@ describe("remote-machines", () => {
         { type: "wss", url: "wss://web.example.org/_buzz-host" },
       ],
     });
-    await refreshRemoteMachine(dual.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    await refreshRemoteMachine(dual.id);
     expect(FakeWebSocket.instances.map((ws) => ws.url)).toEqual([
       "wss://web.example.org/_buzz-host",
     ]);
@@ -865,9 +848,7 @@ describe("remote-machines", () => {
         },
       ],
     });
-    const res = await refreshRemoteMachine(irohOnly.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    const res = await refreshRemoteMachine(irohOnly.id);
     expect(res).toBeUndefined();
     expect(remoteMachineStatusesSnapshot()[irohOnly.id]).toMatchObject({
       state: "offline",
@@ -927,9 +908,7 @@ describe("remote-machines", () => {
       }
     };
 
-    await refreshRemoteMachine(manual.id, {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    await refreshRemoteMachine(manual.id);
 
     const machines = remoteMachinesSnapshot();
     expect(machines).toHaveLength(1);
@@ -975,9 +954,7 @@ describe("remote-machines", () => {
 
     // Tokenless manual card with a WSS URL skips unauthenticated Iroh probes.
     FakeWebSocket.instances = [];
-    await refreshRemoteMachine("default", {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    });
+    await refreshRemoteMachine("default");
     expect(FakeWebSocket.instances.map((ws) => ws.url)).toEqual([
       "wss://box.example.org:8447",
     ]);

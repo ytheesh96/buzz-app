@@ -2,6 +2,10 @@
 // check), the live status summary, and the rendered rows / status card.
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import {
+  REMOTE_AGENT_HOSTS_KEY as AGENT_HOSTS_KEY,
+  REMOTE_MACHINES_KEY as MACHINES_KEY,
+} from "../../features/agents/remote-machines";
 import { pluginSource, renderer } from "./test-helpers.mjs";
 
 import { EMPTY, applyGuestConstraints, asConfig } from "./config.js";
@@ -826,7 +830,6 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
 });
 
 test("rendered: an agent's Identity and Settings tabs ask the agent's own machine for models, Hermes profiles and hello, not the active one", async (t) => {
-  const { MACHINES_KEY, AGENT_HOSTS_KEY } = await import("./config.js");
   const pubkey = "e".repeat(64);
   const mem = new Map([
     [

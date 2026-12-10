@@ -5,8 +5,12 @@ import {
   irohTunnelPath,
   type MachinePathKind,
   type MachineRouteType,
-  resolveMachineWebSocketCandidates,
 } from "./iroh-tunnel";
+import {
+  connectMachine,
+  machineConnection,
+  pruneMachineConnections,
+} from "./machine-connection";
 
 export const REMOTE_MACHINES_KEY = "local.buzz-host.machines.v1";
 export const REMOTE_AGENT_HOSTS_KEY = "local.buzz-host.agent-hosts.v1";
@@ -441,7 +445,7 @@ function readMachinesFromStorage(): readonly RemoteMachine[] {
           seen.add(normalized.id);
           machines.push(normalized);
         }
-        // Plugins read the saved machines directly, so drop SSH there too.
+        // An older Buzz reads the saved machines too, so drop SSH there as well.
         if (parsed.some(hasSshRoute)) {
           const migrated = JSON.stringify(machines);
           try {
@@ -527,6 +531,7 @@ function writeMachinesToStorage(
   cachedMachines = machines.length
     ? freezeArray([...machines])
     : EMPTY_MACHINES;
+  pruneMachineConnections(cachedMachines);
   dispatchLocalEvent(REMOTE_MACHINES_CHANGED);
 }
 
@@ -606,7 +611,7 @@ export function activeMachineIdSnapshot(): string | undefined {
 
 /**
  * Mark a machine as the active target for new-agent creation and mirror its
- * wss:// route + token into the legacy keys for single-host plugin compatibility.
+ * wss:// route + token into the legacy keys, which older versions read.
  */
 export function selectActiveMachine(id: string): RemoteMachine | undefined {
   const machines = readMachinesFromStorage();
@@ -1449,266 +1454,147 @@ export function useRemoteMachineStatuses(): Readonly<
   );
 }
 
-type WebSocketConstructor = new (url: string) => WebSocket;
-
 /** The native tunnel's `ws://127.0.0.1:<port>/t/…` URLs (never user input). */
 const LOOPBACK_TUNNEL_URL = /^ws:\/\/127\.0\.0\.1:\d{1,5}\/t\//;
 
-/**
- * Connect to a buzz-host endpoint, authenticate if a token is supplied, call
- * `hello` and `list`, and close the probe socket cleanly.
- */
+const CHECK_TIMEOUT_MS = 15_000;
+
+/** Ask a machine who it is and which agents it runs. */
+async function checkMachine(
+  ask: (method: string) => Promise<unknown>,
+): Promise<RemoteMachineProbeResult> {
+  const answer = async (method: string) => {
+    const result = await ask(method);
+    return result && typeof result === "object"
+      ? (result as Record<string, unknown>)
+      : {};
+  };
+  const [hello, list] = await Promise.all([answer("hello"), answer("list")]);
+  const rawAgents = Array.isArray(list.agents) ? list.agents : [];
+  const agents = rawAgents
+    .filter((a): a is { pubkey: string; name?: string } =>
+      Boolean(
+        a &&
+          typeof a === "object" &&
+          typeof (a as { pubkey?: unknown }).pubkey === "string",
+      ),
+    )
+    .map((a) =>
+      Object.freeze({
+        pubkey: a.pubkey.toLowerCase(),
+        ...(typeof a.name === "string" ? { name: a.name } : {}),
+      }),
+    );
+  const machineId =
+    typeof hello.machineId === "string" && hello.machineId.trim()
+      ? hello.machineId.trim()
+      : undefined;
+  const machinePubkey =
+    typeof hello.machinePubkey === "string" &&
+    /^[0-9a-f]{64}$/i.test(hello.machinePubkey.trim())
+      ? hello.machinePubkey.trim().toLowerCase()
+      : undefined;
+  const platform =
+    typeof hello.platform === "string" ? hello.platform : undefined;
+  const capabilities =
+    normalizeCapabilities(hello.capabilities) ??
+    (platform ? Object.freeze({ desktop: platform === "linux" }) : undefined);
+  const runtimes = normalizeRuntimes(hello.runtimes);
+  const role =
+    hello.role === "admin" || hello.role === "guest" ? hello.role : undefined;
+  return Object.freeze({
+    ...(machineId ? { machineId } : {}),
+    ...(machinePubkey ? { machinePubkey } : {}),
+    ...(platform ? { platform } : {}),
+    ...(typeof hello.host === "string" ? { host: hello.host } : {}),
+    ...(role ? { role } : {}),
+    ...(runtimes ? { runtimes } : {}),
+    ...(capabilities ? { capabilities } : {}),
+    ...(typeof hello.publicGuestUrl === "string" ||
+    hello.publicGuestUrl === null
+      ? { publicGuestUrl: hello.publicGuestUrl }
+      : {}),
+    agents: Object.freeze(agents),
+  });
+}
+
+/** Check a machine that isn't saved yet, on a connection of its own. */
 export async function probeRemoteMachine({
   url,
   token = "",
   signal,
-  timeoutMs = 15000,
-  WebSocketImpl = WebSocket,
+  timeoutMs = CHECK_TIMEOUT_MS,
   allowLoopbackTunnel = false,
 }: {
   url: string;
   token?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-  WebSocketImpl?: WebSocketConstructor;
   /** Also accept the native Iroh tunnel's loopback URL. */
   allowLoopbackTunnel?: boolean;
 }): Promise<RemoteMachineProbeResult> {
-  if (signal?.aborted) {
-    throw new DOMException("Aborted", "AbortError");
-  }
   const tunnelled = allowLoopbackTunnel && LOOPBACK_TUNNEL_URL.test(url);
   const parsed = tunnelled ? { url, token: undefined } : parseMachineInput(url);
   if ("error" in parsed && parsed.error) throw new Error(parsed.error);
-  const cleanUrl = parsed.url;
-  const cleanToken = (parsed.token ?? token).trim();
-
-  return new Promise<RemoteMachineProbeResult>((resolve, reject) => {
-    let ws: WebSocket;
-    let settled = false;
-    let nextId = 1;
-    const pending = new Map<
-      number,
-      { resolve(value: unknown): void; reject(reason: Error): void }
-    >();
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      try {
-        ws?.close();
-      } catch {
-        // Ignore close errors during teardown.
-      }
-    };
-
-    const fail = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      const err = error instanceof Error ? error : new Error(String(error));
-      for (const entry of pending.values()) entry.reject(err);
-      pending.clear();
-      cleanup();
-      reject(err);
-    };
-
-    const succeed = (result: RemoteMachineProbeResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(result);
-    };
-
-    const onAbort = () => fail(new DOMException("Aborted", "AbortError"));
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    const timer = setTimeout(() => {
-      fail(new Error(`Timed out connecting to ${cleanUrl}.`));
-    }, timeoutMs);
-
-    try {
-      ws = new WebSocketImpl(cleanUrl);
-    } catch (error) {
-      fail(error);
-      return;
-    }
-
-    const rpc = (method: string, params: Record<string, unknown> = {}) =>
-      new Promise<Record<string, unknown>>((res, rej) => {
-        const id = nextId++;
-        pending.set(id, {
-          resolve: (value) =>
-            res(
-              value && typeof value === "object"
-                ? (value as Record<string, unknown>)
-                : {},
-            ),
-          reject: rej,
-        });
-        try {
-          ws.send(JSON.stringify({ id, method, params }));
-        } catch (error) {
-          pending.delete(id);
-          rej(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-
-    ws.onmessage = (event) => {
-      let msg: { id?: number; result?: unknown; error?: string };
-      try {
-        msg = JSON.parse(String(event.data));
-      } catch {
-        return;
-      }
-      if (typeof msg.id !== "number") return;
-      const entry = pending.get(msg.id);
-      if (!entry) return;
-      pending.delete(msg.id);
-      if (msg.error) entry.reject(new Error(msg.error));
-      else entry.resolve(msg.result);
-    };
-
-    ws.onopen = () => {
-      void (async () => {
-        try {
-          if (cleanToken) {
-            await rpc("auth", { token: cleanToken });
-          }
-          const [hello, list] = await Promise.all([rpc("hello"), rpc("list")]);
-          const rawAgents = Array.isArray(list.agents) ? list.agents : [];
-          const agents = rawAgents
-            .filter((a): a is { pubkey: string; name?: string } =>
-              Boolean(
-                a &&
-                  typeof a === "object" &&
-                  typeof (a as { pubkey?: unknown }).pubkey === "string",
-              ),
-            )
-            .map((a) =>
-              Object.freeze({
-                pubkey: a.pubkey.toLowerCase(),
-                ...(typeof a.name === "string" ? { name: a.name } : {}),
-              }),
-            );
-          const machineId =
-            typeof hello.machineId === "string" && hello.machineId.trim()
-              ? hello.machineId.trim()
-              : undefined;
-          const machinePubkey =
-            typeof hello.machinePubkey === "string" &&
-            /^[0-9a-f]{64}$/i.test(hello.machinePubkey.trim())
-              ? hello.machinePubkey.trim().toLowerCase()
-              : undefined;
-          const platform =
-            typeof hello.platform === "string" ? hello.platform : undefined;
-          const capabilities =
-            normalizeCapabilities(hello.capabilities) ??
-            (platform
-              ? Object.freeze({ desktop: platform === "linux" })
-              : undefined);
-          const runtimes = normalizeRuntimes(hello.runtimes);
-          const role =
-            hello.role === "admin" || hello.role === "guest"
-              ? hello.role
-              : undefined;
-          succeed(
-            Object.freeze({
-              ...(machineId ? { machineId } : {}),
-              ...(machinePubkey ? { machinePubkey } : {}),
-              ...(platform ? { platform } : {}),
-              ...(typeof hello.host === "string" ? { host: hello.host } : {}),
-              ...(role ? { role } : {}),
-              ...(runtimes ? { runtimes } : {}),
-              ...(capabilities ? { capabilities } : {}),
-              ...(typeof hello.publicGuestUrl === "string" ||
-              hello.publicGuestUrl === null
-                ? { publicGuestUrl: hello.publicGuestUrl }
-                : {}),
-              agents: Object.freeze(agents),
-            }),
-          );
-        } catch (error) {
-          fail(error);
-        }
-      })();
-    };
-
-    ws.onclose = () => {
-      if (!settled) {
-        fail(
-          new Error(
-            cleanToken
-              ? `Could not reach ${cleanUrl}. Check that buzz-host is running and the pairing link is valid.`
-              : `Could not reach ${cleanUrl}. Check that buzz-host is running and reachable.`,
-          ),
-        );
-      }
-    };
+  const connection = connectMachine({
+    id: "probe",
+    url: parsed.url,
+    token: parsed.token ?? token,
+    routes: [],
   });
+  try {
+    return await checkMachine((method) =>
+      connection.call(method, {}, { signal, timeoutMs }),
+    );
+  } finally {
+    connection.close();
+  }
 }
 
+/** Check a saved machine and record whether it is online. */
 export async function refreshRemoteMachine(
   id: string,
-  options?: {
-    signal?: AbortSignal;
-    timeoutMs?: number;
-    WebSocketImpl?: WebSocketConstructor;
-  },
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<RemoteMachineProbeResult | undefined> {
   const machine = readMachinesFromStorage().find((m) => m.id === id);
   if (!machine) return undefined;
+  const signal = options?.signal;
+  const timeoutMs = options?.timeoutMs ?? CHECK_TIMEOUT_MS;
   statusOriginMap.set(id, "probe");
   setMachineStatus(id, {
     ...statusMap[id],
     state: "checking",
   });
-  // buzz-host-iroh forwards to the token-gated listener, so skip Iroh when a
-  // tokenless machine (e.g. tailnet-only Serve) already has a WSS route.
-  const hasWss = Boolean(primaryWssUrl(machine));
-  const candidates = await resolveMachineWebSocketCandidates(
-    machine,
-    !machine.token && hasWss ? { irohAvailable: false } : undefined,
-  );
-  if (options?.signal?.aborted) return undefined;
-  if (!candidates.length) {
+  const connection = machineConnection(machine);
+  try {
+    await connection.openBestRoute();
+    if (signal?.aborted) return undefined;
+    const result = await checkMachine((method) =>
+      connection.call(method, {}, { signal, timeoutMs }),
+    );
+    recordProbe(id, result, connection.snapshot().routeType ?? "wss");
+    return result;
+  } catch (error) {
+    if (signal?.aborted) return undefined;
+    const saved = readMachinesFromStorage().find((m) => m.id === id);
+    if (!saved) return undefined;
+    // Its address or token changed meanwhile: that closed this connection.
+    if (machineConnection(saved) !== connection)
+      return refreshRemoteMachine(id, options);
     const now = Date.now();
     statusOriginMap.set(id, "probe");
     probeCheckedAtMap.set(id, now);
     setMachineStatus(id, {
       state: "offline",
-      error: machine.routes.length
-        ? "No reachable WebSocket route configured for this machine yet."
-        : "Buzz no longer connects over SSH. Edit this machine and paste its pairing link.",
+      error: !machine.routes.length
+        ? "Buzz no longer connects over SSH. Edit this machine and paste its pairing link."
+        : error instanceof Error
+          ? error.message
+          : String(error),
       checkedAt: now,
     });
     return undefined;
   }
-  let lastError: unknown;
-  for (const candidate of candidates) {
-    try {
-      const result = await probeRemoteMachine({
-        url: candidate.url,
-        token: machine.token,
-        allowLoopbackTunnel: candidate.routeType !== "wss",
-        ...options,
-      });
-      recordProbe(id, result, candidate.routeType);
-      return result;
-    } catch (error) {
-      if (options?.signal?.aborted) return undefined;
-      lastError = error;
-    }
-  }
-  if (!readMachinesFromStorage().some((m) => m.id === id)) return undefined;
-  const now = Date.now();
-  statusOriginMap.set(id, "probe");
-  probeCheckedAtMap.set(id, now);
-  setMachineStatus(id, {
-    state: "offline",
-    error: lastError instanceof Error ? lastError.message : String(lastError),
-    checkedAt: now,
-  });
-  return undefined;
 }
 
 function recordProbe(
@@ -1782,7 +1668,6 @@ export async function measureMachinePath(id: string): Promise<void> {
 export async function refreshAllRemoteMachines(options?: {
   signal?: AbortSignal;
   timeoutMs?: number;
-  WebSocketImpl?: WebSocketConstructor;
 }): Promise<void> {
   const machines = readMachinesFromStorage();
   await Promise.all(
