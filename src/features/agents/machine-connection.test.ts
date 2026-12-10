@@ -124,38 +124,32 @@ it("closes the connection when the machine's access changes or it is removed", a
   expect(Socket.all[1]?.closed).toBe(true);
 });
 
-it("replaces a connection that died without closing", async () => {
+it("replaces a connection that died without closing, and keeps one that is only slow", async () => {
   vi.useFakeTimers();
   const box = addBox();
-  await listRemoteDirectory(box);
-  const [first] = Socket.all;
+  let alive = true;
   Socket.answer = (socket, method) =>
-    socket === first ? undefined : ANSWERS[method];
-  const listing = listRemoteDirectory(box);
-  await vi.advanceTimersByTimeAsync(30_000);
-  await expect(listing).resolves.toMatchObject({ path: "/home/dev" });
-  expect(first?.closed).toBe(true);
-  expect(Socket.all).toHaveLength(2);
-});
-
-it("keeps other requests going when one is slow", async () => {
-  vi.useFakeTimers();
-  const box = addBox();
-  Socket.answer = (_socket, method) =>
-    method === "provision" || method === "fs.list"
+    method === "provision" || (socket === Socket.all[0] && !alive)
       ? undefined
       : ANSWERS[method];
   const provision = machineConnection(box).call("provision");
-  const listing = expect(listRemoteDirectory(box)).rejects.toThrow(
-    "did not answer fs.list in time",
-  );
-  await vi.advanceTimersByTimeAsync(30_000);
-  await listing;
-  const [socket] = Socket.all;
-  const asked = socket?.sent.find(({ method }) => method === "provision");
-  socket?.reply(asked?.id ?? 0, { pubkey: "aa" });
-  await expect(provision).resolves.toEqual({ pubkey: "aa" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await listRemoteDirectory(box);
   expect(Socket.all).toHaveLength(1);
+
+  alive = false;
+  await vi.advanceTimersByTimeAsync(30_000);
+  const listing = listRemoteDirectory(box);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(listing).resolves.toMatchObject({ path: "/home/dev" });
+  expect(Socket.all).toHaveLength(2);
+
+  // It was alive after all, and busy: what it was doing still arrives.
+  const [first] = Socket.all;
+  const asked = first?.sent.find(({ method }) => method === "provision");
+  first?.reply(asked?.id ?? 0, { pubkey: "aa" });
+  await expect(provision).resolves.toEqual({ pubkey: "aa" });
+  expect(first?.closed).toBe(true);
 });
 
 it("goes back to Iroh at the next status check, and finishes what wss was doing", async () => {

@@ -14,7 +14,8 @@ import type { RemoteMachine } from "./remote-machines";
 const CONNECT_TIMEOUT_MS = 20_000;
 const AUTH_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 120_000;
-const LIVENESS_TIMEOUT_MS = 10_000;
+const QUIET_MS = 15_000;
+const QUIET_ANSWER_MS = 5_000;
 const CLOSED = "Connection to buzz-host closed";
 
 export const NO_ROUTE_MESSAGE =
@@ -41,9 +42,6 @@ export type MachineConnectionState = Readonly<{
 export type MachineCallOptions = Readonly<{
   signal?: AbortSignal | undefined;
   timeoutMs?: number | undefined;
-  /** Ask once more on a new connection if the open one turns out to be dead.
-   * Only for requests that are safe to repeat. */
-  retry?: boolean | undefined;
 }>;
 
 export type MachineConnection = Readonly<{
@@ -67,8 +65,6 @@ export class MachineRpcError extends Error {
     this.name = "MachineRpcError";
   }
 }
-
-class MachineTimeoutError extends Error {}
 
 function asError(reason: unknown): Error {
   return reason instanceof Error ? reason : new Error(String(reason));
@@ -95,16 +91,15 @@ function abortable<T>(
 
 type MachineSocket = {
   closed: boolean;
+  /** When the machine last sent something. */
+  heardAt: number;
   /** What `auth` answered, for a machine with a token. */
   auth: Record<string, unknown> | undefined;
   onClosed: (() => void) | undefined;
   call(
     method: string,
     params: Record<string, unknown>,
-    options: Readonly<{
-      signal?: AbortSignal | undefined;
-      timeoutMs?: number | undefined;
-    }>,
+    options: MachineCallOptions,
   ): Promise<unknown>;
   close(): void;
   closeWhenIdle(): void;
@@ -143,6 +138,7 @@ function dial(
 
     const socket: MachineSocket = {
       closed: false,
+      heardAt: Date.now(),
       auth: undefined,
       onClosed: undefined,
       call(method, params, { signal: caller, timeoutMs = CALL_TIMEOUT_MS }) {
@@ -162,12 +158,7 @@ function dial(
           };
           const onCallerAbort = () => fail(abortError());
           const timer = setTimeout(
-            () =>
-              fail(
-                new MachineTimeoutError(
-                  `buzz-host did not answer ${method} in time`,
-                ),
-              ),
+            () => fail(new Error(`buzz-host did not answer ${method} in time`)),
             timeoutMs,
           );
           caller?.addEventListener("abort", onCallerAbort, { once: true });
@@ -200,6 +191,7 @@ function dial(
     );
 
     ws.onmessage = (event) => {
+      socket.heardAt = Date.now();
       let message: { id?: unknown; result?: unknown; error?: unknown };
       try {
         message = JSON.parse(String(event.data));
@@ -321,69 +313,40 @@ export function connectMachine(
     throw failure;
   };
 
+  // A connection can die without closing (the laptop slept, the network
+  // changed). One that has been quiet has to answer before it is used again,
+  // or a new one takes over. Requests still waiting on it keep waiting.
+  const reuse = async (quiet: MachineSocket) => {
+    const answered = await quiet
+      .call("hello", {}, { timeoutMs: QUIET_ANSWER_MS })
+      .then(
+        () => true,
+        (error) => error instanceof MachineRpcError,
+      );
+    if (answered) return quiet;
+    if (socket === quiet) socket = undefined;
+    quiet.closeWhenIdle();
+    return connect();
+  };
+
   const open = (): Promise<MachineSocket> => {
     const current = live();
-    if (current) return Promise.resolve(current);
+    if (current && Date.now() - current.heardAt < QUIET_MS)
+      return Promise.resolve(current);
     if (ended.signal.aborted) return Promise.reject(new Error(CLOSED));
-    opening ??= connect().finally(() => {
+    opening ??= (current ? reuse(current) : connect()).finally(() => {
       opening = undefined;
     });
     return opening;
   };
 
-  // A connection can die without closing (a laptop that slept, a changed
-  // network). One that no longer answers is dropped, so the next request
-  // opens another. A slow request alone never ends the ones beside it.
-  const checks = new WeakMap<MachineSocket, Promise<boolean>>();
-  const answers = (on: MachineSocket): Promise<boolean> => {
-    let check = checks.get(on);
-    if (!check) {
-      check = on
-        .call("hello", {}, { timeoutMs: LIVENESS_TIMEOUT_MS })
-        .then(
-          () => true,
-          (error) => error instanceof MachineRpcError,
-        )
-        .then((alive) => {
-          checks.delete(on);
-          if (!alive) on.close();
-          return alive;
-        });
-      checks.set(on, check);
-    }
-    return check;
-  };
-
-  const request = async (
-    method: string,
-    params: Record<string, unknown>,
-    { retry, ...options }: MachineCallOptions,
-  ): Promise<unknown> => {
-    const { signal } = options;
-    if (signal?.aborted) throw abortError();
-    const reused = live();
-    const on = await abortable(open(), signal);
-    try {
-      return await on.call(method, params, options);
-    } catch (error) {
-      const final =
-        !retry ||
-        on !== reused ||
-        signal?.aborted ||
-        error instanceof MachineRpcError;
-      if (error instanceof MachineTimeoutError) {
-        const check = answers(on);
-        if (final || (await check)) throw error;
-      } else if (final) throw error;
-      const again = await abortable(open(), signal);
-      return again.call(method, params, options);
-    }
-  };
-
   return {
     open,
     async call(method, params = {}, options = {}) {
-      const result = await request(method, params, options);
+      const { signal } = options;
+      if (signal?.aborted) throw abortError();
+      const on = await abortable(open(), signal);
+      const result = await on.call(method, params, options);
       if (method === "hello" && result && typeof result === "object") {
         const hello = result as Record<string, unknown>;
         set({
@@ -401,10 +364,8 @@ export function connectMachine(
       return result;
     },
     async openBestRoute() {
-      if (!live()) {
-        await open();
-        return;
-      }
+      const before = live();
+      if ((await open()) !== before) return;
       const [best] = await resolveMachineWebSocketCandidates(machine);
       if (!best || best.routeType === state.routeType) return;
       try {

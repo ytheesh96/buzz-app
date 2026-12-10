@@ -261,7 +261,6 @@ async function callRemote<T>(
     result = await machineConnection(machine).call(method, params, {
       signal,
       timeoutMs,
-      retry: method !== "fs.mkdir",
     });
   } catch (error) {
     if (
