@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_CONCURRENCY,
-  DEFAULT_URL,
   EMPTY,
   applyGuestConstraints,
   applyRespondToChange,
@@ -18,15 +17,17 @@ import {
   isSelfHostedAgent,
   parseAllowlistText,
   parseInviteInput,
-  ACTIVE_MACHINE_KEY,
-  MACHINES_CHANGED_EVENT,
-  MACHINES_KEY,
-  TOKEN_KEY,
-  URL_KEY,
-  activeMachine,
-  storedToken,
-  storedUrl,
 } from "./config.js";
+import {
+  ACTIVE_MACHINE_KEY,
+  LEGACY_TOKEN_KEY as TOKEN_KEY,
+  LEGACY_URL_KEY as URL_KEY,
+  REMOTE_AGENT_HOSTS_KEY as AGENT_HOSTS_KEY,
+  REMOTE_MACHINES_CHANGED as MACHINES_CHANGED_EVENT,
+  REMOTE_MACHINES_KEY as MACHINES_KEY,
+  activeMachineIdSnapshot,
+} from "../../features/agents/remote-machines";
+import { resetIrohTunnelCache } from "../../features/agents/iroh-tunnel";
 import {
   groupByProvider,
   modelChoices,
@@ -77,7 +78,7 @@ function applyWithSharedClient(mod, ctx) {
   mod.apply({ ...ctx, inject: (_deps, cb) => cb({ ...ctx, buzzHostClient }) });
 }
 
-test("config helpers normalize drafts, recognize self-hosted agents, and fall back to default URL", () => {
+test("config helpers normalize drafts and recognize self-hosted agents", () => {
   assert.deepEqual(asConfig(undefined), EMPTY);
   assert.deepEqual(asConfig({ runtime: "hermes", profile: "work" }), {
     ...EMPTY,
@@ -85,7 +86,6 @@ test("config helpers normalize drafts, recognize self-hosted agents, and fall ba
     profile: "work",
     concurrency: DEFAULT_CONCURRENCY,
   });
-  assert.equal(storedUrl(), DEFAULT_URL);
 
   assert.equal(isSelfHostedAgent({ type: "omarchy" }), true);
   assert.equal(isSelfHostedAgent({ type: "local.buzz-host/omarchy" }), true);
@@ -129,7 +129,6 @@ test("config helpers normalize drafts, recognize self-hosted agents, and fall ba
     pk1,
     pk2,
   ]);
-  assert.equal(storedToken(), "");
 
   // 1-paste invite URL parsing
   assert.deepEqual(parseInviteInput("wss://buzz.example.net:8447"), {
@@ -712,16 +711,13 @@ test("DM guest invite helpers format, parse, validate, persist decisions, send D
   const events = [];
   globalThis.window = { dispatchEvent: (e) => events.push(e.type) };
   try {
-    // The user's own machine, saved and in use; Buzz keeps fields this plugin doesn't know.
+    // The user's own machine, saved and in use.
     const own = {
       id: "m_own",
       name: "Mine",
       url: "wss://mine.example",
       token: `bha_${"7".repeat(48)}`,
-      routes: [
-        { type: "wss", url: "wss://mine.example" },
-        { type: "ssh", target: "me@box", remotePort: 1, localPort: 2 },
-      ],
+      routes: [{ type: "wss", url: "wss://mine.example" }],
       source: "manual",
       lastSeen: 5,
     };
@@ -779,9 +775,9 @@ test("DM guest invite helpers format, parse, validate, persist decisions, send D
         platform: "linux",
       },
     );
-    assert.equal(activeMachine().id, "m_two");
+    assert.equal(activeMachineIdSnapshot(), "m_two");
     assert.deepEqual(
-      [storedUrl(), storedToken()],
+      [storage.get(URL_KEY), storage.get(TOKEN_KEY)],
       [second.url, second.token],
       "the legacy keys still name the machine in use",
     );
@@ -819,7 +815,10 @@ test("DM guest invite helpers format, parse, validate, persist decisions, send D
       read().map((m) => m.url),
       [url],
     );
-    assert.deepEqual([storedUrl(), storedToken()], [url, token]);
+    assert.deepEqual(
+      [storage.get(URL_KEY), storage.get(TOKEN_KEY)],
+      [url, token],
+    );
     storage.clear();
     storage.set(URL_KEY, "wss://old-box.example");
     await acceptInvite(okClient, parsed, "m7");
@@ -830,7 +829,7 @@ test("DM guest invite helpers format, parse, validate, persist decisions, send D
         [false, "Host", url],
       ],
     );
-    assert.equal(storedUrl(), "wss://old-box.example");
+    assert.equal(storage.get(URL_KEY), "wss://old-box.example");
   } finally {
     delete globalThis.window;
   }
@@ -1291,7 +1290,6 @@ test("the plugins name no private host, person or path", () => {
       );
     }
   }
-  assert.equal(DEFAULT_URL, "");
 });
 
 test("manifests: stable IDs, display names, categories and tags for every split plugin", () => {
@@ -1345,7 +1343,6 @@ test("manifests: stable IDs, display names, categories and tags for every split 
 
 test("multi-machine client routes RPCs by machineId and agent pubkey, and fans out allMachines list", async () => {
   const { createClient } = await import("./client.js");
-  const { MACHINES_KEY, AGENT_HOSTS_KEY } = await import("./config.js");
 
   const mem = new Map();
   const prevStorage = globalThis.localStorage;
@@ -1472,14 +1469,11 @@ test("multi-machine client routes RPCs by machineId and agent pubkey, and fans o
 
 test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC", async () => {
   const { createClient } = await import("./client.js");
-  const { MACHINES_KEY, AGENT_HOSTS_KEY, resolveMachineWsCandidates } =
-    await import("./config.js");
 
   const mem = new Map();
   const prevStorage = globalThis.localStorage;
   const prevWs = globalThis.WebSocket;
-  const prevTunnel = globalThis.__BUZZ_IROH_TUNNEL__;
-  const prevTauri = globalThis.__TAURI_INTERNALS__;
+  const prevWindow = globalThis.window;
 
   globalThis.localStorage = {
     getItem: (k) => (mem.has(k) ? mem.get(k) : null),
@@ -1498,90 +1492,22 @@ test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC",
         { type: "wss", url: "wss://dual.example.org/_buzz-host" },
       ],
     };
-    const tokenlessMachine = {
-      ...dualMachine,
-      id: "m-tailnet",
-      token: "",
-    };
-
-    // 1. No Tauri bridge -> wss only
-    delete globalThis.__BUZZ_IROH_TUNNEL__;
-    delete globalThis.__TAURI_INTERNALS__;
-    assert.deepEqual(await resolveMachineWsCandidates(dualMachine), [
-      { routeType: "wss", url: "wss://dual.example.org/_buzz-host" },
-    ]);
-
-    // 2. __BUZZ_IROH_TUNNEL__.resolveUrl used when token present; skipped when tokenless
-    const bridgeCalls = [];
-    globalThis.__BUZZ_IROH_TUNNEL__ = {
-      async resolveUrl(machine, wsPath) {
-        bridgeCalls.push([machine.id, wsPath ?? null]);
-        return `ws://127.0.0.1:41234/t/sec/${machine.id}${wsPath ?? ""}`;
+    resetIrohTunnelCache();
+    globalThis.isTauri = true;
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+      __TAURI_INTERNALS__: {
+        async invoke(cmd, args) {
+          return cmd === "iroh_tunnel_endpoint"
+            ? `ws://127.0.0.1:45678/t/tok/${args.machineId}${args.path ?? ""}`
+            : cmd === "iroh_tunnel_available";
+        },
       },
     };
-    assert.deepEqual(await resolveMachineWsCandidates(dualMachine), [
-      { routeType: "iroh", url: "ws://127.0.0.1:41234/t/sec/m-dual" },
-      { routeType: "wss", url: "wss://dual.example.org/_buzz-host" },
-    ]);
-    assert.deepEqual(
-      await resolveMachineWsCandidates(dualMachine, {
-        path: "/desktop?ticket=tok123",
-      }),
-      [
-        {
-          routeType: "iroh",
-          url: "ws://127.0.0.1:41234/t/sec/m-dual/desktop?ticket=tok123",
-        },
-        {
-          routeType: "wss",
-          url: "wss://dual.example.org/_buzz-host/desktop?ticket=tok123",
-        },
-      ],
-    );
-    assert.deepEqual(await resolveMachineWsCandidates(tokenlessMachine), [
-      { routeType: "wss", url: "wss://dual.example.org/_buzz-host" },
-    ]);
-    assert.deepEqual(bridgeCalls, [
-      ["m-dual", null],
-      ["m-dual", "/desktop?ticket=tok123"],
-    ]);
 
-    // 3. __TAURI_INTERNALS__.invoke fallback when __BUZZ_IROH_TUNNEL__ is absent
-    delete globalThis.__BUZZ_IROH_TUNNEL__;
-    const tauriCalls = [];
-    globalThis.__TAURI_INTERNALS__ = {
-      async invoke(cmd, args) {
-        tauriCalls.push([cmd, args]);
-        return `ws://127.0.0.1:45678/t/tok/${args.machineId}${args.path ?? ""}`;
-      },
-    };
-    assert.deepEqual(
-      await resolveMachineWsCandidates(dualMachine, {
-        path: "/desktop?ticket=abc",
-      }),
-      [
-        {
-          routeType: "iroh",
-          url: "ws://127.0.0.1:45678/t/tok/m-dual/desktop?ticket=abc",
-        },
-        {
-          routeType: "wss",
-          url: "wss://dual.example.org/_buzz-host/desktop?ticket=abc",
-        },
-      ],
-    );
-    assert.deepEqual(tauriCalls, [
-      [
-        "iroh_tunnel_endpoint",
-        {
-          machineId: "m-dual",
-          endpointAddr: "ZW5kcG9pbnQx",
-          path: "/desktop?ticket=abc",
-        },
-      ],
-    ]);
-
-    // 4. Client tries Iroh first; falls back to WSS on connect failure AND on auth failure
+    // Client tries Iroh first; falls back to WSS on connect failure AND on auth failure
     localStorage.setItem(MACHINES_KEY, JSON.stringify([dualMachine]));
     localStorage.setItem(
       AGENT_HOSTS_KEY,
@@ -1641,7 +1567,7 @@ test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC",
     }
     globalThis.WebSocket = FallbackMockWs;
 
-    // 4a. Iroh succeeds directly
+    // Iroh succeeds directly
     {
       dialed.length = 0;
       mode = "iroh-ok";
@@ -1671,7 +1597,7 @@ test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC",
       }
     }
 
-    // 4b. Iroh connect failure falls back to WSS
+    // Iroh connect failure falls back to WSS
     {
       dialed.length = 0;
       mode = "iroh-connect-fail";
@@ -1689,7 +1615,7 @@ test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC",
       }
     }
 
-    // 4c. Iroh auth failure falls back to WSS
+    // Iroh auth failure falls back to WSS
     {
       dialed.length = 0;
       mode = "iroh-auth-fail";
@@ -1709,9 +1635,9 @@ test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC",
   } finally {
     globalThis.localStorage = prevStorage;
     globalThis.WebSocket = prevWs;
-    if (prevTunnel === undefined) delete globalThis.__BUZZ_IROH_TUNNEL__;
-    else globalThis.__BUZZ_IROH_TUNNEL__ = prevTunnel;
-    if (prevTauri === undefined) delete globalThis.__TAURI_INTERNALS__;
-    else globalThis.__TAURI_INTERNALS__ = prevTauri;
+    delete globalThis.isTauri;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    resetIrohTunnelCache();
   }
 });

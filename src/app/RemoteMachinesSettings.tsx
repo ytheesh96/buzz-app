@@ -283,6 +283,7 @@ export function MachineEditorForm({
           id: machine.id,
           url: "",
           routes: machine.routes,
+          token: cleanToken,
         });
         if (controller.signal.aborted) return;
         const candidate = candidates[0];

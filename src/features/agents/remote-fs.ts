@@ -1,18 +1,12 @@
 import { freezeArray } from "../../shared/freeze-array";
 import {
-  resolveMachineWebSocketCandidates,
-  type MachineWebSocketCandidate,
-} from "./iroh-tunnel";
-import {
-  primaryWssUrl,
-  type RemoteMachine,
-  type RemoteMachineStatus,
-} from "./remote-machines";
+  machineConnection,
+  MachineRpcError,
+  type MachineTarget,
+} from "./machine-connection";
+import type { RemoteMachine, RemoteMachineStatus } from "./remote-machines";
 
-/**
- * buzz-host's `fs.list`/`fs.read`/`fs.mkdir` RPCs, over the same routes as `hello`:
- * the native Iroh tunnel when available, then the machine's `wss` route.
- */
+/** buzz-host's `fs.list`/`fs.read`/`fs.mkdir` RPCs. */
 
 export type RemoteFsEntryKind = "dir" | "file" | "symlink" | "other";
 export type RemoteFsTargetKind = "dir" | "file" | "other";
@@ -68,7 +62,6 @@ export type RemoteFsReadParams = Readonly<{
 export type RemoteFsRequestOptions = Readonly<{
   signal?: AbortSignal | undefined;
   timeoutMs?: number | undefined;
-  WebSocketImpl?: WebSocketConstructor | undefined;
 }>;
 
 export type RemoteFsMkdirParams = Readonly<{
@@ -84,14 +77,10 @@ export type RemoteFsMkdirResult = Readonly<{
   mtimeMs: number;
 }>;
 
-type WebSocketConstructor = new (url: string) => WebSocket;
 type RemoteFsMethod = "fs.list" | "fs.read" | "fs.mkdir";
 
 /** The fields the RPC needs from a configured machine. */
-export type RemoteFsMachine = Pick<
-  RemoteMachine,
-  "id" | "url" | "routes" | "token"
->;
+export type RemoteFsMachine = MachineTarget;
 
 export type RemotePathCrumb = Readonly<{ label: string; path: string }>;
 
@@ -148,52 +137,7 @@ export function joinRemotePath(dirDisplayOrAbs: string, name: string): string {
   return `${dir}/${part}`;
 }
 
-class RemoteFsRpcError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RemoteFsRpcError";
-  }
-}
-
-const IDLE_CLOSE_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 15_000;
-
-type PendingRequest = Readonly<{
-  resolve(value: unknown): void;
-  reject(error: Error): void;
-}>;
-
-type Session = {
-  machineId: string;
-  token: string;
-  route: MachineWebSocketCandidate;
-  socket: WebSocket;
-  pending: Map<number, PendingRequest>;
-  nextId: number;
-  idle: ReturnType<typeof setTimeout> | undefined;
-  closed: boolean;
-};
-
-const sessions = new Map<string, Session>();
-const opening = new Map<string, Promise<Session>>();
-
-function asError(reason: unknown): Error {
-  return reason instanceof Error ? reason : new Error(String(reason));
-}
-
-function abortError(): Error {
-  const error = new Error("Aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { name?: unknown }).name === "AbortError"
-  );
-}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object"
@@ -305,286 +249,34 @@ function parseMkdirResult(raw: unknown): RemoteFsMkdirResult {
   });
 }
 
-function closeSession(session: Session, reason?: string): void {
-  if (session.closed) return;
-  session.closed = true;
-  if (session.idle) clearTimeout(session.idle);
-  session.idle = undefined;
-  if (sessions.get(session.machineId) === session)
-    sessions.delete(session.machineId);
-  const error = new Error(
-    reason ?? `The connection to ${session.route.url} closed.`,
-  );
-  for (const entry of session.pending.values()) entry.reject(error);
-  session.pending.clear();
-  try {
-    session.socket.close();
-  } catch {
-    // The socket is already unusable; nothing else to release.
-  }
-}
-
-function touch(session: Session): void {
-  if (session.closed) return;
-  if (session.idle) clearTimeout(session.idle);
-  session.idle = setTimeout(() => {
-    if (session.pending.size) {
-      touch(session);
-      return;
-    }
-    closeSession(session);
-  }, IDLE_CLOSE_MS);
-}
-
-function send(
-  session: Session,
-  method: string,
-  params: Record<string, unknown>,
-  options: Readonly<{
-    signal?: AbortSignal | undefined;
-    timeoutMs: number;
-  }>,
-): Promise<unknown> {
-  const { signal, timeoutMs } = options;
-  if (signal?.aborted) return Promise.reject(abortError());
-  if (session.closed)
-    return Promise.reject(
-      new Error("The connection closed before the request was sent."),
-    );
-  if (session.idle) {
-    clearTimeout(session.idle);
-    session.idle = undefined;
-  }
-  const id = session.nextId++;
-  return new Promise<unknown>((resolve, reject) => {
-    let settled = false;
-    const finish = () => {
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      session.pending.delete(id);
-      touch(session);
-    };
-    const fail = (error: Error) => {
-      if (settled) return;
-      finish();
-      reject(error);
-    };
-    const succeed = (value: unknown) => {
-      if (settled) return;
-      finish();
-      resolve(value);
-    };
-    const timer = setTimeout(() => {
-      fail(new Error(`Timed out waiting for ${method}.`));
-      closeSession(session);
-    }, timeoutMs);
-    const onAbort = () => fail(abortError());
-    signal?.addEventListener("abort", onAbort, { once: true });
-    session.pending.set(id, { resolve: succeed, reject: fail });
-    try {
-      session.socket.send(JSON.stringify({ id, method, params }));
-    } catch (error) {
-      fail(asError(error));
-      closeSession(session);
-    }
-  });
-}
-
-function openSession(
-  machine: RemoteFsMachine,
-  route: MachineWebSocketCandidate,
-  WebSocketImpl: WebSocketConstructor,
-  signal: AbortSignal | undefined,
-): Promise<Session> {
-  return new Promise<Session>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(abortError());
-      return;
-    }
-    let socket: WebSocket;
-    try {
-      socket = new WebSocketImpl(route.url);
-    } catch (error) {
-      reject(asError(error));
-      return;
-    }
-    const session: Session = {
-      machineId: machine.id,
-      token: machine.token,
-      route,
-      socket,
-      pending: new Map(),
-      nextId: 1,
-      idle: undefined,
-      closed: false,
-    };
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const fail = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      closeSession(session, error.message);
-      reject(error);
-    };
-    const succeed = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(session);
-    };
-    const onAbort = () => fail(abortError());
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => {
-      fail(new Error(`Timed out connecting to ${route.url}.`));
-    }, REQUEST_TIMEOUT_MS);
-
-    socket.onmessage = (event) => {
-      let message: { id?: unknown; result?: unknown; error?: unknown };
-      try {
-        message = JSON.parse(String(event.data));
-      } catch {
-        return;
-      }
-      if (typeof message.id !== "number") return;
-      const entry = session.pending.get(message.id);
-      if (!entry) return;
-      if (typeof message.error === "string" && message.error)
-        entry.reject(new RemoteFsRpcError(message.error));
-      else entry.resolve(message.result);
-    };
-    socket.onclose = () => {
-      const error = new Error(
-        machine.token
-          ? `Could not reach ${route.url}. Check that buzz-host is running and the pairing link is valid.`
-          : `Could not reach ${route.url}. Check that buzz-host is running and reachable.`,
-      );
-      if (!settled) fail(error);
-      else closeSession(session, error.message);
-    };
-    socket.onopen = () => {
-      void (async () => {
-        try {
-          if (machine.token)
-            await send(
-              session,
-              "auth",
-              { token: machine.token },
-              {
-                signal,
-                timeoutMs: REQUEST_TIMEOUT_MS,
-              },
-            );
-          succeed();
-        } catch (error) {
-          fail(asError(error));
-        }
-      })();
-    };
-  });
-}
-
-async function sessionFor(
-  machine: RemoteFsMachine,
-  route: MachineWebSocketCandidate,
-  WebSocketImpl: WebSocketConstructor,
-  signal: AbortSignal | undefined,
-): Promise<Session> {
-  const live = sessions.get(machine.id);
-  if (
-    live &&
-    !live.closed &&
-    live.route.url === route.url &&
-    live.token === machine.token
-  )
-    return live;
-  if (live) closeSession(live);
-  const pending = opening.get(machine.id);
-  if (pending) return pending;
-  const promise = openSession(machine, route, WebSocketImpl, signal)
-    .then((session) => {
-      if (session.closed) throw new Error("The connection closed.");
-      sessions.set(machine.id, session);
-      touch(session);
-      return session;
-    })
-    .finally(() => {
-      if (opening.get(machine.id) === promise) opening.delete(machine.id);
-    });
-  opening.set(machine.id, promise);
-  return promise;
-}
-
-function normalizeRpcError(error: RemoteFsRpcError): Error {
-  if (
-    /unknown method|method not found|not permitted for guest accounts/i.test(
-      error.message,
-    )
-  )
-    return new RemoteFsUnsupportedError();
-  return new Error(error.message);
-}
-
 async function callRemote<T>(
   machine: RemoteFsMachine,
   method: RemoteFsMethod,
   params: Record<string, unknown>,
   parse: (raw: unknown) => T,
-  options: RemoteFsRequestOptions,
+  { signal, timeoutMs = REQUEST_TIMEOUT_MS }: RemoteFsRequestOptions,
 ): Promise<T> {
-  const {
-    signal,
-    timeoutMs = REQUEST_TIMEOUT_MS,
-    WebSocketImpl = WebSocket,
-  } = options;
-  if (signal?.aborted) throw abortError();
-  // buzz-host-iroh forwards to the token-gated listener, so skip Iroh when a
-  // tokenless machine already has a WSS route (same rule as the probe).
-  const hasWss = Boolean(primaryWssUrl(machine));
-  const candidates = await resolveMachineWebSocketCandidates(
-    machine,
-    !machine.token && hasWss ? { irohAvailable: false } : undefined,
-  );
-  if (signal?.aborted) throw abortError();
-  if (!candidates.length)
-    throw new Error(
-      "No reachable WebSocket route is configured for this machine yet.",
-    );
-  const live = sessions.get(machine.id);
-  const ordered =
-    live && !live.closed
-      ? [live.route, ...candidates.filter(({ url }) => url !== live.route.url)]
-      : candidates;
-  const tried = new Set<string>();
-  let lastError: Error | undefined;
-  for (const route of ordered) {
-    if (signal?.aborted) throw abortError();
-    if (tried.has(route.url)) continue;
-    tried.add(route.url);
-    try {
-      const session = await sessionFor(machine, route, WebSocketImpl, signal);
-      if (signal?.aborted) throw abortError();
-      const result = await send(session, method, params, {
-        signal,
-        timeoutMs,
-      });
-      return parse(result);
-    } catch (error) {
-      if (isAbortError(error)) throw error;
-      if (error instanceof RemoteFsRpcError) throw normalizeRpcError(error);
-      lastError = asError(error);
-      const session = sessions.get(machine.id);
-      if (session?.route.url === route.url) closeSession(session);
-    }
+  let result: unknown;
+  try {
+    result = await machineConnection(machine).call(method, params, {
+      signal,
+      timeoutMs,
+      retry: method !== "fs.mkdir",
+    });
+  } catch (error) {
+    if (
+      error instanceof MachineRpcError &&
+      /unknown method|method not found|not permitted for guest accounts/i.test(
+        error.message,
+      )
+    )
+      throw new RemoteFsUnsupportedError();
+    throw error;
   }
-  throw lastError ?? new Error("Could not reach the remote machine.");
+  return parse(result);
 }
 
-/** Lists one directory on a machine, following the probe's route order. */
+/** Lists one directory on a machine, read-only. */
 export function listRemoteDirectory(
   machine: RemoteFsMachine,
   params: RemoteFsListParams = {},
@@ -650,11 +342,4 @@ export function browsableRemoteMachines(
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .map(({ machine }) => machine),
   );
-}
-
-/** Forget pooled sockets and their idle timers (for tests and disconnects). */
-export function resetRemoteFsSessions(): void {
-  for (const session of [...sessions.values()]) closeSession(session);
-  sessions.clear();
-  opening.clear();
 }
