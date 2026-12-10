@@ -4,6 +4,7 @@ import type { CommunityReader } from "../communities/service";
 import type { ReadFilter } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
+import { visibleInterval } from "../../shared/visible-interval";
 import { resolveMachineWebSocketCandidates } from "./iroh-tunnel";
 import {
   DISCOVERY_FRESHNESS_MS,
@@ -525,7 +526,9 @@ export function createRemoteMachineDiscovery(
     stalenessTimer = setTimeout(
       () => {
         stalenessTimer = undefined;
-        if (disposed) return;
+        // Hidden, no refresh brings heartbeats, so silence isn't a machine
+        // going offline. The refresh on return sweeps and schedules again.
+        if (disposed || document.visibilityState === "hidden") return;
         sweepStaleDiscoveredMachines(now());
         scheduleStalenessSweep();
       },
@@ -692,9 +695,10 @@ export function createRemoteMachineDiscovery(
 
   const unsubRelay = options.relay?.subscribe(scheduleRefresh);
   const unsubCommunities = options.communityReader?.subscribe(scheduleRefresh);
-  const refreshTimer = setInterval(() => {
-    if (!disposed) void refresh();
-  }, refreshIntervalMs);
+  const stopRefreshing = visibleInterval(
+    () => void refresh(),
+    refreshIntervalMs,
+  );
 
   void refresh();
 
@@ -705,7 +709,7 @@ export function createRemoteMachineDiscovery(
       disposed = true;
       activeDiscoverySources.delete(source);
       pendingRefresh = false;
-      clearInterval(refreshTimer);
+      stopRefreshing();
       if (stalenessTimer !== undefined) {
         clearTimeout(stalenessTimer);
         stalenessTimer = undefined;

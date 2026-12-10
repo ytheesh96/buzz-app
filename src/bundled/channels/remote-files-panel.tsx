@@ -7,12 +7,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { Context } from "@deepseek-ai/cordis";
-import type {
-  ChannelLauncherProps,
-  PanelProps,
-} from "../../features/panels/service";
-import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
+import type { PanelProps } from "../../features/panels/service";
+import type { RelayData } from "../../features/relay/service";
 import {
   activeMachineIdSnapshot,
   useRemoteAgentHosts,
@@ -84,7 +80,6 @@ type Listing = Readonly<{
 
 type CanvasHead = Readonly<{ id?: string; content: string }>;
 
-const FILES_TARGET = "buzz.files";
 const MAX_PREVIEW_LINES = 4_000;
 const MAX_WORKSPACE_FOLDERS = 20;
 
@@ -303,274 +298,155 @@ function FilePreview({
   );
 }
 
-// One element keeps the tab identity stable across renders.
-const tabIcon = <FolderOpenIcon size="1rem" />;
+export function RemoteFilesPanel({
+  channelContext,
+  relay,
+}: PanelProps & { relay: RelayData }) {
+  const state = useSyncExternalStore(relay.subscribe, relay.snapshot);
+  const machines = useRemoteMachines();
+  const statuses = useRemoteMachineStatuses();
+  const hosts = useRemoteAgentHosts();
+  const browsable = useMemo(
+    () => browsableRemoteMachines(machines, statuses),
+    [machines, statuses],
+  );
+  const channelId = channelContext?.channelId;
+  const session = state.status === "ready" ? state.session : undefined;
+  const scope = state.status === "ready" ? state.scope : undefined;
+  const channel = session?.channels
+    .list()
+    .channels.find(({ id }) => id === channelId);
+  const membersKey = channel?.members?.join(",") ?? "";
+  const canvasWritable = !useListedChannel(
+    state.status === "ready" ? state.session.channels : undefined,
+    channelId,
+    canvasReadOnly,
+  );
+  const [machineId, setMachineId] = useState("");
+  const [roots, setRoots] = useState<readonly string[] | undefined>();
+  const [root, setRoot] = useState("~");
+  const [showHidden, setShowHidden] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [listing, setListing] = useState<Listing | undefined>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [unsupported, setUnsupported] = useState(false);
+  const [previewEntry, setPreviewEntry] = useState<RemoteFsEntry | undefined>();
+  const [previewResult, setPreviewResult] = useState<
+    RemoteFsReadResult | undefined
+  >();
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [previewUnsupported, setPreviewUnsupported] = useState(false);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [addFolderError, setAddFolderError] = useState("");
+  const request = useRef(0);
+  const abort = useRef<AbortController | undefined>(undefined);
+  const previewRequest = useRef(0);
+  const previewAbort = useRef<AbortController | undefined>(undefined);
+  const listingRef = useRef<Listing | undefined>(undefined);
+  const [crumbsNode, setCrumbsNode] = useState<HTMLElement | null>(null);
+  const crumbsPinned = useRef(true);
+  const machine = machineId
+    ? browsable.find(({ id }) => id === machineId)
+    : undefined;
+  const openMachineId = machine?.id;
+  const machineState = machine && statuses[machine.id]?.state;
+  const notify = useToastNotification();
+  const machineRef = useRef<RemoteMachine | undefined>(machine);
+  machineRef.current = machine;
+  const showHiddenRef = useRef(showHidden);
+  showHiddenRef.current = showHidden;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const [canvasHead, setCanvasHead] = useState<CanvasHead | undefined>();
+  const canvasHeadRef = useRef<CanvasHead | undefined>(canvasHead);
+  canvasHeadRef.current = canvasHead;
+  const rootsRef = useRef<readonly string[] | undefined>(roots);
+  rootsRef.current = roots;
 
-export function registerRemoteFiles(ctx: Context) {
-  function Launcher({ toggle, pressed }: ChannelLauncherProps) {
-    const machines = useRemoteMachines();
-    const statuses = useRemoteMachineStatuses();
-    // No machines is the only reason to hide; an unreachable one keeps the
-    // button, and the panel says what is wrong.
-    if (!machines.length) return null;
-    const states = machines.map(({ id }) => statuses[id]?.state);
-    const title = states.includes("online")
-      ? "Files"
-      : states.every((state) => state === "offline")
-        ? machines.length === 1
-          ? `Files (${machines[0]?.name} is offline)`
-          : "Files (all machines are offline)"
-        : states.includes("checking")
-          ? "Files (connecting…)"
-          : "Files";
-    return (
-      <IconButton
-        size="toolbar"
-        icon={<FolderOpenIcon size={16} aria-hidden="true" />}
-        aria-label="Toggle files"
-        title={title}
-        aria-expanded={pressed}
-        onClick={(event) => {
-          event.currentTarget.focus();
-          toggle(FILES_TARGET);
-        }}
-      />
-    );
-  }
-
-  function Panel({ channelContext }: PanelProps) {
-    usePanelTabTitle("Files", tabIcon);
-    const state = useSyncExternalStore(ctx.relay.subscribe, ctx.relay.snapshot);
-    const machines = useRemoteMachines();
-    const statuses = useRemoteMachineStatuses();
-    const hosts = useRemoteAgentHosts();
-    const browsable = useMemo(
-      () => browsableRemoteMachines(machines, statuses),
-      [machines, statuses],
-    );
-    const channelId = channelContext?.channelId;
-    const session = state.status === "ready" ? state.session : undefined;
-    const scope = state.status === "ready" ? state.scope : undefined;
-    const channel = session?.channels
-      .list()
-      .channels.find(({ id }) => id === channelId);
-    const membersKey = channel?.members?.join(",") ?? "";
-    const canvasWritable = !useListedChannel(
-      state.status === "ready" ? state.session.channels : undefined,
-      channelId,
-      canvasReadOnly,
-    );
-    const [machineId, setMachineId] = useState("");
-    const [roots, setRoots] = useState<readonly string[] | undefined>();
-    const [root, setRoot] = useState("~");
-    const [showHidden, setShowHidden] = useState(false);
-    const [filter, setFilter] = useState("");
-    const [listing, setListing] = useState<Listing | undefined>();
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState("");
-    const [unsupported, setUnsupported] = useState(false);
-    const [previewEntry, setPreviewEntry] = useState<
-      RemoteFsEntry | undefined
-    >();
-    const [previewResult, setPreviewResult] = useState<
-      RemoteFsReadResult | undefined
-    >();
-    const [previewLoading, setPreviewLoading] = useState(false);
-    const [previewError, setPreviewError] = useState("");
-    const [previewUnsupported, setPreviewUnsupported] = useState(false);
-    const [addingFolder, setAddingFolder] = useState(false);
-    const [addFolderError, setAddFolderError] = useState("");
-    const request = useRef(0);
-    const abort = useRef<AbortController | undefined>(undefined);
-    const previewRequest = useRef(0);
-    const previewAbort = useRef<AbortController | undefined>(undefined);
-    const listingRef = useRef<Listing | undefined>(undefined);
-    const [crumbsNode, setCrumbsNode] = useState<HTMLElement | null>(null);
-    const crumbsPinned = useRef(true);
-    const machine = machineId
-      ? browsable.find(({ id }) => id === machineId)
-      : undefined;
-    const openMachineId = machine?.id;
-    const machineState = machine && statuses[machine.id]?.state;
-    const notify = useToastNotification();
-    const machineRef = useRef<RemoteMachine | undefined>(machine);
-    machineRef.current = machine;
-    const showHiddenRef = useRef(showHidden);
-    showHiddenRef.current = showHidden;
-    const sessionRef = useRef(session);
-    sessionRef.current = session;
-    const [canvasHead, setCanvasHead] = useState<CanvasHead | undefined>();
-    const canvasHeadRef = useRef<CanvasHead | undefined>(canvasHead);
-    canvasHeadRef.current = canvasHead;
-    const rootsRef = useRef<readonly string[] | undefined>(roots);
-    rootsRef.current = roots;
-
-    const syncCrumbs = useCallback(
-      (pinEnd: boolean) => {
-        if (!crumbsNode) return;
-        if (pinEnd) {
-          crumbsNode.scrollLeft = Math.max(
-            0,
-            crumbsNode.scrollWidth - crumbsNode.clientWidth,
-          );
-        }
-        const start = crumbsNode.scrollLeft > 1;
-        const end =
-          crumbsNode.scrollLeft + crumbsNode.clientWidth <
-          crumbsNode.scrollWidth - 1;
-        crumbsNode.toggleAttribute("data-overflow-start", start);
-        crumbsNode.toggleAttribute("data-overflow-end", end);
-      },
-      [crumbsNode],
-    );
-
-    const displayPath = listing?.displayPath;
-    useLayoutEffect(() => {
-      if (!crumbsNode || !displayPath) return;
-      crumbsPinned.current = true;
-      syncCrumbs(true);
-    }, [crumbsNode, displayPath, syncCrumbs]);
-
-    useLayoutEffect(() => {
-      if (!crumbsNode || typeof ResizeObserver !== "function") return;
-      const observer = new ResizeObserver(() => {
-        syncCrumbs(crumbsPinned.current);
-      });
-      observer.observe(crumbsNode);
-      return () => observer.disconnect();
-    }, [crumbsNode, syncCrumbs]);
-
-    useEffect(() => {
-      setMachineId((current) => {
-        if (current && browsable.some(({ id }) => id === current))
-          return current;
-        for (const member of membersKey ? membersKey.split(",") : []) {
-          const mapped = hosts[member.toLowerCase()];
-          if (mapped && browsable.some(({ id }) => id === mapped))
-            return mapped;
-        }
-        const active = activeMachineIdSnapshot();
-        if (active && browsable.some(({ id }) => id === active)) return active;
-        return browsable[0]?.id ?? "";
-      });
-      // The member key changes with the chat's roster and the machine map.
-    }, [browsable, hosts, membersKey]);
-
-    // The chat's Canvas names its workspace folders; a hand-edited block still
-    // names the directories its agent may work in.
-    useEffect(() => {
-      if (!session || !channelId) return;
-      let alive = true;
-      void session.canvas.read(channelId).then(
-        (head) => {
-          if (!alive) return;
-          setCanvasHead(
-            head ? { id: head.id, content: head.content } : undefined,
-          );
-          setRoots(folderFor(head?.content ?? ""));
-        },
-        () => {
-          if (alive) setRoots([]);
-        },
-      );
-      return () => {
-        alive = false;
-      };
-    }, [session, channelId]);
-
-    const load = useCallback(async (path?: string, keepPreview = false) => {
-      const target = machineRef.current;
-      if (!target) return;
-      const generation = ++request.current;
-      abort.current?.abort();
-      const controller = new AbortController();
-      abort.current = controller;
-      setLoading(true);
-      setError("");
-      setUnsupported(false);
-      if (!keepPreview) {
-        previewRequest.current += 1;
-        previewAbort.current?.abort();
-        setPreviewEntry(undefined);
-        setPreviewResult(undefined);
-        setPreviewError("");
-        setPreviewUnsupported(false);
-        setPreviewLoading(false);
-      }
-      try {
-        const result: RemoteFsListResult = await listRemoteDirectory(
-          target,
-          {
-            ...(path ? { path } : {}),
-            showHidden: showHiddenRef.current,
-          },
-          { signal: controller.signal },
+  const syncCrumbs = useCallback(
+    (pinEnd: boolean) => {
+      if (!crumbsNode) return;
+      if (pinEnd) {
+        crumbsNode.scrollLeft = Math.max(
+          0,
+          crumbsNode.scrollWidth - crumbsNode.clientWidth,
         );
-        if (generation !== request.current) return;
-        const next: Listing = {
-          path: result.path,
-          displayPath: result.displayPath,
-          parent: result.parent,
-          entries: result.entries,
-          truncated: result.truncated,
-        };
-        listingRef.current = next;
-        setListing(next);
-        setFilter("");
-      } catch (reason) {
-        if (generation !== request.current) return;
-        if (reason instanceof Error && reason.name === "AbortError") return;
-        setUnsupported(isRemoteFsUnsupported(reason));
-        setError(message(reason));
-      } finally {
-        if (generation === request.current) setLoading(false);
       }
-    }, []);
+      const start = crumbsNode.scrollLeft > 1;
+      const end =
+        crumbsNode.scrollLeft + crumbsNode.clientWidth <
+        crumbsNode.scrollWidth - 1;
+      crumbsNode.toggleAttribute("data-overflow-start", start);
+      crumbsNode.toggleAttribute("data-overflow-end", end);
+    },
+    [crumbsNode],
+  );
 
-    // Start at the chat's first workspace folder, or home when it has none.
-    // Waiting for the Canvas read avoids loading home first, then the folder.
-    // Keyed on whether the Canvas has been read, not its contents, so adding a
-    // folder to the workspace does not navigate away from the current listing.
-    const rootsReady = roots !== undefined;
-    // Keyed on the machine's id: every heartbeat replaces its record, which must
-    // not close the open file.
-    useEffect(() => {
-      if (!openMachineId || !rootsReady) return;
-      const start = rootsRef.current?.[0] ?? "~";
-      setRoot(start);
-      listingRef.current = undefined;
-      setListing(undefined);
-      void load(start);
-    }, [openMachineId, rootsReady, load]);
+  const displayPath = listing?.displayPath;
+  useLayoutEffect(() => {
+    if (!crumbsNode || !displayPath) return;
+    crumbsPinned.current = true;
+    syncCrumbs(true);
+  }, [crumbsNode, displayPath, syncCrumbs]);
 
-    // A machine that comes back loads without pressing Try again.
-    const failed = useRef(false);
-    failed.current = !!error && !unsupported;
-    const retryPath = useRef(root);
-    retryPath.current = listing?.path ?? root;
-    useEffect(() => {
-      if (machineState === "online" && failed.current)
-        void load(retryPath.current, true);
-    }, [machineState, load]);
+  useLayoutEffect(() => {
+    if (!crumbsNode || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => {
+      syncCrumbs(crumbsPinned.current);
+    });
+    observer.observe(crumbsNode);
+    return () => observer.disconnect();
+  }, [crumbsNode, syncCrumbs]);
 
-    const lastShowHidden = useRef(showHidden);
-    useEffect(() => {
-      if (lastShowHidden.current === showHidden) return;
-      lastShowHidden.current = showHidden;
-      void load(listingRef.current?.path ?? root, true);
-    }, [showHidden, root, load]);
+  useEffect(() => {
+    setMachineId((current) => {
+      if (current && browsable.some(({ id }) => id === current)) return current;
+      for (const member of membersKey ? membersKey.split(",") : []) {
+        const mapped = hosts[member.toLowerCase()];
+        if (mapped && browsable.some(({ id }) => id === mapped)) return mapped;
+      }
+      const active = activeMachineIdSnapshot();
+      if (active && browsable.some(({ id }) => id === active)) return active;
+      return browsable[0]?.id ?? "";
+    });
+    // The member key changes with the chat's roster and the machine map.
+  }, [browsable, hosts, membersKey]);
 
-    useEffect(
-      () => () => {
-        request.current += 1;
-        abort.current?.abort();
-        previewRequest.current += 1;
-        previewAbort.current?.abort();
+  // The chat's Canvas names its workspace folders; a hand-edited block still
+  // names the directories its agent may work in.
+  useEffect(() => {
+    if (!session || !channelId) return;
+    let alive = true;
+    void session.canvas.read(channelId).then(
+      (head) => {
+        if (!alive) return;
+        setCanvasHead(
+          head ? { id: head.id, content: head.content } : undefined,
+        );
+        setRoots(folderFor(head?.content ?? ""));
       },
-      [],
+      () => {
+        if (alive) setRoots([]);
+      },
     );
+    return () => {
+      alive = false;
+    };
+  }, [session, channelId]);
 
-    const clearPreview = () => {
+  const load = useCallback(async (path?: string, keepPreview = false) => {
+    const target = machineRef.current;
+    if (!target) return;
+    const generation = ++request.current;
+    abort.current?.abort();
+    const controller = new AbortController();
+    abort.current = controller;
+    setLoading(true);
+    setError("");
+    setUnsupported(false);
+    if (!keepPreview) {
       previewRequest.current += 1;
       previewAbort.current?.abort();
       setPreviewEntry(undefined);
@@ -578,357 +454,425 @@ export function registerRemoteFiles(ctx: Context) {
       setPreviewError("");
       setPreviewUnsupported(false);
       setPreviewLoading(false);
-    };
-
-    const openFile = (entry: RemoteFsEntry) => {
-      const target = machineRef.current;
-      if (!target) return;
-      const generation = ++previewRequest.current;
-      previewAbort.current?.abort();
-      const controller = new AbortController();
-      previewAbort.current = controller;
-      setPreviewEntry(entry);
-      setPreviewResult(undefined);
-      setPreviewError("");
-      setPreviewUnsupported(false);
-      setPreviewLoading(true);
-      void readRemoteFile(
+    }
+    try {
+      const result: RemoteFsListResult = await listRemoteDirectory(
         target,
-        { path: entry.path },
+        {
+          ...(path ? { path } : {}),
+          showHidden: showHiddenRef.current,
+        },
         { signal: controller.signal },
-      ).then(
-        (result) => {
-          if (generation !== previewRequest.current) return;
-          setPreviewResult(result);
-          setPreviewLoading(false);
-        },
-        (reason) => {
-          if (generation !== previewRequest.current) return;
-          if (reason instanceof Error && reason.name === "AbortError") return;
-          setPreviewUnsupported(isRemoteFsUnsupported(reason));
-          setPreviewError(message(reason));
-          setPreviewLoading(false);
-        },
       );
-    };
+      if (generation !== request.current) return;
+      const next: Listing = {
+        path: result.path,
+        displayPath: result.displayPath,
+        parent: result.parent,
+        entries: result.entries,
+        truncated: result.truncated,
+      };
+      listingRef.current = next;
+      setListing(next);
+      setFilter("");
+    } catch (reason) {
+      if (generation !== request.current) return;
+      if (reason instanceof Error && reason.name === "AbortError") return;
+      setUnsupported(isRemoteFsUnsupported(reason));
+      setError(message(reason));
+    } finally {
+      if (generation === request.current) setLoading(false);
+    }
+  }, []);
 
-    const retryPreview = () => {
-      if (previewEntry) openFile(previewEntry);
-    };
+  // Start at the chat's first workspace folder, or home when it has none.
+  // Waiting for the Canvas read avoids loading home first, then the folder.
+  // Keyed on whether the Canvas has been read, not its contents, so adding a
+  // folder to the workspace does not navigate away from the current listing.
+  const rootsReady = roots !== undefined;
+  // Keyed on the machine's id: every heartbeat replaces its record, which must
+  // not close the open file.
+  useEffect(() => {
+    if (!openMachineId || !rootsReady) return;
+    const start = rootsRef.current?.[0] ?? "~";
+    setRoot(start);
+    listingRef.current = undefined;
+    setListing(undefined);
+    void load(start);
+  }, [openMachineId, rootsReady, load]);
 
-    const navigate = (path: string) => {
-      if (!path.trim()) return;
-      void load(path.trim());
-    };
+  // A machine that comes back loads without pressing Try again.
+  const failed = useRef(false);
+  failed.current = !!error && !unsupported;
+  const retryPath = useRef(root);
+  retryPath.current = listing?.path ?? root;
+  useEffect(() => {
+    if (machineState === "online" && failed.current)
+      void load(retryPath.current, true);
+  }, [machineState, load]);
 
-    const addFolderToWorkspace = async (path: string) => {
-      const currentSession = sessionRef.current;
-      const head = canvasHeadRef.current;
-      if (!currentSession || !channelId) return;
-      const existing = rootsRef.current ?? [];
-      if (existing.includes(path)) return;
-      if (existing.length >= MAX_WORKSPACE_FOLDERS) {
-        setAddFolderError(
-          `This chat already has the maximum of ${MAX_WORKSPACE_FOLDERS} workspace folders.`,
-        );
-        return;
-      }
-      setAddingFolder(true);
-      setAddFolderError("");
-      try {
-        const workspace = readWorkspace(head?.content ?? "");
-        const content = workspaceCanvas({
-          ...workspace,
-          folders: [...workspace.folders, path],
-        });
-        const event = await currentSession.canvas.save(
-          channelId,
-          content,
-          head?.id,
-        );
-        setCanvasHead({
-          id: event.id,
-          content: event.content,
-        });
-        setRoots(folderFor(event.content));
-        notify(`Added ${path} to chat workspace`, "success");
-      } catch (reason) {
-        setAddFolderError(message(reason));
-      } finally {
-        setAddingFolder(false);
-      }
-    };
+  const lastShowHidden = useRef(showHidden);
+  useEffect(() => {
+    if (lastShowHidden.current === showHidden) return;
+    lastShowHidden.current = showHidden;
+    void load(listingRef.current?.path ?? root, true);
+  }, [showHidden, root, load]);
 
-    const folder = filter.trim().toLowerCase();
-    const entries = sortEntries(
-      (listing?.entries ?? []).filter(
-        (entry) =>
-          !folder ||
-          entry.name.toLowerCase().includes(folder) ||
-          entry.displayPath.toLowerCase().includes(folder),
-      ),
+  useEffect(
+    () => () => {
+      request.current += 1;
+      abort.current?.abort();
+      previewRequest.current += 1;
+      previewAbort.current?.abort();
+    },
+    [],
+  );
+
+  const clearPreview = () => {
+    previewRequest.current += 1;
+    previewAbort.current?.abort();
+    setPreviewEntry(undefined);
+    setPreviewResult(undefined);
+    setPreviewError("");
+    setPreviewUnsupported(false);
+    setPreviewLoading(false);
+  };
+
+  const openFile = (entry: RemoteFsEntry) => {
+    const target = machineRef.current;
+    if (!target) return;
+    const generation = ++previewRequest.current;
+    previewAbort.current?.abort();
+    const controller = new AbortController();
+    previewAbort.current = controller;
+    setPreviewEntry(entry);
+    setPreviewResult(undefined);
+    setPreviewError("");
+    setPreviewUnsupported(false);
+    setPreviewLoading(true);
+    void readRemoteFile(
+      target,
+      { path: entry.path },
+      { signal: controller.signal },
+    ).then(
+      (result) => {
+        if (generation !== previewRequest.current) return;
+        setPreviewResult(result);
+        setPreviewLoading(false);
+      },
+      (reason) => {
+        if (generation !== previewRequest.current) return;
+        if (reason instanceof Error && reason.name === "AbortError") return;
+        setPreviewUnsupported(isRemoteFsUnsupported(reason));
+        setPreviewError(message(reason));
+        setPreviewLoading(false);
+      },
     );
+  };
 
-    if (
-      !channelContext ||
-      !session ||
-      (state.status === "ready" && scope !== channelContext.scope)
-    ) {
-      return (
-        <p role="status" className={styles.status}>
-          Files are unavailable while the connection recovers.
-        </p>
+  const retryPreview = () => {
+    if (previewEntry) openFile(previewEntry);
+  };
+
+  const navigate = (path: string) => {
+    if (!path.trim()) return;
+    void load(path.trim());
+  };
+
+  const addFolderToWorkspace = async (path: string) => {
+    const currentSession = sessionRef.current;
+    const head = canvasHeadRef.current;
+    if (!currentSession || !channelId) return;
+    const existing = rootsRef.current ?? [];
+    if (existing.includes(path)) return;
+    if (existing.length >= MAX_WORKSPACE_FOLDERS) {
+      setAddFolderError(
+        `This chat already has the maximum of ${MAX_WORKSPACE_FOLDERS} workspace folders.`,
       );
+      return;
     }
-
-    if (!browsable.length) {
-      return (
-        <div className={styles.panel}>
-          <EmptyState
-            icon={<MonitorIcon size={20} aria-hidden="true" />}
-            title="No remote machines"
-            description="Connect a machine that runs buzz-host to browse its files here."
-          />
-        </div>
+    setAddingFolder(true);
+    setAddFolderError("");
+    try {
+      const workspace = readWorkspace(head?.content ?? "");
+      const content = workspaceCanvas({
+        ...workspace,
+        folders: [...workspace.folders, path],
+      });
+      const event = await currentSession.canvas.save(
+        channelId,
+        content,
+        head?.id,
       );
+      setCanvasHead({
+        id: event.id,
+        content: event.content,
+      });
+      setRoots(folderFor(event.content));
+      notify(`Added ${path} to chat workspace`, "success");
+    } catch (reason) {
+      setAddFolderError(message(reason));
+    } finally {
+      setAddingFolder(false);
     }
+  };
 
-    const currentInWorkspace = listing
-      ? (roots ?? []).includes(listing.displayPath)
-      : false;
-    const crumbs = listing ? remotePathCrumbs(listing.displayPath) : [];
-    const offline = machineState === "offline";
-    const folders = (roots ?? []).filter((path) => path !== "~");
-    const location = listing?.displayPath ?? root;
-    const retry = () => void load(listing?.path ?? root, true);
+  const folder = filter.trim().toLowerCase();
+  const entries = sortEntries(
+    (listing?.entries ?? []).filter(
+      (entry) =>
+        !folder ||
+        entry.name.toLowerCase().includes(folder) ||
+        entry.displayPath.toLowerCase().includes(folder),
+    ),
+  );
 
+  if (
+    !channelContext ||
+    !session ||
+    (state.status === "ready" && scope !== channelContext.scope)
+  ) {
+    return (
+      <p role="status" className={styles.status}>
+        Files are unavailable while the connection recovers.
+      </p>
+    );
+  }
+
+  if (!browsable.length) {
     return (
       <div className={styles.panel}>
-        {(browsable.length > 1 || folders.length > 0) && (
-          <div className={styles.roots}>
-            {browsable.length > 1 && (
-              <Select
-                label="Machine"
-                variant="compact"
-                value={machine?.id ?? ""}
-                groups={[
-                  {
-                    label: "Machines",
-                    options: browsable.map((candidate) => ({
-                      value: candidate.id,
-                      label: candidate.name,
-                      description:
-                        statuses[candidate.id]?.state === "offline"
-                          ? "Offline"
-                          : undefined,
-                    })),
-                  },
-                ]}
-                onValueChange={setMachineId}
-              />
-            )}
-            {folders.length > 0 && (
-              // A shortcut: the path below says where the list is now.
-              <Select
-                label="Folder"
-                variant="compact"
-                value={
-                  location === "~" || folders.includes(location) ? location : ""
-                }
-                placeholder="Go to folder"
-                groups={[
-                  {
-                    label: "Chat workspace",
-                    options: folders.map((path) => ({
-                      value: path,
-                      label: baseName(path),
-                      description: path,
-                    })),
-                  },
-                  {
-                    label: "Machine",
-                    options: [{ value: "~", label: "Home" }],
-                  },
-                ]}
-                onValueChange={navigate}
-              />
-            )}
-          </div>
-        )}
-        <div
-          className={styles.body}
-          data-preview={previewEntry ? "true" : "false"}
-        >
-          <div className={styles.directory}>
-            <div className={styles.toolbar}>
+        <EmptyState
+          icon={<MonitorIcon size={20} aria-hidden="true" />}
+          title="No remote machines"
+          description="Connect a machine that runs buzz-host to browse its files here."
+        />
+      </div>
+    );
+  }
+
+  const currentInWorkspace = listing
+    ? (roots ?? []).includes(listing.displayPath)
+    : false;
+  const crumbs = listing ? remotePathCrumbs(listing.displayPath) : [];
+  const offline = machineState === "offline";
+  const folders = (roots ?? []).filter((path) => path !== "~");
+  const location = listing?.displayPath ?? root;
+  const retry = () => void load(listing?.path ?? root, true);
+
+  return (
+    <div className={styles.panel}>
+      {(browsable.length > 1 || folders.length > 0) && (
+        <div className={styles.roots}>
+          {browsable.length > 1 && (
+            <Select
+              label="Machine"
+              variant="compact"
+              value={machine?.id ?? ""}
+              groups={[
+                {
+                  label: "Machines",
+                  options: browsable.map((candidate) => ({
+                    value: candidate.id,
+                    label: candidate.name,
+                    description:
+                      statuses[candidate.id]?.state === "offline"
+                        ? "Offline"
+                        : undefined,
+                  })),
+                },
+              ]}
+              onValueChange={setMachineId}
+            />
+          )}
+          {folders.length > 0 && (
+            // A shortcut: the path below says where the list is now.
+            <Select
+              label="Folder"
+              variant="compact"
+              value={
+                location === "~" || folders.includes(location) ? location : ""
+              }
+              placeholder="Go to folder"
+              groups={[
+                {
+                  label: "Chat workspace",
+                  options: folders.map((path) => ({
+                    value: path,
+                    label: baseName(path),
+                    description: path,
+                  })),
+                },
+                {
+                  label: "Machine",
+                  options: [{ value: "~", label: "Home" }],
+                },
+              ]}
+              onValueChange={navigate}
+            />
+          )}
+        </div>
+      )}
+      <div
+        className={styles.body}
+        data-preview={previewEntry ? "true" : "false"}
+      >
+        <div className={styles.directory}>
+          <div className={styles.toolbar}>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              aria-label="Go up"
+              title="Go up"
+              icon={<ArrowUpIcon size={16} aria-hidden="true" />}
+              disabled={!listing?.parent || loading}
+              onClick={() => {
+                if (listing?.parent) navigate(listing.parent);
+              }}
+            />
+            <nav
+              ref={setCrumbsNode}
+              className={styles.crumbs}
+              aria-label="Folder path"
+              onScroll={() => {
+                if (!crumbsNode) return;
+                crumbsPinned.current =
+                  crumbsNode.scrollLeft + crumbsNode.clientWidth >=
+                  crumbsNode.scrollWidth - 1;
+                syncCrumbs(false);
+              }}
+            >
+              {crumbs.map((crumb, index) => (
+                <span key={crumb.path} className={styles.crumb}>
+                  {index > 0 && (
+                    <CaretRightIcon
+                      size={12}
+                      aria-hidden="true"
+                      className={styles.separator}
+                    />
+                  )}
+                  <Button
+                    variant="link"
+                    size="inline"
+                    title={crumb.path}
+                    aria-current={
+                      index === crumbs.length - 1 ? "location" : undefined
+                    }
+                    onClick={() => navigate(crumb.path)}
+                  >
+                    {crumb.label}
+                  </Button>
+                </span>
+              ))}
+            </nav>
+            <div className={styles.toolbarActions}>
               <IconButton
                 variant="ghost"
                 size="sm"
-                aria-label="Go up"
-                title="Go up"
-                icon={<ArrowUpIcon size={16} aria-hidden="true" />}
-                disabled={!listing?.parent || loading}
+                aria-label={
+                  currentInWorkspace
+                    ? "Already in chat workspace"
+                    : "Add this folder to chat workspace"
+                }
+                title={
+                  currentInWorkspace
+                    ? "Already in chat workspace"
+                    : "Add this folder to chat workspace"
+                }
+                icon={<FolderPlusIcon size={16} aria-hidden="true" />}
+                disabled={
+                  !listing ||
+                  loading ||
+                  addingFolder ||
+                  currentInWorkspace ||
+                  !canvasWritable
+                }
                 onClick={() => {
-                  if (listing?.parent) navigate(listing.parent);
+                  if (listing) void addFolderToWorkspace(listing.displayPath);
                 }}
               />
-              <nav
-                ref={setCrumbsNode}
-                className={styles.crumbs}
-                aria-label="Folder path"
-                onScroll={() => {
-                  if (!crumbsNode) return;
-                  crumbsPinned.current =
-                    crumbsNode.scrollLeft + crumbsNode.clientWidth >=
-                    crumbsNode.scrollWidth - 1;
-                  syncCrumbs(false);
+              <IconButton
+                variant="ghost"
+                size="sm"
+                aria-label="Copy path"
+                title="Copy path"
+                icon={<CopyIcon size={16} aria-hidden="true" />}
+                disabled={!listing}
+                onClick={() => {
+                  if (!listing) return;
+                  void writeClipboardText(listing.displayPath).then(
+                    () => notify("Path copied", "success"),
+                    () => notify("Couldn't copy path", "error"),
+                  );
                 }}
-              >
-                {crumbs.map((crumb, index) => (
-                  <span key={crumb.path} className={styles.crumb}>
-                    {index > 0 && (
-                      <CaretRightIcon
-                        size={12}
-                        aria-hidden="true"
-                        className={styles.separator}
-                      />
-                    )}
-                    <Button
-                      variant="link"
-                      size="inline"
-                      title={crumb.path}
-                      aria-current={
-                        index === crumbs.length - 1 ? "location" : undefined
-                      }
-                      onClick={() => navigate(crumb.path)}
-                    >
-                      {crumb.label}
-                    </Button>
-                  </span>
-                ))}
-              </nav>
-              <div className={styles.toolbarActions}>
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  aria-label={
-                    currentInWorkspace
-                      ? "Already in chat workspace"
-                      : "Add this folder to chat workspace"
-                  }
-                  title={
-                    currentInWorkspace
-                      ? "Already in chat workspace"
-                      : "Add this folder to chat workspace"
-                  }
-                  icon={<FolderPlusIcon size={16} aria-hidden="true" />}
-                  disabled={
-                    !listing ||
-                    loading ||
-                    addingFolder ||
-                    currentInWorkspace ||
-                    !canvasWritable
-                  }
-                  onClick={() => {
-                    if (listing) void addFolderToWorkspace(listing.displayPath);
-                  }}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Copy path"
-                  title="Copy path"
-                  icon={<CopyIcon size={16} aria-hidden="true" />}
-                  disabled={!listing}
-                  onClick={() => {
-                    if (!listing) return;
-                    void writeClipboardText(listing.displayPath).then(
-                      () => notify("Path copied", "success"),
-                      () => notify("Couldn't copy path", "error"),
-                    );
-                  }}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Refresh"
-                  title="Refresh"
-                  icon={<ArrowsClockwiseIcon size={16} aria-hidden="true" />}
-                  disabled={loading}
-                  onClick={() => void load(listing?.path, true)}
-                />
-              </div>
-            </div>
-            <div className={styles.options}>
-              <div className={styles.filter}>
-                <Input
-                  aria-label="Filter files"
-                  controlSize="sm"
-                  value={filter}
-                  placeholder="Filter files"
-                  onChange={(event) => setFilter(event.target.value)}
-                />
-              </div>
-              <Switch
-                label="Show hidden"
-                checked={showHidden}
-                onCheckedChange={setShowHidden}
+              />
+              <IconButton
+                variant="ghost"
+                size="sm"
+                aria-label="Refresh"
+                title="Refresh"
+                icon={<ArrowsClockwiseIcon size={16} aria-hidden="true" />}
+                disabled={loading}
+                onClick={() => void load(listing?.path, true)}
               />
             </div>
-            {addFolderError && (
-              <p role="alert" className={styles.status}>
-                {addFolderError}
-              </p>
-            )}
-            {loading && (
-              <p role="status" className={styles.status}>
-                {listing || machineState === "online"
-                  ? "Loading files…"
-                  : `Connecting to ${machine?.name}…`}
-              </p>
-            )}
-            {error && !unsupported && listing && (
-              <div role="alert" className={styles.error}>
-                <span>{error}</span>
-                <Button variant="outline" size="sm" onClick={retry}>
-                  Try again
-                </Button>
-              </div>
-            )}
-            {error && !unsupported && !listing && (
-              <div role="alert">
-                <EmptyState
-                  icon={
-                    offline ? (
-                      <CloudOffIcon size={20} aria-hidden="true" />
-                    ) : (
-                      <FolderOpenIcon size={20} aria-hidden="true" />
-                    )
-                  }
-                  title={
-                    offline
-                      ? `${machine?.name} is offline`
-                      : "Couldn't load files"
-                  }
-                  description={
-                    offline
-                      ? "Its files appear here when it comes back online."
-                      : error
-                  }
-                  action={
-                    <Button variant="outline" size="sm" onClick={retry}>
-                      Try again
-                    </Button>
-                  }
-                  frame="none"
-                />
-              </div>
-            )}
-            {unsupported && (
+          </div>
+          <div className={styles.options}>
+            <div className={styles.filter}>
+              <Input
+                aria-label="Filter files"
+                controlSize="sm"
+                value={filter}
+                placeholder="Filter files"
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </div>
+            <Switch
+              label="Show hidden"
+              checked={showHidden}
+              onCheckedChange={setShowHidden}
+            />
+          </div>
+          {addFolderError && (
+            <p role="alert" className={styles.status}>
+              {addFolderError}
+            </p>
+          )}
+          {loading && (
+            <p role="status" className={styles.status}>
+              {listing || machineState === "online"
+                ? "Loading files…"
+                : `Connecting to ${machine?.name}…`}
+            </p>
+          )}
+          {error && !unsupported && listing && (
+            <div role="alert" className={styles.error}>
+              <span>{error}</span>
+              <Button variant="outline" size="sm" onClick={retry}>
+                Try again
+              </Button>
+            </div>
+          )}
+          {error && !unsupported && !listing && (
+            <div role="alert">
               <EmptyState
-                icon={<FolderOpenIcon size={20} aria-hidden="true" />}
-                title="Files are unavailable"
-                description={REMOTE_FS_UNSUPPORTED_MESSAGE}
+                icon={
+                  offline ? (
+                    <CloudOffIcon size={20} aria-hidden="true" />
+                  ) : (
+                    <FolderOpenIcon size={20} aria-hidden="true" />
+                  )
+                }
+                title={
+                  offline
+                    ? `${machine?.name} is offline`
+                    : "Couldn't load files"
+                }
+                description={
+                  offline
+                    ? "Its files appear here when it comes back online."
+                    : error
+                }
                 action={
                   <Button variant="outline" size="sm" onClick={retry}>
                     Try again
@@ -936,108 +880,112 @@ export function registerRemoteFiles(ctx: Context) {
                 }
                 frame="none"
               />
-            )}
-            <div className={styles.list}>
-              {listing && entries.length === 0 && !unsupported && (
-                <EmptyState
-                  icon={<FolderSimpleIcon size={20} aria-hidden="true" />}
-                  title={folder ? "No matching files" : "This folder is empty"}
-                  description={folder ? "Try a different filter." : undefined}
-                  action={
-                    folder ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setFilter("")}
-                      >
-                        Clear filter
-                      </Button>
-                    ) : undefined
-                  }
-                  frame="none"
-                />
-              )}
-              {!unsupported &&
-                entries.map((entry) => {
-                  const directory = isDirectory(entry);
-                  const inWorkspace = (roots ?? []).includes(entry.displayPath);
-                  return (
-                    <Button
-                      key={entry.path}
-                      variant="quiet"
-                      size="row"
-                      aria-current={
-                        previewEntry?.path === entry.path ? "true" : undefined
-                      }
-                      onClick={() => {
-                        if (directory) navigate(entry.displayPath);
-                        else openFile(entry);
-                      }}
-                      title={entry.displayPath}
-                    >
-                      <span className={styles.row}>
-                        {directory ? (
-                          <FolderSimpleIcon size={16} aria-hidden="true" />
-                        ) : entry.name.match(/\.(mdx?|txt)$/i) ? (
-                          <FileTextIcon size={16} aria-hidden="true" />
-                        ) : /\.(png|jpe?g|gif|webp|svg|avif|ico)$/i.test(
-                            entry.name,
-                          ) ? (
-                          <ImageIcon size={16} aria-hidden="true" />
-                        ) : (
-                          <FileCodeIcon size={16} aria-hidden="true" />
-                        )}
-                        <span className={styles.rowName}>{entry.name}</span>
-                        {entry.isGitRepo && (
-                          <Badge>
-                            <GitBranchIcon size={12} aria-hidden="true" /> Git
-                          </Badge>
-                        )}
-                        {directory && inWorkspace && (
-                          <Badge>
-                            <FolderPlusIcon size={12} aria-hidden="true" />
-                            In workspace
-                          </Badge>
-                        )}
-                        {!directory && (
-                          <span className={styles.meta}>
-                            {formatSize(entry.size)}
-                          </span>
-                        )}
-                      </span>
-                    </Button>
-                  );
-                })}
-              {listing?.truncated && (
-                <p className={styles.status}>
-                  This folder has too many items to show them all.
-                </p>
-              )}
             </div>
-          </div>
-          {previewEntry && (
-            <FilePreview
-              key={previewEntry.path}
-              entry={previewEntry}
-              result={previewResult}
-              loading={previewLoading}
-              error={previewError}
-              unsupported={previewUnsupported}
-              onRetry={retryPreview}
-              onClose={clearPreview}
+          )}
+          {unsupported && (
+            <EmptyState
+              icon={<FolderOpenIcon size={20} aria-hidden="true" />}
+              title="Files are unavailable"
+              description={REMOTE_FS_UNSUPPORTED_MESSAGE}
+              action={
+                <Button variant="outline" size="sm" onClick={retry}>
+                  Try again
+                </Button>
+              }
+              frame="none"
             />
           )}
+          <div className={styles.list}>
+            {listing && entries.length === 0 && !unsupported && (
+              <EmptyState
+                icon={<FolderSimpleIcon size={20} aria-hidden="true" />}
+                title={folder ? "No matching files" : "This folder is empty"}
+                description={folder ? "Try a different filter." : undefined}
+                action={
+                  folder ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setFilter("")}
+                    >
+                      Clear filter
+                    </Button>
+                  ) : undefined
+                }
+                frame="none"
+              />
+            )}
+            {!unsupported &&
+              entries.map((entry) => {
+                const directory = isDirectory(entry);
+                const inWorkspace = (roots ?? []).includes(entry.displayPath);
+                return (
+                  <Button
+                    key={entry.path}
+                    variant="quiet"
+                    size="row"
+                    aria-current={
+                      previewEntry?.path === entry.path ? "true" : undefined
+                    }
+                    onClick={() => {
+                      if (directory) navigate(entry.displayPath);
+                      else openFile(entry);
+                    }}
+                    title={entry.displayPath}
+                  >
+                    <span className={styles.row}>
+                      {directory ? (
+                        <FolderSimpleIcon size={16} aria-hidden="true" />
+                      ) : entry.name.match(/\.(mdx?|txt)$/i) ? (
+                        <FileTextIcon size={16} aria-hidden="true" />
+                      ) : /\.(png|jpe?g|gif|webp|svg|avif|ico)$/i.test(
+                          entry.name,
+                        ) ? (
+                        <ImageIcon size={16} aria-hidden="true" />
+                      ) : (
+                        <FileCodeIcon size={16} aria-hidden="true" />
+                      )}
+                      <span className={styles.rowName}>{entry.name}</span>
+                      {entry.isGitRepo && (
+                        <Badge>
+                          <GitBranchIcon size={12} aria-hidden="true" /> Git
+                        </Badge>
+                      )}
+                      {directory && inWorkspace && (
+                        <Badge>
+                          <FolderPlusIcon size={12} aria-hidden="true" />
+                          In workspace
+                        </Badge>
+                      )}
+                      {!directory && (
+                        <span className={styles.meta}>
+                          {formatSize(entry.size)}
+                        </span>
+                      )}
+                    </span>
+                  </Button>
+                );
+              })}
+            {listing?.truncated && (
+              <p className={styles.status}>
+                This folder has too many items to show them all.
+              </p>
+            )}
+          </div>
         </div>
+        {previewEntry && (
+          <FilePreview
+            key={previewEntry.path}
+            entry={previewEntry}
+            result={previewResult}
+            loading={previewLoading}
+            error={previewError}
+            unsupported={previewUnsupported}
+            onRetry={retryPreview}
+            onClose={clearPreview}
+          />
+        )}
       </div>
-    );
-  }
-
-  ctx.panels.register({
-    id: "files",
-    title: "Files",
-    matches: () => false,
-    channelPlacement: "tab",
-    channelLauncher: Launcher,
-    component: Panel,
-  });
+    </div>
+  );
 }

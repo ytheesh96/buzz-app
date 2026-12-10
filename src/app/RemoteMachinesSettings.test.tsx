@@ -205,7 +205,7 @@ it("adds a machine from a 1-paste pairing link, shows platform/online status, an
   renderManager();
 
   expect(screen.getByRole("dialog", { name: "Self-hosted" })).toBeVisible();
-  expect(screen.getByText("No remote machines connected")).toBeVisible();
+  expect(await screen.findByText("No remote machines connected")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Add machine" }));
 
   // Add replaces the list in place rather than stacking a second modal.
