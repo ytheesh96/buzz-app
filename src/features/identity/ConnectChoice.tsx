@@ -5,21 +5,25 @@ import { Button } from "../../shared/design-system/ui/Button";
 /**
  * Pause on a found community that this build's Builderlab does not host (one
  * it hosts signs in at once), before any sign-in: the relay cannot sign the
- * user in, but Buzz still needs a key. Connect runs the build portal's sign-in
- * exactly as the landing's button does (the key it creates is linked to that
- * account, with automatic backup); the import brings a key with no account to
- * link it to. Either way setup ends on Join Community for the found address.
+ * user in, but Buzz still needs a key. Someone new creates one here, with no
+ * account. Connect runs the build portal's sign-in (the key it creates is
+ * linked to that account, with automatic backup); the import brings a key with
+ * no account to link it to. Whichever it is, setup ends on Join Community for
+ * the found address.
  */
 export function ConnectChoice({
   host,
+  onCreate,
   onConnect,
   onImport,
   onBack,
 }: {
   /** The found community's host, as the find page shows it. */
   host: string;
-  /** Sign in at the build portal and continue as the landing’s Sign in with Builderlab does. */
-  onConnect: () => void;
+  /** The user is new: make a key here, with no account. */
+  onCreate: () => void;
+  /** Sign in at the build portal; absent in a build without one. */
+  onConnect?: (() => void) | undefined;
   /** The user already has a key: open the import page. */
   onImport: () => void;
   /** Return to the landing with the address kept. */
@@ -36,8 +40,9 @@ export function ConnectChoice({
           Connect to your community
         </h1>
         <p className="mt-2 text-body text-subtle">
-          Sign in to your Builderlab account with email, or use an existing
-          private key to continue.
+          New to Buzz? Create a key on this computer. You don’t need an account.
+          If you’ve used Buzz before, use the key you have
+          {onConnect ? " or sign in" : ""}, so you stay the same person.
         </p>
       </div>
       <div
@@ -53,12 +58,17 @@ export function ConnectChoice({
         </span>
       </div>
       <div className="flex flex-col gap-2">
-        <Button variant="prominent" size="lg" onClick={onConnect}>
-          Sign in with Builderlab
+        <Button variant="prominent" size="lg" onClick={onCreate}>
+          Create a key on this computer
         </Button>
         <Button size="lg" data-return-focus="import" onClick={onImport}>
           Use an existing key
         </Button>
+        {onConnect && (
+          <Button size="lg" onClick={onConnect}>
+            Sign in with Builderlab
+          </Button>
+        )}
       </div>
       <div data-onboarding-actions="">
         <OnboardingBack onClick={onBack} />

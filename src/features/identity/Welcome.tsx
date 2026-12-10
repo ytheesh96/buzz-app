@@ -23,6 +23,7 @@ import { accountConsents } from "../communities/account-consent";
 import { FindCommunity, type JoinConsent } from "../communities/FindCommunity";
 import type { FoundCommunity } from "../communities/find-community";
 import type { JoinRequest } from "../communities/invite-intent";
+import { parsePastedInvite } from "../communities/invite-link";
 import {
   type Admission,
   admitCommunity,
@@ -63,6 +64,7 @@ import { InviteCodeField } from "./InviteCodeField";
 import styles from "./IdentitySetup.module.css";
 import { parseFirstRunAccountSeed } from "./first-run-seed";
 import { JoinCommunity } from "./JoinCommunity";
+import { KeyCreated } from "./KeyCreated";
 import { KeyImport } from "./KeyImport";
 import { KeyLost } from "./KeyLost";
 import { KeyRestore } from "./KeyRestore";
@@ -281,8 +283,8 @@ export function Welcome({
   // until its Back. Kept by every other way back, so a sign-in that ends there
   // returns to it.
   const [findingAccount, setFindingAccount] = useState(false);
-  // What the person said about themselves: "new" once they chose I'm new to
-  // Buzz or Create account. Any other sign-in may be a returning user's, so an
+  // What the person said about themselves: "new" once they chose Sign
+  // up with Builderlab or Create account. Any other sign-in may be a returning user's, so an
   // account with no key pauses before a new one is made (`no-identity`).
   const intent = useRef<"new" | "returning" | undefined>(undefined);
   // The canonical origin the user asked to join: before sign-in it drives the
@@ -958,7 +960,7 @@ export function Welcome({
     const needsInvite = (codeError?: string) =>
       setJoinError({
         title: "This community needs an invite",
-        error: `${found.host} admits members by invite, and this key has none yet. Enter an invite code, or send your public key to a community administrator so they can add you, then try again.`,
+        error: `${found.host} admits members by invite, and this key has none yet. Paste an invite link or code, or send your public key to a community administrator so they can add you, then try again.`,
         denied: { found, consent },
         codeError,
       });
@@ -1045,8 +1047,8 @@ export function Welcome({
     }
   };
   /**
-   * The pages setup rests on. The first two may be reached before any sign-in,
-   * for a found community; the rest only after one. A pause this
+   * The pages setup rests on. The first three may be reached before any
+   * sign-in, for a found community; the rest only after one. A pause this
    * component did not reach has nothing to render.
    */
   const paused = (at: SetupPause) => {
@@ -1058,14 +1060,32 @@ export function Welcome({
         return finding ? (
           <ConnectChoice
             host={new URL(finding).host}
-            onConnect={() => {
-              setup.reset();
-              communitySignIn();
-            }}
+            onCreate={() =>
+              void setup.start([createKey(identity)], {
+                status: "paused",
+                at: "key-created",
+              })
+            }
+            onConnect={
+              connect
+                ? () => {
+                    setup.reset();
+                    communitySignIn();
+                  }
+                : undefined
+            }
             onImport={() => pause("key-import")}
             onBack={backToLanding}
           />
         ) : null;
+      case "key-created":
+        // Nobody's account to link it to or back it up: on to the community.
+        return (
+          <KeyCreated
+            identity={identity}
+            onContinue={() => void setup.start([])}
+          />
+        );
       case "key-import":
         // With no account this run (the connect choice), the key is nobody's
         // to link or back up, so the import is the whole setup. On the linked
@@ -1116,9 +1136,6 @@ export function Welcome({
                 setup.reset();
                 return;
               }
-              // Without a Builderlab sign-in, the found community led straight
-              // here, so there is no connect choice to return to.
-              if (!current && !connect) return backToLanding();
               back(
                 !current
                   ? "connect-choice"
@@ -1417,8 +1434,8 @@ export function Welcome({
   // Discovery: the same unauthenticated lookup Join Community runs after
   // setup, so a bad address fails here, before sign-in and before a key
   // exists. A community hosted by this build's Builderlab signs in at once;
-  // any other asks the user whether to connect at the build portal or bring
-  // a key.
+  // any other asks the user whether to create a key, bring one, or connect at
+  // the build portal.
   if (
     progress.status === "idle" &&
     auth.status !== "pending" &&
@@ -1461,8 +1478,8 @@ export function Welcome({
       </OnboardingScreen>
     );
   // A device with a Builderlab session saved leads with Sign in; a new one
-  // with Create account, which opens the account page's sign-up form. Until
-  // the saved session is restored neither is known, so neither can start.
+  // with Join with an invite link, which needs no account. Until the saved
+  // session is restored neither is known, so no sign-in can start.
   const returning =
     keyLanding ||
     session?.status === "signed-in" ||
@@ -1470,7 +1487,7 @@ export function Welcome({
   const restoring = session?.status === "restoring";
   /**
    * Leaves the landing for Let's find your account, ending any sign-in under
-   * way: an earlier I'm new to Buzz no longer stands.
+   * way: an earlier Sign up with Builderlab no longer stands.
    */
   const findAccount = () => {
     // Fenced before the transition: a sign-in finishing during it can't act.
@@ -1539,6 +1556,31 @@ export function Welcome({
         />
       </WireframeScreen>
     );
+  const joinWithLink = (variant: "prominent" | "ghost") => (
+    <Button
+      size="lg"
+      variant={variant}
+      ref={(button) => {
+        if (button && returningFromOptions.current) {
+          returningFromOptions.current = false;
+          button.focus();
+        }
+      }}
+      onClick={() => {
+        // Leaving a sign-up for a community's sign-in: an earlier
+        // Sign up with Builderlab no longer stands.
+        intent.current = undefined;
+        cancels.current++;
+        login.cancel();
+        onboardingTransition(() => {
+          setFinding(undefined);
+          setOtherOptions(true);
+        });
+      }}
+    >
+      Join with an invite link
+    </Button>
+  );
   if (progress.status === "idle" && !auth.error && !discovering)
     return (
       <OnboardingScreen
@@ -1557,25 +1599,11 @@ export function Welcome({
         }
       >
         {!returning ? (
-          // A device with nothing saved asks first: someone who has used Buzz
-          // before is never led into making a second identity.
+          // A device with nothing saved leads with joining. Someone who has
+          // used Buzz before is never led into making a second identity: they
+          // have their own way here, and joining asks before making a key.
           <>
-            <Button
-              variant="prominent"
-              size="lg"
-              disabled={restoring}
-              onClick={() => {
-                intent.current = "new";
-                if (connect) start(true);
-                else
-                  onboardingTransition(() => {
-                    setFinding(undefined);
-                    setOtherOptions(true);
-                  });
-              }}
-            >
-              I’m new to Buzz
-            </Button>
+            {joinWithLink("prominent")}
             <Button
               size="lg"
               variant="glass-clear"
@@ -1585,6 +1613,16 @@ export function Welcome({
             >
               I’ve used Buzz before
             </Button>
+            {connect && (
+              <Button
+                size="lg"
+                variant="ghost"
+                disabled={restoring}
+                onClick={() => start(true)}
+              >
+                Sign up with Builderlab
+              </Button>
+            )}
           </>
         ) : (
           connect && (
@@ -1613,8 +1651,9 @@ export function Welcome({
             Continue without signing in
           </Button>
         ) : (
-          <>
-            {connect && returning && (
+          connect &&
+          returning && (
+            <>
               <Button
                 size="lg"
                 variant="glass-clear"
@@ -1623,33 +1662,9 @@ export function Welcome({
               >
                 Create account
               </Button>
-            )}
-            {connect && (
-              <Button
-                size="lg"
-                variant="ghost"
-                ref={(button) => {
-                  if (button && returningFromOptions.current) {
-                    returningFromOptions.current = false;
-                    button.focus();
-                  }
-                }}
-                onClick={() => {
-                  // Leaving a sign-up for a community's sign-in: an earlier
-                  // I'm new to Buzz no longer stands.
-                  intent.current = undefined;
-                  cancels.current++;
-                  login.cancel();
-                  onboardingTransition(() => {
-                    setFinding(undefined);
-                    setOtherOptions(true);
-                  });
-                }}
-              >
-                Join with an invite link
-              </Button>
-            )}
-          </>
+              {joinWithLink("ghost")}
+            </>
+          )
         )}
       </OnboardingScreen>
     );
@@ -1722,7 +1737,15 @@ export function Welcome({
             invite={
               denied && {
                 error: joinError.codeError,
-                onSubmit: (code) => void retry(denied, code),
+                onSubmit: (pasted) => {
+                  // People are sent links: claim the one for this community.
+                  const link = parsePastedInvite(pasted);
+                  const code =
+                    link?.code && link.community === denied.found.url
+                      ? link.code
+                      : pasted;
+                  void retry(denied, code);
+                },
               }
             }
             onRetry={
@@ -1822,8 +1845,7 @@ export function Welcome({
             void hostedByThisBuilderlab(found, servers).then((hosted) => {
               if (lookup !== lookups.current) return;
               if (hosted) communitySignIn();
-              // Without a Builderlab sign-in, a key is the only way in.
-              else pause(connect ? "connect-choice" : "key-import");
+              else pause("connect-choice");
             });
           }}
           titleId="welcome-title"
