@@ -4,6 +4,11 @@
 // modules in Cordis.
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import {
+  ACTIVE_MACHINE_KEY,
+  REMOTE_AGENT_HOSTS_KEY as AGENT_HOSTS_KEY,
+  REMOTE_MACHINES_KEY as MACHINES_KEY,
+} from "../../features/agents/remote-machines";
 import { pluginSource, renderer } from "./test-helpers.mjs";
 import { Context, Service } from "@deepseek-ai/cordis";
 
@@ -503,9 +508,6 @@ test("Cordis: one provider, deferred consumers; disable tears down consumers and
 
 test("Orchestrator calls route by the worker's pubkey to its own machine (omarchy → m1 shape)", async (t) => {
   const { createClient } = await import("./client.js");
-  const { MACHINES_KEY, AGENT_HOSTS_KEY, ACTIVE_MACHINE_KEY } = await import(
-    "./config.js"
-  );
   installStorage(t);
   const prevWs = globalThis.WebSocket;
   t.onTestFinished(() => {
@@ -926,9 +928,6 @@ test("rendered: Orchestrator tab shows the per-agent switch (off by default), li
 
 test("mcp.* calls route by the agent's pubkey (or an explicit machineId) to its own machine (omarchy → m1 shape)", async (t) => {
   const { createClient } = await import("./client.js");
-  const { MACHINES_KEY, AGENT_HOSTS_KEY, ACTIVE_MACHINE_KEY } = await import(
-    "./config.js"
-  );
   installStorage(t);
   const prevWs = globalThis.WebSocket;
   t.onTestFinished(() => {

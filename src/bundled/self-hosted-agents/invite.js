@@ -3,10 +3,10 @@
 // the inline DM card. Sending them is invite-send.js's.
 
 import {
-  machineNameFromUrl,
-  saveStoredMachine,
-  storedMachines,
-} from "./config.js";
+  addRemoteMachine,
+  remoteMachinesSnapshot,
+  updateRemoteMachine,
+} from "../../features/agents/remote-machines";
 
 export const INVITE_FENCE = "buzz-host-invite";
 export const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
@@ -165,7 +165,7 @@ const machineHasUrl = (machine, url) =>
   ].some((u) => normalizeWsUrl(u) === url);
 
 /** The saved machine this invite already connects to, or undefined. */
-export function configuredMachine(invite, machines = storedMachines()) {
+export function configuredMachine(invite, machines = remoteMachinesSnapshot()) {
   if (!invite) return undefined;
   const url = normalizeWsUrl(invite.url);
   return machines.find(
@@ -185,7 +185,7 @@ export const isAlreadyConfigured = (invite, machines) =>
 export async function acceptInvite(client, invite, messageId) {
   if (!invite) throw new Error("Invalid invite.");
   const url = normalizeWsUrl(invite.url);
-  const machines = storedMachines();
+  const machines = remoteMachinesSnapshot();
   const current = configuredMachine(invite, machines);
   const hello = await client.tryMachine(
     current ?? {
@@ -201,29 +201,17 @@ export async function acceptInvite(client, invite, messageId) {
     const renewed = machines.find(
       (m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url),
     );
-    const ids = new Set(machines.map((m) => m.id));
-    let id = renewed?.id;
-    while (!id || (!renewed && ids.has(id)))
-      id = `m_${crypto.randomUUID().slice(0, 8)}`;
-    saveStoredMachine(
-      renewed
-        ? { id, url: renewed.url, routes: renewed.routes, token: invite.token }
-        : {
-            id,
-            name: machineNameFromUrl(url),
-            url,
-            token: invite.token,
-            routes: [{ type: "wss", url }],
-            source: "manual",
-            role: hello?.role === "admin" ? "admin" : "guest",
-            ...(hello?.machineId ? { machineId: hello.machineId } : {}),
-            ...(hello?.host ? { host: hello.host } : {}),
-            ...(hello?.platform ? { platform: hello.platform } : {}),
-            ...(hello?.capabilities
-              ? { capabilities: hello.capabilities }
-              : {}),
-          },
-    );
+    if (renewed) updateRemoteMachine(renewed.id, { token: invite.token });
+    else
+      addRemoteMachine({
+        url,
+        token: invite.token,
+        role: hello?.role === "admin" ? "admin" : "guest",
+        machineId: hello?.machineId,
+        host: hello?.host,
+        platform: hello?.platform,
+        capabilities: hello?.capabilities,
+      });
   }
   if (messageId) setInviteDecision(messageId, "accepted");
   return { hello };
@@ -438,7 +426,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         const list = session.channels.list();
         if (list?.status !== "ready" || !Array.isArray(list.channels)) return;
         const nowSecs = Math.floor(Date.now() / 1000);
-        const hasConfiguredServer = storedMachines().length > 0;
+        const hasConfiguredServer = remoteMachinesSnapshot().length > 0;
         const dms = list.channels
           .filter((ch) => isOneToOneDm(ch))
           .filter((ch) => {

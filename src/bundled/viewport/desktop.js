@@ -1,5 +1,4 @@
 // Agent desktop: the desktop popup, the Desktop tab, and the in-chat preview.
-import { storedUrl } from "../self-hosted-agents/config.js";
 import { buildTurns } from "../self-hosted-agents/activity.js";
 import {
   onVisibility,
@@ -160,18 +159,10 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
           const desktopPath = v.ticket
             ? `/desktop?ticket=${encodeURIComponent(v.ticket)}`
             : v.path;
-          let candidates = client.resolveUrlsForAgent
-            ? await client.resolveUrlsForAgent(pubkey, desktopPath)
-            : [];
-          if (!candidates.length) {
-            const baseUrl = (
-              client.urlForAgent?.(pubkey) || storedUrl()
-            ).replace(/\/+$/, "");
-            if (baseUrl)
-              candidates = [
-                { routeType: "wss", url: `${baseUrl}${desktopPath}` },
-              ];
-          }
+          const candidates = await client.resolveUrlsForAgent(
+            pubkey,
+            desktopPath,
+          );
           if (!candidates.length) {
             throw new Error(
               "No buzz-host server URL configured for this agent desktop.",

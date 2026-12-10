@@ -15,11 +15,13 @@ import {
   applyRespondToChange,
   applyRunnerChange,
   asConfig,
-  machineById,
-  machineForAgent,
-  machineWssUrl,
   parseAllowlistText,
 } from "./config.js";
+import { machineById } from "./client.js";
+import {
+  machineForAgent,
+  primaryWssUrl,
+} from "../../features/agents/remote-machines";
 import {
   effortOptions,
   modelChoices,
@@ -966,7 +968,7 @@ export function createType({
   // Where a machine is, for "buzz-host on …": its host name, or its own name
   // when it is reached some other way (an SSH forward, Iroh).
   function machinePlace(machine) {
-    const url = machine ? machineWssUrl(machine) : "";
+    const url = machine ? primaryWssUrl(machine) : "";
     return /^wss:/.test(url)
       ? url.replace(/^wss:\/\//, "").replace(/[:/].*$/, "")
       : machine?.name || "your server";
