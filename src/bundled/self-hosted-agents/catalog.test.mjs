@@ -23,9 +23,9 @@ test("other runtimes' models pass through grouped; a pending answer is kept brie
         efforts: [],
       },
       {
-        id: "codex::gpt-5",
-        label: "Codex · GPT-5",
-        group: "Codex",
+        id: "hermes::gpt-5",
+        label: "Hermes · GPT-5",
+        group: "Hermes",
         efforts: [{ id: "low", label: "Low" }],
       },
     ],
@@ -36,6 +36,22 @@ test("other runtimes' models pass through grouped; a pending answer is kept brie
   const pending = composerModels({ ...answer, runtimesPending: true });
   assert.deepEqual(pending.models, answer, "the flag isn't Buzz's");
   assert.equal(pending.ttlMs, 15_000);
+});
+
+test("an older machine's Codex isn't offered, unless the chat runs on it", () => {
+  const answer = {
+    currentRuntime: "claude",
+    runtimes: [
+      { id: "claude", label: "Claude Code" },
+      { id: "codex", label: "Codex" },
+    ],
+  };
+  const ids = (a) => composerModels(a).models.runtimes.map((r) => r.id);
+  assert.deepEqual(ids(answer), ["claude"]);
+  assert.deepEqual(ids({ ...answer, currentRuntime: "codex" }), [
+    "claude",
+    "codex",
+  ]);
 });
 
 test("a composer pick saves as the conversation's setting: only the fields picked; null resets model and effort", () => {

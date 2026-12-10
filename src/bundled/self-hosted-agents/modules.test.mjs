@@ -162,13 +162,14 @@ test("config helpers normalize drafts and recognize self-hosted agents", () => {
     limits: {
       maxAgents: 2,
       maxConcurrency: 2,
-      allowedRuntimes: ["hermes", "claude"],
+      // Made while hosts still ran Codex.
+      allowedRuntimes: ["codex", "hermes", "claude"],
     },
   };
   const constrained = applyGuestConstraints(
     {
       ...EMPTY,
-      runtime: "codex",
+      runtime: "antigravity",
       model: "o3",
       profile: "work",
       concurrency: 8,
@@ -225,7 +226,7 @@ test("config helpers normalize drafts and recognize self-hosted agents", () => {
   // Admin draft is unchanged by applyGuestConstraints
   const adminDraft = {
     ...EMPTY,
-    runtime: "codex",
+    runtime: "claude",
     runner: "host",
     concurrency: 8,
   };

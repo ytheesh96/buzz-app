@@ -9,6 +9,7 @@ import {
   sharedWithPeople,
   RUNNERS,
   RUNTIMES,
+  runtimeTitle,
   accessOptions,
   accessPatch,
   applyGuestConstraints,
@@ -33,7 +34,6 @@ import {
 import {
   QuotaRecoveryRows,
   RecoveryStatusCard,
-  harnessFor,
   normalizeRecoveryDraft,
   recoveryActions,
   recoveryChanged,
@@ -74,7 +74,6 @@ export function createType({
   savePick,
 }) {
   const { h } = uiKit;
-  const runtimeOptions = RUNTIMES.map((r) => ({ value: r.id, label: r.title }));
 
   // ----- Buzz's own controls -----
   // Our Buzz build provides its setting components as "agentUi"; the Agents
@@ -83,13 +82,22 @@ export function createType({
   const one = (options) => [{ label: "", options }];
   const { McpServersSection } = createMcpSection({ React, client });
 
-  function runtimeOptionsFor(serverInfo) {
-    if (serverInfo?.role !== "guest") return runtimeOptions;
-    const allowed = new Set(serverInfo.limits?.allowedRuntimes ?? []);
-    const filtered = RUNTIMES.filter(
-      (r) => allowed.size === 0 || allowed.has(r.id),
+  /** The runtimes to pick from, and `current` as long as it is one hosts no longer run. */
+  function runtimeOptionsFor(serverInfo, current) {
+    const allowed = new Set(
+      serverInfo?.role === "guest"
+        ? (serverInfo.limits?.allowedRuntimes ?? [])
+        : [],
     );
-    return filtered.map((r) => ({ value: r.id, label: r.title }));
+    const options = RUNTIMES.filter(
+      (r) => allowed.size === 0 || allowed.has(r.id),
+    ).map((r) => ({ value: r.id, label: r.title }));
+    if (current === "codex")
+      options.push({
+        value: current,
+        label: `${runtimeTitle(current)} (no longer supported)`,
+      });
+    return options;
   }
 
   function concurrencyOptionsFor(serverInfo) {
@@ -225,7 +233,7 @@ export function createType({
           variant: "preference",
           value: effective.runtime,
           disabled,
-          groups: one(runtimeOptionsFor(serverInfo)),
+          groups: one(runtimeOptionsFor(serverInfo, effective.runtime)),
           onValueChange: (runtime) =>
             onChange({
               ...effective,
@@ -346,10 +354,8 @@ export function createType({
         .then(
           (s) => {
             if (controller.signal.aborted) return;
-            const runtime =
-              RUNTIMES.find((r) => r.id === s.runtime)?.title ?? s.runtime;
             const text = [
-              runtime,
+              runtimeTitle(s.runtime),
               s.runner && s.runner !== "host" && s.runner,
               s.respondTo === "anyone"
                 ? "shared with everyone"
@@ -503,7 +509,6 @@ export function createType({
             runner: s.runner || "host",
             respondTo: s.respondTo || "owner-only",
             respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
-            harness: harnessFor(s),
             quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
             allowRuntimeSchedulers: s.allowRuntimeSchedulers === true,
             schedulerDenials: s.schedulerDenials ?? null,
@@ -695,9 +700,7 @@ export function createType({
           agent,
           machineId,
           where: machineLabel(agent) || host,
-          label:
-            RUNTIMES.find((r) => r.id === loaded.runtime)?.title ??
-            loaded.runtime,
+          label: runtimeTitle(loaded.runtime),
         }),
         h(
           ui.SettingsGroup,
@@ -808,7 +811,6 @@ export function createType({
               disabled: !!busy,
               serverInfo,
               machineId,
-              harness: loaded.harness,
               onChange: (quotaRecovery) =>
                 setDraft({ ...draft, quotaRecovery }),
             }),

@@ -605,8 +605,8 @@ test("Orchestrator calls route by the worker's pubkey to its own machine (omarch
   }
 
   assert.equal(
-    taskSubtitle({ workerName: "Po", runtime: "codex", model: "" }),
-    "Po · codex",
+    taskSubtitle({ workerName: "Po", runtime: "hermes", model: "" }),
+    "Po · hermes",
   );
 });
 
@@ -684,7 +684,9 @@ test("machineSharing: guest tokens only, sandboxed invites sent as DMs, limits, 
       publicGuestUrl: guestUrl,
       runtimes: [
         { id: "claude", title: "Claude Code", available: true },
-        { id: "codex", title: "Codex", available: false },
+        { id: "hermes", title: "Hermes", available: false },
+        // A machine on an older buzz-host still lists it.
+        { id: "codex", title: "Codex", available: true },
       ],
     },
     "tokens.list": { tokens },
@@ -845,7 +847,7 @@ test("rendered: Orchestrator tab shows the per-agent switch (off by default), li
           taskId: "t1",
           label: "Fix tests",
           status: "running",
-          runtime: "codex",
+          runtime: "hermes",
         },
       ],
     }),
@@ -875,7 +877,7 @@ test("rendered: Orchestrator tab shows the per-agent switch (off by default), li
   );
   assert.match(card.querySelector(".buzz-orch-time").textContent, /^\d+s$/);
   assert.match(card.textContent, /Starting the worker…/);
-  assert.match(card.textContent, /codex/);
+  assert.match(card.textContent, /hermes/);
   await r.click("Orchestrator for Po");
   assert.equal(
     r.container.querySelector('[role="switch"]').getAttribute("aria-checked"),
