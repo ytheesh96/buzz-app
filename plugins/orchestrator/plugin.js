@@ -1,46 +1,7 @@
 // GENERATED public bundle for buzz-host plugin mirror. Do not edit directly.
-// plugin/src/ui.js
+//#region plugin/src/ui.js
 function ui(React) {
 	const h = React.createElement;
-	const control = {
-		font: "inherit",
-		color: "var(--text-standard)",
-		background: "var(--surface-inset)",
-		border: "1px solid var(--border-standard)",
-		borderRadius: "var(--radius-control)",
-		padding: "var(--space-1) var(--space-2)",
-		minWidth: 0
-	};
-	const Row = ({ label, hint, children }) => h("label", { style: {
-		display: "grid",
-		gap: "var(--space-1)"
-	} }, h("span", { style: { fontWeight: 600 } }, label), children, hint && h("span", { className: "text-body-sm text-secondary" }, hint));
-	const Select = ({ value, onChange, options, disabled }) => h("select", {
-		value,
-		disabled,
-		style: control,
-		onChange: (e) => onChange(e.target.value)
-	}, options.map((o) => h("option", {
-		key: o.value,
-		value: o.value
-	}, o.label)));
-	const Text = (props) => h("input", {
-		...props,
-		style: {
-			...control,
-			...props.style
-		}
-	});
-	const Area = (props) => h("textarea", {
-		rows: 8,
-		...props,
-		style: {
-			...control,
-			resize: "vertical",
-			fontFamily: "inherit",
-			...props.style
-		}
-	});
 	const Note = ({ tone, children }) => h("p", {
 		role: tone === "error" ? "alert" : void 0,
 		className: "m-0 text-body-sm " + (tone === "error" ? "text-danger" : "text-secondary"),
@@ -51,16 +12,12 @@ function ui(React) {
 	}, children);
 	return {
 		h,
-		Row,
-		Select,
-		Text,
-		Area,
-		Note,
-		control
+		Note
 	};
 }
 
-// plugin/src/config.js
+//#endregion
+//#region plugin/src/config.js
 const DEFAULT_CONCURRENCY = 4;
 const CONCURRENCY_VALUES = [
 	1,
@@ -83,7 +40,8 @@ function isSelfHostedAgent(agent) {
 	return type === "omarchy" || type === `${"local.buzz-host"}/${"omarchy"}` || typeof type === "string" && type.endsWith(`/${"omarchy"}`);
 }
 
-// plugin/src/service.js
+//#endregion
+//#region plugin/src/service.js
 const CLIENT_SERVICE = "buzzHostClient";
 /** Methods consumers may call. `close` is deliberately absent. */
 const CLIENT_FACADE_METHODS = Object.freeze([
@@ -95,6 +53,7 @@ const CLIENT_FACADE_METHODS = Object.freeze([
 	"resolveUrlsForAgent",
 	"listMachines",
 	"subscribe",
+	"tryMachine",
 	"reconnect"
 ]);
 /**
@@ -111,7 +70,45 @@ function withBuzzHostClient(ctx, callback) {
 	});
 }
 
-// plugins/orchestrator/src/orchestrator.js
+//#endregion
+//#region plugin/src/visible.js
+const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+/** Calls `listener` each time the window is hidden or shown. Returns a stop function. */
+function onVisibility(listener) {
+	if (typeof document === "undefined") return () => {};
+	document.addEventListener("visibilitychange", listener);
+	return () => document.removeEventListener("visibilitychange", listener);
+}
+/**
+* Calls `task` every `ms` while the window is visible, and at once when it
+* comes back after missing a turn. Returns a stop function.
+*/
+function whileVisible(task, ms, timers = globalThis) {
+	let timer = null;
+	let due = Date.now() + ms;
+	const update = () => {
+		if (!pageVisible()) {
+			if (timer !== null) timers.clearTimeout(timer);
+			timer = null;
+		} else timer ??= timers.setTimeout(run, Math.max(0, due - Date.now()));
+	};
+	const run = () => {
+		timer = null;
+		due = Date.now() + ms;
+		update();
+		task();
+	};
+	const stopWatching = onVisibility(update);
+	update();
+	return () => {
+		stopWatching();
+		if (timer !== null) timers.clearTimeout(timer);
+		timer = null;
+	};
+}
+
+//#endregion
+//#region plugins/orchestrator/src/orchestrator.js
 const ORCH_LIVE_STATUSES = /* @__PURE__ */ new Set([
 	"queued",
 	"starting",
@@ -226,14 +223,13 @@ function chatTarget(channelId, relaySnapshot) {
 		channelId
 	};
 }
-const pageVisible$1 = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 /**
 * Re-reads an agent's tasks: on refresh(), then every `intervalMs` while any
 * task is live and the page is visible, and once more right after a live task
 * finishes (to pick up its final result). Nothing runs while no task is live;
 * a newer read aborts the one in flight; stop() aborts and cancels everything.
 */
-function createTaskPoller({ load, onData, onError, intervalMs = POLL_LIVE_MS, isVisible = pageVisible$1, timers = {
+function createTaskPoller({ load, onData, onError, intervalMs = POLL_LIVE_MS, isVisible = pageVisible, timers = {
 	setTimeout: (fn, ms) => setTimeout(fn, ms),
 	clearTimeout: (id) => clearTimeout(id)
 } }) {
@@ -568,10 +564,9 @@ function createOrchestrator({ React, client, uiKit, agentUi, openChat, canOpenCh
 			});
 			poller.current = p;
 			p.refresh();
-			const onVisibility = () => p.visibilityChanged();
-			if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+			const stopWatching = onVisibility(() => p.visibilityChanged());
 			return () => {
-				if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+				stopWatching();
 				p.stop();
 				if (poller.current === p) poller.current = null;
 			};
@@ -581,10 +576,7 @@ function createOrchestrator({ React, client, uiKit, agentUi, openChat, canOpenCh
 		const liveCount = tasks.filter((t) => ORCH_LIVE_STATUSES.has(t.status)).length;
 		React.useEffect(() => {
 			if (liveCount === 0) return void 0;
-			const id = setInterval(() => {
-				if (pageVisible$1()) setNow(Date.now());
-			}, 1e3);
-			return () => clearInterval(id);
+			return whileVisible(() => setNow(Date.now()), 1e3);
 		}, [liveCount]);
 		if (!eligible) return h(Note, null, "Orchestrator is available for self-hosted agents only.");
 		const act = async (label, task) => {
@@ -780,7 +772,8 @@ function createOrchestrator({ React, client, uiKit, agentUi, openChat, canOpenCh
 	};
 }
 
-// plugins/orchestrator/src/timeline.js
+//#endregion
+//#region plugins/orchestrator/src/timeline.js
 /** Re-read a chat's tasks this often while one is live, and while none is. */
 const LINES_POLL_LIVE_MS = 4e3;
 const LINES_POLL_IDLE_MS = 15e3;
@@ -992,7 +985,6 @@ function lineParts({ line, task: t, agent, chatName }, now = Date.now()) {
 		took
 	];
 }
-const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 /** A chat's name as the viewer's channel list has it, or "". */
 function chatName(session, channelId) {
 	try {
@@ -1015,7 +1007,7 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 		let agents = /* @__PURE__ */ new Map();
 		let checkedAt = 0;
 		let loading = null;
-		let timer = null;
+		let stopPolling = null;
 		const listeners = /* @__PURE__ */ new Set();
 		const load = () => {
 			if (loading || Date.now() - checkedAt < AGENTS_MAX_AGE_MS) return;
@@ -1040,12 +1032,12 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 			subscribe(listener) {
 				listeners.add(listener);
 				load();
-				if (timer === null) timer = timers.setInterval(load, AGENTS_MAX_AGE_MS);
+				stopPolling ??= whileVisible(load, AGENTS_MAX_AGE_MS, timers);
 				return () => {
 					listeners.delete(listener);
-					if (listeners.size === 0 && timer !== null) {
-						timers.clearInterval(timer);
-						timer = null;
+					if (listeners.size === 0) {
+						stopPolling?.();
+						stopPolling = null;
 					}
 				};
 			}
@@ -1109,13 +1101,17 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 			items = all.length ? all : EMPTY;
 			for (const l of [...listeners]) l();
 		};
-		const schedule = (live) => {
-			if (stopped) return;
+		const clear = () => {
 			if (timer !== null) timers.clearTimeout(timer);
+			timer = null;
+		};
+		const schedule = (live) => {
+			clear();
+			if (stopped || !pageVisible()) return;
 			timer = timers.setTimeout(poll, live ? LINES_POLL_LIVE_MS : LINES_POLL_IDLE_MS);
 		};
 		async function poll() {
-			timer = null;
+			clear();
 			if (stopped) return;
 			startLookup();
 			if (!pageVisible() || !agents.length && !lookingUp() && !originLive()) return schedule(false);
@@ -1162,10 +1158,10 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 			poll();
 		};
 		const offAgents = orchAgents.subscribe(refreshAgents);
-		const onVisible = () => {
-			if (pageVisible() && controller === null) poll();
-		};
-		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+		const stopWatching = onVisibility(() => {
+			if (!pageVisible()) clear();
+			else if (controller === null) poll();
+		});
 		refreshAgents();
 		return {
 			listeners,
@@ -1173,8 +1169,8 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 			stop() {
 				stopped = true;
 				offAgents();
-				if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
-				if (timer !== null) timers.clearTimeout(timer);
+				stopWatching();
+				clear();
 				controller?.abort();
 			}
 		};
@@ -1187,10 +1183,8 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 		React.useEffect(() => {
 			if (!live) return void 0;
 			setNow(Date.now());
-			const id = timers.setInterval(() => {
-				if (pageVisible()) setNow(Date.now());
-			}, 1e3);
-			return () => timers.clearInterval(id);
+			const shown = (at) => formatRunning(taskElapsed(data.task, at));
+			return whileVisible(() => setNow((at) => shown(at) === shown(Date.now()) ? at : Date.now()), 1e3, timers);
 		}, [live, data]);
 		const Notice = notice();
 		if (!data?.task || !Notice) return null;
@@ -1290,7 +1284,8 @@ function createDelegationLines({ React, client, openChat, canOpenChat, openParen
 	};
 }
 
-// plugins/orchestrator/src/index.js
+//#endregion
+//#region plugins/orchestrator/src/index.js
 const inject = [
 	"react",
 	"agents",
@@ -1358,4 +1353,5 @@ function apply(ctx) {
 	});
 }
 
+//#endregion
 export { ORCH_LIVE_STATUSES, apply, inject };
