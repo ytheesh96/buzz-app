@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { apply } from "./index";
 
 vi.mock("./canvas-panel", () => ({ registerCanvas: () => {} }));
-vi.mock("./remote-files-panel", () => ({ registerRemoteFiles: () => {} }));
+vi.mock("./remote-files", () => ({ registerRemoteFiles: () => {} }));
 vi.mock("./pins-panel", () => ({ registerPins: () => {} }));
 
 afterEach(() => {
