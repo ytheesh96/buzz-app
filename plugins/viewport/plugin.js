@@ -1,5 +1,5 @@
 // GENERATED public bundle for buzz-host plugin mirror. Do not edit directly.
-// plugin/src/service.js
+//#region plugin/src/service.js
 const CLIENT_SERVICE = "buzzHostClient";
 /** Methods consumers may call. `close` is deliberately absent. */
 const CLIENT_FACADE_METHODS = Object.freeze([
@@ -11,6 +11,7 @@ const CLIENT_FACADE_METHODS = Object.freeze([
 	"resolveUrlsForAgent",
 	"listMachines",
 	"subscribe",
+	"tryMachine",
 	"reconnect"
 ]);
 /**
@@ -27,48 +28,10 @@ function withBuzzHostClient(ctx, callback) {
 	});
 }
 
-// plugin/src/ui.js
+//#endregion
+//#region plugin/src/ui.js
 function ui(React) {
 	const h = React.createElement;
-	const control = {
-		font: "inherit",
-		color: "var(--text-standard)",
-		background: "var(--surface-inset)",
-		border: "1px solid var(--border-standard)",
-		borderRadius: "var(--radius-control)",
-		padding: "var(--space-1) var(--space-2)",
-		minWidth: 0
-	};
-	const Row = ({ label, hint, children }) => h("label", { style: {
-		display: "grid",
-		gap: "var(--space-1)"
-	} }, h("span", { style: { fontWeight: 600 } }, label), children, hint && h("span", { className: "text-body-sm text-secondary" }, hint));
-	const Select = ({ value, onChange, options, disabled }) => h("select", {
-		value,
-		disabled,
-		style: control,
-		onChange: (e) => onChange(e.target.value)
-	}, options.map((o) => h("option", {
-		key: o.value,
-		value: o.value
-	}, o.label)));
-	const Text = (props) => h("input", {
-		...props,
-		style: {
-			...control,
-			...props.style
-		}
-	});
-	const Area = (props) => h("textarea", {
-		rows: 8,
-		...props,
-		style: {
-			...control,
-			resize: "vertical",
-			fontFamily: "inherit",
-			...props.style
-		}
-	});
 	const Note = ({ tone, children }) => h("p", {
 		role: tone === "error" ? "alert" : void 0,
 		className: "m-0 text-body-sm " + (tone === "error" ? "text-danger" : "text-secondary"),
@@ -79,12 +42,7 @@ function ui(React) {
 	}, children);
 	return {
 		h,
-		Row,
-		Select,
-		Text,
-		Area,
-		Note,
-		control
+		Note
 	};
 }
 const ICONS = {
@@ -94,31 +52,7 @@ const ICONS = {
 		"M12 12l3 2",
 		"M12 7v5"
 	],
-	hash: [
-		"M5 9l14 0",
-		"M5 15l14 0",
-		"M11 4l-4 16",
-		"M17 4l-4 16"
-	],
-	lock: [
-		"M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6",
-		"M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0",
-		"M8 11v-4a4 4 0 1 1 8 0v4"
-	],
-	bolt: ["M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"],
-	caret: ["M9 6l6 6l-6 6"],
-	gear: ["M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065", "M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"],
-	circle: ["M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"],
-	x: ["M18 6l-12 12", "M6 6l12 12"],
-	monitor: [
-		"M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10",
-		"M7 20h10",
-		"M9 16v4",
-		"M15 16v4"
-	],
-	sidebar: ["M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z", "M9 4l0 16"],
-	sidebarRight: ["M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z", "M15 4l0 16"],
-	refresh: ["M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4", "M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"]
+	caret: ["M9 6l6 6l-6 6"]
 };
 function createBuzzPrimitives(React) {
 	const h = React.createElement;
@@ -158,7 +92,8 @@ function createBuzzPrimitives(React) {
 	};
 }
 
-// plugin/src/config.js
+//#endregion
+//#region plugin/src/config.js
 const URL_KEY = "local.buzz-host.url";
 const DEFAULT_URL = "";
 const DEFAULT_CONCURRENCY = 4;
@@ -190,7 +125,8 @@ function storedUrl() {
 	}
 }
 
-// plugin/src/activity.js
+//#endregion
+//#region plugin/src/activity.js
 function parseFrame(record) {
 	try {
 		const f = JSON.parse(record.plaintext);
@@ -257,7 +193,45 @@ function buildTurns(records, agent) {
 	return [...turns.values()].sort((a, b) => b.at - a.at);
 }
 
-// plugin/src/generated/novnc-client.js
+//#endregion
+//#region plugin/src/visible.js
+const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+/** Calls `listener` each time the window is hidden or shown. Returns a stop function. */
+function onVisibility(listener) {
+	if (typeof document === "undefined") return () => {};
+	document.addEventListener("visibilitychange", listener);
+	return () => document.removeEventListener("visibilitychange", listener);
+}
+/**
+* Calls `task` every `ms` while the window is visible, and at once when it
+* comes back after missing a turn. Returns a stop function.
+*/
+function whileVisible(task, ms, timers = globalThis) {
+	let timer = null;
+	let due = Date.now() + ms;
+	const update = () => {
+		if (!pageVisible()) {
+			if (timer !== null) timers.clearTimeout(timer);
+			timer = null;
+		} else timer ??= timers.setTimeout(run, Math.max(0, due - Date.now()));
+	};
+	const run = () => {
+		timer = null;
+		due = Date.now() + ms;
+		update();
+		task();
+	};
+	const stopWatching = onVisibility(update);
+	update();
+	return () => {
+		stopWatching();
+		if (timer !== null) timers.clearTimeout(timer);
+		timer = null;
+	};
+}
+
+//#endregion
+//#region plugin/src/generated/novnc-client.js
 function novncClient() {
 	return novncClient.loaded ??= (() => {
 		return (function(e) {
@@ -784,7 +758,7 @@ function novncClient() {
 			function A() {
 				for (var e, t = [], n = 0; n < 256; n++) {
 					e = n;
-					for (var r = 0; r < 8; r++) e = e & 1 ? 0xedb88320 ^ e >>> 1 : e >>> 1;
+					for (var r = 0; r < 8; r++) e = e & 1 ? 3988292384 ^ e >>> 1 : e >>> 1;
 					t[n] = e;
 				}
 				return t;
@@ -1440,7 +1414,7 @@ function novncClient() {
 								if (s === 0) break inf_leave;
 								s--, l += r[a++] << u, u += 8;
 							}
-							if (l !== (n.total & 0xffffffff)) {
+							if (l !== (n.total & 4294967295)) {
 								e.msg = `incorrect length check`, n.mode = j;
 								break;
 							}
@@ -1718,7 +1692,7 @@ function novncClient() {
 				bn(e, e.dyn_ltree, t - 1), bn(e, e.dyn_dtree, n - 1);
 			}
 			function Cn(e) {
-				for (var t = 0xf3ffc07f, n = 0; n <= 31; n++, t >>>= 1) if (t & 1 && e.dyn_ltree[n * 2] !== 0) return yt;
+				for (var t = 4093624447, n = 0; n <= 31; n++, t >>>= 1) if (t & 1 && e.dyn_ltree[n * 2] !== 0) return yt;
 				if (e.dyn_ltree[18] !== 0 || e.dyn_ltree[20] !== 0 || e.dyn_ltree[26] !== 0) return bt;
 				for (n = 32; n < kt; n++) if (e.dyn_ltree[n * 2] !== 0) return bt;
 				return yt;
@@ -1783,8 +1757,8 @@ function novncClient() {
 				do
 					if (i = t, l[i + o] === m && l[i + o - 1] === p && l[i] === l[r] && l[++i] === l[r + 1]) {
 						r += 2, i++;
-						do;
-						while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && r < f);
+						do						;
+while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && r < f);
 						if (a = zn - (f - r), r = f - zn, a > o) {
 							if (e.match_start = t, o = a, a >= s) break;
 							p = l[r + o - 1], m = l[r + o];
@@ -1869,8 +1843,8 @@ function novncClient() {
 					}
 					if (e.match_length = 0, e.lookahead >= N && e.strstart > 0 && (i = e.strstart - 1, r = o[i], r === o[++i] && r === o[++i] && r === o[++i])) {
 						a = e.strstart + zn;
-						do;
-						while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && i < a);
+						do						;
+while (r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && r === o[++i] && i < a);
 						e.match_length = zn - (a - i), e.match_length > e.lookahead && (e.match_length = e.lookahead);
 					}
 					if (e.match_length >= N ? (n = kn(e, 1, e.match_length - N), e.lookahead -= e.match_length, e.strstart += e.match_length, e.match_length = 0) : (n = kn(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++), n && (I(e, !1), e.strm.avail_out === 0)) return F;
@@ -2003,7 +1977,7 @@ function novncClient() {
 					return this.strm.input = null, this.strm.avail_in = 0, this.strm.next_in = 0, n;
 				}
 			}, R = {
-				XK_VoidSymbol: 0xffffff,
+				XK_VoidSymbol: 16777215,
 				XK_BackSpace: 65288,
 				XK_Tab: 65289,
 				XK_Linefeed: 65290,
@@ -4262,8 +4236,8 @@ function novncClient() {
 				pseudoEncodingExtendedMouseButtons: -316,
 				pseudoEncodingCompressLevel9: -247,
 				pseudoEncodingCompressLevel0: -256,
-				pseudoEncodingVMwareCursor: 0x574d5664,
-				pseudoEncodingExtendedClipboard: 0xc0a1e5ce
+				pseudoEncodingVMwareCursor: 1464686180,
+				pseudoEncodingExtendedClipboard: 3231835598
 			};
 			var Br = class e {
 				constructor() {
@@ -5025,18 +4999,18 @@ function novncClient() {
 					}
 					for (let e = 0, t = 0, n = 0; e < 16; ++e) {
 						let e = r[t++], i = r[t++];
-						this.keys[n] = (e & 0xfc0000) << 6, this.keys[n] |= (e & 4032) << 10, this.keys[n] |= (i & 0xfc0000) >>> 10, this.keys[n] |= (i & 4032) >>> 6, ++n, this.keys[n] = (e & 258048) << 12, this.keys[n] |= (e & 63) << 16, this.keys[n] |= (i & 258048) >>> 4, this.keys[n] |= i & 63, ++n;
+						this.keys[n] = (e & 16515072) << 6, this.keys[n] |= (e & 4032) << 10, this.keys[n] |= (i & 16515072) >>> 10, this.keys[n] |= (i & 4032) >>> 6, ++n, this.keys[n] = (e & 258048) << 12, this.keys[n] |= (e & 63) << 16, this.keys[n] |= (i & 258048) >>> 4, this.keys[n] |= i & 63, ++n;
 					}
 				}
 				enc8(e) {
 					let t = e.slice(), n = 0, r, i, a;
-					r = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], i = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], a = (r >>> 4 ^ i) & 0xf0f0f0f, i ^= a, r ^= a << 4, a = (r >>> 16 ^ i) & 65535, i ^= a, r ^= a << 16, a = (i >>> 2 ^ r) & 858993459, r ^= a, i ^= a << 2, a = (i >>> 8 ^ r) & 0xff00ff, r ^= a, i ^= a << 8, i = i << 1 | i >>> 31 & 1, a = (r ^ i) & 0xaaaaaaaa, r ^= a, i ^= a, r = r << 1 | r >>> 31 & 1;
+					r = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], i = t[n++] << 24 | t[n++] << 16 | t[n++] << 8 | t[n++], a = (r >>> 4 ^ i) & 252645135, i ^= a, r ^= a << 4, a = (r >>> 16 ^ i) & 65535, i ^= a, r ^= a << 16, a = (i >>> 2 ^ r) & 858993459, r ^= a, i ^= a << 2, a = (i >>> 8 ^ r) & 16711935, r ^= a, i ^= a << 8, i = i << 1 | i >>> 31 & 1, a = (r ^ i) & 2863311530, r ^= a, i ^= a, r = r << 1 | r >>> 31 & 1;
 					for (let e = 0, t = 0; e < 8; ++e) {
 						a = i << 28 | i >>> 4, a ^= this.keys[t++];
 						let e = Xr[a & 63];
 						e |= Jr[a >>> 8 & 63], e |= Kr[a >>> 16 & 63], e |= Wr[a >>> 24 & 63], a = i ^ this.keys[t++], e |= Zr[a & 63], e |= Yr[a >>> 8 & 63], e |= qr[a >>> 16 & 63], e |= Gr[a >>> 24 & 63], r ^= e, a = r << 28 | r >>> 4, a ^= this.keys[t++], e = Xr[a & 63], e |= Jr[a >>> 8 & 63], e |= Kr[a >>> 16 & 63], e |= Wr[a >>> 24 & 63], a = r ^ this.keys[t++], e |= Zr[a & 63], e |= Yr[a >>> 8 & 63], e |= qr[a >>> 16 & 63], e |= Gr[a >>> 24 & 63], i ^= e;
 					}
-					for (i = i << 31 | i >>> 1, a = (r ^ i) & 0xaaaaaaaa, r ^= a, i ^= a, r = r << 31 | r >>> 1, a = (r >>> 8 ^ i) & 0xff00ff, i ^= a, r ^= a << 8, a = (r >>> 2 ^ i) & 858993459, i ^= a, r ^= a << 2, a = (i >>> 16 ^ r) & 65535, r ^= a, i ^= a << 16, a = (i >>> 4 ^ r) & 0xf0f0f0f, r ^= a, i ^= a << 4, a = [i, r], n = 0; n < 8; n++) t[n] = (a[n >>> 2] >>> 8 * (3 - n % 4)) % 256, t[n] < 0 && (t[n] += 256);
+					for (i = i << 31 | i >>> 1, a = (r ^ i) & 2863311530, r ^= a, i ^= a, r = r << 31 | r >>> 1, a = (r >>> 8 ^ i) & 16711935, i ^= a, r ^= a << 8, a = (r >>> 2 ^ i) & 858993459, i ^= a, r ^= a << 2, a = (i >>> 16 ^ r) & 65535, r ^= a, i ^= a << 16, a = (i >>> 4 ^ r) & 252645135, r ^= a, i ^= a << 4, a = [i, r], n = 0; n < 8; n++) t[n] = (a[n >>> 2] >>> 8 * (3 - n % 4)) % 256, t[n] < 0 && (t[n] += 256);
 					return t;
 				}
 			}, $r = class e {
@@ -5220,10 +5194,10 @@ function novncClient() {
 			}
 			function di(e, t) {
 				e[t >> 5] |= 128 << t % 32, e[14 + (t + 64 >>> 9 << 4)] = t;
-				let n = 0x67452301, r = -271733879, i = -0x67452302, a = 271733878;
+				let n = 1732584193, r = -271733879, i = -1732584194, a = 271733878;
 				for (let t = 0; t < e.length; t += 16) {
 					let o = n, s = r, c = i, l = a;
-					r = Z(r = Z(r = Z(r = Z(r = X(r = X(r = X(r = X(r = Y(r = Y(r = Y(r = Y(r = J(r = J(r = J(r = J(r, i = J(i, a = J(a, n = J(n, r, i, a, e[t + 0], 7, -680876936), r, i, e[t + 1], 12, -389564586), n, r, e[t + 2], 17, 606105819), a, n, e[t + 3], 22, -0x3e423112), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 4], 7, -0xa83f051), r, i, e[t + 5], 12, 0x4787c62a), n, r, e[t + 6], 17, -0x57cfb9ed), a, n, e[t + 7], 22, -45705983), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 8], 7, 0x698098d8), r, i, e[t + 9], 12, -0x74bb0851), n, r, e[t + 10], 17, -42063), a, n, e[t + 11], 22, -0x76a32842), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 12], 7, 0x6b901122), r, i, e[t + 13], 12, -40341101), n, r, e[t + 14], 17, -0x5986bc72), a, n, e[t + 15], 22, 0x49b40821), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 1], 5, -0x9e1da9e), r, i, e[t + 6], 9, -0x3fbf4cc0), n, r, e[t + 11], 14, 643717713), a, n, e[t + 0], 20, -373897302), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 5], 5, -701558691), r, i, e[t + 10], 9, 38016083), n, r, e[t + 15], 14, -660478335), a, n, e[t + 4], 20, -405537848), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 9], 5, 568446438), r, i, e[t + 14], 9, -0x3cc8f82a), n, r, e[t + 3], 14, -0xb2af279), a, n, e[t + 8], 20, 0x455a14ed), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 13], 5, -0x561c16fb), r, i, e[t + 2], 9, -51403784), n, r, e[t + 7], 14, 0x676f02d9), a, n, e[t + 12], 20, -0x72d5b376), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 5], 4, -378558), r, i, e[t + 8], 11, -0x788e097f), n, r, e[t + 11], 16, 0x6d9d6122), a, n, e[t + 14], 23, -35309556), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 1], 4, -0x5b4115bc), r, i, e[t + 4], 11, 0x4bdecfa9), n, r, e[t + 7], 16, -0x944b4a0), a, n, e[t + 10], 23, -0x41404390), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 13], 4, 681279174), r, i, e[t + 0], 11, -358537222), n, r, e[t + 3], 16, -722521979), a, n, e[t + 6], 23, 76029189), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 9], 4, -640364487), r, i, e[t + 12], 11, -421815835), n, r, e[t + 15], 16, 530742520), a, n, e[t + 2], 23, -995338651), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 0], 6, -0xbd6ddbc), r, i, e[t + 7], 10, 0x432aff97), n, r, e[t + 14], 15, -0x546bdc59), a, n, e[t + 5], 21, -57434055), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 12], 6, 0x655b59c3), r, i, e[t + 3], 10, -0x70f3336e), n, r, e[t + 10], 15, -1051523), a, n, e[t + 1], 21, -0x7a7ba22f), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 8], 6, 0x6fa87e4f), r, i, e[t + 15], 10, -30611744), n, r, e[t + 6], 15, -0x5cfebcec), a, n, e[t + 13], 21, 0x4e0811a1), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 4], 6, -0x8ac817e), r, i, e[t + 11], 10, -0x42c50dcb), n, r, e[t + 2], 15, 718787259), a, n, e[t + 9], 21, -343485551), n = pi(n, o), r = pi(r, s), i = pi(i, c), a = pi(a, l);
+					r = Z(r = Z(r = Z(r = Z(r = X(r = X(r = X(r = X(r = Y(r = Y(r = Y(r = Y(r = J(r = J(r = J(r = J(r, i = J(i, a = J(a, n = J(n, r, i, a, e[t + 0], 7, -680876936), r, i, e[t + 1], 12, -389564586), n, r, e[t + 2], 17, 606105819), a, n, e[t + 3], 22, -1044525330), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 4], 7, -176418897), r, i, e[t + 5], 12, 1200080426), n, r, e[t + 6], 17, -1473231341), a, n, e[t + 7], 22, -45705983), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 8], 7, 1770035416), r, i, e[t + 9], 12, -1958414417), n, r, e[t + 10], 17, -42063), a, n, e[t + 11], 22, -1990404162), i = J(i, a = J(a, n = J(n, r, i, a, e[t + 12], 7, 1804603682), r, i, e[t + 13], 12, -40341101), n, r, e[t + 14], 17, -1502002290), a, n, e[t + 15], 22, 1236535329), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 1], 5, -165796510), r, i, e[t + 6], 9, -1069501632), n, r, e[t + 11], 14, 643717713), a, n, e[t + 0], 20, -373897302), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 5], 5, -701558691), r, i, e[t + 10], 9, 38016083), n, r, e[t + 15], 14, -660478335), a, n, e[t + 4], 20, -405537848), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 9], 5, 568446438), r, i, e[t + 14], 9, -1019803690), n, r, e[t + 3], 14, -187363961), a, n, e[t + 8], 20, 1163531501), i = Y(i, a = Y(a, n = Y(n, r, i, a, e[t + 13], 5, -1444681467), r, i, e[t + 2], 9, -51403784), n, r, e[t + 7], 14, 1735328473), a, n, e[t + 12], 20, -1926607734), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 5], 4, -378558), r, i, e[t + 8], 11, -2022574463), n, r, e[t + 11], 16, 1839030562), a, n, e[t + 14], 23, -35309556), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 1], 4, -1530992060), r, i, e[t + 4], 11, 1272893353), n, r, e[t + 7], 16, -155497632), a, n, e[t + 10], 23, -1094730640), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 13], 4, 681279174), r, i, e[t + 0], 11, -358537222), n, r, e[t + 3], 16, -722521979), a, n, e[t + 6], 23, 76029189), i = X(i, a = X(a, n = X(n, r, i, a, e[t + 9], 4, -640364487), r, i, e[t + 12], 11, -421815835), n, r, e[t + 15], 16, 530742520), a, n, e[t + 2], 23, -995338651), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 0], 6, -198630844), r, i, e[t + 7], 10, 1126891415), n, r, e[t + 14], 15, -1416354905), a, n, e[t + 5], 21, -57434055), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 12], 6, 1700485571), r, i, e[t + 3], 10, -1894986606), n, r, e[t + 10], 15, -1051523), a, n, e[t + 1], 21, -2054922799), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 8], 6, 1873313359), r, i, e[t + 15], 10, -30611744), n, r, e[t + 6], 15, -1560198380), a, n, e[t + 13], 21, 1309151649), i = Z(i, a = Z(a, n = Z(n, r, i, a, e[t + 4], 6, -145523070), r, i, e[t + 11], 10, -1120210379), n, r, e[t + 2], 15, 718787259), a, n, e[t + 9], 21, -343485551), n = pi(n, o), r = pi(r, s), i = pi(i, c), a = pi(a, l);
 				}
 				return [
 					n,
@@ -6838,7 +6812,7 @@ function novncClient() {
 						this.dispatchEvent(new CustomEvent(`clipboard`, { detail: { text: e } }));
 					} else {
 						t = Math.abs(t);
-						let n = this._sock.rQshift32(), r = n & 65535, i = n & 0xff000000;
+						let n = this._sock.rQshift32(), r = n & 65535, i = n & 4278190080;
 						if (i & ki) {
 							this._clipboardServerCapabilitiesFormats = {}, this._clipboardServerCapabilitiesActions = {};
 							for (let e = 0; e <= 15; e++) {
@@ -7222,7 +7196,10 @@ function novncClient() {
 	})();
 }
 
-// plugin/src/desktop.js
+//#endregion
+//#region plugin/src/desktop.js
+/** How many turns' last screens are kept for their chat rows. */
+const TURNS_KEPT = 40;
 const HEX_PUBKEY = /^[0-9a-f]{64}$/i;
 /** The removed Viewport page's id. A hidden page under it forwards old links to the popup. */
 const VIEWPORT_PAGE_ID = "desktops";
@@ -7254,6 +7231,13 @@ function previewKeys(snap, channelId, messageId, agents) {
 	}
 	return [...latest.values()].map((t) => `${t.agent} ${t.turnId} ${t.state === "working" ? "live" : "done"} ${t.threadRootId ?? ""}`).join("\n");
 }
+const PREVIEW_ROW_CSS = [
+	"[data-buzz-host-preview-row]{display:flex;gap:var(--space-2);width:min(100%,var(--timeline-measure,52rem));margin-inline:auto;padding-block:var(--space-half)}",
+	"[data-buzz-host-preview-row]::before{content:'';flex:0 0 var(--size-message-avatar)}",
+	"[data-buzz-host-preview-row]>div{flex:1;min-width:0}",
+	"[data-buzz-host-preview-row=timeline]{gap:var(--space-3);padding-bottom:var(--space-2)}",
+	"html[data-message-density=compact] [data-buzz-host-preview-row]{gap:var(--space-5);padding-block:var(--space-1) calc(var(--space-1) + var(--space-half))}"
+].join("");
 function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 	const { h, Note } = uiKit;
 	const viewers = /* @__PURE__ */ new Map();
@@ -7544,7 +7528,7 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 		});
 	}
 	function DesktopPopup({ pubkey, take, turn, close }) {
-		const ui = ctx.conversation?.ui;
+		const { ui } = ctx.conversation;
 		const name = React.useSyncExternalStore(desktopAgents.subscribe, desktopAgents.snapshot).get(pubkey)?.name || pubkey.slice(0, 8);
 		const viewer = desktopViewer(pubkey);
 		const view = React.useSyncExternalStore(viewer.subscribe, viewer.snapshot);
@@ -7679,153 +7663,32 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 			bottom: 16,
 			zIndex: 2
 		} }, h(Note, { tone: "error" }, stopError)));
-		let pane = chat && session && scope ? ui?.Chat ? h(ui.Chat, {
+		let pane = chat && session && scope ? h(ui.Chat, {
 			session,
 			scope,
 			channelId: chat.channelId,
 			channelName: chat.channelName,
 			threadRootId: chat.threadRootId,
 			label: `Message ${name}`
-		}) : chat.threadRootId && ui?.Thread ? h(ui.Thread, {
-			session,
-			scope,
-			channelId: chat.channelId,
-			channelName: chat.channelName ?? "",
-			messageId: chat.threadRootId
-		}) : ui?.Conversation && ui?.Composer ? h(ui.Conversation, {
-			session,
-			scope,
-			channelId: chat.channelId,
-			channelName: chat.channelName
-		}, () => h(ui.Composer, {
-			session,
-			scope,
-			channelId: chat.channelId,
-			channelName: chat.channelName ?? "",
-			...chat.threadRootId ? { threadRootId: chat.threadRootId } : {},
-			label: `Message ${name}`
-		})) : null : null;
+		}) : null;
 		const title = `${name}’s desktop`;
 		if (pane && InPopupPane) pane = h(InPopupPane.Provider, { value: true }, pane);
-		if (ui?.ReviewViewer) return h(ui.ReviewViewer, {
+		return h(ui.ReviewViewer, {
 			title,
 			actions,
 			stage,
 			aside: pane ? {
 				title: turn ? "Conversation" : "Messages",
-				icon: Icon ? h(Icon, {
+				icon: h(Icon, {
 					name: "chat",
 					size: 20
-				}) : void 0,
+				}),
 				open: paneOpen,
 				onOpenChange: setPaneOpen,
 				content: pane
 			} : void 0,
 			onClose: close
 		});
-		return h(FallbackPopup, {
-			title,
-			actions,
-			stage,
-			pane,
-			paneOpen,
-			setPaneOpen,
-			close
-		});
-	}
-	function FallbackPopup({ title, actions, stage, pane, paneOpen, setPaneOpen, close }) {
-		const dialogRef = React.useRef(null);
-		React.useEffect(() => {
-			dialogRef.current?.focus({ preventScroll: true });
-		}, []);
-		return h("div", {
-			role: "presentation",
-			style: {
-				position: "fixed",
-				inset: 0,
-				zIndex: 1e3,
-				display: "grid",
-				placeItems: "center",
-				padding: "2rem",
-				background: "rgba(0,0,0,.6)"
-			},
-			onMouseDown: (e) => {
-				if (e.button === 0 && e.target === e.currentTarget) close();
-			}
-		}, h("section", {
-			ref: dialogRef,
-			role: "dialog",
-			"aria-modal": "true",
-			"aria-label": title,
-			tabIndex: -1,
-			onKeyDown: (e) => {
-				if (e.key === "Escape" && !e.defaultPrevented) {
-					e.stopPropagation();
-					close();
-				}
-			},
-			style: {
-				display: "grid",
-				gridTemplateRows: "auto minmax(0,1fr)",
-				gridTemplateColumns: pane && paneOpen ? "minmax(0,1fr) 24rem" : "minmax(0,1fr)",
-				width: "min(96rem,100%)",
-				height: "100%",
-				overflow: "hidden",
-				borderRadius: "var(--radius-card, 12px)",
-				background: "var(--surface-panel, #1b1b1b)",
-				boxShadow: "var(--elevation-popover)",
-				outline: "none"
-			}
-		}, h("header", {
-			"data-buzz-ui": "",
-			className: "panel-header",
-			style: {
-				gridColumn: "1 / -1",
-				display: "flex",
-				alignItems: "center",
-				gap: "var(--space-2)"
-			}
-		}, h("h2", {
-			className: "text-label text-primary",
-			style: {
-				margin: 0,
-				flex: 1,
-				minWidth: 0,
-				overflow: "hidden",
-				textOverflow: "ellipsis",
-				whiteSpace: "nowrap"
-			}
-		}, title), actions, pane && h(Btn, {
-			size: "sm",
-			variant: "ghost",
-			"aria-pressed": paneOpen,
-			"aria-label": paneOpen ? "Hide conversation" : "Show conversation",
-			onClick: () => setPaneOpen(!paneOpen)
-		}, Icon ? h(Icon, {
-			name: "sidebarRight",
-			size: 16
-		}) : "Conversation"), h(Btn, {
-			size: "sm",
-			variant: "ghost",
-			"aria-label": "Close",
-			onClick: close
-		}, Icon ? h(Icon, {
-			name: "x",
-			size: 16
-		}) : "Close")), h("div", { style: {
-			minWidth: 0,
-			minHeight: 0,
-			background: "#000",
-			padding: "var(--space-4)"
-		} }, stage), pane && paneOpen && h("aside", {
-			"aria-label": "Conversation",
-			style: {
-				display: "flex",
-				flexDirection: "column",
-				minHeight: 0,
-				borderInlineStart: "1px solid var(--border-standard)"
-			}
-		}, pane)));
 	}
 	function DesktopSettings({ ui, agent }) {
 		const pubkey = agent.pubkey;
@@ -7858,11 +7721,10 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 		}, [refresh, desktopUnsupported]);
 		if (desktopUnsupported) {
 			const subtitle = `${name} runs on ${machine?.name || "this machine"} (macOS). Virtual Linux desktops in Viewport are only available on Linux hosts.`;
-			if (ui) return h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
+			return h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
 				title: "Desktop unavailable on macOS",
 				subtitle
 			}));
-			return h(Note, null, subtitle);
 		}
 		const act = async (label, task) => {
 			setBusy(label);
@@ -7911,7 +7773,7 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 				}, h("span", {
 					className: "buzz-switch-thumb",
 					"data-checked": on ? "" : void 0
-				})) : error ? h(ui?.Button ?? "button", {
+				})) : error ? h(ui.Button, {
 					size: "sm",
 					type: "button",
 					onClick: () => refresh()
@@ -7937,7 +7799,7 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 			}
 		].filter(Boolean);
 		const popupHost = !overlayHost && h(DesktopPopupHost, { owner: popupOwner });
-		if (ui) return h(ui.SettingsGroup, null, popupHost, ...rows.map((row) => h(ui.PreferenceRow, {
+		return h(ui.SettingsGroup, null, popupHost, ...rows.map((row) => h(ui.PreferenceRow, {
 			key: row.key,
 			title: row.title,
 			subtitle: row.subtitle,
@@ -7947,26 +7809,6 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 				onClick: row.action.onClick
 			}, row.action.label))
 		})));
-		return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-2)"
-		} }, popupHost, ...rows.map((row) => h("div", {
-			key: row.key,
-			style: {
-				display: "flex",
-				gap: "var(--space-3)",
-				alignItems: "center",
-				justifyContent: "space-between"
-			}
-		}, h("div", { style: {
-			display: "grid",
-			gap: 2,
-			minWidth: 0
-		} }, h("strong", null, row.title), h(Note, { tone: row.key === "desktop" && error ? "error" : void 0 }, row.subtitle)), row.trailing ?? (row.action && h("button", {
-			type: "button",
-			disabled: working,
-			onClick: row.action.onClick
-		}, row.action.label)))));
 	}
 	const desktopAgents = (() => {
 		let agents = /* @__PURE__ */ new Map();
@@ -7974,7 +7816,7 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 		let loading = null;
 		const listeners = /* @__PURE__ */ new Set();
 		let watchers = 0;
-		let timer;
+		let stopPolling;
 		const same = (a, b) => a && b && a.name === b.name && a.running === b.running && a.human === b.human;
 		const load = (maxAge = 6e4) => {
 			if (loading || Date.now() - checkedAt < maxAge) return;
@@ -8000,14 +7842,14 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 				load();
 				return () => listeners.delete(listener);
 			},
-			/** Like `subscribe`, and polls every 15 s while anyone watches. */
+			/** Like `subscribe`, and polls every 15 s while anyone watches and the window is visible. */
 			watch(listener) {
 				listeners.add(listener);
 				load(15e3);
-				if (watchers++ === 0) timer = setInterval(() => load(15e3), 15e3);
+				if (watchers++ === 0) stopPolling = whileVisible(() => load(15e3), 15e3);
 				return () => {
 					listeners.delete(listener);
-					if (--watchers === 0) clearInterval(timer);
+					if (--watchers === 0) stopPolling();
 				};
 			},
 			snapshot: () => agents
@@ -8017,51 +7859,14 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 	const useInPopupPane = () => InPopupPane && React.useContext ? React.useContext(InPopupPane) : false;
 	const stills = /* @__PURE__ */ new Map();
 	const turnStarts = /* @__PURE__ */ new Map();
+	const keep = (map, turnId, value) => {
+		map.delete(turnId);
+		map.set(turnId, value);
+		if (map.size > TURNS_KEPT) map.delete(map.keys().next().value);
+	};
 	const noSubscribe = () => () => {};
-	let rowClasses;
-	let rowLookedAt = 0;
-	function messageRowClasses() {
-		if (rowClasses || Date.now() - rowLookedAt < 5e3) return rowClasses;
-		rowLookedAt = Date.now();
-		const modules = /* @__PURE__ */ new Map();
-		const scan = (rules) => {
-			for (const rule of rules) {
-				for (const [name, local, hash] of rule.selectorText?.matchAll(/\._(message|messageGutter|messageBody|messageContent|messageAvatar|messageBubble)_([a-z0-9]+)_\d+/g) ?? []) {
-					const found = modules.get(hash) ?? {};
-					found[local] ??= name.slice(1);
-					modules.set(hash, found);
-				}
-				if (rule.cssRules) scan(rule.cssRules);
-			}
-		};
-		for (const sheet of document.styleSheets) try {
-			scan(sheet.cssRules);
-		} catch {}
-		rowClasses = [...modules.values()].find((c) => c.message && c.messageGutter && c.messageBody && c.messageContent && c.messageAvatar && c.messageBubble);
-		return rowClasses;
-	}
 	function PreviewRow({ layout, children }) {
-		const c = messageRowClasses();
-		if (!c) return h("div", { style: {
-			paddingInlineStart: "3.25rem",
-			paddingBlock: "var(--space-1)"
-		} }, children);
-		return h("div", {
-			className: c.message,
-			"data-layout": layout ?? "timeline",
-			"data-stack-previous": "true"
-		}, h("span", { className: c.messageGutter }), h("div", { className: c.messageBody }, h("div", { className: c.messageContent }, h("div", {
-			className: c.messageAvatar,
-			"aria-hidden": "true"
-		}), h("div", {
-			className: c.messageBubble,
-			style: {
-				background: "none",
-				padding: 0,
-				border: "none",
-				boxShadow: "none"
-			}
-		}, children))));
+		return h("div", { "data-buzz-host-preview-row": layout ?? "timeline" }, h("style", null, PREVIEW_ROW_CSS), h("div", null, children));
 	}
 	function DesktopPreview(props) {
 		if (useInPopupPane()) return null;
@@ -8081,6 +7886,8 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 			layout: props.messageLayout
 		})));
 	}
+	const minuteOf = (still) => Math.floor(still.at / 6e4);
+	const sameStill = (a, b) => Boolean(a) && a.image === b.image && a.lease?.holder === b.lease?.holder && minuteOf(a) === minuteOf(b);
 	function PreviewCard({ entry, session, channelId, layout }) {
 		const [pubkey, turnId, phase, threadRootId] = entry.split(" ");
 		const live = phase === "live";
@@ -8090,7 +7897,7 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 				try {
 					at = buildTurns(session.agentActivity.snapshot().records, pubkey).find((t) => t.id === turnId)?.at;
 				} catch {}
-				turnStarts.set(turnId, Number.isFinite(at) ? at - 2e3 : Date.now() - 5e3);
+				keep(turnStarts, turnId, Number.isFinite(at) ? at - 2e3 : Date.now() - 5e3);
 			}
 			return turnStarts.get(turnId);
 		}, [
@@ -8114,11 +7921,14 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 		React.useEffect(() => {
 			if (!live) return void 0;
 			let stopped = false;
+			let reading = false;
 			let timer;
 			const tick = async () => {
-				if (stopped) return;
+				clearTimeout(timer);
+				if (stopped || reading || !pageVisible()) return;
+				reading = true;
 				let wait = 2500;
-				if (document.visibilityState !== "hidden") try {
+				try {
 					const prev = stills.get(turnId);
 					const r = await client.call("desktop.snapshot", {
 						pubkey,
@@ -8141,18 +7951,22 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 							at: r.at,
 							lease: r.lease
 						};
-						stills.set(turnId, next);
-						setStill(next);
+						keep(stills, turnId, next);
+						setStill((shown) => sameStill(shown, next) ? shown : next);
 						wait = 1500;
 					}
 				} catch {
 					wait = 5e3;
+				} finally {
+					reading = false;
 				}
 				if (!stopped) timer = setTimeout(tick, wait);
 			};
+			const stopWatching = onVisibility(tick);
 			tick();
 			return () => {
 				stopped = true;
+				stopWatching();
 				clearTimeout(timer);
 			};
 		}, [
@@ -8344,7 +8158,8 @@ function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 	};
 }
 
-// plugins/viewport/src/index.js
+//#endregion
+//#region plugins/viewport/src/index.js
 const inject = [
 	"react",
 	"agents",
@@ -8356,14 +8171,7 @@ function apply(ctx) {
 	const React = ctx.react;
 	const uiKit = ui(React);
 	const { Btn, Icon } = createBuzzPrimitives(React);
-	const agentUi = () => {
-		try {
-			const value = ctx.reflect?.get?.("agentUi");
-			return value?.version >= 1 ? value : void 0;
-		} catch {
-			return;
-		}
-	};
+	const agentUi = () => ctx.reflect.get("agentUi");
 	withBuzzHostClient(ctx, (scope, client) => {
 		const { DesktopSettings, DesktopPreview, DesktopPopupHost, DesktopStatusDot, ForwardPage, hasDesktop, openDesktop, subscribeDesktopAgents, setOverlayHost } = createDesktop({
 			React,
@@ -8407,6 +8215,7 @@ function apply(ctx) {
 		});
 		function DesktopTab({ agent }) {
 			const ui = agentUi();
+			if (!ui) return null;
 			return React.createElement("div", { className: "grid gap-4 [container-type:inline-size]" }, React.createElement(DesktopSettings, {
 				ui,
 				agent
@@ -8428,4 +8237,5 @@ function apply(ctx) {
 	});
 }
 
+//#endregion
 export { VIEWPORT_PAGE_ID, apply, inject, parseViewportRoute, previewKeys, validateViewportRoute };

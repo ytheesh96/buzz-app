@@ -1,5 +1,5 @@
 // GENERATED public bundle for buzz-host plugin mirror. Do not edit directly.
-// plugin/src/config.js
+//#region plugin/src/config.js
 const URL_KEY = "local.buzz-host.url";
 const TOKEN_KEY = "local.buzz-host.token";
 const MACHINES_KEY = "local.buzz-host.machines.v1";
@@ -51,6 +51,26 @@ const RESPOND_TO_OPTIONS = [
 		label: "Everyone in this community"
 	}
 ];
+/**
+* RESPOND_TO_OPTIONS for an agent with these saved `people`. Share access (the
+* agent's profile) is where people are picked, so the choice is offered only
+* to an agent that has some, or is set to it.
+*/
+const accessOptions = (people = [], respondTo = "") => RESPOND_TO_OPTIONS.filter((o) => o.value !== "allowlist" || people.length > 0 || respondTo === "allowlist").map((o) => o.value === "allowlist" ? {
+	...o,
+	label: `${people.length} ${people.length === 1 ? "person" : "people"} you added`
+} : o);
+/**
+* The access part of a Settings save: nothing unless it was changed there, so
+* a save of anything else leaves the people Share access holds alone.
+*/
+function accessPatch(draft, loaded) {
+	const respondTo = draft?.respondTo || "owner-only";
+	return respondTo === (loaded?.respondTo || "owner-only") ? {} : {
+		respondTo,
+		respondToAllowlist: respondTo === "allowlist" ? parseAllowlistText(draft.respondToAllowlist) : []
+	};
+}
 /** True when people other than the owner can start this agent's turns. */
 const sharedWithPeople = (respondTo) => respondTo === "allowlist" || respondTo === "anyone";
 /** Shown wherever a host agent is shared: informational, it blocks nothing. */
@@ -99,7 +119,6 @@ const EMPTY = {
 	respondToAllowlist: [],
 	quotaRecovery: EMPTY_RECOVERY
 };
-const PROFILE_HINT = "Which Hermes home runs this agent: its config, memory, skills and provider.";
 const AGENT_TYPE_ID = "omarchy";
 const CORE_PLUGIN_ID = "local.buzz-host";
 /** Matches self-hosted agents created via Self-hosted Agents (omarchy / local.buzz-host/omarchy). */
@@ -118,9 +137,6 @@ function parseAllowlistText(value) {
 		out.push(clean);
 	}
 	return out;
-}
-function formatAllowlistText(list) {
-	return Array.isArray(list) ? list.join("\n") : String(list ?? "");
 }
 /** Update respondTo in the UI draft; the runner is chosen separately. */
 function applyRespondToChange(draft, respondTo) {
@@ -344,6 +360,47 @@ function storedMachines() {
 		}]
 	}];
 }
+/** A machine's name from its URL, as Buzz names one: "my-box.example.net" is "My Box". */
+function machineNameFromUrl(url) {
+	try {
+		const { hostname } = new URL(url);
+		if (/^\d+(\.\d+){3}$/.test(hostname) || hostname.includes(":")) return hostname.replace(/^\[|\]$/g, "");
+		return hostname.split(".")[0].split(/[-_]+/).filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") || hostname;
+	} catch {
+		return "Remote machine";
+	}
+}
+/**
+* Add a machine to Buzz's registry, or change the one with its `id`. Buzz
+* offers plugins no call for this, so it is written as Buzz's own
+* remote-machines.ts writes it: entries kept whole, the legacy single-URL keys
+* mirroring the machine in use, and the event its store listens for. The
+* machine in use stays the same.
+*/
+function saveStoredMachine(machine) {
+	let list = [];
+	const raw = localStorage.getItem(MACHINES_KEY);
+	if (raw !== null) try {
+		const parsed = JSON.parse(raw);
+		if (Array.isArray(parsed)) list = parsed;
+	} catch {}
+	else list = storedMachines().map((m) => ({
+		...m,
+		name: machineNameFromUrl(m.url),
+		source: "manual"
+	}));
+	const at = list.findIndex((m) => m?.id === machine.id);
+	list = at < 0 ? [...list, machine] : list.map((m, i) => i === at ? {
+		...m,
+		...machine
+	} : m);
+	localStorage.setItem(MACHINES_KEY, JSON.stringify(list));
+	if (activeMachine()?.id === machine.id) {
+		setStoredUrl(machineWssUrl(machine));
+		setStoredToken(machine.token);
+	}
+	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(MACHINES_CHANGED_EVENT));
+}
 function machineById(id) {
 	const clean = typeof id === "string" ? id.trim() : "";
 	if (!clean) return void 0;
@@ -409,7 +466,8 @@ function machineForAgent(pubkey) {
 	return machineId ? machineById(machineId) : void 0;
 }
 
-// plugin/src/client.js
+//#endregion
+//#region plugin/src/client.js
 function createMachineSocket({ machine, onState }) {
 	const id = machine.id;
 	const wssUrl = machineWssUrl(machine);
@@ -863,6 +921,15 @@ function createClient() {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		/** Sign in to a machine that isn't saved yet, and return its `hello`. Leaves nothing behind. */
+		async tryMachine(machine) {
+			const conn = createMachineSocket({ machine });
+			try {
+				return await conn.call("hello");
+			} finally {
+				conn.close();
+			}
+		},
 		reconnect(machineId) {
 			if (machineId) {
 				const target = resolveTarget({}, { machineId });
@@ -897,48 +964,10 @@ function createClient() {
 	};
 }
 
-// plugin/src/ui.js
+//#endregion
+//#region plugin/src/ui.js
 function ui(React) {
 	const h = React.createElement;
-	const control = {
-		font: "inherit",
-		color: "var(--text-standard)",
-		background: "var(--surface-inset)",
-		border: "1px solid var(--border-standard)",
-		borderRadius: "var(--radius-control)",
-		padding: "var(--space-1) var(--space-2)",
-		minWidth: 0
-	};
-	const Row = ({ label, hint, children }) => h("label", { style: {
-		display: "grid",
-		gap: "var(--space-1)"
-	} }, h("span", { style: { fontWeight: 600 } }, label), children, hint && h("span", { className: "text-body-sm text-secondary" }, hint));
-	const Select = ({ value, onChange, options, disabled }) => h("select", {
-		value,
-		disabled,
-		style: control,
-		onChange: (e) => onChange(e.target.value)
-	}, options.map((o) => h("option", {
-		key: o.value,
-		value: o.value
-	}, o.label)));
-	const Text = (props) => h("input", {
-		...props,
-		style: {
-			...control,
-			...props.style
-		}
-	});
-	const Area = (props) => h("textarea", {
-		rows: 8,
-		...props,
-		style: {
-			...control,
-			resize: "vertical",
-			fontFamily: "inherit",
-			...props.style
-		}
-	});
 	const Note = ({ tone, children }) => h("p", {
 		role: tone === "error" ? "alert" : void 0,
 		className: "m-0 text-body-sm " + (tone === "error" ? "text-danger" : "text-secondary"),
@@ -949,12 +978,7 @@ function ui(React) {
 	}, children);
 	return {
 		h,
-		Row,
-		Select,
-		Text,
-		Area,
-		Note,
-		control
+		Note
 	};
 }
 const ICONS = {
@@ -964,31 +988,7 @@ const ICONS = {
 		"M12 12l3 2",
 		"M12 7v5"
 	],
-	hash: [
-		"M5 9l14 0",
-		"M5 15l14 0",
-		"M11 4l-4 16",
-		"M17 4l-4 16"
-	],
-	lock: [
-		"M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6",
-		"M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0",
-		"M8 11v-4a4 4 0 1 1 8 0v4"
-	],
-	bolt: ["M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"],
-	caret: ["M9 6l6 6l-6 6"],
-	gear: ["M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065", "M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"],
-	circle: ["M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"],
-	x: ["M18 6l-12 12", "M6 6l12 12"],
-	monitor: [
-		"M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10",
-		"M7 20h10",
-		"M9 16v4",
-		"M15 16v4"
-	],
-	sidebar: ["M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z", "M9 4l0 16"],
-	sidebarRight: ["M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z", "M15 4l0 16"],
-	refresh: ["M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4", "M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"]
+	caret: ["M9 6l6 6l-6 6"]
 };
 function createBuzzPrimitives(React) {
 	const h = React.createElement;
@@ -1129,34 +1129,6 @@ function useProfiles(React, client, enabled, machineId = "") {
 	]);
 	return state;
 }
-/** Buzz's Hermes plugin's profile field: the default profile, then the others. */
-function ProfileField({ React, client, value, onChange, disabled, machineId = "" }) {
-	const { h, Select, Note } = ui(React);
-	const { profiles, error } = useProfiles(React, client, true, machineId);
-	const rows = (profiles ?? []).filter((row) => row.name !== "default");
-	const main = profiles?.find((row) => row.name === "default");
-	const label = (row, name) => row?.model ? `${name} (${row.model})` : name;
-	const options = [{
-		value: "",
-		label: label(main, "Default profile")
-	}].concat(rows.map((row) => ({
-		value: row.name,
-		label: label(row, row.name)
-	})));
-	if (value && !rows.some((row) => row.name === value)) options.push({
-		value,
-		label: profiles ? `${value} (not on the server)` : value
-	});
-	return h("div", { style: {
-		display: "grid",
-		gap: "var(--space-1)"
-	} }, h(Select, {
-		value: value || "",
-		disabled: disabled || profiles === void 0,
-		options,
-		onChange
-	}), error && h(Note, null, `Profile list unavailable: ${error}`));
-}
 function providerOf(id) {
 	const parts = id.split(":");
 	if (parts.length < 2) return void 0;
@@ -1236,96 +1208,46 @@ function profileOptions(profiles, value) {
 	});
 	return options;
 }
-function ModelField({ React, client, runtime, profile, value, onChange, disabled, machineId = "" }) {
-	const { h, Select, Text, Note } = ui(React);
-	const { models, error } = useModels(React, client, runtime, profile, machineId);
-	const [typing, setTyping] = React.useState(false);
-	const [providerPick, setProviderPick] = React.useState("");
-	React.useEffect(() => {
-		setTyping(false);
-		setProviderPick("");
-	}, [runtime, profile]);
-	const known = models?.length ? models : void 0;
-	const listed = !value || known?.some((m) => m.id === value);
-	const pick = known && !typing && listed;
-	const groups = pick ? groupByProvider(known) : void 0;
-	const provider = value && providerOf(value) || providerPick;
-	const group = groups?.find((g) => g.key === provider);
-	const input = h(Text, {
-		value,
-		disabled,
-		placeholder: models === void 0 ? "Loading models… (blank = harness default)" : "Model id (blank = harness default)",
-		onChange: (e) => onChange(e.target.value)
-	});
-	let body;
-	if (!pick) body = input;
-	else if (groups) body = h("div", { style: {
-		display: "grid",
-		gridTemplateColumns: "minmax(0, 1fr) minmax(0, 2fr)",
-		gap: "var(--space-2)"
-	} }, h(Select, {
-		value: provider,
-		disabled,
-		onChange: (next) => {
-			if (next === "__custom") return setTyping(true);
-			setProviderPick(next);
-			if (next !== providerOf(value || "")) onChange("");
-		},
-		options: [
-			{
-				value: "",
-				label: "Provider: harness default"
-			},
-			...groups.map((g) => ({
-				value: g.key,
-				label: `${g.label} (${g.models.length})`
-			})),
-			{
-				value: "__custom",
-				label: "Other model id…"
-			}
-		]
-	}), h(Select, {
-		value: value || "",
-		disabled: disabled || !group,
-		onChange,
-		options: group ? [{
-			value: "",
-			label: "Choose a model"
-		}, ...group.models.map((m) => ({
-			value: m.id,
-			label: m.label
-		}))] : [{
-			value: "",
-			label: value ? value : "Harness default"
-		}]
-	}));
-	else body = h(Select, {
-		value: value || "",
-		disabled,
-		onChange: (next) => next === "__custom" ? setTyping(true) : onChange(next),
-		options: [
-			{
-				value: "",
-				label: "Harness default"
-			},
-			...known.map((m) => ({
-				value: m.id,
-				label: m.name === m.id ? m.id : `${m.name} (${m.id})`
-			})),
-			{
-				value: "__custom",
-				label: "Other…"
-			}
-		]
-	});
-	return h("div", { style: {
-		display: "grid",
-		gap: "var(--space-1)"
-	} }, body, error && h(Note, null, `Model list unavailable: ${error}`));
+
+//#endregion
+//#region plugin/src/visible.js
+const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+/** Calls `listener` each time the window is hidden or shown. Returns a stop function. */
+function onVisibility(listener) {
+	if (typeof document === "undefined") return () => {};
+	document.addEventListener("visibilitychange", listener);
+	return () => document.removeEventListener("visibilitychange", listener);
+}
+/**
+* Calls `task` every `ms` while the window is visible, and at once when it
+* comes back after missing a turn. Returns a stop function.
+*/
+function whileVisible(task, ms, timers = globalThis) {
+	let timer = null;
+	let due = Date.now() + ms;
+	const update = () => {
+		if (!pageVisible()) {
+			if (timer !== null) timers.clearTimeout(timer);
+			timer = null;
+		} else timer ??= timers.setTimeout(run, Math.max(0, due - Date.now()));
+	};
+	const run = () => {
+		timer = null;
+		due = Date.now() + ms;
+		update();
+		task();
+	};
+	const stopWatching = onVisibility(update);
+	update();
+	return () => {
+		stopWatching();
+		if (timer !== null) timers.clearTimeout(timer);
+		timer = null;
+	};
 }
 
-// plugin/src/composer.js
+//#endregion
+//#region plugin/src/composer.js
 const CATALOG_TTL = 3e5;
 const CATALOG_RETRY_MS = 15e3;
 const CHAT_CATALOG_REFRESH_MS = 2e3;
@@ -1457,6 +1379,7 @@ function createComposer({ client, ctx }) {
 		const listeners = /* @__PURE__ */ new Set();
 		let timer;
 		let polling = false;
+		let stopWatching;
 		const keyOf = (pubkey, place) => `${pubkey}|${place.channelId}|${place.root ?? ""}`;
 		const emit = () => {
 			for (const listener of [...listeners]) listener();
@@ -1491,7 +1414,7 @@ function createComposer({ client, ctx }) {
 		const schedule = (ms) => {
 			clearTimeout(timer);
 			timer = void 0;
-			if (!asked.size || !listeners.size) return;
+			if (!asked.size || !listeners.size || !pageVisible()) return;
 			const busy = [...known.values()].some((s) => s === "active" || s === "compacting");
 			timer = setTimeout(poll, ms ?? (busy ? 2e3 : 5e3));
 		};
@@ -1513,6 +1436,10 @@ function createComposer({ client, ctx }) {
 			emit();
 			schedule();
 		}
+		const visibilityChanged = () => {
+			if (pageVisible()) for (const a of asked.values()) a.at = Date.now();
+			if (!polling) schedule(0);
+		};
 		return {
 			scope: () => "thread",
 			state(agent, place) {
@@ -1552,10 +1479,16 @@ function createComposer({ client, ctx }) {
 			},
 			subscribe(listener) {
 				listeners.add(listener);
-				if (listeners.size === 1) schedule();
+				if (listeners.size === 1) {
+					stopWatching = onVisibility(visibilityChanged);
+					schedule();
+				}
 				return () => {
 					listeners.delete(listener);
-					if (!listeners.size) schedule();
+					if (!listeners.size) {
+						stopWatching();
+						schedule();
+					}
 				};
 			}
 		};
@@ -1572,172 +1505,18 @@ function createComposer({ client, ctx }) {
 	};
 }
 
-// plugin/src/activity.js
-function parseFrame(record) {
-	try {
-		const f = JSON.parse(record.plaintext);
-		return f && typeof f === "object" ? f : void 0;
-	} catch {
-		return;
-	}
-}
-function promptRequest(text) {
-	const contents = [...text.matchAll(/^Content: ([\s\S]*?)\nTags: /gm)].map((m) => m[1]);
-	if (contents.length) return contents[contents.length - 1].trim();
-	return text.trim().split("\n").slice(-3).join("\n");
-}
-function buildTurns(records, agent) {
-	const turns = /* @__PURE__ */ new Map();
-	for (const record of records) {
-		if (record.agent !== agent) continue;
-		const f = parseFrame(record);
-		if (!f?.turnId) continue;
-		let t = turns.get(f.turnId);
-		if (!t) {
-			t = {
-				id: f.turnId,
-				channelId: f.channelId,
-				at: Date.parse(f.startedAt || f.timestamp) || record.createdAt * 1e3,
-				request: "",
-				reply: "",
-				tools: /* @__PURE__ */ new Map(),
-				outcome: void 0,
-				ended: false,
-				promptIds: /* @__PURE__ */ new Set()
-			};
-			turns.set(f.turnId, t);
-		}
-		t.channelId ||= f.channelId;
-		const m = f.payload;
-		if (f.kind === "turn_completed") t.ended = true;
-		if (f.kind === "turn_error" || f.kind === "agent_panic") {
-			t.ended = true;
-			t.outcome = "error";
-		}
-		if (!m || typeof m !== "object") continue;
-		if (f.kind === "acp_write" && m.method === "session/prompt") {
-			const text = (m.params?.prompt ?? []).map((b) => b?.text ?? "").join("\n");
-			t.request = promptRequest(text) || t.request;
-			if (m.id !== void 0) t.promptIds.add(m.id);
-		} else if (f.kind === "acp_read" && m.method === "session/update") {
-			const u = m.params?.update ?? {};
-			if (u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") t.reply += u.content.text ?? "";
-			else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
-				const prev = t.tools.get(u.toolCallId) ?? {
-					title: "",
-					status: "pending",
-					kind: ""
-				};
-				t.tools.set(u.toolCallId, {
-					title: u.title || prev.title || u.kind || "tool",
-					status: u.status || prev.status,
-					kind: u.kind || prev.kind
-				});
-			}
-		} else if (f.kind === "acp_read" && m.id !== void 0 && !m.method && t.promptIds.has(m.id)) t.outcome = m.error ? "error" : m.result?.stopReason ?? t.outcome;
-	}
-	return [...turns.values()].sort((a, b) => b.at - a.at);
-}
-const OUTCOME = {
-	end_turn: "done",
-	cancelled: "stopped",
-	max_tokens: "hit token limit",
-	refusal: "refused",
-	error: "failed"
-};
-function createActivity({ React, ctx, uiKit, relay = ctx.reflect?.get?.("relay") }) {
-	const { h, Note } = uiKit;
-	function useActivity() {
-		const snap = React.useSyncExternalStore(relay?.subscribe ?? (() => () => {}), relay?.snapshot ?? (() => void 0));
-		const activity = snap?.session?.agentActivity;
-		const data = React.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.snapshot ?? (() => void 0));
-		return {
-			status: snap?.status,
-			data
-		};
-	}
+//#endregion
+//#region plugin/src/activity.js
+function createActivity({ React, ctx }) {
 	function ActivityTab(props) {
-		let Published;
-		try {
-			Published = ctx.reflect.get("publishedActivity")?.component;
-		} catch {}
-		return typeof Published === "function" ? h(Published, props) : h(OwnActivityTab, props);
+		const Published = ctx.reflect.get("publishedActivity")?.component;
+		return Published ? React.createElement(Published, props) : null;
 	}
-	function OwnActivityTab({ agent, conversation, openConversation }) {
-		const [all, setAll] = React.useState(false);
-		const [open, setOpen] = React.useState(() => /* @__PURE__ */ new Set());
-		const { status, data } = useActivity();
-		const turns = React.useMemo(() => data?.records ? buildTurns(data.records, agent.pubkey) : [], [data?.records, agent.pubkey]);
-		if (!relay) return h(Note, null, "Activity isn't available in this version of Buzz.");
-		if (status !== "ready" || !data) return h(Note, null, "Activity shows once Buzz is connected.");
-		if (data.status === "unavailable" || data.status === "disabled") return h(Note, null, "This community doesn't deliver agent activity here.");
-		const here = !all && conversation ? turns.filter((t) => t.channelId === conversation.channelId) : turns;
-		const fmt = (ms) => new Date(ms).toLocaleString([], {
-			month: "short",
-			day: "numeric",
-			hour: "2-digit",
-			minute: "2-digit"
-		});
-		return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-3)"
-		} }, h(Note, null, "Turns this agent published to you since Buzz connected (the relay doesn't keep older activity)." + (data.trimmed ? ` ${data.trimmed} older records were dropped.` : "")), conversation && h("label", { style: {
-			display: "flex",
-			gap: "var(--space-2)",
-			alignItems: "center"
-		} }, h("input", {
-			type: "checkbox",
-			checked: all,
-			onChange: (e) => setAll(e.target.checked)
-		}), "All conversations"), here.length === 0 && h(Note, null, conversation && !all ? "No activity in this conversation yet." : "No activity yet."), ...here.slice(0, 50).map((t) => {
-			const expanded = open.has(t.id);
-			const tools = [...t.tools.values()];
-			const state = t.outcome ? OUTCOME[t.outcome] ?? t.outcome : t.ended ? "ended" : "working…";
-			return h("section", {
-				key: t.id,
-				className: "ui-card",
-				style: {
-					padding: "var(--space-2) var(--space-3)",
-					display: "grid",
-					gap: "var(--space-1)"
-				}
-			}, h("div", { style: {
-				display: "flex",
-				gap: "var(--space-2)",
-				alignItems: "baseline",
-				flexWrap: "wrap"
-			} }, h("strong", null, fmt(t.at)), h("span", { className: "text-secondary" }, state), tools.length > 0 && h("span", { className: "text-secondary" }, `· ${tools.length} tool call${tools.length === 1 ? "" : "s"}`), openConversation && t.channelId && h("button", {
-				type: "button",
-				style: { marginLeft: "auto" },
-				onClick: () => openConversation(t.channelId)
-			}, "Open chat")), t.request && h("div", { style: { whiteSpace: "pre-wrap" } }, h("span", { className: "text-secondary" }, "Asked: "), t.request.slice(0, 400)), h("button", {
-				type: "button",
-				style: { justifySelf: "start" },
-				onClick: () => setOpen((prev) => {
-					const next = new Set(prev);
-					next.has(t.id) ? next.delete(t.id) : next.add(t.id);
-					return next;
-				})
-			}, expanded ? "Hide steps" : "Show steps"), expanded && h("ol", { style: {
-				margin: 0,
-				paddingLeft: "1.25em",
-				display: "grid",
-				gap: 2
-			} }, ...tools.map((tool, i) => h("li", { key: i }, tool.title, " ", h("span", { className: "text-secondary" }, `(${tool.status})`))), tools.length === 0 && h("li", { className: "text-secondary" }, "No tool calls")), expanded && t.reply && h("div", { style: {
-				whiteSpace: "pre-wrap",
-				borderTop: "1px solid var(--border-standard)",
-				paddingTop: "var(--space-1)"
-			} }, h("span", { className: "text-secondary" }, "Agent's text: "), t.reply.slice(0, 2e3)));
-		}));
-	}
-	return {
-		ActivityTab,
-		OwnActivityTab,
-		useActivity
-	};
+	return { ActivityTab };
 }
 
-// plugin/src/attention.js
+//#endregion
+//#region plugin/src/attention.js
 const relative = (at) => {
 	if (!at) return "";
 	const secs = Math.round(Date.now() / 1e3 - at);
@@ -1795,7 +1574,8 @@ function createAttention({ React, client, ctx, Icon }) {
 			error
 		});
 		const listeners = /* @__PURE__ */ new Set();
-		let timer;
+		let stopPolling;
+		let shownAs = "";
 		const emit = () => {
 			for (const listener of [...listeners]) listener();
 		};
@@ -1823,8 +1603,20 @@ function createAttention({ React, client, ctx, Icon }) {
 			});
 		};
 		const changed = () => {
+			shownAs = "";
 			build();
 			emit();
+		};
+		const changedSince = () => {
+			const now = JSON.stringify([
+				view,
+				error,
+				busy,
+				Math.floor(Date.now() / 6e4)
+			]);
+			if (now === shownAs) return;
+			changed();
+			shownAs = now;
 		};
 		const refresh = async () => {
 			try {
@@ -1833,17 +1625,17 @@ function createAttention({ React, client, ctx, Icon }) {
 			} catch (e) {
 				error = String(e.message ?? e);
 			}
-			changed();
+			changedSince();
 		};
 		const subscribe = (listener) => {
 			listeners.add(listener);
 			if (listeners.size === 1) {
 				refresh();
-				timer = setInterval(refresh, 1e4);
+				stopPolling = whileVisible(refresh, 1e4);
 			}
 			return () => {
 				listeners.delete(listener);
-				if (!listeners.size) clearInterval(timer);
+				if (!listeners.size) stopPolling();
 			};
 		};
 		const toggle = async () => {
@@ -1934,7 +1726,8 @@ function createAttention({ React, client, ctx, Icon }) {
 	};
 }
 
-// plugin/src/recovery.js
+//#endregion
+//#region plugin/src/recovery.js
 /** Runtimes the native runner drives: a backup must be one of these (whatever the harness). */
 const NATIVE_RUNTIMES = Object.freeze([
 	"claude",
@@ -2057,39 +1850,48 @@ function summarizeRecoveryStatus(status, now = Date.now()) {
 		failovers
 	};
 }
+/** Nothing to redraw: the same status, whose times still read as they did when it was drawn. */
+const looksTheSame = (drawn, status) => !drawn.error && JSON.stringify(drawn.status) === JSON.stringify(status) && JSON.stringify(summarizeRecoveryStatus(status, drawn.shownAt)) === JSON.stringify(summarizeRecoveryStatus(status));
 /** `recovery.status` for an agent: loaded once; refreshed every 15s only while something is held, queued or failed over. */
 function useRecoveryStatus(React, client, pubkey, enabled = true) {
 	const [state, setState] = React.useState({
 		status: void 0,
 		error: ""
 	});
-	const [revision, setRevision] = React.useState(0);
+	const read = React.useRef(() => {});
 	React.useEffect(() => {
 		if (!enabled || !pubkey) return void 0;
-		const controller = new AbortController();
-		client.call("recovery.status", { pubkey }, { signal: controller.signal }).then((status) => !controller.signal.aborted && setState({
-			status,
-			error: ""
-		}), (e) => !controller.signal.aborted && setState((prev) => ({
-			status: prev.status,
-			error: String(e.message ?? e)
-		})));
-		return () => controller.abort();
+		let controller;
+		read.current = () => {
+			controller?.abort();
+			const { signal } = controller = new AbortController();
+			client.call("recovery.status", { pubkey }, { signal }).then((status) => !signal.aborted && setState((prev) => looksTheSame(prev, status) ? prev : {
+				status,
+				error: "",
+				shownAt: Date.now()
+			}), (e) => !signal.aborted && setState((prev) => ({
+				...prev,
+				error: String(e.message ?? e)
+			})));
+		};
+		read.current();
+		return () => {
+			controller.abort();
+			read.current = () => {};
+		};
 	}, [
 		client,
 		pubkey,
-		enabled,
-		revision
+		enabled
 	]);
 	const active = summarizeRecoveryStatus(state.status).active;
 	React.useEffect(() => {
 		if (!enabled || !active) return void 0;
-		const timer = setInterval(() => setRevision((r) => r + 1), POLL_MS);
-		return () => clearInterval(timer);
+		return whileVisible(() => read.current(), POLL_MS);
 	}, [enabled, active]);
 	return {
 		...state,
-		refresh: () => setRevision((r) => r + 1),
+		refresh: () => read.current(),
 		setStatus: (status) => setState({
 			status,
 			error: ""
@@ -2207,84 +2009,6 @@ function BackupModelPicker({ React, ui, client, runtime, profile, machineId, val
 		onChange
 	});
 }
-/** SettingsGroup / PreferenceRow / Button stand-ins on this plugin's own kit (a Buzz without agentUi). */
-function plainUi(React, uiKit) {
-	const h = React.createElement;
-	return {
-		SettingsGroup: ({ children }) => h("div", { style: {
-			display: "grid",
-			gap: "var(--space-2)"
-		} }, children),
-		PreferenceRow: ({ title, subtitle, trailing }) => h("div", { style: {
-			display: "flex",
-			gap: "var(--space-3)",
-			alignItems: "center",
-			justifyContent: "space-between"
-		} }, h("div", { style: {
-			display: "grid",
-			gap: "var(--space-1)"
-		} }, h("span", { style: { fontWeight: 600 } }, title), subtitle && h(uiKit.Note, null, subtitle)), trailing),
-		Button: ({ size: _size, children, ...props }) => h("button", {
-			type: "button",
-			...props
-		}, children)
-	};
-}
-/** The same fields with this plugin's own controls (a Buzz without agentUi). */
-function OwnQuotaRecoveryRows({ React, uiKit, client, draft, onChange, disabled, serverInfo, harness = "acp", machineId = "" }) {
-	const { h, Row, Select, Note } = uiKit;
-	const value = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
-	const isGuest = serverInfo?.role === "guest";
-	const hermesBackup = value.backupRuntime === "hermes" && (draft.runner || "host") === "host" && !isGuest;
-	const set = (patch) => onChange(normalizeRecoveryDraft({
-		...value,
-		...patch
-	}, draft.runtime));
-	return h(React.Fragment, null, h(Row, {
-		label: "Auto-resume after quota reset",
-		hint: AUTO_SUBTITLE
-	}, h("input", {
-		type: "checkbox",
-		checked: value.autoResume,
-		disabled,
-		"aria-label": "Auto-resume after quota reset",
-		onChange: (e) => set({ autoResume: e.target.checked })
-	})), h(Row, {
-		label: "Backup runtime on quota hold",
-		hint: BACKUP_SUBTITLE
-	}, h(Select, {
-		value: value.backupRuntime,
-		disabled,
-		options: backupOptions({
-			primary: draft.runtime,
-			serverInfo
-		}),
-		onChange: (backupRuntime) => set({
-			backupRuntime,
-			backupModel: "",
-			backupProfile: ""
-		})
-	})), hermesBackup && h(Row, { label: "Backup Hermes profile" }, h(ProfileField, {
-		React,
-		client,
-		machineId,
-		value: value.backupProfile,
-		disabled,
-		onChange: (backupProfile) => set({
-			backupProfile,
-			backupModel: ""
-		})
-	})), value.backupRuntime && h(Row, { label: "Backup model" }, h(ModelField, {
-		React,
-		client,
-		machineId,
-		runtime: value.backupRuntime,
-		profile: hermesBackup ? value.backupProfile : "",
-		value: value.backupModel,
-		disabled,
-		onChange: (backupModel) => set({ backupModel })
-	})), harness !== "native" && h(Note, null, HARNESS_HINT));
-}
 const TONE_STYLE = {
 	ok: { color: "var(--text-success, var(--text-secondary))" },
 	warning: { color: "var(--text-warning, #b45309)" },
@@ -2296,7 +2020,7 @@ function RecoveryStatusCard({ React, ui, status, error = "", busy = "", onReleas
 	const h = React.createElement;
 	const summary = summarizeRecoveryStatus(status, now);
 	if (compact && !summary.active) return null;
-	const Button = ui?.Button ?? "button";
+	const { Button } = ui;
 	const badge = h("span", {
 		className: "text-body-sm",
 		"data-recovery-tone": summary.tone,
@@ -2369,7 +2093,8 @@ function recoveryActions({ client, pubkey, recovery, setBusy, setError }) {
 	};
 }
 
-// plugin/src/schedulers.js
+//#endregion
+//#region plugin/src/schedulers.js
 const SCHEDULERS_TITLE = "Allow runtime schedulers";
 const SCHEDULERS_WARNING = "Off by default. When on, this agent may use its runtime's own scheduler (Claude CronCreate/ScheduleWakeup, Antigravity schedule, Hermes cronjob). Those schedules are invisible in Buzz and die with the runtime process; Attention is the visible alternative. Saving restarts the agent.";
 /** Whether the switch is offered: never to guests, and only for host agents (sandboxed agents always block). */
@@ -2402,26 +2127,9 @@ function RuntimeSchedulerRows({ React, ui, draft, onChange, disabled, serverInfo
 		})
 	});
 }
-/** The same row with this plugin's own controls (a Buzz without agentUi). */
-function OwnRuntimeSchedulerRows({ uiKit, draft, onChange, disabled, serverInfo, denials }) {
-	const { h, Row } = uiKit;
-	if (!schedulersOffered(draft, serverInfo)) return formatDenials(denials) ? h(Row, {
-		label: "Runtime schedulers",
-		hint: formatDenials(denials)
-	}) : null;
-	return h(Row, {
-		label: SCHEDULERS_TITLE,
-		hint: subtitleOf(draft, denials)
-	}, h("input", {
-		type: "checkbox",
-		checked: draft.allowRuntimeSchedulers === true,
-		disabled,
-		"aria-label": SCHEDULERS_TITLE,
-		onChange: (e) => onChange(e.target.checked)
-	}));
-}
 
-// plugin/src/mcp.js
+//#endregion
+//#region plugin/src/mcp.js
 const NONE = Object.freeze({});
 const noSubscribe = () => () => {};
 /** Whether `error` says the host has no mcp.* RPCs yet (a buzz-host before them). */
@@ -2550,34 +2258,28 @@ function createMcpSection({ React, client }) {
 			role: "status",
 			className: "m-0 text-body-sm text-secondary"
 		}, "Loading MCP servers…");
-		return h(ui.AgentMcpServers, {
+		return h("div", { style: { marginTop: "calc(-1 * var(--space-section-gap))" } }, h(ui.AgentMcpServers, {
 			agent,
 			capability,
 			backend,
 			restartAgent
-		});
+		}));
 	}
 	return { McpServersSection };
 }
 
-// plugin/src/type.js
+//#endregion
+//#region plugin/src/type.js
 /** What Settings sends for allowRuntimeSchedulers: nothing for guests; off whenever the agent can't use it. */
 const schedulersPatch = (draft, serverInfo) => serverInfo?.role === "guest" ? {} : { allowRuntimeSchedulers: schedulersOffered(draft, serverInfo) && draft.allowRuntimeSchedulers === true };
 const schedulersChanged = (draft, loaded) => draft.allowRuntimeSchedulers === true !== (loaded.allowRuntimeSchedulers === true);
-function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab, shareAccess, machineSharing, hostedModels, hostedSessions, savePick }) {
-	const { h, Row, Select, Area, Note, control } = uiKit;
+function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab, shareAccess, onShared, machineSharing, hostedModels, hostedSessions, savePick }) {
+	const { h } = uiKit;
 	const runtimeOptions = RUNTIMES.map((r) => ({
 		value: r.id,
 		label: r.title
 	}));
-	const agentUi = () => {
-		try {
-			const value = ctx.reflect?.get?.("agentUi");
-			return value?.version >= 1 ? value : void 0;
-		} catch {
-			return;
-		}
-	};
+	const agentUi = () => ctx.reflect.get("agentUi");
 	const one = (options) => [{
 		label: "",
 		options
@@ -2614,18 +2316,31 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			`${concurrency} parallel`
 		].filter(Boolean).join(" · ");
 	}
+	/** One line naming the Advanced settings, for their collapsed row. */
+	function advancedSummary(draft, { serverInfo, denials }) {
+		const offered = schedulersOffered(draft, serverInfo);
+		return [
+			(draft.runner || "host") === "host" ? "Runs on host" : "Runs in a Docker sandbox",
+			offered && `Runtime schedulers ${draft.allowRuntimeSchedulers === true ? "allowed" : "blocked"}`,
+			formatDenials(denials).replace(/\.$/, "")
+		].filter(Boolean).join(" · ");
+	}
 	/**
 	* Harness, Hermes profile, Model, Concurrency, Access and Runner rows, for a
 	* SettingsGroup. With `collapsible` (the Create popup), only Harness and
 	* Model show; the rest sit behind a "More options" row whose subtitle names
 	* their current values, so the defaults stay visible without crowding.
 	* An existing agent splits them: `part: "identity"` is Harness, Hermes
-	* profile and Model (the Identity tab); `part: "operations"` is
-	* Concurrency, Access and Runner (the Settings tab).
+	* profile and Model (the Identity tab); on the Settings tab,
+	* `part: "operations"` is Concurrency and Access, and `part: "advanced"` is
+	* Runner.
+	*
+	* Share access (the agent's profile) picks people, so "Specific people" is
+	* a choice here only for an agent that has some: `people` is its saved list.
 	*/
-	function RuntimeRows({ ui, draft, onChange, disabled, serverInfo, machineId = "", collapsible = false, part = "all" }) {
+	function RuntimeRows({ ui, draft, onChange, disabled, serverInfo, machineId = "", collapsible = false, part = "all", people = [] }) {
 		const [expanded, setExpanded] = React.useState(false);
-		const showIdentity = part !== "operations";
+		const showIdentity = part === "all" || part === "identity";
 		const isGuest = serverInfo?.role === "guest";
 		const canUseHost = !isGuest || serverInfo?.limits?.allowHostDesktop === true;
 		const effective = isGuest ? applyGuestConstraints(draft, serverInfo) : draft;
@@ -2636,6 +2351,8 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		const choice = modelChoices(models);
 		const respondTo = effective.respondTo || "owner-only";
 		const showMore = part !== "identity" && (!collapsible || expanded);
+		const showOperations = showMore && part !== "advanced";
+		const accessHint = [shareAccess && (part === "all" ? "Once it's created, add people with Share access on its profile." : "Add or remove people with Share access on its profile."), sharedWithPeople(respondTo) && (effective.runner || "host") === "host" && "This agent runs on the host: people you share it with can run commands on this computer as you."].filter(Boolean).join(" ");
 		const runnerChoices = canUseHost ? RUNNERS.map((r) => ({
 			value: r.id,
 			label: r.title
@@ -2705,7 +2422,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				"aria-expanded": showMore,
 				onClick: () => setExpanded((v) => !v)
 			}, showMore ? "Hide" : "Change")
-		}), collapsible && showMore && profileRow, showMore && h(ui.Select, {
+		}), collapsible && showMore && profileRow, showOperations && h(ui.Select, {
 			label: "Parallel conversations",
 			variant: "preference",
 			value: String(effective.concurrency ?? (isGuest ? serverInfo?.limits?.maxConcurrency ?? 2 : 4)),
@@ -2715,46 +2432,29 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				...effective,
 				concurrency: Number(v) || 4
 			})
-		}), showMore && h(ui.Select, {
+		}), showOperations && h(ui.Select, {
 			label: "Who can talk to this agent",
 			variant: "preference",
 			value: respondTo,
 			disabled,
-			groups: one(RESPOND_TO_OPTIONS),
+			...accessHint ? { description: accessHint } : {},
+			groups: one(accessOptions(people, respondTo)),
 			onValueChange: (nextMode) => onChange({
 				...applyRespondToChange(effective, nextMode),
+				...nextMode === "allowlist" ? { respondToAllowlist: people } : {},
 				...!canUseHost ? {
 					runner: "docker",
 					profile: ""
-				} : isGuest ? { profile: "" } : {},
-				allowlistText: nextMode === "allowlist" ? effective.allowlistText ?? formatAllowlistText(effective.respondToAllowlist) : ""
+				} : isGuest ? { profile: "" } : {}
 			})
-		}), showMore && h(ui.Select, {
+		}), showMore && part !== "operations" && h(ui.Select, {
 			label: "Sandbox runner",
 			variant: "preference",
 			value: effective.runner || (canUseHost ? "host" : "docker"),
 			disabled: disabled || !canUseHost,
-			...!canUseHost ? { description: "Guest accounts always run agents in an isolated Docker sandbox." } : sharedWithPeople(respondTo) && (effective.runner || "host") === "host" ? { description: "This agent runs on the host: people you share it with can run commands on this computer as you." } : {},
+			...!canUseHost ? { description: "Guest accounts always run agents in an isolated Docker sandbox." } : {},
 			groups: one(runnerChoices),
 			onValueChange: (nextRunner) => onChange(applyRunnerChange(effective, nextRunner))
-		}));
-	}
-	function AllowlistField({ draft, onChange, disabled }) {
-		if ((draft.respondTo || "owner-only") !== "allowlist") return null;
-		const text = draft.allowlistText ?? formatAllowlistText(draft.respondToAllowlist);
-		return h(Row, {
-			label: "Allowed pubkeys",
-			hint: "64-character hex pubkeys (one per line or comma-separated). Owner is always included."
-		}, h(Area, {
-			rows: 4,
-			value: text,
-			disabled,
-			placeholder: "01234567...\n...",
-			onChange: (e) => onChange({
-				...draft,
-				allowlistText: e.target.value,
-				respondToAllowlist: parseAllowlistText(e.target.value)
-			})
 		}));
 	}
 	/** What an agent runs with, read from buzz-host. */
@@ -2799,17 +2499,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			agent,
 			harnessControl
 		});
-		if (!ui) return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-3)"
-		} }, harnessControl, h(CreateFields, {
-			config: draft,
-			onChange,
-			disabled,
-			part: "runtime",
-			serverInfo
-		}));
-		return h("div", { className: "grid gap-2" }, h(ui.SettingsGroup, null, harnessControl, h(RuntimeRows, {
+		return h(ui.SettingsGroup, null, harnessControl, h(RuntimeRows, {
 			ui,
 			draft,
 			onChange,
@@ -2817,25 +2507,13 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			serverInfo,
 			machineId,
 			collapsible: true
-		})), h(AllowlistField, {
-			draft,
-			onChange,
-			disabled
 		}));
 	}
 	function RunsWith({ ui, agent, harnessControl }) {
 		const text = useRunsWith(agent.pubkey);
-		const hint = "Unchanged by this review; change it in the agent's Settings tab.";
-		if (!ui) return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-3)"
-		} }, harnessControl, h(Row, {
-			label: "Runs with",
-			hint
-		}, h(Note, null, text)));
 		return h(ui.SettingsGroup, null, harnessControl, h(ui.PreferenceRow, {
 			title: "Runs with",
-			subtitle: hint,
+			subtitle: "Unchanged by this review; change it in the agent's Settings tab.",
 			trailing: h("span", { className: "text-body-sm text-secondary" }, text)
 		}));
 	}
@@ -2847,139 +2525,31 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			instructions
 		});
 		if (agent && proposal) {
-			if (proposal.instructions === void 0) return ui ? h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
+			if (proposal.instructions === void 0) return h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
 				title: "Instructions",
 				subtitle: "Unchanged by this proposal."
-			})) : h(Row, { label: "Instructions" }, h(Note, null, "Unchanged by this proposal."));
-			return ui ? h(ui.AgentInstructions, {
+			}));
+			return h(ui.AgentInstructions, {
 				value: draft.instructions,
 				disabled,
 				description: "Proposed; edit before saving if you like.",
 				onChange: set
-			}) : h(Row, {
-				label: "Instructions",
-				hint: "Proposed; edit before saving if you like."
-			}, h(Area, {
-				value: draft.instructions,
-				disabled,
-				placeholder: "No instructions",
-				onChange: (e) => set(e.target.value)
-			}));
+			});
 		}
 		if (agent) return null;
-		return ui ? h(ui.AgentInstructions, {
+		return h(ui.AgentInstructions, {
 			creation: true,
 			value: draft.instructions,
 			disabled,
 			onChange: set
-		}) : h(CreateFields, {
-			config,
-			onChange,
-			disabled,
-			part: "instructions"
 		});
-	}
-	/** This plugin's own fields, for a Buzz without agentUi. */
-	function CreateFields({ config, onChange, disabled, part, serverInfo: passedServerInfo }) {
-		const { info: fetchedInfo } = useServerInfo(React, client);
-		const serverInfo = passedServerInfo ?? fetchedInfo;
-		const isGuest = serverInfo?.role === "guest";
-		const canUseHost = !isGuest || serverInfo?.limits?.allowHostDesktop === true;
-		const draft = isGuest ? applyGuestConstraints(asConfig(config), serverInfo) : asConfig(config);
-		const change = (patch) => onChange(isGuest ? applyGuestConstraints({
-			...draft,
-			...patch
-		}, serverInfo) : {
-			...draft,
-			...patch
-		});
-		if (part === "instructions") return h(Row, { label: "Instructions" }, h(Area, {
-			value: draft.instructions,
-			disabled,
-			placeholder: "What should this agent do?",
-			onChange: (e) => change({ instructions: e.target.value })
-		}));
-		return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-3)"
-		} }, h(Row, {
-			label: "Harness",
-			hint: "Runs on the server with buzz-acp; uses that machine's sign-ins."
-		}, h(Select, {
-			value: draft.runtime,
-			disabled,
-			options: runtimeOptionsFor(serverInfo),
-			onChange: (runtime) => change({
-				runtime,
-				model: "",
-				profile: ""
-			})
-		})), !isGuest && draft.runtime === "hermes" && (draft.runner || "host") === "host" && h(Row, {
-			label: "Hermes profile",
-			hint: "Which Hermes home runs this agent: its config, memory, skills and provider."
-		}, h(ProfileField, {
-			React,
-			client,
-			value: draft.profile,
-			disabled,
-			onChange: (profile) => change({ profile })
-		})), h(Row, { label: "Model" }, h(ModelField, {
-			React,
-			client,
-			runtime: draft.runtime,
-			profile: !isGuest && (draft.runner || "host") === "host" ? draft.profile : "",
-			value: draft.model,
-			disabled,
-			onChange: (model) => change({ model })
-		})), h(Row, {
-			label: "Parallel conversations",
-			hint: "How many chats or threads this agent can answer at once."
-		}, h(Select, {
-			value: String(draft.concurrency ?? 4),
-			disabled,
-			options: concurrencyOptionsFor(serverInfo),
-			onChange: (v) => change({ concurrency: Number(v) || 4 })
-		})), h(Row, {
-			label: "Who can talk to this agent",
-			hint: "Also under Share access on the agent's profile."
-		}, h(Select, {
-			value: draft.respondTo || "owner-only",
-			disabled,
-			options: RESPOND_TO_OPTIONS,
-			onChange: (nextMode) => onChange({
-				...applyRespondToChange(draft, nextMode),
-				...!canUseHost ? {
-					runner: "docker",
-					profile: ""
-				} : isGuest ? { profile: "" } : {},
-				allowlistText: nextMode === "allowlist" ? draft.allowlistText ?? formatAllowlistText(draft.respondToAllowlist) : ""
-			})
-		})), h(AllowlistField, {
-			draft,
-			onChange,
-			disabled
-		}), h(Row, {
-			label: "Sandbox runner",
-			hint: !canUseHost ? "Guest accounts always run agents in an isolated Docker sandbox." : sharedWithPeople(draft.respondTo) && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
-		}, h(Select, {
-			value: draft.runner || (canUseHost ? "host" : "docker"),
-			disabled: disabled || !canUseHost,
-			options: canUseHost ? RUNNERS.map((r) => ({
-				value: r.id,
-				label: r.title
-			})) : RUNNERS.filter((r) => r.id !== "host").map((r) => ({
-				value: r.id,
-				label: r.title
-			})),
-			onChange: (nextRunner) => onChange(applyRunnerChange(draft, nextRunner))
-		})));
 	}
 	function SettingsTab(props) {
 		const ui = agentUi();
-		return ui ? h(NativeSettings, {
+		return ui ? h(AgentSettings, {
 			...props,
 			ui
-		}) : h(OwnSettings, props);
+		}) : null;
 	}
 	/** The agent's saved settings and instructions on buzz-host. */
 	function useHosted(pubkey) {
@@ -2999,7 +2569,6 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				runner: s.runner || "host",
 				respondTo: s.respondTo || "owner-only",
 				respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
-				allowlistText: formatAllowlistText(s.respondToAllowlist),
 				harness: harnessFor(s),
 				quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
 				allowRuntimeSchedulers: s.allowRuntimeSchedulers === true,
@@ -3016,7 +2585,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			retry: () => setRevision((r) => r + 1)
 		};
 	}
-	function NativeSettings({ ui, agent, settingsSection, settingsContent, settingsHost }) {
+	function AgentSettings({ ui, agent, settingsSection, settingsContent, settingsHost }) {
 		const pubkey = agent.pubkey;
 		const form = React.useId();
 		const machineId = agentMachineId(agent);
@@ -3030,7 +2599,31 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 		const recovery = useRecoveryStatus(React, client, pubkey, true);
 		const [recoveryBusy, setRecoveryBusy] = React.useState("");
 		const [recoveryError, setRecoveryError] = React.useState("");
-		React.useEffect(() => setDraft(loaded), [loaded]);
+		const [advanced, setAdvanced] = React.useState(false);
+		const keepDraft = React.useRef(false);
+		React.useEffect(() => {
+			if (keepDraft.current) keepDraft.current = false;
+			else setDraft(loaded);
+		}, [loaded]);
+		React.useEffect(() => {
+			if (!loaded) return void 0;
+			return onShared?.((shared) => {
+				if (shared.pubkey !== pubkey) return;
+				const access = {
+					respondTo: shared.respondTo,
+					respondToAllowlist: shared.respondToAllowlist
+				};
+				keepDraft.current = true;
+				setLoaded((value) => ({
+					...value,
+					...access
+				}));
+				setDraft((value) => value && {
+					...value,
+					...access
+				});
+			});
+		}, [pubkey, loaded]);
 		const runtimeSide = settingsSection === "runtime";
 		const recoveryCard = (compact) => h(RecoveryStatusCard, {
 			React,
@@ -3085,10 +2678,9 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			setNotice("Saved. The agent restarted with the new settings.");
 		};
 		if (runtimeSide) {
-			const host = client.snapshot().url.replace(/^wss:\/\//, "").replace(/:\d+$/, "");
-			const draftAllowlist = parseAllowlistText(draft.allowlistText ?? draft.respondToAllowlist);
-			const loadedAllowlist = parseAllowlistText(loaded.respondToAllowlist);
-			const dirty = (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || (draft.respondTo || "owner-only") !== (loaded.respondTo || "owner-only") || draftAllowlist.join(",") !== loadedAllowlist.join(",") || recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery) || schedulersChanged(draft, loaded);
+			const host = machinePlace(machineById(machineId) ?? client.machineFor?.(pubkey));
+			const access = accessPatch(draft, loaded);
+			const dirty = (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || Boolean(access.respondTo) || recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery) || schedulersChanged(draft, loaded);
 			const qr = normalizeRecoveryDraft(draft.quotaRecovery, loaded.runtime);
 			const savedRecovery = {
 				...qr,
@@ -3100,8 +2692,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 					pubkey,
 					concurrency: draft.concurrency ?? 4,
 					runner: draft.runner || "host",
-					respondTo: draft.respondTo || "owner-only",
-					respondToAllowlist: draftAllowlist,
+					...access,
 					quotaRecovery: savedRecovery,
 					...schedulersPatch(draft, serverInfo)
 				});
@@ -3109,15 +2700,19 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				saved({
 					concurrency: draft.concurrency ?? 4,
 					runner: draft.runner || "host",
-					respondTo: draft.respondTo || "owner-only",
-					respondToAllowlist: draftAllowlist,
-					allowlistText: formatAllowlistText(draftAllowlist),
+					...access,
 					quotaRecovery: savedRecovery,
 					allowRuntimeSchedulers: schedulersPatch(draft, serverInfo).allowRuntimeSchedulers ?? loaded.allowRuntimeSchedulers,
 					...(draft.runner || "host") !== "host" ? { profile: "" } : {}
 				}, status);
 			});
-			return h("div", { className: "grid gap-4" }, messages, h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
+			return h("div", { className: "grid gap-4" }, messages, h(McpServersSection, {
+				ui,
+				agent,
+				machineId,
+				where: machineLabel(agent) || host,
+				label: RUNTIMES.find((r) => r.id === loaded.runtime)?.title ?? loaded.runtime
+			}), h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
 				title: "Server",
 				subtitle: `buzz-host on ${host}`,
 				trailing: h("span", { className: "text-body-sm text-secondary" }, `Service ${loaded.status}`)
@@ -3170,12 +2765,9 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				disabled: !!busy,
 				onChange: setDraft,
 				serverInfo,
-				machineId
-			})), h(AllowlistField, {
-				draft,
-				disabled: !!busy,
-				onChange: setDraft
-			}), heading("Usage limits"), recoveryCard(false), h(ui.SettingsGroup, null, h(QuotaRecoveryRows, {
+				machineId,
+				people: loaded.respondToAllowlist
+			})), heading("Usage limits"), recoveryCard(false), h(ui.SettingsGroup, null, h(QuotaRecoveryRows, {
 				React,
 				ui,
 				client,
@@ -3188,7 +2780,26 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 					...draft,
 					quotaRecovery
 				})
-			})), heading("Runtime schedulers"), h(ui.SettingsGroup, null, h(RuntimeSchedulerRows, {
+			})), h(ui.SettingsGroup, null, h(ui.PreferenceRow, {
+				title: "Advanced",
+				...advanced ? {} : { subtitle: advancedSummary(draft, {
+					serverInfo,
+					denials: loaded.schedulerDenials
+				}) },
+				trailing: h(ui.Button, {
+					size: "sm",
+					"aria-expanded": advanced,
+					onClick: () => setAdvanced((v) => !v)
+				}, advanced ? "Hide" : "Show")
+			}), advanced && h(RuntimeRows, {
+				ui,
+				draft,
+				part: "advanced",
+				disabled: !!busy,
+				onChange: setDraft,
+				serverInfo,
+				machineId
+			}), advanced && h(RuntimeSchedulerRows, {
 				React,
 				ui,
 				draft,
@@ -3204,13 +2815,7 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 				saving: busy === "save",
 				dirty,
 				disabled: !dirty || !!busy
-			})), h(McpServersSection, {
-				ui,
-				agent,
-				machineId,
-				where: machineLabel(agent) || host,
-				label: RUNTIMES.find((r) => r.id === loaded.runtime)?.title ?? loaded.runtime
-			}), settingsContent);
+			})), settingsContent);
 		}
 		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || (draft.effort || "") !== (loaded.effort || "") || draft.profile !== loaded.profile;
 		const instructionsChanged = draft.instructions !== loaded.instructions;
@@ -3271,300 +2876,12 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			disabled: !dirty || !!busy
 		}));
 	}
-	/** Quota recovery status on this plugin's own controls (a Buzz without agentUi). */
-	function OwnRecoveryCard({ pubkey }) {
-		const recovery = useRecoveryStatus(React, client, pubkey, true);
-		const [busy, setBusy] = React.useState("");
-		const [error, setError] = React.useState("");
-		return h(RecoveryStatusCard, {
-			React,
-			ui: plainUi(React, uiKit),
-			status: recovery.status,
-			error: error || recovery.error,
-			busy,
-			...recoveryActions({
-				client,
-				pubkey,
-				recovery,
-				setBusy,
-				setError
-			})
-		});
-	}
-	/** This plugin's own settings form, for a Buzz without agentUi. */
-	function OwnSettings({ agent, settingsSection, settingsContent }) {
-		if (settingsSection === "runtime") return settingsContent ?? null;
-		const machineId = agentMachineId(agent);
-		const { info: serverInfo } = useServerInfo(React, client, machineId);
-		const isGuest = serverInfo?.role === "guest";
-		const [loaded, setLoaded] = React.useState();
-		const [draft, setDraft] = React.useState();
-		const [busy, setBusy] = React.useState("");
-		const [error, setError] = React.useState("");
-		const [notice, setNotice] = React.useState("");
-		const [logs, setLogs] = React.useState();
-		const [revision, setRevision] = React.useState(0);
-		const pubkey = agent.pubkey;
-		React.useEffect(() => {
-			const controller = new AbortController();
-			const { signal } = controller;
-			setError("");
-			Promise.all([client.call("settings.get", { pubkey }, { signal }), client.call("instructions.get", { pubkey }, { signal })]).then(([s, i]) => {
-				if (signal.aborted) return;
-				const value = {
-					runtime: s.runtime,
-					model: s.model ?? "",
-					profile: s.profile ?? "",
-					concurrency: Number(s.concurrency) || 4,
-					runner: s.runner || "host",
-					respondTo: s.respondTo || "owner-only",
-					respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
-					allowlistText: formatAllowlistText(s.respondToAllowlist),
-					harness: harnessFor(s),
-					quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
-					allowRuntimeSchedulers: s.allowRuntimeSchedulers === true,
-					schedulerDenials: s.schedulerDenials ?? null,
-					instructions: i.instructions,
-					status: s.status
-				};
-				setLoaded(value);
-				setDraft(value);
-			}, (e) => !signal.aborted && setError(String(e.message ?? e)));
-			return () => controller.abort();
-		}, [pubkey, revision]);
-		const act = async (label, task) => {
-			setBusy(label);
-			setError("");
-			setNotice("");
-			try {
-				await task();
-			} catch (e) {
-				setError(String(e.message ?? e));
-			} finally {
-				setBusy("");
-			}
-		};
-		if (!draft) return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-3)"
-		} }, h(Note, { tone: error ? "error" : void 0 }, error || "Loading from buzz-host…"), error && h("button", {
-			type: "button",
-			onClick: () => setRevision((r) => r + 1)
-		}, "Retry"), !settingsSection && settingsContent);
-		const draftAllowlist = parseAllowlistText(draft.allowlistText ?? draft.respondToAllowlist);
-		const loadedAllowlist = parseAllowlistText(loaded.respondToAllowlist);
-		const runtimeChanged = draft.runtime !== loaded.runtime || draft.model.trim() !== loaded.model || draft.profile !== loaded.profile || (draft.concurrency ?? 4) !== loaded.concurrency || (draft.runner || "host") !== (loaded.runner || "host") || (draft.respondTo || "owner-only") !== (loaded.respondTo || "owner-only") || draftAllowlist.join(",") !== loadedAllowlist.join(",") || recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery) || schedulersChanged(draft, loaded);
-		const instructionsChanged = draft.instructions !== loaded.instructions;
-		const dirty = runtimeChanged || instructionsChanged;
-		const savedRecovery = (() => {
-			const qr = normalizeRecoveryDraft(draft.quotaRecovery, draft.runtime);
-			return {
-				...qr,
-				backupModel: qr.backupModel.trim(),
-				backupProfile: (draft.runner || "host") === "host" ? qr.backupProfile : ""
-			};
-		})();
-		const withRecovery = (next) => ({
-			...next,
-			quotaRecovery: normalizeRecoveryDraft(next.quotaRecovery, next.runtime)
-		});
-		const save = () => act("save", async () => {
-			if (instructionsChanged) await client.call("instructions.set", {
-				pubkey,
-				instructions: draft.instructions,
-				base: loaded.instructions
-			});
-			let status = loaded.status;
-			if (runtimeChanged) {
-				status = (await client.call("settings.set", {
-					pubkey,
-					runtime: draft.runtime,
-					model: draft.model.trim(),
-					profile: (draft.runner || "host") === "host" ? draft.profile : "",
-					concurrency: draft.concurrency ?? 4,
-					runner: draft.runner || "host",
-					respondTo: draft.respondTo || "owner-only",
-					respondToAllowlist: draftAllowlist,
-					quotaRecovery: savedRecovery,
-					...schedulersPatch(draft, serverInfo)
-				})).status;
-				invalidateCatalog(pubkey);
-			}
-			const value = {
-				...draft,
-				model: draft.model.trim(),
-				respondToAllowlist: draftAllowlist,
-				allowlistText: formatAllowlistText(draftAllowlist),
-				quotaRecovery: savedRecovery,
-				allowRuntimeSchedulers: schedulersPatch(draft, serverInfo).allowRuntimeSchedulers ?? loaded.allowRuntimeSchedulers,
-				status
-			};
-			setLoaded(value);
-			setDraft(value);
-			setNotice("Saved. The agent restarted with the new settings.");
-		});
-		return h("div", { style: {
-			display: "grid",
-			gap: "var(--space-4)"
-		} }, h(Note, null, (() => {
-			const machine = client.machineFor?.(pubkey);
-			const hostDisplay = (machine?.url || client.snapshot().url || "").replace(/^wss:\/\//, "");
-			return `Runs on ${machine?.name && machine.name !== "Remote machine" ? `${machine.name} (${hostDisplay})` : `buzz-host (${hostDisplay})`}${loaded.runtime === "hermes" ? ` · Hermes profile ${loaded.profile || "default"}` : ""} · service ${loaded.status}. Up to ${loaded.concurrency} parallel conversations.`;
-		})()), h(Row, { label: "Harness" }, h(Select, {
-			value: draft.runtime,
-			disabled: !!busy,
-			options: runtimeOptionsFor(serverInfo),
-			onChange: (runtime) => setDraft(withRecovery({
-				...draft,
-				runtime,
-				model: "",
-				profile: ""
-			}))
-		})), !isGuest && draft.runtime === "hermes" && (draft.runner || "host") === "host" && h(Row, {
-			label: "Hermes profile",
-			hint: `${"Which Hermes home runs this agent: its config, memory, skills and provider."} Changing it restarts the agent with that profile's memory.`
-		}, h(ProfileField, {
-			React,
-			client,
-			machineId,
-			value: draft.profile,
-			disabled: !!busy,
-			onChange: (profile) => setDraft({
-				...draft,
-				profile
-			})
-		})), h(Row, { label: "Model" }, h(ModelField, {
-			React,
-			client,
-			machineId,
-			runtime: draft.runtime,
-			profile: !isGuest && (draft.runner || "host") === "host" ? draft.profile : "",
-			value: draft.model,
-			disabled: !!busy,
-			onChange: (model) => setDraft({
-				...draft,
-				model
-			})
-		})), h(Row, {
-			label: "Parallel conversations",
-			hint: "How many chats or threads this agent can answer at once."
-		}, h(Select, {
-			value: String(draft.concurrency ?? 4),
-			disabled: !!busy,
-			options: concurrencyOptionsFor(serverInfo),
-			onChange: (v) => setDraft({
-				...draft,
-				concurrency: Number(v) || 4
-			})
-		})), h(Row, {
-			label: "Who can talk to this agent",
-			hint: "Also under Share access on the agent's profile."
-		}, h(Select, {
-			value: draft.respondTo || "owner-only",
-			disabled: !!busy,
-			options: RESPOND_TO_OPTIONS,
-			onChange: (nextMode) => setDraft({
-				...applyRespondToChange(draft, nextMode),
-				...isGuest ? {
-					runner: "docker",
-					profile: ""
-				} : {},
-				allowlistText: nextMode === "allowlist" ? draft.allowlistText ?? formatAllowlistText(draft.respondToAllowlist) : ""
-			})
-		})), h(AllowlistField, {
-			draft,
-			disabled: !!busy,
-			onChange: setDraft
-		}), h(OwnQuotaRecoveryRows, {
-			React,
-			uiKit,
-			client,
-			draft,
-			disabled: !!busy,
-			serverInfo,
-			machineId,
-			harness: loaded.harness,
-			onChange: (quotaRecovery) => setDraft({
-				...draft,
-				quotaRecovery
-			})
-		}), h(OwnRecoveryCard, { pubkey }), h(OwnRuntimeSchedulerRows, {
-			uiKit,
-			draft,
-			disabled: !!busy,
-			serverInfo,
-			denials: loaded.schedulerDenials,
-			onChange: (allowRuntimeSchedulers) => setDraft({
-				...draft,
-				allowRuntimeSchedulers
-			})
-		}), h(Row, {
-			label: "Sandbox runner",
-			hint: isGuest ? "Guest accounts always run agents in an isolated Docker sandbox." : sharedWithPeople(draft.respondTo) && (draft.runner || "host") === "host" ? HOST_SHARED_NOTE : "Choose Docker sandbox to isolate this agent from host files and keys."
-		}, h(Select, {
-			value: draft.runner || (isGuest ? "docker" : "host"),
-			disabled: !!busy || isGuest,
-			options: !isGuest ? RUNNERS.map((r) => ({
-				value: r.id,
-				label: r.title
-			})) : RUNNERS.filter((r) => r.id !== "host").map((r) => ({
-				value: r.id,
-				label: r.title
-			})),
-			onChange: (nextRunner) => setDraft(applyRunnerChange(draft, nextRunner))
-		})), h(Row, {
-			label: "Instructions",
-			hint: "Saving restarts the agent; a turn in progress is cut short."
-		}, h(Area, {
-			value: draft.instructions,
-			disabled: !!busy,
-			rows: 12,
-			onChange: (e) => setDraft({
-				...draft,
-				instructions: e.target.value
-			})
-		})), error && h(Note, { tone: "error" }, error), notice && h(Note, null, notice), h("div", { style: {
-			display: "flex",
-			gap: "var(--space-2)",
-			flexWrap: "wrap"
-		} }, h("button", {
-			type: "button",
-			disabled: !dirty || !!busy,
-			onClick: save
-		}, busy === "save" ? "Saving…" : "Save"), h("button", {
-			type: "button",
-			disabled: !dirty || !!busy,
-			onClick: () => setDraft(loaded)
-		}, "Discard"), h("button", {
-			type: "button",
-			disabled: !!busy,
-			onClick: () => act("restart", async () => {
-				const r = await client.call("restart", { pubkey });
-				setLoaded({
-					...loaded,
-					status: r.status
-				});
-				setNotice("Restarted.");
-			})
-		}, busy === "restart" ? "Restarting…" : "Restart"), h("button", {
-			type: "button",
-			disabled: !!busy,
-			onClick: () => logs !== void 0 ? setLogs(void 0) : act("logs", async () => setLogs((await client.call("logs", {
-				pubkey,
-				lines: 120
-			})).text))
-		}, logs !== void 0 ? "Hide logs" : busy === "logs" ? "Loading…" : "Show logs")), logs !== void 0 && h("pre", { style: {
-			...control,
-			margin: 0,
-			maxHeight: 360,
-			overflow: "auto",
-			fontSize: "var(--text-caption)",
-			whiteSpace: "pre-wrap",
-			wordBreak: "break-word"
-		} }, logs || "(no log lines)"), !settingsSection && settingsContent);
-	}
 	function agentMachineId(agent) {
 		return (machineById(agent?.config?.machineId) ?? machineForAgent(agent?.pubkey))?.id ?? "";
+	}
+	function machinePlace(machine) {
+		const url = machine ? machineWssUrl(machine) : "";
+		return /^wss:/.test(url) ? url.replace(/^wss:\/\//, "").replace(/[:/].*$/, "") : machine?.name || "your server";
 	}
 	function machineLabel(agent) {
 		const machine = machineById(agent?.config?.machineId) ?? machineForAgent(agent?.pubkey);
@@ -3712,17 +3029,12 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 			}
 		}
 	};
-	try {
-		ctx.agents.register({
-			...omarchyType,
-			models: hostedModels,
-			sessionControls: hostedSessions,
-			savePick
-		});
-	} catch (error) {
-		if (!/models/.test(String(error?.message ?? error))) throw error;
-		ctx.agents.register(omarchyType);
-	}
+	ctx.agents.register({
+		...omarchyType,
+		models: hostedModels,
+		sessionControls: hostedSessions,
+		savePick
+	});
 	return {
 		omarchyType,
 		SettingsTab,
@@ -3731,7 +3043,8 @@ function createType({ React, client, ctx, uiKit, invalidateCatalog, ActivityTab,
 	};
 }
 
-// plugin/src/invite.js
+//#endregion
+//#region plugin/src/invite.js
 const INVITE_FENCE = "buzz-host-invite";
 const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
 const INVITE_MAX_AGE_SECS = 604800;
@@ -3841,27 +3154,64 @@ function isInviteForViewer(invite, viewer, authorId) {
 	if (invite.ownerPubkey && invite.ownerPubkey.toLowerCase() !== me) return false;
 	return true;
 }
-function isAlreadyConfigured(invite, currentUrl = storedUrl(), currentToken = storedToken()) {
-	if (!invite) return false;
-	return normalizeWsUrl(currentUrl) === normalizeWsUrl(invite.url) && String(currentToken ?? "").trim() === invite.token;
+const machineHasUrl = (machine, url) => [machine.url, ...machine.routes.filter((r) => r?.type === "wss").map((r) => r.url)].some((u) => normalizeWsUrl(u) === url);
+/** The saved machine this invite already connects to, or undefined. */
+function configuredMachine(invite, machines = storedMachines()) {
+	if (!invite) return void 0;
+	const url = normalizeWsUrl(invite.url);
+	return machines.find((m) => m.token === invite.token && machineHasUrl(m, url));
 }
+const isAlreadyConfigured = (invite, machines) => Boolean(configuredMachine(invite, machines));
+/**
+* Connect to the invited machine and, once it answers, add it to the saved
+* machines as a guest. A machine already saved as a guest at the same address
+* gets the new invite's access; every other machine, and the one in use, stays
+* as it is. A failure saves nothing.
+*/
 async function acceptInvite(client, invite, messageId) {
 	if (!invite) throw new Error("Invalid invite.");
-	const prevUrl = storedUrl();
-	const prevToken = storedToken();
-	setStoredUrl(invite.url);
-	setStoredToken(invite.token);
-	try {
-		await client.reconnect();
-		const hello = await client.call("hello");
-		if (messageId) setInviteDecision(messageId, "accepted");
-		return { hello };
-	} catch (error) {
-		setStoredUrl(prevUrl);
-		setStoredToken(prevToken);
-		client.reconnect().catch(() => {});
-		throw error;
+	const url = normalizeWsUrl(invite.url);
+	const machines = storedMachines();
+	const current = configuredMachine(invite, machines);
+	const hello = await client.tryMachine(current ?? {
+		id: "invite",
+		url,
+		token: invite.token,
+		routes: [{
+			type: "wss",
+			url
+		}]
+	});
+	if (current) await client.reconnect(current.id);
+	else {
+		const renewed = machines.find((m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url));
+		const ids = new Set(machines.map((m) => m.id));
+		let id = renewed?.id;
+		while (!id || !renewed && ids.has(id)) id = `m_${crypto.randomUUID().slice(0, 8)}`;
+		saveStoredMachine(renewed ? {
+			id,
+			url: renewed.url,
+			routes: renewed.routes,
+			token: invite.token
+		} : {
+			id,
+			name: machineNameFromUrl(url),
+			url,
+			token: invite.token,
+			routes: [{
+				type: "wss",
+				url
+			}],
+			source: "manual",
+			role: hello?.role === "admin" ? "admin" : "guest",
+			...hello?.machineId ? { machineId: hello.machineId } : {},
+			...hello?.host ? { host: hello.host } : {},
+			...hello?.platform ? { platform: hello.platform } : {},
+			...hello?.capabilities ? { capabilities: hello.capabilities } : {}
+		});
 	}
+	if (messageId) setInviteDecision(messageId, "accepted");
+	return { hello };
 }
 function findChannel(session, channelId) {
 	if (!session?.channels || !channelId) return void 0;
@@ -4015,7 +3365,7 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 				const list = session.channels.list();
 				if (list?.status !== "ready" || !Array.isArray(list.channels)) return;
 				const nowSecs = Math.floor(Date.now() / 1e3);
-				const hasConfiguredServer = Boolean(storedUrl().trim());
+				const hasConfiguredServer = storedMachines().length > 0;
 				const dms = list.channels.filter((ch) => isOneToOneDm(ch)).filter((ch) => {
 					if ((session.unread?.snapshot?.({
 						kind: "channel",
@@ -4095,8 +3445,6 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 			setError("");
 			setQueue((prev) => prev.filter((item) => item.messageId !== active.messageId));
 		};
-		const existingUrl = storedUrl().trim();
-		const replacingExisting = Boolean(active && existingUrl && normalizeWsUrl(existingUrl) !== normalizeWsUrl(active.invite.url));
 		return h("div", {
 			role: "dialog",
 			"aria-modal": "true",
@@ -4154,7 +3502,7 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 		}, "Done"))) : h(React.Fragment, null, h("p", { style: {
 			margin: 0,
 			lineHeight: 1.5
-		} }, h("strong", null, senderName), " invited you to host agents on ", h("code", null, active.invite.host), "."), h(Note, null, "Clicking Accept & Connect configures Self-hosted Agents automatically so you can create agents in Agents → New agent."), replacingExisting && h(Note, null, `Note: this will replace your current Self-hosted Agents server (${extractHost(existingUrl) || existingUrl}).`), error && h(Note, { tone: "error" }, error), h("div", { style: {
+		} }, h("strong", null, senderName), " invited you to host agents on ", h("code", null, active.invite.host), "."), h(Note, null, "Accept & Connect adds it to your machines, so you can create agents on it in Agents → New agent."), error && h(Note, { tone: "error" }, error), h("div", { style: {
 			display: "flex",
 			justifyContent: "flex-end",
 			gap: "var(--space-2)",
@@ -4173,7 +3521,7 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 		const relaySnap = useRelaySnapshot();
 		const session = relaySnap?.status === "ready" ? relaySnap.session : void 0;
 		const viewer = relaySnap?.status === "ready" ? relaySnap.viewer : void 0;
-		const clientSnap = React.useSyncExternalStore(client.subscribe, client.snapshot);
+		React.useSyncExternalStore(client.subscribe, client.snapshot);
 		const decision = useDecision(message?.id);
 		const [, setListTick] = React.useState(0);
 		const [busy, setBusy] = React.useState(false);
@@ -4191,7 +3539,7 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 		const isDm = isOneToOneDm(channel);
 		const isOwn = Boolean(viewer && message?.authorId && message.authorId.toLowerCase() === viewer.toLowerCase());
 		const wrongRecipient = Boolean(!isOwn && invite.ownerPubkey && viewer && invite.ownerPubkey.toLowerCase() !== viewer.toLowerCase());
-		const configuredNow = isAlreadyConfigured(invite, clientSnap?.url || storedUrl(), storedToken());
+		const configuredNow = isAlreadyConfigured(invite);
 		const handleAccept = async () => {
 			if (busy) return;
 			setBusy(true);
@@ -4212,7 +3560,7 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 			setError("");
 			setOkNote("");
 		};
-		const statusBadge = isOwn ? "Sent" : configuredNow || decision === "accepted" ? "Connected ✓" : decision === "declined" ? "Declined" : "";
+		const statusBadge = isOwn ? "Sent" : configuredNow ? "Connected ✓" : decision === "accepted" ? "Accepted" : decision === "declined" ? "Declined" : "";
 		return h("div", { style: {
 			maxWidth: "420px",
 			display: "grid",
@@ -4257,7 +3605,8 @@ function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 	};
 }
 
-// plugin/src/service.js
+//#endregion
+//#region plugin/src/service.js
 const CLIENT_SERVICE = "buzzHostClient";
 /** Methods consumers may call. `close` is deliberately absent. */
 const CLIENT_FACADE_METHODS = Object.freeze([
@@ -4269,6 +3618,7 @@ const CLIENT_FACADE_METHODS = Object.freeze([
 	"resolveUrlsForAgent",
 	"listMachines",
 	"subscribe",
+	"tryMachine",
 	"reconnect"
 ]);
 function disabledError() {
@@ -4297,6 +3647,10 @@ function createClientService(client) {
 			},
 			listMachines: () => client.listMachines(),
 			subscribe: (listener) => client.subscribe(listener),
+			tryMachine(machine) {
+				if (closed) return Promise.reject(disabledError());
+				return client.tryMachine(machine);
+			},
 			reconnect(machineId) {
 				if (closed) return Promise.reject(disabledError());
 				return client.reconnect(machineId);
@@ -4313,7 +3667,8 @@ function createClientService(client) {
 	};
 }
 
-// plugin/src/agent-records.js
+//#endregion
+//#region plugin/src/agent-records.js
 const HEX64$2 = /^[0-9a-f]{64}$/;
 const KIND_AGENT = 30177;
 const RECORD_INTERVAL_MS = 18e4;
@@ -4407,7 +3762,7 @@ function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTERVAL_MS,
 	let running = null;
 	let again = false;
 	let timer = null;
-	let interval = null;
+	let stopInterval = null;
 	let unsubscribe = () => {};
 	let lastReady = "";
 	async function pass() {
@@ -4494,7 +3849,7 @@ function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTERVAL_MS,
 			};
 		},
 		start() {
-			if (stopped || interval) return;
+			if (stopped || stopInterval) return;
 			const onRelay = () => {
 				const snap = relay?.snapshot?.();
 				const key = snap?.status === "ready" && !snap.cached ? `${snap.origin}|${snap.viewer}|${snap.generation}` : "";
@@ -4503,18 +3858,19 @@ function createAgentRecordSync({ client, relay, intervalMs = RECORD_INTERVAL_MS,
 			};
 			unsubscribe = relay?.subscribe?.(onRelay) ?? (() => {});
 			onRelay();
-			interval = setInterval(() => void run(), intervalMs);
+			stopInterval = whileVisible(() => void run(), intervalMs);
 		},
 		stop() {
 			stopped = true;
 			clearTimeout(timer);
-			clearInterval(interval);
+			stopInterval?.();
 			unsubscribe();
 		}
 	};
 }
 
-// plugin/src/share.js
+//#endregion
+//#region plugin/src/share.js
 const HEX64$1 = /^[0-9a-f]{64}$/;
 const HOST_NOTE = HOST_SHARED_NOTE;
 const SAVE_NOTE = "Saving restarts the agent.";
@@ -4542,26 +3898,41 @@ function accessFromSettings(s) {
 		...String(s?.runner || "host") === "host" ? { notice: HOST_NOTE } : {}
 	};
 }
-/** The type's `shareAccess`: read and write through buzz-host settings. */
+/**
+* The type's `shareAccess`: read and write through buzz-host settings.
+* `onShared(listener)` reports each save's settings.set params, so an open
+* Settings tab can follow; it returns the unsubscribe.
+*/
 function createShareAccess({ client }) {
-	return { shareAccess: {
-		saveNote: SAVE_NOTE,
-		async read(agent, signal) {
-			return accessFromSettings(await client.call("settings.get", { pubkey: agent.pubkey }, { signal }));
+	const listeners = /* @__PURE__ */ new Set();
+	const onShared = (listener) => {
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	};
+	return {
+		shareAccess: {
+			saveNote: SAVE_NOTE,
+			async read(agent, signal) {
+				return accessFromSettings(await client.call("settings.get", { pubkey: agent.pubkey }, { signal }));
+			},
+			async write(agent, next) {
+				const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
+				const previous = respondTo === "allowlist" && !(next.people ?? []).length ? (await client.call("settings.get", { pubkey: agent.pubkey }).catch(() => null))?.respondTo ?? "" : "";
+				const params = shareParams(agent.pubkey, respondTo, next.people ?? [], {
+					owner: agent.owner,
+					agent: agent.pubkey,
+					previous
+				});
+				await client.call("settings.set", params);
+				for (const listener of listeners) listener(params);
+			}
 		},
-		async write(agent, next) {
-			const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
-			const previous = respondTo === "allowlist" && !(next.people ?? []).length ? (await client.call("settings.get", { pubkey: agent.pubkey }).catch(() => null))?.respondTo ?? "" : "";
-			await client.call("settings.set", shareParams(agent.pubkey, respondTo, next.people ?? [], {
-				owner: agent.owner,
-				agent: agent.pubkey,
-				previous
-			}));
-		}
-	} };
+		onShared
+	};
 }
 
-// plugin/src/invite-send.js
+//#endregion
+//#region plugin/src/invite-send.js
 function formatInviteMessage({ url, token, label, ownerPubkey }) {
 	const cleanUrl = normalizeWsUrl(url);
 	if (!cleanUrl) throw new Error("Guest invite requires a valid wss:// server URL.");
@@ -4603,7 +3974,8 @@ async function sendInviteDm(session, recipientPubkey, inviteMessage, signal) {
 	};
 }
 
-// plugin/src/machine-share.js
+//#endregion
+//#region plugin/src/machine-share.js
 const DEFAULT_LIMITS = Object.freeze({
 	maxAgents: 2,
 	maxConcurrency: 2,
@@ -4761,14 +4133,25 @@ function createMachineSharing({ client, relay, timeoutMs = 2e4 }) {
 	};
 }
 
-// plugin/src/mcp-machine.js
+//#endregion
+//#region plugin/src/mcp-machine.js
 const MACHINE_SECTION_ID = "buzz-host.mcp-servers";
-/** "Ada, Bo" for `pubkeys`, by the agents' names, or `fallback`. */
-function agentNames(pubkeys, agents, fallback = "") {
-	const byKey = new Map((agents ?? []).map((a) => [a.pubkey, a.name || `${a.pubkey.slice(0, 8)}…`]));
-	const names = (pubkeys ?? []).map((pk) => byKey.get(pk) ?? `${pk.slice(0, 8)}…`);
-	return names.length ? names.join(", ") : fallback;
-}
+/** An agent's name, or the start of its key. */
+const agentName = (pubkey, agents) => (agents ?? []).find((a) => a.pubkey === pubkey)?.name || `${pubkey.slice(0, 8)}…`;
+/** Buzz's Agents page with `pubkey` open on its Settings tab (an agent route's `revision` picks that tab). */
+const agentSettingsTarget = (pubkey) => ({
+	version: 1,
+	kind: "page",
+	pluginId: "buzz.agents",
+	pageId: "agents",
+	route: {
+		version: 1,
+		params: {
+			agent: pubkey,
+			revision: ""
+		}
+	}
+});
 /** One agent's own servers as a line: "docs, files (only 2 tools), old (off)". */
 function serversLine(servers) {
 	return (servers ?? []).map((s) => {
@@ -4783,17 +4166,37 @@ const RUNTIME_LABEL = {
 	hermes: "Hermes",
 	antigravity: "Antigravity"
 };
-function createMcpMachineSection({ React, client }) {
+function createMcpMachineSection({ React, client, ctx }) {
 	const h = React.createElement;
 	const row = "flex items-start justify-between gap-3 py-1.5";
 	const caption = "m-0 text-caption text-subtle";
+	/** An agent's name, opening its settings. */
+	function AgentLink({ pubkey, agents }) {
+		const name = agentName(pubkey, agents);
+		let Button;
+		try {
+			Button = ctx?.reflect?.get?.("agentUi")?.Button;
+		} catch {}
+		if (!Button || typeof ctx.navigation?.open !== "function") return name;
+		const open = () => void Promise.resolve(ctx.navigation.open(agentSettingsTarget(pubkey))).catch(() => {});
+		return h(Button, {
+			variant: "link",
+			size: "text",
+			style: {
+				font: "inherit",
+				textDecoration: "underline"
+			},
+			"aria-label": `Open ${name}'s settings`,
+			onClick: open
+		}, name);
+	}
 	function Row({ title, subtitle, trailing, mono = true }) {
 		return h("div", {
 			className: row,
 			role: "listitem"
 		}, h("span", { className: "flex min-w-0 flex-col" }, h("span", {
 			className: `truncate text-body-sm${mono ? " font-mono" : ""}`,
-			title
+			title: typeof title === "string" ? title : void 0
 		}, title), subtitle ? h("span", { className: "text-caption text-subtle" }, subtitle) : null), trailing ? h("span", { className: "shrink-0 text-right text-caption text-subtle" }, trailing) : null);
 	}
 	function McpMachineSection({ machine }) {
@@ -4839,17 +4242,24 @@ function createMcpMachineSection({ React, client }) {
 			key: `${i.runtime}:${i.name}:${i.source}`,
 			title: i.name,
 			subtitle: `${RUNTIME_LABEL[i.runtime] ?? i.runtime} · ${i.source}`,
-			trailing: i.usedBy.length ? `On for ${agentNames(i.usedBy, agents)}` : "Off for every agent"
+			trailing: i.usedBy.length ? ["On for ", ...i.usedBy.flatMap((pubkey, at) => [at ? ", " : "", h(AgentLink, {
+				key: pubkey,
+				pubkey,
+				agents
+			})])] : "Off for every agent"
 		}))) : h("p", { className: caption }, "None. Servers in a harness's own config (like ~/.claude.json) show here.")), h("div", { className: "flex flex-col" }, h("h4", { className: "m-0 text-body-sm font-medium" }, "Agents' own servers"), own.length ? h("div", {
 			role: "list",
 			"aria-label": "Agents' own servers"
 		}, own.map((a) => h(Row, {
 			key: a.pubkey,
 			mono: false,
-			title: a.name || `${a.pubkey.slice(0, 8)}…`,
+			title: h(AgentLink, {
+				pubkey: a.pubkey,
+				agents
+			}),
 			subtitle: a.listError ? a.listError : serversLine(a.servers),
 			trailing: [RUNTIME_LABEL[a.runtime] ?? a.runtime, a.sandboxed ? "sandboxed" : ""].filter(Boolean).join(" · ")
-		}))) : h("p", { className: caption }, "No agent here has MCP servers of its own.")), h("p", { className: caption }, "Add or change an agent's servers in its Settings."));
+		}))) : h("p", { className: caption }, "No agent here has MCP servers of its own.")), h("p", { className: caption }, "Choose an agent to add or change its servers."));
 	}
 	return { McpMachineSection };
 }
@@ -4870,7 +4280,8 @@ function registerMcpMachineSection(ctx, component) {
 	});
 }
 
-// plugin/src/index.js
+//#endregion
+//#region plugin/src/index.js
 const inject = [
 	"react",
 	"agents",
@@ -4903,9 +4314,7 @@ function apply(ctx) {
 	});
 	const { ActivityTab } = createActivity({
 		React,
-		ctx,
-		uiKit,
-		relay
+		ctx
 	});
 	const { InviteOverlay, InviteMessageCard, matchesInviteMessage } = createInviteFeature({
 		React,
@@ -4914,7 +4323,7 @@ function apply(ctx) {
 		uiKit,
 		Btn
 	});
-	const { shareAccess } = createShareAccess({ client });
+	const { shareAccess, onShared } = createShareAccess({ client });
 	const machineSharing = createMachineSharing({
 		client,
 		relay
@@ -4927,6 +4336,7 @@ function apply(ctx) {
 		invalidateCatalog,
 		ActivityTab,
 		shareAccess,
+		onShared,
 		machineSharing,
 		hostedModels,
 		hostedSessions,
@@ -4946,7 +4356,8 @@ function apply(ctx) {
 	});
 	const { McpMachineSection } = createMcpMachineSection({
 		React,
-		client
+		client,
+		ctx
 	});
 	ctx.effect(() => registerMcpMachineSection(ctx, McpMachineSection));
 	ctx.inject?.(["conversation"], (scope) => {
@@ -4967,4 +4378,5 @@ function apply(ctx) {
 	});
 }
 
+//#endregion
 export { apply, catalogKey, catalogParams, chatPickParams, composerModels, inject };
