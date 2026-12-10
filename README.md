@@ -22,25 +22,28 @@ macOS, Windows and Linux.
 Your identity is a private key that Buzz keeps in your system's secure storage,
 such as the macOS Keychain. On first launch, pick one:
 
-- **Create account** signs you up with your email. Buzz makes your key and backs
-  it up to the account.
-- **Sign in** opens the key your account holds. On a new computer that works
-  only if the key was backed up.
 - **Join with an invite link** starts with a community's address or invite link. A
-  community Buzz hosts takes you to sign-in. Any other community also lets you
-  skip the account with **Use an existing key**: paste a private key
-  (`nsec1…`), for example from **Identity details** in Buzz 0.X.
+  community Builderlab hosts takes you to sign-in. Any other community needs no
+  account: **Create a key on this computer**, or **Use an existing key** to
+  paste a private key (`nsec1…`), for example from **Identity details** in
+  Buzz 0.X.
+- **I've used Buzz before** brings back the identity you have: sign in to the
+  account that holds it, or enter your private key. On a new computer, signing
+  in works only if the key was backed up.
+- **Sign up with Builderlab** makes an account with your email. Buzz makes your
+  key and backs it up to the account.
 
 Coming from Buzz 0.X on this computer? **Join with an invite link** offers to bring its
-identity over in one click. **Create account** and **Sign in** bring it over
-only when the account has no key yet; an account that already has one keeps
-its own. macOS may ask you to allow Keychain access.
+identity over in one click. Signing in or up brings it over only when the
+account has no key yet; an account that already has one keeps its own. macOS
+may ask you to allow Keychain access.
 
-**Check that your key is backed up.** Setup can finish without a backup, even
-with an account. Open **Settings → Buzz → Identity**: if it doesn't say
-"A backup is saved with" your account, click your private key, choose
-**Copy**, and keep it somewhere safe, such as a password manager. Without a
-backup or a copy you can't get your identity back on another computer.
+**Check that your key is backed up.** A key created without an account isn't,
+and setup can finish without a backup even with one. Open **Settings → Buzz →
+Identity**: if it doesn't say "A backup is saved with" your account, click your
+private key, choose **Copy**, and keep it somewhere safe, such as a password
+manager. Without a backup or a copy you can't get your identity back on
+another computer.
 
 ### 3. Join a community
 

@@ -85,21 +85,23 @@ vi.mock("../../app/launch", async (actual) => {
   };
 });
 /**
- * The fresh landing's way into Builderlab: I'm new to Buzz, which signs up and
+ * The fresh landing's way into Builderlab: Sign up with Builderlab, which signs up and
  * makes a key for an account with none without asking. The returning lane's
  * sign-in is `RETURNING`, then `CONNECT_ROW`.
  */
-const SIGN_IN = "I’m new to Buzz";
+const SIGN_IN = "Sign up with Builderlab";
 /** The fresh landing's way to Let's find your account. */
 const RETURNING = "I’ve used Buzz before";
 /** Let's find your account's Builderlab row, named by its label and description. */
 const CONNECT_ROW = /^Sign in with Builderlab/;
 /** No Buzz identity on this account yet's way on to a new key. */
 const CREATE_ANYWAY = "Create a new identity anyway";
-/** Whichever the landing leads with: Sign in with a session saved, I'm new to Buzz without. */
+/** Whichever the landing leads with: Sign in with a session saved, Sign up with Builderlab without. */
 /** The landing's sign-in once a Builderlab session or a key is saved here. */
 const SESSION_SIGN_IN = "Sign in";
-/** Connect to {host}'s primary, which names the build portal. */
+/** Connect to {host}'s primary: a key with no account. */
+const CREATE_KEY = "Create a key on this computer";
+/** Connect to {host}'s account choice, which names the build portal. */
 const CONNECT = "Sign in with Builderlab";
 const viewer = "ab".repeat(32);
 const key = "nsec-fixture-only";
@@ -914,7 +916,7 @@ const landingButtons = () =>
     .map((button) => button.textContent)
     .filter((label) => label !== "");
 
-it("a fresh landing asks whether you're new before anything else, then offers Join with an invite link", async () => {
+it("a fresh landing leads with Join with an invite link, before any account", async () => {
   missingKey();
   const identity = createIdentity();
   render(
@@ -930,9 +932,9 @@ it("a fresh landing asks whether you're new before anything else, then offers Jo
   );
   await screen.findByRole("button", { name: SIGN_IN });
   expect(landingButtons()).toEqual([
-    SIGN_IN,
-    RETURNING,
     "Join with an invite link",
+    RETURNING,
+    SIGN_IN,
   ]);
   identity.dispose();
 });
@@ -941,7 +943,7 @@ it("a fresh landing asks whether you're new before anything else, then offers Jo
 const createAccount: SignInOptions = { signup: true, forceLogin: false };
 const plainSignIn: SignInOptions = { signup: false, forceLogin: false };
 
-it("I'm new to Buzz signs up, and Let's find your account's Sign in with Builderlab signs in without it", async () => {
+it("Sign up with Builderlab signs up, and Let's find your account's Sign in with Builderlab signs in without it", async () => {
   missingKey();
   const connect = vi.fn(
     (_signal: AbortSignal, _options: SignInOptions) =>
@@ -1997,7 +1999,7 @@ async function connectChoicePage(
   expect(connectChoiceHost()).toBeVisible();
 }
 
-it("I’m new to Buzz, then I’ve used Buzz before, then Back and a community’s Sign in with Builderlab still asks before making a key for an account with none", async () => {
+it("Sign up with Builderlab, then I’ve used Buzz before, then Back and a community’s Sign in with Builderlab still asks before making a key for an account with none", async () => {
   const relay = landingRelay();
   const connect = vi
     .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
@@ -2034,7 +2036,7 @@ it("I’m new to Buzz, then I’ve used Buzz before, then Back and a community�
   identity.dispose();
 });
 
-it("I’m new to Buzz, then Join with an invite link while it waits, and a community’s Sign in with Builderlab still asks before making a key for an account with none", async () => {
+it("Sign up with Builderlab, then Join with an invite link while it waits, and a community’s Sign in with Builderlab still asks before making a key for an account with none", async () => {
   const relay = landingRelay();
   const connect = vi
     .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
@@ -2158,13 +2160,7 @@ it("a found landing URL pauses on Connect to {host} with no sign-in and no key, 
     </Welcome>,
   );
   await connectChoicePage(user, relay);
-  // Found: nothing runs until the user says who
-  // provides the key. The body is one sentence: why a key is needed at all.
-  expect(
-    screen.getByText(
-      "Sign in to your Builderlab account with email, or use an existing private key to continue.",
-    ),
-  ).toBeVisible();
+  // Found: nothing runs until the user says who provides the key.
   expect(connectButton()).toBeEnabled();
   expect(
     screen.getByRole("button", { name: "Use an existing key" }),
@@ -2604,20 +2600,15 @@ it.each([
     expect(connectChoiceHeading()).toBeVisible();
     expect(screen.getByText(host)).toBeVisible();
     expect(
-      screen.getByText(
-        "Sign in to your Builderlab account with email, or use an existing private key to continue.",
-      ),
-    ).toBeVisible();
-    expect(
       screen.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual([CONNECT, "Use an existing key", ""]);
+    ).toEqual([CREATE_KEY, "Use an existing key", CONNECT, ""]);
     expect(connect).not.toHaveBeenCalled();
     expect(relay.relayCalls).toEqual(relay.lookup);
     identity.dispose();
   },
 );
 
-it("a build with no Builderlab sign-in sends a found community to Enter your private key, and Back returns to the landing with the address kept", async () => {
+it("a build with no Builderlab sign-in offers no account anywhere: a found community takes a new key or an existing one, and Back keeps the address", async () => {
   const relay = landingRelay();
   const identity = createIdentity();
   const user = userEvent.setup();
@@ -2631,22 +2622,20 @@ it("a build with no Builderlab sign-in sends a found community to Enter your pri
       <p>Signed in</p>
     </Welcome>,
   );
-  // With no Builderlab sign-in, I'm new to Buzz is the community route that
-  // Join with an invite link holds in other builds.
-  await screen.findByRole("button", { name: SIGN_IN });
-  expect(landingButtons()).toEqual([SIGN_IN, RETURNING]);
-  await user.click(screen.getByRole("button", { name: SIGN_IN }));
+  await screen.findByRole("button", { name: RETURNING });
+  expect(landingButtons()).toEqual(["Join with an invite link", RETURNING]);
   await user.type(urlField(), "relay.example.com:8443{Enter}");
   await act(async () => relay.info.resolve());
+  expect(connectChoiceHeading()).toBeVisible();
+  expect(landingButtons()).toEqual([CREATE_KEY, "Use an existing key"]);
+  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
   expect(
-    await screen.findByRole("heading", { name: "Enter your private key" }),
+    screen.getByRole("heading", { name: "Enter your private key" }),
   ).toBeVisible();
-  // Back is the landing: there is no connect choice whose Builderlab sign-in
-  // this build could run.
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(connectChoiceHeading()).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(welcomeHeading()).toBeVisible();
-  expect(screen.queryByRole("heading", { name: /^Connect to / })).toBeNull();
-  await user.click(screen.getByRole("button", { name: SIGN_IN }));
   expect(urlField()).toHaveValue("relay.example.com:8443");
   expect(relay.relayCalls).toEqual(relay.lookup);
   expect(identity.snapshot().status).toBe("missing");
@@ -4939,10 +4928,12 @@ it("a relay that refuses the read says the community needs an invite, shows the 
     }),
   ).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "relay.example.com:8443 admits members by invite, and this key has none yet. Enter an invite code, or send your public key to a community administrator so they can add you, then try again.",
+    "relay.example.com:8443 admits members by invite, and this key has none yet. Paste an invite link or code, or send your public key to a community administrator so they can add you, then try again.",
   );
   // No code was given, so the field starts empty with nothing refused.
-  expect(screen.getByRole("textbox", { name: "Invite code" })).toHaveValue("");
+  expect(
+    screen.getByRole("textbox", { name: "Invite link or code" }),
+  ).toHaveValue("");
   expect(screen.getAllByRole("alert")).toHaveLength(1);
   // The created key, as the full npub an admin pastes; never hex.
   const npub = npubEncode(member.pubkey);
@@ -5180,6 +5171,64 @@ it("an invite link pasted on the landing is looked up at its origin, kept throug
   identity.dispose();
 });
 
+it("someone new with an invite link creates a key with no account, is told to save a copy, and ends in the community with a profile", async () => {
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  const connect = vi.fn();
+  const account = vi.fn(unlinked);
+  const identity = createIdentity();
+  const communities = communitiesFor(identity);
+  const user = userEvent.setup();
+  render(
+    <Welcome
+      identity={identity}
+      communities={communities}
+      invites={invites}
+      account={account}
+      connect={connect}
+    >
+      <p>Signed in</p>
+    </Welcome>,
+  );
+  await screen.findByRole("button", { name: RETURNING });
+  await user.type(urlField(), `${inviteLink}{Enter}`);
+  await user.click(await screen.findByRole("button", { name: CREATE_KEY }));
+  // The key is here, and nothing else happens until they have seen that only
+  // a copy brings it back.
+  expect(
+    await screen.findByRole("heading", { name: "Save a copy of your key" }),
+  ).toBeVisible();
+  expect(identity.snapshot()).toEqual({
+    status: "ready",
+    viewer: member.pubkey,
+  });
+  await user.click(screen.getByRole("button", { name: "Copy private key" }));
+  expect(invoke).toHaveBeenCalledWith(
+    "clipboard_write_text",
+    expect.objectContaining({ text: key }),
+  );
+  expect(claims(relay)).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  expect(
+    await screen.findByRole("heading", { name: "Join Community" }),
+  ).toBeVisible();
+  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
+  await user.click(screen.getByRole("button", { name: "Join" }));
+  await completeRequiredProfile(user);
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(claims(relay).map((call) => call.body)).toEqual([
+    { code: inviteCode },
+  ]);
+  expect(communities.snapshot()).toMatchObject({
+    memberships: [{ id: relay.origin }],
+    selected: relay.origin,
+  });
+  expect(connect).not.toHaveBeenCalled();
+  expect(account).not.toHaveBeenCalled();
+  identity.dispose();
+});
+
 it("a signed-in account's consent covers a community its server hosts: an invite link joins without Join Community, confirming the account holder's age", async () => {
   const member = keypair();
   const relay = nativeRelay(member);
@@ -5293,7 +5342,7 @@ it("a refused invite link lands on the invite page with the refusal under the co
       name: "This community needs an invite",
     }),
   ).toBeVisible();
-  const field = screen.getByRole("textbox", { name: "Invite code" });
+  const field = screen.getByRole("textbox", { name: "Invite link or code" });
   expect(field).toHaveAccessibleDescription(
     "This invite code has expired — ask for a new one.",
   );
@@ -5312,11 +5361,11 @@ it("a refused invite link lands on the invite page with the refusal under the co
     },
   ]);
   expect(communities.snapshot().memberships).toEqual([]);
-  // A new code from the admin: the claim is held to show the page waiting.
+  // A new link from the admin: the claim is held to show the page waiting.
   relay.refusal = undefined;
   const gate = deferred<void>();
   relay.claim = gate.promise;
-  await user.type(field, "v2.fresh{Enter}");
+  await user.type(field, `${relay.origin}/invite/v2.fresh{Enter}`);
   expect(screen.getByRole("button", { name: "Joining…" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
@@ -5353,7 +5402,7 @@ it("a code typed on the invite page after a refused read accepts the policy Join
     name: "This community needs an invite",
   });
   expect(relay.calls).toHaveLength(4);
-  const field = screen.getByRole("textbox", { name: "Invite code" });
+  const field = screen.getByRole("textbox", { name: "Invite link or code" });
   const codeJoin = () => screen.getByRole("button", { name: "Join" });
   expect(codeJoin()).toBeDisabled();
   relay.refusal = "invite_invalid";
@@ -6084,7 +6133,7 @@ it("after Use a different account, a restart, Continue and Create account all as
   await waitFor(() => expect(connect).toHaveBeenCalledTimes(4));
   await screen.findByRole("heading", { name: "Finish in your browser" });
   await user.click(screen.getByRole("button", { name: "Back" }));
-  // Back from Let’s find your account to the landing, whose I’m new to Buzz
+  // Back from Let’s find your account to the landing, whose Sign up with Builderlab
   // creates an account.
   await findAccountHeading();
   await user.click(screen.getByRole("button", { name: "Back" }));
