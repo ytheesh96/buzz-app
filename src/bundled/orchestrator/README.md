@@ -1,7 +1,7 @@
 # Orchestrator
 
 Let a self-hosted agent hand self-contained tasks to Solo-chat workers on any
-of your self-hosted agents, across Claude Code, Codex, Hermes, and Antigravity.
+of your self-hosted agents, across Claude Code, Hermes, and Antigravity.
 Needs **Self-hosted Agents**, and uses its connection to your machines. While
 Self-hosted Agents is off, Orchestrator adds nothing.
 
@@ -43,4 +43,4 @@ Self-hosted Agents is off, Orchestrator adds nothing.
 - **Sandboxed agents too:** an agent in the Docker sandbox, including one on
   a machine shared with you, can orchestrate. Its workers are limited to your
   other sandboxed agents on the same machine, the runtimes your access allows
-  (Claude, Hermes, Antigravity; no Codex), and each worker's own /workspace.
+  (Claude, Hermes, Antigravity), and each worker's own /workspace.

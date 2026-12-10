@@ -11,13 +11,13 @@ answering while this computer is off.
 2. Open **Machines** in the dock to see your machines, add one (pairing link
    `wss://...#token=...` or this computer), and share it with friends.
 3. In **Agents**, choose **New agent**, pick your machine under **Run on**,
-   and select its **Harness** (Claude Code, Codex, Hermes, or Antigravity).
+   and select its **Harness** (Claude Code, Hermes, or Antigravity).
 
 ## What it adds
 
 - **Multi-machine hosting:** connect one or more self-hosted Linux/macOS
   machines and pick where each agent runs.
-- **Composer:** pick the runtime (Claude Code, Codex, Hermes, Antigravity),
+- **Composer:** pick the runtime (Claude Code, Hermes, Antigravity),
   model, effort, and Hermes profile for each chat, and switch them mid-chat.
 - **Activity** tab: live and recent work on the server.
 - **Attention** tab: the agent's Interests, watches, and timers, in Buzz's own

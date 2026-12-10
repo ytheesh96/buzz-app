@@ -51,9 +51,14 @@ export function chatPickParams(pubkey, place, pick) {
 /** buzz-host's catalog answer as Buzz's `Models`, and how long to keep it.
  * Models are the agent's own runtime's, then (grouped by runtime, ids
  * "<runtime>::<model>") other signed-in runtimes'; a pick of one moves the
- * chat to that runtime. With an older buzz-host, the answer as it is. */
+ * chat to that runtime. An older buzz-host's answer can still offer Codex,
+ * which is dropped unless the chat runs on it. */
 export function composerModels(answer) {
   const { runtimesPending, ...models } = answer ?? {};
+  if (Array.isArray(models.runtimes))
+    models.runtimes = models.runtimes.filter(
+      (r) => r.id !== "codex" || models.currentRuntime === "codex",
+    );
   return { models, ttlMs: runtimesPending ? CATALOG_RETRY_MS : CATALOG_TTL };
 }
 
