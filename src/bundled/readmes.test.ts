@@ -19,15 +19,11 @@ it("opens every built-in bundled plugin's README with the same short Getting sta
   }
 });
 
-it("ships a Getting started guide and public install instructions for all three org plugins", () => {
+it("ships a Getting started guide for all three org plugins", () => {
   expect(orgPlugins).toHaveLength(3);
   for (const { manifest } of orgPlugins) {
-    const readme = bundledReadmes.get(manifest.id) ?? "";
-    const [guide = "", install = ""] = readme.split("\n---\n");
+    const guide = bundledReadmes.get(manifest.id) ?? "";
     expect(guide.split("\n")[0], manifest.id).toBe(`# ${manifest.name}`);
     expect(guide, `${manifest.id} guide`).toContain("\n## Getting started\n");
-    expect(install, `${manifest.id} install guide`).toContain(
-      "## Install from Git (other Buzz builds)",
-    );
   }
 });

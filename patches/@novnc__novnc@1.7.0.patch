@@ -1,0 +1,13 @@
+diff --git a/core/util/browser.js b/core/util/browser.js
+index 63596d211bc3f2ac0c1853d58488dcbb18bd8949..4c2fc6eb35447abd8eedb68b92d7b4e095c7970c 100644
+--- a/core/util/browser.js
++++ b/core/util/browser.js
+@@ -149,7 +149,7 @@ async function _checkWebCodecsH264DecodeSupport() {
+ 
+     return true;
+ }
+-supportsWebCodecsH264Decode = await _checkWebCodecsH264DecodeSupport();
++// Buzz: buzz-host's Xvnc never sends H.264, so don't wait on a test decode.
+ 
+ /*
+  * The functions for detection of platforms and browsers below are exported

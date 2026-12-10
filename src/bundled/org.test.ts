@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import * as orchestrator from "../../plugins/orchestrator/plugin.js";
-import * as remoteAgents from "../../plugins/remote-agents/plugin.js";
-import * as viewport from "../../plugins/viewport/plugin.js";
 import { bundledPlugins } from ".";
 import { bundledIcons } from "./icons";
 import { orgPlugins } from "./org";
+import * as orchestrator from "./orchestrator";
 import { bundledReadmes } from "./readmes";
+import * as selfHostedAgents from "./self-hosted-agents";
+import * as viewport from "./viewport";
 
 afterEach(() => {
   vi.doUnmock("./org.json");
@@ -38,7 +38,7 @@ it("maps only Self-hosted Agents through its provider and ships categorized icon
   const byId = new Map(
     orgPlugins.map((plugin) => [plugin.manifest.id, plugin]),
   );
-  expect(byId.get("local.buzz-host")?.module).not.toBe(remoteAgents);
+  expect(byId.get("local.buzz-host")?.module).not.toBe(selfHostedAgents);
   expect(byId.get("local.buzz-host.orchestrator")?.module).toBe(orchestrator);
   expect(byId.get("local.buzz-host.viewport")?.module).toBe(viewport);
 

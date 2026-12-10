@@ -40,14 +40,3 @@ There is no separate Viewport page any more. Old links to it open the popup
 for the agent they name. The **…** menu entry and the dot need a Buzz build
 with `agents.registerAction` and `agents.registerCardStatus`; on older builds
 they are left out, and the old-link page may show in search.
-
----
-
-## Install from Git (other Buzz builds)
-
-1. Open **Settings → Plugins → Add from Git**.
-2. Enter repository `https://github.com/ytheesh96/buzz-app.git` and folder
-   `plugins/viewport`.
-3. Enable **Viewport**.
-
-> This folder is synced from `buzz-host` via `tools/sync-public-plugin.sh` with private host defaults scrubbed. Do not edit `plugin.js` directly here.
