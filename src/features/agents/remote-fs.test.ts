@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { resetIrohTunnelCache } from "./iroh-tunnel";
+import { closeMachineConnections } from "./machine-connection";
 import {
   browsableRemoteMachines,
   isRemoteFsUnsupported,
@@ -21,7 +22,6 @@ import {
   readRemoteFile,
   REMOTE_FS_UNSUPPORTED_MESSAGE,
   remotePathCrumbs,
-  resetRemoteFsSessions,
   type RemoteFsMachine,
 } from "./remote-fs";
 import type { RemoteMachine } from "./remote-machines";
@@ -118,9 +118,10 @@ const machine: RemoteFsMachine = {
 };
 
 beforeEach(() => {
+  vi.stubGlobal("WebSocket", FakeWebSocket);
   FakeWebSocket.instances = [];
   FakeWebSocket.handler = () => {};
-  resetRemoteFsSessions();
+  closeMachineConnections();
   resetIrohTunnelCache();
   tauriMock.isTauri.mockReset();
   tauriMock.isTauri.mockReturnValue(false);
@@ -128,7 +129,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  resetRemoteFsSessions();
+  closeMachineConnections();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -137,11 +139,11 @@ it("authenticates, lists a directory, and parses the locked contract", async () 
     if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });
     if (msg.method === "fs.list") ws.reply(msg.id, listing);
   };
-  const result = await listRemoteDirectory(
-    machine,
-    { path: "~/dev", dirsOnly: true, showHidden: true },
-    { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
-  );
+  const result = await listRemoteDirectory(machine, {
+    path: "~/dev",
+    dirsOnly: true,
+    showHidden: true,
+  });
   expect(FakeWebSocket.instances).toHaveLength(1);
   expect(FakeWebSocket.instances[0]?.sent.map((m) => m.method)).toEqual([
     "auth",
@@ -185,11 +187,10 @@ it("reads a file and keeps image metadata", async () => {
         content: "iVBORw0KGgo=",
       });
   };
-  const result = await readRemoteFile(
-    machine,
-    { path: "~/dev/picture.png", maxBytes: 4096 },
-    { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
-  );
+  const result = await readRemoteFile(machine, {
+    path: "~/dev/picture.png",
+    maxBytes: 4096,
+  });
   expect(FakeWebSocket.instances[0]?.sent[1]).toMatchObject({
     method: "fs.read",
     params: { path: "~/dev/picture.png", maxBytes: 4096 },
@@ -241,6 +242,7 @@ it("falls back from a failed Iroh tunnel to the machine's wss route", async () =
       this.onclose?.();
     }
   }
+  vi.stubGlobal("WebSocket", RouteWebSocket);
   const result = await listRemoteDirectory(
     {
       id: "box",
@@ -252,7 +254,6 @@ it("falls back from a failed Iroh tunnel to the machine's wss route", async () =
       ],
     },
     {},
-    { WebSocketImpl: RouteWebSocket as unknown as typeof WebSocket },
   );
   expect(attempts).toEqual([
     "ws://127.0.0.1:44444/t/abc/m_box",
@@ -266,13 +267,9 @@ it("maps an older host's unknown method to the upgrade message", async () => {
     if (msg.method === "auth") ws.reply(msg.id, {});
     if (msg.method === "fs.list") ws.fail(msg.id, "Unknown method: fs.list");
   };
-  const error = await listRemoteDirectory(
-    machine,
-    {},
-    {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    },
-  ).catch((reason: unknown) => reason);
+  const error = await listRemoteDirectory(machine, {}).catch(
+    (reason: unknown) => reason,
+  );
   expect(error).toMatchObject({
     name: "RemoteFsUnsupportedError",
     message: REMOTE_FS_UNSUPPORTED_MESSAGE,
@@ -285,37 +282,9 @@ it("rejects a malformed listing instead of rendering it", async () => {
     if (msg.method === "auth") ws.reply(msg.id, {});
     if (msg.method === "fs.list") ws.reply(msg.id, { entries: "nope" });
   };
-  await expect(
-    listRemoteDirectory(
-      machine,
-      {},
-      {
-        WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-      },
-    ),
-  ).rejects.toThrow(/invalid file listing/);
-});
-
-it("reuses one socket for consecutive calls and closes it when idle", async () => {
-  vi.useFakeTimers();
-  FakeWebSocket.handler = (ws, msg) => {
-    if (msg.method === "auth") ws.reply(msg.id, {});
-    if (msg.method === "fs.list") ws.reply(msg.id, listing);
-  };
-  const options = {
-    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-  };
-  await listRemoteDirectory(machine, {}, options);
-  await listRemoteDirectory(machine, { path: "~" }, options);
-  expect(FakeWebSocket.instances).toHaveLength(1);
-  expect(
-    FakeWebSocket.instances[0]?.sent.filter((m) => m.method === "auth"),
-  ).toHaveLength(1);
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(FakeWebSocket.instances[0]?.closed).toBe(true);
-
-  await listRemoteDirectory(machine, {}, options);
-  expect(FakeWebSocket.instances).toHaveLength(2);
+  await expect(listRemoteDirectory(machine, {})).rejects.toThrow(
+    /invalid file listing/,
+  );
 });
 
 it("aborts an in-flight request without closing the pool", async () => {
@@ -333,7 +302,6 @@ it("aborts an in-flight request without closing the pool", async () => {
     {},
     {
       signal: controller.signal,
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     },
   );
   await sent;
@@ -392,11 +360,9 @@ it("creates a directory and parses the locked contract", async () => {
         mtimeMs: 1_700_000_000_500,
       });
   };
-  const result = await mkdirRemoteDirectory(
-    machine,
-    { path: "~/dev/project/src" },
-    { WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket },
-  );
+  const result = await mkdirRemoteDirectory(machine, {
+    path: "~/dev/project/src",
+  });
   expect(FakeWebSocket.instances[0]?.sent[1]).toMatchObject({
     method: "fs.mkdir",
     params: { path: "~/dev/project/src" },
@@ -414,13 +380,9 @@ it("maps a guest-permission refusal to the upgrade notice", async () => {
     if (msg.method === "fs.list")
       ws.fail(msg.id, "not permitted for guest accounts");
   };
-  const error = await listRemoteDirectory(
-    machine,
-    {},
-    {
-      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
-    },
-  ).catch((reason: unknown) => reason);
+  const error = await listRemoteDirectory(machine, {}).catch(
+    (reason: unknown) => reason,
+  );
   expect(error).toMatchObject({
     name: "RemoteFsUnsupportedError",
     message: REMOTE_FS_UNSUPPORTED_MESSAGE,

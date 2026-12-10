@@ -13,7 +13,7 @@ import {
   updateRemoteMachine,
   type RemoteMachine,
 } from "../../features/agents/remote-machines";
-import { resetRemoteFsSessions } from "../../features/agents/remote-fs";
+import { closeMachineConnections } from "../../features/agents/machine-connection";
 import { workspaceCanvas } from "../../features/solo/workspace";
 import { registerRemoteFiles } from "./remote-files";
 
@@ -247,7 +247,7 @@ let lab: RemoteMachine;
 beforeEach(() => {
   localStorage.clear();
   resetRemoteMachinesCache();
-  resetRemoteFsSessions();
+  closeMachineConnections();
   tabTitle.mockClear();
   canvasSave = vi.fn(async (_channelId: string, content: string) => ({
     id: "head-2",
@@ -290,7 +290,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  resetRemoteFsSessions();
+  closeMachineConnections();
   globalThis.WebSocket = originalWebSocket;
   localStorage.clear();
   resetRemoteMachinesCache();

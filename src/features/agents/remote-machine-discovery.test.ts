@@ -408,9 +408,9 @@ describe("remote-machine-discovery", () => {
       url: "wss://manual.example.org/_buzz-host",
       token: "bha_keep",
     });
-    await refreshRemoteMachine(manual.id, {
-      WebSocketImpl: OkWebSocket as unknown as typeof WebSocket,
-    });
+    vi.stubGlobal("WebSocket", OkWebSocket);
+    await refreshRemoteMachine(manual.id);
+    vi.unstubAllGlobals();
     expect(remoteMachineStatusesSnapshot()[manual.id]?.state).toBe("online");
 
     const {
