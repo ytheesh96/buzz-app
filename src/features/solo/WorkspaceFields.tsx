@@ -1,4 +1,4 @@
-import { useId, useRef, useEffect, useState } from "react";
+import { type ComponentProps, useId, useRef, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
@@ -27,9 +27,17 @@ import {
 } from "../agents/remote-machines";
 import { browsableRemoteMachines } from "../agents/remote-fs";
 import type { Workspace } from "./workspace";
-import { InlineRemoteFolderBrowser } from "./InlineRemoteFolderBrowser";
+import { lazyComponent } from "../../shared/lazy-component";
+import type { InlineRemoteFolderBrowser as FolderBrowser } from "./InlineRemoteFolderBrowser";
 import styles from "./WorkspaceSettings.module.css";
 
+const InlineRemoteFolderBrowser = lazyComponent<
+  ComponentProps<typeof FolderBrowser>
+>(() =>
+  import("./InlineRemoteFolderBrowser").then(
+    (module) => module.InlineRemoteFolderBrowser,
+  ),
+);
 const MAX_FOLDERS = 20;
 const folderName = (path: string) =>
   path

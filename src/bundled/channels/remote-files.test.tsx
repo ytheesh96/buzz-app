@@ -15,7 +15,7 @@ import {
 } from "../../features/agents/remote-machines";
 import { resetRemoteFsSessions } from "../../features/agents/remote-fs";
 import { workspaceCanvas } from "../../features/solo/workspace";
-import { registerRemoteFiles } from "./remote-files-panel";
+import { registerRemoteFiles } from "./remote-files";
 
 const tabTitle = vi.hoisted(() => vi.fn());
 vi.mock("../../features/panels/PanelWorkspace", () => ({
@@ -384,11 +384,11 @@ it("shows the upgrade notice when buzz-host is too old", async () => {
   expect(screen.getByText("Files are unavailable")).toBeVisible();
 });
 
-it("shows a setup state when no remote machine is configured", () => {
+it("shows a setup state when no remote machine is configured", async () => {
   resetRemoteMachinesCache();
   localStorage.clear();
   renderPanel();
-  expect(screen.getByText("No remote machines")).toBeVisible();
+  expect(await screen.findByText("No remote machines")).toBeVisible();
 });
 
 it("keeps an open file open when the machine's record refreshes", async () => {

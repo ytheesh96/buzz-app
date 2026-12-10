@@ -6,7 +6,6 @@
 // plugin's `buzzHostClient` service and sharing through the type's
 // `machineSharing`.
 import type { Context } from "@deepseek-ai/cordis";
-import { RemoteMachinesManager } from "../app/RemoteMachinesSettings";
 import type {
   AgentProvider,
   AgentProviderSnapshot,
@@ -27,7 +26,9 @@ import {
   type MachineSharing,
   provideMachineService,
 } from "./machines/machine-services";
-import { MACHINES_PAGE_ID, MachinesPage } from "./machines/MachinesPage";
+import { MachinesPage, RemoteMachinesManager } from "./machines/lazy";
+
+const MACHINES_PAGE_ID = "machines";
 
 /** A server rack, for the Machines dock entry. */
 const MACHINES_ICON =

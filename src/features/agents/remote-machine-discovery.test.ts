@@ -474,6 +474,65 @@ describe("remote-machine-discovery", () => {
     expect(read).toHaveBeenCalledTimes(callsBeforeStop);
   });
 
+  it("pauses while the window is hidden, keeps machines as they were, and refreshes on return", async () => {
+    const read = vi.fn().mockResolvedValue([]);
+    const heartbeat = (eventId: string) => [
+      makeVerified({
+        eventId,
+        createdAt: Math.floor(Date.now() / 1000),
+        payload: {
+          status: "online" as const,
+          updatedAt: Math.floor(Date.now() / 1000),
+        },
+      }),
+    ];
+    const decryptStatuses = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(heartbeat(String(read.mock.calls.length).repeat(64))),
+      );
+    read.mockImplementation(() =>
+      Promise.resolve([
+        makeWireEvent({
+          id: String(read.mock.calls.length).repeat(64),
+          created_at: Math.floor(Date.now() / 1000),
+        }),
+      ]),
+    );
+    const { relay } = createFakeRelay({
+      status: "ready",
+      viewer: VIEWER,
+      session: { read } as never,
+    });
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const show = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    const stop = startRemoteMachineDiscovery({
+      relay,
+      isTauri: () => true,
+      decryptStatuses,
+    });
+    await flushMicrotasks();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    show("hidden");
+    await vi.advanceTimersByTimeAsync(DISCOVERY_FRESHNESS_MS * 3);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(remoteMachineStatusesSnapshot()["m-1"]?.state).toBe("online");
+
+    show("visible");
+    await flushMicrotasks();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(remoteMachineStatusesSnapshot()["m-1"]?.state).toBe("online");
+    await vi.advanceTimersByTimeAsync(DISCOVERY_REFRESH_INTERVAL_MS);
+    expect(read).toHaveBeenCalledTimes(3);
+
+    stop();
+    visibility.mockRestore();
+  });
+
   it("marks discovered machines offline immediately on status: stopped", async () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const evOnline = makeWireEvent({ id: "4".repeat(64), created_at: nowSec });
