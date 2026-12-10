@@ -41,14 +41,3 @@ is off:
 - **Orchestrator:** an **Orchestrator** tab on each self-hosted agent, so it
   can hand tasks to Solo-chat workers.
 - **Viewport:** agent desktops inside Buzz.
-
----
-
-## Install from Git (other Buzz builds)
-
-1. Open **Settings → Plugins → Add from Git**.
-2. Enter repository `https://github.com/ytheesh96/buzz-app.git` and folder
-   `plugins/remote-agents`.
-3. Enable **Self-hosted Agents**.
-
-> This folder is synced from `buzz-host` via `tools/sync-public-plugin.sh` with private host defaults scrubbed. Do not edit `plugin.js` directly here.

@@ -44,14 +44,3 @@ Self-hosted Agents is off, Orchestrator adds nothing.
   a machine shared with you, can orchestrate. Its workers are limited to your
   other sandboxed agents on the same machine, the runtimes your access allows
   (Claude, Hermes, Antigravity; no Codex), and each worker's own /workspace.
-
----
-
-## Install from Git (other Buzz builds)
-
-1. Open **Settings → Plugins → Add from Git**.
-2. Enter repository `https://github.com/ytheesh96/buzz-app.git` and folder
-   `plugins/orchestrator`.
-3. Enable **Orchestrator**.
-
-> This folder is synced from `buzz-host` via `tools/sync-public-plugin.sh` with private host defaults scrubbed. Do not edit `plugin.js` directly here.

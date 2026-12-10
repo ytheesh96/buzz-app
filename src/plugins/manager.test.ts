@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Context, Service } from "@deepseek-ai/cordis";
 import * as React from "react";
-import * as orchestrator from "../../plugins/orchestrator/plugin.js";
-import orchestratorManifest from "../../plugins/orchestrator/manifest.json";
+import * as orchestrator from "../bundled/orchestrator";
+import orchestratorManifest from "../bundled/orchestrator/manifest.json";
 import {
   createPluginManager,
   type PluginManager,

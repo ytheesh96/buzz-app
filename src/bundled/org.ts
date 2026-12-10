@@ -10,17 +10,17 @@
 // no README.
 import type { PluginManifest, PluginModule } from "../plugins/api";
 import type { BundledPlugin } from "../plugins/manager";
-import * as orchestrator from "../../plugins/orchestrator/plugin.js";
-import * as remoteAgents from "../../plugins/remote-agents/plugin.js";
-import * as viewport from "../../plugins/viewport/plugin.js";
+import * as orchestrator from "./orchestrator";
 import listed from "./org.json";
+import * as selfHostedAgents from "./self-hosted-agents";
 import { withSelfHostedProvider } from "./self-hosted-provider";
+import * as viewport from "./viewport";
 
 type Listed = Readonly<{ manifest: PluginManifest; enabledByDefault: boolean }>;
 
 /** Each listed plugin's code, by manifest id. */
 const modules: Readonly<Record<string, PluginModule>> = {
-  "local.buzz-host": withSelfHostedProvider(remoteAgents),
+  "local.buzz-host": withSelfHostedProvider(selfHostedAgents),
   "local.buzz-host.orchestrator": orchestrator,
   "local.buzz-host.viewport": viewport,
 };

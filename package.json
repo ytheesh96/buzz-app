@@ -48,6 +48,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
+    "@novnc/novnc": "1.7.0",
     "@pierre/diffs": "1.7.2",
     "@pydantic/genai-prices": "0.3.0",
     "@shikijs/langs": "4.6.0",

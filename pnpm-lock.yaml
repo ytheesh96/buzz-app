@@ -8,6 +8,7 @@ patchedDependencies:
   '@base-ui/react@1.9.0': 958237d028ca73b236150c1367b09699dd0d42738be177382595af9b5fd91709
   '@deepseek-ai/cordis@4.0.2': 702237e94abe92076981f2fe9d97ece6d5611996cd9260c4c6c3aa981d03e56b
   '@dnd-kit/core@6.3.1': 5574bf49bcc2d7dedd0b2b177d78447eaefecccddd2097929a7a6ecb42450623
+  '@novnc/novnc@1.7.0': 838aaff26c86a030cff0efc1ee9f4746e9dcda3aafd40379b7d72d53cd58a11f
   micromark@4.0.2: db8e765247c7bd10f315e187e975a5d75e1b3611f6973ead879da307bd1535a1
   sonner@2.0.8: 455654aade96162c166ca7e270d1049700a37346961c62b41d68a5cced1c5d29
   virtua@0.54.2: 16dca1229f482c6bcc8a7d638c82e6e6ce2b47824e0dbc5d7c320fca1b3ee754
@@ -46,6 +47,9 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
+      '@novnc/novnc':
+        specifier: 1.7.0
+        version: 1.7.0(patch_hash=838aaff26c86a030cff0efc1ee9f4746e9dcda3aafd40379b7d72d53cd58a11f)
       '@pierre/diffs':
         specifier: 1.7.2
         version: 1.7.2(@shikijs/themes@4.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -553,6 +557,9 @@ packages:
   '@noble/hashes@2.4.0':
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
     engines: {node: '>= 20.19.0'}
+
+  '@novnc/novnc@1.7.0':
+    resolution: {integrity: sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==}
 
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
@@ -3051,6 +3058,8 @@ snapshots:
   '@noble/hashes@2.0.1': {}
 
   '@noble/hashes@2.4.0': {}
+
+  '@novnc/novnc@1.7.0(patch_hash=838aaff26c86a030cff0efc1ee9f4746e9dcda3aafd40379b7d72d53cd58a11f)': {}
 
   '@oxc-project/types@0.160.0': {}
 

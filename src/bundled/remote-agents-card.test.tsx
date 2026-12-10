@@ -4,7 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as corePlugin from "../../plugins/remote-agents/plugin.js";
+import * as corePlugin from "./self-hosted-agents";
 import {
   addRemoteMachine,
   resetRemoteMachinesCache,
