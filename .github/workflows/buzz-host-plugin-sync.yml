@@ -1,4 +1,4 @@
-# Keeps the bundled buzz-host plugins (plugins/{remote-agents,sharing,
+# Keeps the bundled buzz-host plugins (plugins/{remote-agents,
 # orchestrator,viewport}) in step with public ytheesh96/buzz-host main.
 #
 # Every 15 minutes it looks up the newest buzz-host commit that changed a
@@ -57,7 +57,6 @@ jobs:
           # which writes the mirror READMEs.
           sha="$(git -C "$RUNNER_TEMP/buzz-host" log -1 --format=%H "origin/$BUZZ_HOST_BRANCH" -- \
             plugin/plugin.js plugin/manifest.json plugin/README.md plugin/icon.png \
-            plugins/sharing/plugin.js plugins/sharing/manifest.json plugins/sharing/README.md plugins/sharing/icon.png \
             plugins/orchestrator/plugin.js plugins/orchestrator/manifest.json plugins/orchestrator/README.md plugins/orchestrator/icon.png \
             plugins/viewport/plugin.js plugins/viewport/manifest.json plugins/viewport/README.md plugins/viewport/icon.png \
             tools/sync-public-plugin.sh)"

@@ -933,7 +933,6 @@ const FORMERLY_INSTALLED: &[&str] = &[
     "buzz.claude-code",
     "buzz.codex",
     "local.buzz-host",
-    "local.buzz-host.sharing",
     "local.buzz-host.orchestrator",
     "local.buzz-host.viewport",
 ];
@@ -946,7 +945,8 @@ const RETIRED_INSTALLS: &[(&str, &str)] = &[(
 /// dropped and its on/off choice is not carried anywhere. Connectors v1
 /// (`local.buzz-host.connectors`) called buzz-host `connectors.*` RPCs that
 /// no host serves; per-agent MCP servers in Self-hosted Agents replace it.
-const DROPPED_INSTALLS: &[&str] = &["local.buzz-host.connectors"];
+/// Host Sharing (`local.buzz-host.sharing`) moved to the Machines page.
+const DROPPED_INSTALLS: &[&str] = &["local.buzz-host.connectors", "local.buzz-host.sharing"];
 /// Host-owned features stay reserved even though they have no catalog entries.
 const BUILT_IN: &[&str] = &["buzz.emoji", "buzz.mentions", "buzz.plugin-requests"];
 fn is_bundled(id: &str) -> bool {
@@ -1072,11 +1072,6 @@ impl Default for Registry {
 }
 // Freeze known defaults so later releases cannot silently change a feature's state.
 fn pin_bundled_defaults(registry: &mut Registry, existing_profile: bool) -> bool {
-    let legacy_self_hosted_enabled = registry
-        .bundled_overrides
-        .get("local.buzz-host")
-        .copied()
-        .unwrap_or_else(|| enabled_by_default("local.buzz-host"));
     let mut changed = false;
     for manifest in bundled_manifests() {
         registry
@@ -1089,11 +1084,7 @@ fn pin_bundled_defaults(registry: &mut Registry, existing_profile: bool) -> bool
                 } else {
                     enabled_by_default(&manifest.id)
                         || (existing_profile
-                            && (matches!(
-                                manifest.id.as_str(),
-                                "buzz.reminders" | "buzz.workflows"
-                            ) || (manifest.id == "local.buzz-host.sharing"
-                                && legacy_self_hosted_enabled)))
+                            && matches!(manifest.id.as_str(), "buzz.reminders" | "buzz.workflows"))
                 }
             });
     }
@@ -4240,109 +4231,6 @@ mod tests {
     }
 
     #[test]
-    fn host_sharing_defaults_survive_reopen_reset_and_recovery() {
-        const CORE: &str = "local.buzz-host";
-        const SHARING: &str = "local.buzz-host.sharing";
-        let enabled = |manager: &Manager, id: &str| {
-            manager
-                .catalog()
-                .unwrap()
-                .plugins
-                .into_iter()
-                .find(|plugin| plugin.manifest.id == id)
-                .unwrap_or_else(|| panic!("missing bundled plugin {id}"))
-                .enabled
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let open = || Manager::open(Some(temp.path().into()), "host-sharing", false).unwrap();
-        let manager = open();
-        assert!(enabled(&manager, CORE));
-        assert!(!enabled(&manager, SHARING), "fresh profiles start off");
-        assert!(
-            !enabled(&open(), SHARING),
-            "reopen retains the fresh default"
-        );
-        manager.change("enable", SHARING).unwrap();
-        assert!(enabled(&open(), SHARING));
-        manager.recover().unwrap();
-        assert!(!enabled(&manager, SHARING), "reset uses current defaults");
-        assert!(!enabled(&open(), SHARING), "reset is durable");
-
-        let corrupt = tempfile::tempdir().unwrap();
-        let profile = corrupt.path().join("profiles").join("host-sharing");
-        fs::create_dir_all(&profile).unwrap();
-        fs::write(profile.join("registry.json"), "broken").unwrap();
-        let recovered = Manager::open(Some(corrupt.path().into()), "host-sharing", false).unwrap();
-        assert!(recovered.catalog().is_err());
-        recovered.recover().unwrap();
-        assert!(!enabled(&recovered, SHARING));
-    }
-
-    #[test]
-    fn host_sharing_existing_profiles_inherit_core_once() {
-        const CORE: &str = "local.buzz-host";
-        const SHARING: &str = "local.buzz-host.sharing";
-        for (name, overrides, expected) in [
-            ("untouched", vec![], true),
-            ("core on", vec![(CORE, true)], true),
-            ("core off", vec![(CORE, false)], false),
-            (
-                "saved sharing on",
-                vec![(CORE, false), (SHARING, true)],
-                true,
-            ),
-            (
-                "saved sharing off",
-                vec![(CORE, true), (SHARING, false)],
-                false,
-            ),
-            ("partial unrelated", vec![("buzz.github", false)], true),
-        ] {
-            let mut registry = super::Registry {
-                bundled_overrides: overrides
-                    .iter()
-                    .map(|(id, enabled)| (id.to_string(), *enabled))
-                    .collect(),
-                ..super::Registry::default()
-            };
-            super::pin_bundled_defaults(&mut registry, true);
-            assert_eq!(
-                registry.bundled_overrides.get(SHARING),
-                Some(&expected),
-                "{name}"
-            );
-            assert_eq!(
-                registry.bundled_overrides.get("buzz.github"),
-                overrides
-                    .iter()
-                    .find(|(id, _)| *id == "buzz.github")
-                    .map(|(_, enabled)| enabled)
-                    .or(Some(&true)),
-                "unrelated defaults survive: {name}"
-            );
-            // Once pinned, later core changes do not rewrite the sharing choice.
-            registry.bundled_overrides.insert(CORE.into(), false);
-            assert!(!super::pin_bundled_defaults(&mut registry, true));
-            assert_eq!(registry.bundled_overrides.get(SHARING), Some(&expected));
-        }
-
-        // The native existing-profile heuristic covers a profile whose older
-        // catalog read created its directory without saving a registry.
-        let temp = tempfile::tempdir().unwrap();
-        fs::create_dir_all(temp.path().join("profiles").join("upgrade")).unwrap();
-        let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
-        let catalog = manager.catalog().unwrap();
-        assert!(
-            catalog
-                .plugins
-                .iter()
-                .find(|plugin| plugin.manifest.id == SHARING)
-                .unwrap()
-                .enabled
-        );
-    }
-
-    #[test]
     fn agents_migrates_its_switch_and_ignores_v1s() {
         let open = |overrides: serde_json::Value| {
             let temp = tempfile::tempdir().unwrap();
@@ -4452,64 +4340,6 @@ mod tests {
     }
 
     #[test]
-    fn host_sharing_upgrades_saved_profiles_through_registry_json() {
-        const CORE: &str = "local.buzz-host";
-        const SHARING: &str = "local.buzz-host.sharing";
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../../../plugins/sharing/manifest.json")).unwrap();
-        let external = |enabled: bool| {
-            serde_json::json!({ SHARING: {
-                "manifest": manifest,
-                "current": "0".repeat(64),
-                "previous": null,
-                "enabled": enabled,
-            }})
-        };
-        for (name, core, installed, expected) in [
-            ("core off", false, serde_json::json!({}), false),
-            ("external on, core off", false, external(true), true),
-            ("external off, core on", true, external(false), false),
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let profile = temp.path().join("profiles").join("upgrade");
-            fs::create_dir_all(&profile).unwrap();
-            let registry = serde_json::json!({
-                "version": 2,
-                "bundledEnabled": true,
-                "bundledOverrides": { CORE: core },
-                "installed": installed,
-            });
-            fs::write(profile.join("registry.json"), registry.to_string()).unwrap();
-            let state = |manager: &Manager| {
-                let catalog = manager.catalog().unwrap();
-                let plugins: Vec<_> = catalog
-                    .plugins
-                    .iter()
-                    .filter(|plugin| plugin.manifest.id == SHARING)
-                    .collect();
-                assert_eq!(plugins.len(), 1, "{name}: listed once");
-                assert_eq!(plugins[0].source, "bundled", "{name}");
-                plugins[0].enabled
-            };
-            let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
-            assert_eq!(state(&manager), expected, "{name}");
-            let saved: serde_json::Value =
-                serde_json::from_slice(&fs::read(profile.join("registry.json")).unwrap()).unwrap();
-            assert_eq!(saved["bundledOverrides"][SHARING], expected, "{name}");
-            assert!(saved["installed"].get(SHARING).is_none(), "{name}");
-            let reopened = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
-            reopened
-                .change(if core { "disable" } else { "enable" }, CORE)
-                .unwrap();
-            assert_eq!(
-                state(&Manager::open(Some(temp.path().into()), "upgrade", false).unwrap()),
-                expected,
-                "{name}: later core changes keep the pinned choice"
-            );
-        }
-    }
-
-    #[test]
     fn retired_installs_hand_their_enabled_choice_to_the_bundled_plugin() {
         let manifest: serde_json::Value = serde_json::from_str(include_str!(
             "../../../src/bundled/community-marketplace/manifest.json"
@@ -4572,7 +4402,6 @@ mod tests {
             "updates": { "defaultEnabled": true },
             "discovery": { "category": "agent-tools", "tags": ["mcp", "connectors", "self-hosted"] },
         });
-        assert!(super::DROPPED_INSTALLS.contains(&"local.buzz-host.connectors"));
         for old_id in super::DROPPED_INSTALLS {
             for was_enabled in [true, false] {
                 let temp = tempfile::tempdir().unwrap();
