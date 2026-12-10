@@ -21,6 +21,7 @@ import { startLocalBuzzHost } from "../features/agents/local-buzz-host";
 import { startRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import type { PluginModule } from "../plugins/api";
 import { CloudIcon } from "../shared/design-system/icons";
+import { startAgentWorkspaces } from "./machines/agent-workspaces";
 import {
   type MachineClient,
   type MachineSharing,
@@ -148,7 +149,11 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
       ctx.inject(["buzzHostClient"], (scope) => {
         const client = (scope as unknown as { buzzHostClient?: MachineClient })
           .buzzHostClient;
-        if (client) scope.effect(() => provideMachineService("client", client));
+        if (!client) return;
+        scope.effect(() => provideMachineService("client", client));
+        // Its agents' requests to use your sidebar Workspaces.
+        const { relay } = sources;
+        if (relay) scope.effect(() => startAgentWorkspaces({ relay, client }));
       });
       ctx.inject(["pages", "navigation"], (scope) => {
         const navigator = scope.navigation;
