@@ -320,9 +320,9 @@ if that desktop app is up and running.
     **Orchestrator** plugin adds an **Orchestrator** tab to each self-hosted
     agent, with a switch that turns orchestration on (restarting the agent)
     and its worker tasks.
-  - A conversation with workspace folders gets a **Files** tab beside its
-    threads to browse, preview, edit, create, rename and delete files on that
-    machine. **Add folder…** and **Worktree location** offer **Browse
+  - With a machine connected, the **Files** button in a conversation opens a
+    tab beside its threads to browse and preview the machine's files. **Add
+    folder…** and **Worktree location** offer **Browse
     remote…**.
 - **Sharing agents.** **Share access** (the share icon left of an agent's
   **⋯** menu, on the Agents page or its profile) lets you add people or set
