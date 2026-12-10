@@ -17,7 +17,6 @@
       "!!dist-plugins",
       "!!plugins/remote-agents",
       "!!plugins/viewport",
-      "!!plugins/sharing",
       "!!plugins/orchestrator",
       "!!dist-buzz-mcp",
       "!!.profiles",
