@@ -25,7 +25,6 @@ import {
   deriveMachineName,
   formatPlatformLabel,
   isInsecureDowngrade,
-  isValidSshTarget,
   machineForAgent,
   mergeAgentMachines,
   mergeDiscoveredMachine,
@@ -657,83 +656,54 @@ describe("remote-machines", () => {
     ).rejects.toThrow(/wss:\/\//);
   });
 
-  it("stores SSH machines with their forward as the URL and rejects option-like targets", () => {
-    const machine = addRemoteMachine({
-      id: "m_ssh",
-      name: "Mini",
-      token: "bha_token",
-      routes: [
-        { type: "ssh", target: "yt@mini", remotePort: 8467, localPort: 40123 },
-      ],
-    });
-    expect(machine.url).toBe("ws://127.0.0.1:40123");
-    expect(primaryWssUrl(machine)).toBe("");
-    // A changed local port moves the URL with it.
-    const moved = updateRemoteMachine("m_ssh", {
-      routes: [
-        { type: "ssh", target: "yt@mini", remotePort: 8467, localPort: 40999 },
-      ],
-    });
-    expect(moved?.url).toBe("ws://127.0.0.1:40999");
-    expect(remoteMachinesSnapshot()[0]?.routes).toEqual([
-      { type: "ssh", target: "yt@mini", remotePort: 8467, localPort: 40999 },
-    ]);
-
-    for (const ok of ["m1", "yt@m1", "host.example.org", "user@[::1]"])
-      expect(isValidSshTarget(ok), ok).toBe(true);
-    for (const bad of [
-      "",
-      "-oProxyCommand=id",
-      "a b",
-      "host;id",
-      "user@",
-      "a@b@c",
-    ])
-      expect(isValidSshTarget(bad), bad).toBe(false);
-    expect(() =>
-      addRemoteMachine({
-        name: "Bad",
-        routes: [
-          {
-            type: "ssh",
-            target: "-oProxyCommand=id",
-            remotePort: 8467,
-            localPort: 1,
-          },
-        ],
-      }),
-    ).toThrow();
-  });
-
-  it("probes an SSH machine through its forward and records activeRoute: ssh", async () => {
-    FakeWebSocket.handler = (ws, msg) => {
-      if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });
-      if (msg.method === "hello")
-        ws.reply(msg.id, { host: "mini", platform: "darwin", role: "admin" });
-      if (msg.method === "list") ws.reply(msg.id, { agents: [] });
+  it("keeps saved SSH machines without their tunnel, and other machines' routes", async () => {
+    const ssh = {
+      type: "ssh",
+      target: "mini",
+      remotePort: 8467,
+      localPort: 40123,
     };
-    const machine = addRemoteMachine({
-      id: "m_ssh",
-      name: "Mini",
-      token: "bha_token",
-      routes: [
-        { type: "ssh", target: "mini", remotePort: 8467, localPort: 40123 },
-      ],
-    });
-    await refreshRemoteMachine(machine.id, {
+    const wss = { type: "wss", url: "wss://studio.example.org/_buzz-host" };
+    const iroh = { type: "iroh", nodeId: "node", endpointAddr: "addr" };
+    const saved = { url: "ws://127.0.0.1:40123", token: "bha_token" };
+    localStorage.setItem(
+      REMOTE_MACHINES_KEY,
+      JSON.stringify([
+        { ...saved, id: "m_ssh", name: "Mini", routes: [ssh] },
+        { ...saved, id: "m_both", name: "Both", routes: [ssh, wss] },
+        { ...saved, id: "m_iroh", name: "Iroh", routes: [ssh, iroh] },
+        { id: "m_wss", name: "Studio", url: wss.url, routes: [wss] },
+      ]),
+    );
+    const expected = [
+      { id: "m_ssh", name: "Mini", url: "", token: "bha_token", routes: [] },
+      { id: "m_both", url: wss.url, routes: [wss] },
+      { id: "m_iroh", url: "", routes: [iroh] },
+      { id: "m_wss", url: wss.url, routes: [wss] },
+    ];
+    expect(remoteMachinesSnapshot()).toMatchObject(expected);
+    // Plugins read storage directly, and it must survive a restart.
+    expect(
+      JSON.parse(localStorage.getItem(REMOTE_MACHINES_KEY) ?? ""),
+    ).toMatchObject(expected);
+    resetRemoteMachinesCache();
+    expect(remoteMachinesSnapshot()).toMatchObject(expected);
+
+    // The token never goes to whatever now owns the old local port.
+    await refreshRemoteMachine("m_ssh", {
       WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     });
-    expect(FakeWebSocket.instances.map((ws) => ws.url)).toEqual([
-      "ws://127.0.0.1:40123",
-    ]);
-    expect(FakeWebSocket.instances[0]?.sent[0]).toMatchObject({
-      method: "auth",
-      params: { token: "bha_token" },
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(remoteMachineStatusesSnapshot().m_ssh).toMatchObject({
+      state: "offline",
+      error: expect.stringContaining("SSH"),
     });
-    expect(remoteMachineStatusesSnapshot()[machine.id]).toMatchObject({
-      state: "online",
-      activeRoute: "ssh",
-      activePath: "direct",
+
+    // Pasting its pairing link reconnects the same machine.
+    expect(updateRemoteMachine("m_ssh", { url: wss.url })).toMatchObject({
+      id: "m_ssh",
+      name: "Mini",
+      routes: [wss],
     });
   });
 

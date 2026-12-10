@@ -12,7 +12,6 @@ import {
   formatPlatformLabel,
   primaryWssUrl,
   refreshRemoteMachine,
-  sshRoute,
   type RemoteMachine,
   type RemoteMachineStatus,
 } from "../../features/agents/remote-machines";
@@ -71,7 +70,6 @@ const SHARE_HINT = "Let a friend run their own agents on this machine";
 const ROUTE_LABELS: Record<MachineRouteType, string> = {
   iroh: "direct connection (Iroh)",
   wss: "web address (WSS)",
-  ssh: "SSH",
 };
 
 /** An agent's desktop in Viewport; Viewport offers to turn it on when it is off. */
@@ -226,8 +224,6 @@ export function useMachineView(
 }
 
 function hostLabel(machine: RemoteMachine): string {
-  const ssh = sshRoute(machine);
-  if (ssh) return ssh.target;
   if (machine.host) return machine.host;
   const url = primaryWssUrl(machine);
   if (!url) return "";

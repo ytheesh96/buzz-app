@@ -213,9 +213,6 @@ function mergeRoutes(
   } else if (existingIroh) {
     routes.push(existingIroh);
   }
-  for (const route of existing) {
-    if (route.type === "ssh") routes.push(route);
-  }
   return routes;
 }
 

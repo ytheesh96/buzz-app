@@ -20,17 +20,7 @@ export const DISCOVERY_FRESHNESS_MS = 120_000;
 
 export type RemoteMachineRoute =
   | Readonly<{ type: "wss"; url: string }>
-  | Readonly<{ type: "iroh"; nodeId: string; endpointAddr?: string }>
-  | SshMachineRoute;
-
-/** A machine reached through the app's own `ssh -L` forward: `localPort` on
- * this computer to `remotePort` on the remote's loopback. */
-export type SshMachineRoute = Readonly<{
-  type: "ssh";
-  target: string;
-  remotePort: number;
-  localPort: number;
-}>;
+  | Readonly<{ type: "iroh"; nodeId: string; endpointAddr?: string }>;
 
 export type RemoteMachineSource = "manual" | "discovered";
 
@@ -72,8 +62,8 @@ export type RemoteMachineStatus = Readonly<{
   checkedAt?: number;
   /** The route the last successful check connected over. */
   activeRoute?: MachineRouteType;
-  /** How that connection carries data, once measured: `direct` for wss/ssh
-   * routes and for an Iroh connection on a direct IP path, `relay` for an
+  /** How that connection carries data, once measured: `direct` for a wss
+   * route and for an Iroh connection on a direct IP path, `relay` for an
    * Iroh connection through its relay server. Absent until measured. */
   activePath?: MachinePathKind;
   /** The Iroh connection's round-trip estimate, when measured. */
@@ -135,40 +125,6 @@ export function formatPlatformLabel(platform: string | undefined): string {
   return platform;
 }
 
-/** `user@host` or a `~/.ssh/config` alias; never a leading `-` (an ssh option). */
-export function isValidSshTarget(target: string): boolean {
-  return (
-    target.length > 0 &&
-    target.length <= 255 &&
-    !target.startsWith("-") &&
-    !target.endsWith("@") &&
-    (target.match(/@/g)?.length ?? 0) <= 1 &&
-    /^[A-Za-z0-9._@:%[\]-]+$/.test(target)
-  );
-}
-
-/** The loopback URL of an SSH machine's local forward. */
-export function sshLoopbackUrl(localPort: number): string {
-  return `ws://127.0.0.1:${localPort}`;
-}
-
-export function sshRoute(
-  machine: Pick<RemoteMachine, "routes">,
-): SshMachineRoute | undefined {
-  return machine.routes.find(
-    (route): route is SshMachineRoute => route.type === "ssh",
-  );
-}
-
-function isPort(value: unknown): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value > 0 &&
-    value <= 65535
-  );
-}
-
 /** First configured `wss` route URL for a machine (or legacy `machine.url`). */
 export function primaryWssUrl(
   machine: Pick<RemoteMachine, "url" | "routes">,
@@ -176,8 +132,7 @@ export function primaryWssUrl(
   for (const route of machine.routes) {
     if (route.type === "wss" && route.url) return route.url;
   }
-  // An SSH machine's `url` is its local forward, not an address to show or edit.
-  return sshRoute(machine) ? "" : machine.url;
+  return machine.url;
 }
 
 /**
@@ -290,21 +245,6 @@ function normalizeRoute(raw: unknown): RemoteMachineRoute | null {
       ...(endpointAddr ? { endpointAddr } : {}),
     });
   }
-  if (item.type === "ssh") {
-    const target = typeof item.target === "string" ? item.target.trim() : "";
-    if (
-      !isValidSshTarget(target) ||
-      !isPort(item.remotePort) ||
-      !isPort(item.localPort)
-    )
-      return null;
-    return Object.freeze({
-      type: "ssh",
-      target,
-      remotePort: item.remotePort,
-      localPort: item.localPort,
-    });
-  }
   return null;
 }
 
@@ -321,19 +261,13 @@ function normalizeRoutes(
       const key =
         normalized.type === "wss"
           ? `wss:${normalized.url}`
-          : normalized.type === "iroh"
-            ? `iroh:${normalized.nodeId}`
-            : "ssh";
+          : `iroh:${normalized.nodeId}`;
       if (seen.has(key)) continue;
       seen.add(key);
       routes.push(normalized);
     }
   }
-  // An SSH machine's `url` is its local forward, not a route of its own.
-  if (
-    fallbackUrl &&
-    !routes.some((route) => route.type === "wss" || route.type === "ssh")
-  ) {
+  if (fallbackUrl && !routes.some((route) => route.type === "wss")) {
     routes.push(Object.freeze({ type: "wss", url: fallbackUrl }));
   }
   return Object.freeze(routes);
@@ -376,18 +310,30 @@ function normalizeRuntimes(raw: unknown): readonly string[] | undefined {
   return clean.length ? Object.freeze(clean) : undefined;
 }
 
+function isSshRoute(route: unknown): boolean {
+  return (route as { type?: unknown } | null)?.type === "ssh";
+}
+
+function hasSshRoute(machine: unknown): boolean {
+  const routes = (machine as { routes?: unknown } | null)?.routes;
+  return Array.isArray(routes) && routes.some(isSshRoute);
+}
+
 function normalizeMachine(raw: unknown): RemoteMachine | null {
   if (!raw || typeof raw !== "object") return null;
   const item = raw as Record<string, unknown>;
   const id = typeof item.id === "string" ? item.id.trim() : "";
-  const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+  // Older versions reached some machines over SSH, with `url` as the local
+  // forward. Never dial that port again: its owner would get the token.
+  const rawUrl =
+    typeof item.url === "string" && !hasSshRoute(item) ? item.url.trim() : "";
   const routes = normalizeRoutes(item.routes, rawUrl);
-  if (!id || routes.length === 0) return null;
+  // A machine whose only route was SSH stays listed, without a route.
+  const routeless =
+    Array.isArray(item.routes) && item.routes.every(isSshRoute);
+  if (!id || (routes.length === 0 && !routeless)) return null;
   const wssRoute = routes.find((route) => route.type === "wss");
-  const ssh = routes.find((route) => route.type === "ssh");
-  const url = ssh
-    ? sshLoopbackUrl(ssh.localPort)
-    : rawUrl || wssRoute?.url || "";
+  const url = rawUrl || wssRoute?.url || "";
   const name =
     typeof item.name === "string" && item.name.trim()
       ? item.name.trim()
@@ -495,6 +441,16 @@ function readMachinesFromStorage(): readonly RemoteMachine[] {
           if (!normalized || seen.has(normalized.id)) continue;
           seen.add(normalized.id);
           machines.push(normalized);
+        }
+        // Plugins read the saved machines directly, so drop SSH there too.
+        if (parsed.some(hasSshRoute)) {
+          const migrated = JSON.stringify(machines);
+          try {
+            store.setItem(REMOTE_MACHINES_KEY, migrated);
+            raw = migrated;
+          } catch {
+            // Keep the in-memory migration even when storage is read-only.
+          }
         }
       }
     } catch {
@@ -767,7 +723,8 @@ export function addRemoteMachine(input: {
     publicGuestUrl: input.publicGuestUrl,
     lastSeen: input.lastSeen,
   });
-  if (!machine) throw new Error("Invalid remote machine configuration.");
+  if (!machine?.routes.length)
+    throw new Error("Invalid remote machine configuration.");
   existing.push(machine);
   writeMachinesToStorage(existing);
   return machine;
@@ -1496,9 +1453,7 @@ export function useRemoteMachineStatuses(): Readonly<
 type WebSocketConstructor = new (url: string) => WebSocket;
 
 /** The native tunnel's `ws://127.0.0.1:<port>/t/…` URLs (never user input). */
-/** The app's own loopback forwards: the Iroh tunnel (`/t/…`) and an SSH
- * machine's forward (the listener's root). */
-const LOOPBACK_TUNNEL_URL = /^ws:\/\/127\.0\.0\.1:\d{1,5}(?:\/t\/|\/?$)/;
+const LOOPBACK_TUNNEL_URL = /^ws:\/\/127\.0\.0\.1:\d{1,5}\/t\//;
 
 /**
  * Connect to a buzz-host endpoint, authenticate if a token is supplied, call
@@ -1517,7 +1472,7 @@ export async function probeRemoteMachine({
   signal?: AbortSignal;
   timeoutMs?: number;
   WebSocketImpl?: WebSocketConstructor;
-  /** Also accept the app's loopback forwards (Iroh tunnel, SSH). */
+  /** Also accept the native Iroh tunnel's loopback URL. */
   allowLoopbackTunnel?: boolean;
 }): Promise<RemoteMachineProbeResult> {
   if (signal?.aborted) {
@@ -1722,7 +1677,9 @@ export async function refreshRemoteMachine(
     probeCheckedAtMap.set(id, now);
     setMachineStatus(id, {
       state: "offline",
-      error: "No reachable WebSocket route configured for this machine yet.",
+      error: machine.routes.length
+        ? "No reachable WebSocket route configured for this machine yet."
+        : "Buzz no longer connects over SSH. Edit this machine and paste its pairing link.",
       checkedAt: now,
     });
     return undefined;
@@ -1788,7 +1745,7 @@ function recordProbe(
     agentCount: result.agents.length,
     checkedAt: now,
     activeRoute,
-    // A wss or ssh route goes straight to the machine's server.
+    // A wss route goes straight to the machine's server.
     ...(activeRoute === "iroh" ? {} : { activePath: "direct" as const }),
   });
   if (activeRoute === "iroh") void measureMachinePath(id);
