@@ -1,8 +1,9 @@
 // Machines: every buzz-host machine this app connects to, drawn as a map
 // around This computer, with how each one is connected, its agents and who it
 // is shared with. Selecting a card shows its details and actions in the
-// inspector on the right. A machine someone shared with you shows who shared
-// it and only your own agents. In a narrow window the map becomes a list.
+// inspector on the right, or in place of the map when both don't fit. A machine
+// someone shared with you shows who shared it and only your own agents. In a
+// narrow window the map becomes a list.
 import {
   type RefObject,
   useEffect,
@@ -71,8 +72,9 @@ import {
   type MachineUpdate,
 } from "./machine-update";
 import {
+  DETAILS_WIDTH,
+  fitMap,
   layoutMap,
-  MAP_MIN_SCALE,
   type MapNode,
   roundedPath,
 } from "./machine-map-layout";
@@ -245,7 +247,7 @@ function MachineNode({
   thisComputer,
   selected,
   inspector,
-  narrow,
+  list,
   onSelect,
   onEdit,
   onRemove,
@@ -260,7 +262,7 @@ function MachineNode({
   thisComputer: boolean;
   selected: boolean;
   inspector: HTMLElement | null;
-  narrow: boolean;
+  list: boolean;
   onSelect(): void;
   onEdit(): void;
   onRemove(): void;
@@ -326,7 +328,7 @@ function MachineNode({
               </Row>
             </>
           )}
-          {narrow && !thisComputer && (
+          {list && !thisComputer && (
             <EdgePill state={state} className={styles.listPath} />
           )}
         </span>
@@ -548,12 +550,12 @@ export function MachinesPage({
   }, [local]);
   const [selected, setSelected] = useState<string>(THIS_COMPUTER);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  // In a narrow window the details replace the list until Back.
-  const [narrowDetail, setNarrowDetail] = useState(false);
+  // Without room beside the map, the details replace it until Back.
+  const [detailsOnly, setDetailsOnly] = useState(false);
   const [inspector, setInspector] = useState<HTMLElement | null>(null);
   const [dialog, setDialog] = useState<Dialog>();
-  const area = useRef<HTMLDivElement>(null);
-  const width = useWidth(area);
+  const content = useRef<HTMLDivElement>(null);
+  const width = useWidth(content);
 
   // A `buzz://pair` link opens Add machine, prefilled, once.
   useEffect(() => {
@@ -589,19 +591,18 @@ export function MachinesPage({
       ? selected
       : centerId;
   const layout = layoutMap(centerId, [...others.map((m) => m.id), ADD_MACHINE]);
-  const scale = width ? Math.min(1, width / layout.width) : 0;
-  const narrow = scale < MAP_MIN_SCALE;
+  const { list, beside, scale } = fitMap(width, layout.width, inspectorOpen);
   const nodeOf = (id: string) =>
-    narrow
+    list
       ? undefined
       : id === centerId
         ? layout.center
         : layout.nodes.find((node) => node.id === id);
-  const showInspector = narrow ? narrowDetail : inspectorOpen;
+  const showInspector = beside ? inspectorOpen : detailsOnly;
   const select = (id: string) => {
     setSelected(id === centerId ? THIS_COMPUTER : id);
-    if (narrow) setNarrowDetail(true);
-    else setInspectorOpen(true);
+    if (beside) setInspectorOpen(true);
+    else setDetailsOnly(true);
   };
 
   const renderMachine = (machine: RemoteMachine) =>
@@ -618,7 +619,7 @@ export function MachinesPage({
         thisComputer={machine.id === here?.id}
         selected={selectedId === machine.id}
         inspector={showInspector ? inspector : null}
-        narrow={narrow}
+        list={list}
         onSelect={() => select(machine.id)}
         onEdit={() => setDialog({ kind: "edit", machine })}
         onRemove={() => setDialog({ kind: "remove", machine })}
@@ -653,7 +654,7 @@ export function MachinesPage({
                   title="Machines"
                   icon={<CloudIcon size={16} />}
                 >
-                  {!narrow && (
+                  {!list && (
                     <span className="text-caption text-subtle">
                       Computers that run your agents
                     </span>
@@ -663,7 +664,7 @@ export function MachinesPage({
               actions={
                 <>
                   <MachinesUpdateAction machines={machines} client={client} />
-                  {!narrow && (
+                  {beside && (
                     <IconButton
                       aria-label={
                         inspectorOpen ? "Hide details" : "Show details"
@@ -679,24 +680,23 @@ export function MachinesPage({
                 </>
               }
             />
-            {!narrow && (
+            {!list && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <StatusPill statuses={statuses} machines={machines} />
               </div>
             )}
           </div>
-          <div className="flex min-h-0 flex-1">
+          <div ref={content} className="flex min-h-0 flex-1">
             <div
-              ref={area}
               className="min-h-0 min-w-0 flex-1 overflow-auto"
-              hidden={narrow && narrowDetail}
+              hidden={showInspector && !beside}
             >
               <div className={styles.canvas}>
                 {!session || !viewer ? (
                   <p className="m-0 p-6 text-body-sm text-subtle">
                     Connecting…
                   </p>
-                ) : narrow ? (
+                ) : list ? (
                   <div className={styles.list}>
                     <StatusPill statuses={statuses} machines={machines} />
                     {center}
@@ -759,14 +759,15 @@ export function MachinesPage({
               <aside
                 aria-label="Details"
                 className={styles.inspector}
-                data-narrow={narrow ? "" : undefined}
+                style={beside ? { width: DETAILS_WIDTH } : undefined}
+                data-beside={beside ? "" : undefined}
               >
-                {narrow && (
+                {!beside && (
                   <div className="px-3 pt-3">
                     <Button
                       size="sm"
                       variant="subtle"
-                      onClick={() => setNarrowDetail(false)}
+                      onClick={() => setDetailsOnly(false)}
                     >
                       <ArrowLeftIcon size={16} aria-hidden="true" />
                       All machines
