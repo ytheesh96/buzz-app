@@ -848,7 +848,7 @@ export function createOrchestrator({
           : busy === "toggle"
             ? `Restarting ${name}…`
             : on
-              ? `${name} hands self-contained tasks to Solo-chat workers on your self-hosted agents (itself included), on Claude, Codex, Hermes or Antigravity. Turning it off restarts ${name}.`
+              ? `${name} hands self-contained tasks to Solo-chat workers on your self-hosted agents (itself included), on Claude, Hermes or Antigravity. Turning it off restarts ${name}.`
               : `Off: ${name} has no orchestration tools. Turning it on restarts ${name} and adds the orch_* tools to its sessions.`;
 
     const switchControl = info

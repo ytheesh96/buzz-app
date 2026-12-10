@@ -2,23 +2,17 @@
 // after a usage-limit reset, an optional backup runtime (failover with
 // automatic switchback), and a live status card with "Try primary now" and
 // "Cancel auto-resume". The native runner does the work (server/runner/recovery).
-import { EMPTY_RECOVERY, RUNTIMES, normalizeRecoveryDraft } from "./config.js";
+import {
+  EMPTY_RECOVERY,
+  RUNTIMES,
+  normalizeRecoveryDraft,
+  runtimeTitle,
+} from "./config.js";
 import { whileVisible } from "./visible.js";
 import { modelChoices, profileOptions, useModels, useProfiles } from "./ui.js";
 
 export { EMPTY_RECOVERY, normalizeRecoveryDraft };
-/** Runtimes the native runner drives: a backup must be one of these (whatever the harness). */
-export const NATIVE_RUNTIMES = Object.freeze([
-  "claude",
-  "hermes",
-  "antigravity",
-]);
-/** An agent's harness when the server doesn't name one: native for a native runtime, else acp (Codex). */
-export const harnessFor = (agent) =>
-  agent?.harness ||
-  (NATIVE_RUNTIMES.includes(agent?.runtime) ? "native" : "acp");
 const POLL_MS = 15_000;
-const runtimeTitle = (id) => RUNTIMES.find((r) => r.id === id)?.title ?? id;
 
 export function recoveryChanged(a, b) {
   const x = normalizeRecoveryDraft(a);
@@ -31,7 +25,7 @@ export function recoveryChanged(a, b) {
   );
 }
 
-/** Backup choices: "None" plus the allowed native runtimes other than the primary. */
+/** Backup choices: "None" plus the allowed runtimes other than the primary. */
 export function backupOptions({ primary, serverInfo } = {}) {
   const allowed =
     serverInfo?.role === "guest" &&
@@ -40,10 +34,7 @@ export function backupOptions({ primary, serverInfo } = {}) {
       ? new Set(serverInfo.limits.allowedRuntimes)
       : null;
   const runtimes = RUNTIMES.filter(
-    (r) =>
-      r.id !== primary &&
-      (!allowed || allowed.has(r.id)) &&
-      NATIVE_RUNTIMES.includes(r.id),
+    (r) => r.id !== primary && (!allowed || allowed.has(r.id)),
   );
   return [
     { value: "", label: "None (wait for reset)" },
@@ -235,8 +226,6 @@ export function Switch({ h, on, label, disabled, onToggle }) {
   );
 }
 
-const HARNESS_HINT =
-  "Quota recovery runs on the native harness; this agent is on the legacy acp harness (Codex, or rolled back with buzz-host harness set <agent> acp). These settings are saved now and apply once the agent runs on native.";
 const AUTO_SUBTITLE =
   "Automatically continue interrupted turns once the provider's usage window resets. Cancels if you send a message, run /stop, or switch models.";
 const BACKUP_SUBTITLE =
@@ -255,7 +244,6 @@ export function QuotaRecoveryRows({
   onChange,
   disabled,
   serverInfo,
-  harness = "acp",
   machineId = "",
 }) {
   const h = React.createElement;
@@ -323,8 +311,6 @@ export function QuotaRecoveryRows({
         disabled,
         onChange: (backupModel) => set({ backupModel }),
       }),
-    harness !== "native" &&
-      h(ui.PreferenceRow, { title: "Native harness", subtitle: HARNESS_HINT }),
   );
 }
 

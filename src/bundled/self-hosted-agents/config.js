@@ -2,10 +2,12 @@
 
 export const RUNTIMES = [
   { id: "claude", title: "Claude Code" },
-  { id: "codex", title: "Codex" },
   { id: "hermes", title: "Hermes" },
   { id: "antigravity", title: "Antigravity" },
 ];
+/** A runtime's name. An agent saved before hosts dropped Codex can still have it. */
+export const runtimeTitle = (id) =>
+  RUNTIMES.find((r) => r.id === id)?.title ?? (id === "codex" ? "Codex" : id);
 export const RUNNERS = [
   { id: "host", title: "Host" },
   { id: "docker", title: "Docker sandbox" },
@@ -105,7 +107,7 @@ export const EMPTY = {
   runner: "host",
   respondTo: "owner-only",
   respondToAllowlist: [],
-  // Quota recovery (native harness): auto-resume (on by default) and an optional backup runtime.
+  // Quota recovery: auto-resume (on by default) and an optional backup runtime.
   quotaRecovery: EMPTY_RECOVERY,
 };
 
@@ -190,7 +192,10 @@ export function applyGuestConstraints(draft, serverInfo) {
   }
   next.profile = "";
   if (!allowedRuntimes.includes(next.runtime)) {
-    next.runtime = allowedRuntimes[0];
+    // An older machine's access can still list one it no longer runs (Codex).
+    next.runtime =
+      allowedRuntimes.find((id) => RUNTIMES.some((r) => r.id === id)) ??
+      allowedRuntimes[0];
     next.model = "";
   }
   const currentConc = Number(next.concurrency) || maxConcurrency;
