@@ -312,8 +312,7 @@ if that desktop app is up and running.
   **Settings → Agent setup → Self-hosted** adds, checks, edits and removes
   the Linux or macOS machines running buzz-host that this app connects to.
   Add one with a pairing link (`wss://…#token=…`, or a `buzz://pair?…` link
-  from `buzz-host pair`), over **SSH** with a host from `~/.ssh/config`, or
-  turn on **Host on this computer** to install and run buzz-host here
+  from `buzz-host pair`), or turn on **Host on this computer** to install and run buzz-host here
   (desktop app; off by default). **Run on** in Create agent then picks the
   machine, and **Harness** picks from what runs there. Agents there use that
   machine's own Claude Code or Codex sign-in.

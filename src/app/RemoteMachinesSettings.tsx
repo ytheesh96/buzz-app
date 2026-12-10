@@ -33,15 +33,10 @@ import {
   type RemoteMachineStatus,
   refreshRemoteMachine,
   removeRemoteMachine,
-  sshRoute,
   updateRemoteMachine,
   useRemoteMachineStatuses,
   useRemoteMachines,
 } from "../features/agents/remote-machines";
-import {
-  type SshTunnelState,
-  useSshTunnelStates,
-} from "../features/agents/ssh-machines";
 import {
   ArrowsClockwiseIcon,
   CloudIcon,
@@ -60,17 +55,13 @@ import { IconButton } from "../shared/design-system/ui/IconButton";
 import { Input } from "../shared/design-system/ui/Input";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
-import { Tabs } from "../shared/design-system/ui/Tabs";
 import { LocalBuzzHostSection } from "./LocalBuzzHostSection";
-import { SshMachineForm } from "./SshMachineForm";
 
 function hasIrohRoute(machine: RemoteMachine | undefined): boolean {
   return Boolean(machine?.routes.some((route) => route.type === "iroh"));
 }
 
 function hostLabel(machine: RemoteMachine): string {
-  const ssh = sshRoute(machine);
-  if (ssh) return ssh.target;
   if (machine.host) return machine.host;
   const wssUrl = primaryWssUrl(machine);
   if (wssUrl) {
@@ -85,7 +76,7 @@ function hostLabel(machine: RemoteMachine): string {
   return iroh.nodeId.length > 12 ? `${iroh.nodeId.slice(0, 12)}…` : iroh.nodeId;
 }
 
-const ROUTE_BADGES = { iroh: "Iroh", ssh: "SSH", wss: "WSS" } as const;
+const ROUTE_BADGES = { iroh: "Iroh", wss: "WSS" } as const;
 
 function routeBadgesFor(
   machine: RemoteMachine,
@@ -96,129 +87,15 @@ function routeBadgesFor(
   }
   const badges: string[] = [];
   if (hasIrohRoute(machine)) badges.push(ROUTE_BADGES.iroh);
-  if (sshRoute(machine)) badges.push(ROUTE_BADGES.ssh);
   if (primaryWssUrl(machine)) badges.push(ROUTE_BADGES.wss);
   return badges;
 }
 
-function tunnelLabel(tunnel: SshTunnelState | undefined): string | undefined {
-  if (tunnel?.state === "connecting") return "Connecting over SSH…";
-  if (tunnel?.state !== "reconnecting") return undefined;
-  return tunnel.error
-    ? `SSH reconnecting · ${tunnel.error}`
-    : "SSH reconnecting…";
-}
-
-type AddMethod = "link" | "ssh";
-
-/** Add a machine by pairing link or over SSH. */
-function AddMachineForm({
-  pairing,
-  inputRef,
-  onCancel,
-  onSaved,
-  onPendingChange,
-}: {
-  pairing?: MachinePairing | undefined;
-  inputRef: RefObject<HTMLInputElement | null>;
-  onCancel(): void;
-  onSaved(machine: RemoteMachine): void;
-  onPendingChange?: ((pending: boolean) => void) | undefined;
-}) {
-  const [method, setMethod] = useState<AddMethod>("link");
-  const [pending, setPending] = useState(false);
-  const track = (next: boolean) => {
-    setPending(next);
-    onPendingChange?.(next);
-  };
-  return (
-    <Tabs<AddMethod>
-      label="Connect with"
-      variant="segmented"
-      size="sm"
-      value={method}
-      items={[
-        { value: "link", label: "Pairing link", disabled: pending },
-        { value: "ssh", label: "SSH", disabled: pending },
-      ]}
-      onValueChange={setMethod}
-      renderPanel={(value) =>
-        value === "ssh" ? (
-          <SshMachineForm
-            targetInputRef={inputRef}
-            onCancel={onCancel}
-            onSaved={onSaved}
-            onPendingChange={track}
-          />
-        ) : (
-          <MachineEditorForm
-            pairing={pairing}
-            urlInputRef={inputRef}
-            onCancel={onCancel}
-            onSaved={onSaved}
-            onPendingChange={track}
-          />
-        )
-      }
-    />
-  );
-}
-
-/** Add, or edit with the form that matches how the machine connects. */
-function MachineForm({
-  machine,
-  pairing,
-  inputRef,
-  onCancel,
-  onSaved,
-  onPendingChange,
-}: {
-  machine?: RemoteMachine | undefined;
-  /** A `buzz://pair` link's prefill for Add machine (never saved unconfirmed). */
-  pairing?: MachinePairing | undefined;
-  inputRef: RefObject<HTMLInputElement | null>;
-  onCancel(): void;
-  onSaved(machine: RemoteMachine): void;
-  onPendingChange?: ((pending: boolean) => void) | undefined;
-}) {
-  if (!machine)
-    return (
-      <AddMachineForm
-        pairing={pairing}
-        inputRef={inputRef}
-        onCancel={onCancel}
-        onSaved={onSaved}
-        onPendingChange={onPendingChange}
-      />
-    );
-  return sshRoute(machine) ? (
-    <SshMachineForm
-      machine={machine}
-      targetInputRef={inputRef}
-      onCancel={onCancel}
-      onSaved={onSaved}
-      onPendingChange={onPendingChange}
-    />
-  ) : (
-    <MachineEditorForm
-      machine={machine}
-      urlInputRef={inputRef}
-      onCancel={onCancel}
-      onSaved={onSaved}
-      onPendingChange={onPendingChange}
-    />
-  );
-}
-
 /** The add/edit header's supporting text. */
 function formSubtitle(machine: RemoteMachine | undefined): string {
-  if (machine && sshRoute(machine))
-    return "Buzz reaches this machine through an SSH tunnel. Set it up again to restart or upgrade buzz-host there.";
   if (machine && hasIrohRoute(machine) && !primaryWssUrl(machine))
     return "This machine connects over Iroh. Optionally add a wss:// fallback URL or update its access token.";
-  if (machine)
-    return "Paste the pairing link from your machine, or type its server address.";
-  return "Paste the pairing link from your machine, or set up buzz-host on a computer you reach over SSH.";
+  return "Paste the pairing link from your machine, or type its server address.";
 }
 
 /** The add/edit machine fields and actions. Actions render into the
@@ -573,10 +450,10 @@ export function MachineEditorDialog({
       actions={<div ref={setFooter} className="contents" />}
     >
       <ProviderDialogFooter value={footer}>
-        <MachineForm
+        <MachineEditorForm
           machine={machine}
           pairing={pairing}
-          inputRef={urlInputRef}
+          urlInputRef={urlInputRef}
           onPendingChange={setPending}
           onCancel={() => setOpen(false)}
           onSaved={(saved) => {
@@ -600,7 +477,6 @@ type ManagerView =
 export function RemoteMachinesManager() {
   const machines = useRemoteMachines();
   const statuses = useRemoteMachineStatuses();
-  const tunnels = useSshTunnelStates();
   // A `buzz://pair` link opens Add machine prefilled. Read in render, consumed
   // once shown, so a link that arrives while the dialog is open shows too.
   const [pairing, setPairing] = useState(peekMachinePairing);
@@ -657,10 +533,7 @@ export function RemoteMachinesManager() {
     const parts: string[] = [];
     const host = hostLabel(machine);
     if (host) parts.push(host);
-    const tunnel = tunnelLabel(tunnels[machine.id]);
-    if (tunnel) {
-      parts.push(tunnel);
-    } else if (status?.state === "checking") {
+    if (status?.state === "checking") {
       parts.push("Checking…");
     } else if (status?.state === "online") {
       const count = status.agentCount ?? 0;
@@ -800,7 +673,7 @@ export function RemoteMachinesManager() {
               view.kind === "edit" ? view.machine : undefined,
             )}
           />
-          <MachineForm
+          <MachineEditorForm
             key={
               view.kind === "edit"
                 ? view.machine.id
@@ -808,7 +681,7 @@ export function RemoteMachinesManager() {
             }
             machine={view.kind === "edit" ? view.machine : undefined}
             pairing={view.kind === "add" ? pairing : undefined}
-            inputRef={urlInputRef}
+            urlInputRef={urlInputRef}
             onCancel={back}
             onSaved={back}
           />
