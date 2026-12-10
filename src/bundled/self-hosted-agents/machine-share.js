@@ -104,7 +104,8 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
     async read(machine, signal) {
       const info = await hello(machine, signal);
       const runtimes = (Array.isArray(info?.runtimes) ? info.runtimes : [])
-        .filter((r) => r?.available !== false)
+        // Codex: only a machine on an older buzz-host still lists it.
+        .filter((r) => r?.available !== false && r?.id !== "codex")
         .map((r) => ({ id: r.id, title: r.title || r.id }));
       if (info?.role !== "admin") {
         return {

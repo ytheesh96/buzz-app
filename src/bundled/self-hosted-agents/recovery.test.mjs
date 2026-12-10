@@ -133,12 +133,6 @@ test("guest constraints: the backup must be one of the token's runtimes; no host
   assert.deepEqual(
     backupOptions({ primary: "claude" }).map((o) => o.value),
     ["", "hermes", "antigravity"],
-    "never Codex",
-  );
-  assert.deepEqual(
-    backupOptions({ primary: "hermes", harness: "acp" }).map((o) => o.value),
-    ["", "claude", "antigravity"],
-    "no Codex under the ACP harness either",
   );
   assert.deepEqual(
     backupOptions({ primary: "codex" }).map((o) => o.value),
@@ -336,7 +330,6 @@ test("rendered: Quota recovery rows toggle auto-resume, pick a backup (not the p
       ui,
       client,
       draft: value,
-      harness: "native",
       onChange: (quotaRecovery) => {
         changes.push(quotaRecovery);
         setValue({ ...value, quotaRecovery });
@@ -390,26 +383,6 @@ test("rendered: Quota recovery rows toggle auto-resume, pick a backup (not the p
     backupModel: "",
     backupProfile: "",
   });
-  assert.doesNotMatch(
-    r.text(),
-    /native harness/,
-    "no hint on the native harness",
-  );
-});
-
-test("rendered: an agent off the native harness is told recovery needs it", async () => {
-  const own = await renderer();
-  await own.render(
-    own.React.createElement(QuotaRecoveryRows, {
-      React: own.React,
-      ui: fakeAgentUi(own.React),
-      client: stubClient(),
-      draft: { ...EMPTY, runtime: "claude" },
-      harness: "acp",
-      onChange() {},
-    }),
-  );
-  assert.match(own.text(), /Quota recovery runs on the native harness/);
 });
 
 test("rendered: status card shows the hold and runs Try primary now / Cancel auto-resume", async () => {
@@ -542,7 +515,6 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
       profile: "",
       concurrency: 4,
       runner: "host",
-      harness: "native",
       respondTo: "owner-only",
       respondToAllowlist: [],
       quotaRecovery: {
@@ -738,7 +710,6 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
       profile: "",
       concurrency: 4,
       runner: "host",
-      harness: "native",
       respondTo: "owner-only",
       respondToAllowlist: [],
       quotaRecovery: {
@@ -823,6 +794,22 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
   // A runtime change drops the level; Hermes here lists none, so the row goes away.
   await r.select("Harness", "hermes");
   assert.equal(effortSelect(), null, "no Effort row without levels");
+
+  // Codex is offered to nobody; an agent still on it shows so, and can leave it.
+  const harness = () =>
+    r.container.querySelector('select[aria-label="Harness"]');
+  assert.ok(![...harness().options].some((o) => o.value === "codex"));
+  answers["settings.get"] = { ...answers["settings.get"], runtime: "codex" };
+  await r.render(
+    h(SettingsTab, {
+      key: "codex",
+      agent: { pubkey: "c".repeat(64), name: "Cody" },
+    }),
+  );
+  assert.equal(harness().value, "codex");
+  assert.match(harness().selectedOptions[0].textContent, /no longer supported/);
+  await r.select("Harness", "claude");
+  assert.ok(![...harness().options].some((o) => o.value === "codex"));
 });
 
 test("rendered: an agent's Identity and Settings tabs ask the agent's own machine for models, Hermes profiles and hello, not the active one", async (t) => {
@@ -865,7 +852,6 @@ test("rendered: an agent's Identity and Settings tabs ask the agent's own machin
       profile: "",
       concurrency: 4,
       runner: "host",
-      harness: "native",
       respondTo: "owner-only",
       respondToAllowlist: [],
       quotaRecovery: {
