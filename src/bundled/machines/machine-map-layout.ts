@@ -12,7 +12,9 @@ const ROW_GAP = 48;
 const PADDING = 32;
 /** A map wider than its area shrinks to fit, down to this scale; below it the
  * page shows a plain list instead. */
-export const MAP_MIN_SCALE = 0.75;
+const MAP_MIN_SCALE = 0.75;
+/** The details panel, when it sits beside the map. */
+export const DETAILS_WIDTH = 304;
 
 export type Point = readonly [number, number];
 
@@ -105,6 +107,29 @@ export function layoutMap(centerId: string, ids: readonly string[]): MapLayout {
     center,
     nodes,
     edges,
+  };
+}
+
+/**
+ * What a page `pageWidth` wide has room for. Work this out from the whole page,
+ * never from what is left beside the details: if showing the details could
+ * change the answer to one that hides them, the page would flip between the
+ * two for as long as it is open.
+ */
+export function fitMap(
+  pageWidth: number,
+  mapWidth: number,
+  detailsOpen: boolean,
+) {
+  const least = mapWidth * MAP_MIN_SCALE;
+  /** The map and the details side by side; if not, details replace the map. */
+  const beside = pageWidth - DETAILS_WIDTH >= least;
+  const room = beside && detailsOpen ? pageWidth - DETAILS_WIDTH : pageWidth;
+  return {
+    /** Too narrow even for the map alone: a plain list instead. */
+    list: pageWidth < least,
+    beside,
+    scale: Math.min(1, room / mapWidth),
   };
 }
 
