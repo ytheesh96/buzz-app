@@ -145,13 +145,15 @@ if that desktop app is up and running.
 
 ## Getting started
 
-- **First launch.** Buzz first asks whether you're new. **I’m new to Buzz**
-  creates an account. **I’ve used Buzz before** opens **Let’s find your
-  account**: continue with an older Buzz identity on this computer, sign in
-  with your account, or enter your private key. None of these create a new
-  identity, and a sign-in to an account with no identity yet asks before making
-  one. **Join with an invite link** joins a community by its invite link or
-  address. If the browser tab stays open after you sign in, **Return to Buzz**
+- **First launch.** **Join with an invite link** joins a community by its
+  invite link or address. Unless Builderlab hosts the community, someone new
+  needs no account: **Create a key on this computer** makes an identity and
+  offers a copy of its key to save, which is the only backup. **Sign up with
+  Builderlab** creates an account instead. **I’ve used Buzz before** opens
+  **Let’s find your account**: continue with an older Buzz identity on this
+  computer, sign in with your account, or enter your private key. None of these
+  create a new identity, and a sign-in to an account with no identity yet asks
+  before making one. If the browser tab stays open after you sign in, **Return to Buzz**
   on it brings Buzz to the front.
 - **Find an old identity on your Mac.** If Buzz has not found the old app, choose
   **Find my Buzz identity on this Mac**. Buzz checks only when you click and uses

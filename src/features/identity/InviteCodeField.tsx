@@ -4,7 +4,7 @@ import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
 
 /**
- * The invite page's code field with its Join button. A refusal shows under
+ * The invite page’s link or code field with its Join button. A refusal shows under
  * the field until the code is edited; the typed code is kept either way.
  */
 export function InviteCodeField({
@@ -34,12 +34,12 @@ export function InviteCodeField({
     <div className="flex flex-col gap-1">
       <div className="flex flex-col gap-12">
         <div className="min-w-0 flex-1">
-          <Field label="Invite code" error={shown} disabled={busy}>
+          <Field label="Invite link or code" error={shown} disabled={busy}>
             <Input
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
-              maxLength={256}
+              maxLength={4096}
               value={code}
               disabled={busy}
               onChange={(event) => {

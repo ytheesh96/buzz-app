@@ -25,7 +25,8 @@ export type Next = Readonly<{ next: readonly SetupStep[] }>;
 /**
  * Where setup rests for a decision: replacing another account's key that
  * isn't backed up, the connect choice for a found
- * community that is not Builderlab-hosted, an import,
+ * community that is not Builderlab-hosted, the key made there with no account,
+ * an import,
  * or the returning-user pages (Welcome back, a restore from backup, the
  * start-over page for a lost key, or the warning that a signed-in account has
  * no key yet).
@@ -33,6 +34,7 @@ export type Next = Readonly<{ next: readonly SetupStep[] }>;
 export type SetupPause =
   | "replace-key"
   | "connect-choice"
+  | "key-created"
   | "key-import"
   | "welcome-back"
   | "key-restore"
