@@ -15,6 +15,8 @@ import { prepareSoloMove } from "../../features/channel-navigation/solo-navigati
 import { channelIdentity } from "../../features/relay/channel-labels";
 import { openMetadata } from "../../features/relay/discovery";
 import { eventDto, hasTag, tag } from "../../features/relay/events";
+import type { SidebarGroups } from "../../features/relay/sidebar-preferences";
+import { validSidebarSectionIcon } from "../../features/relay/sidebar-edits";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { regionLabels } from "../../features/solo/region-labels";
@@ -31,28 +33,33 @@ const PURPOSE = "buzz-host:workspaces";
 /** As long as a machine keeps a request for an app that is closed. */
 const MAX_AGE_S = 8 * 24 * 3600;
 const POLL_MS = 25_000;
+const READ_MS = 10_000;
 const RETRY_MS = 30_000;
-/** Between tries of a machine whose buzz-host has no such method yet. */
+/** Between tries of a machine whose buzz-host has no such method yet, or
+ * that no longer gives this app admin access. */
 const OLD_HOST_MS = 10 * 60_000;
 
 type Named = Readonly<{ id: string; name: string }>;
 type Answer =
   | Readonly<{ status: "listed"; workspaces: readonly Named[] }>
-  | Readonly<{
-      status: "created" | "exists" | "filed" | "kept";
-      workspace: Named;
-    }>;
+  | Readonly<{ status: "created" | "exists" | "filed"; workspace: Named }>
+  | Readonly<{ status: "kept" }>;
 type Ask =
   | Readonly<{ op: "list"; channel: string }>
   | Readonly<{
       op: "create";
-      id: string;
       name: string;
       icon?: string;
       folders?: string[];
       instructions?: string;
     }>
   | Readonly<{ op: "file"; channel: string; workspace: string; keep?: true }>;
+
+/** The Workspace a request creates: the request's own signed ID, so two of the
+ * owner's apps, or a second try, make one, and a request can't name one of the
+ * owner's. */
+const workspaceId = (eventId: string) =>
+  eventId.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5");
 
 /** A request that trying again cannot help. */
 class Refused extends Error {}
@@ -63,7 +70,7 @@ function refuse(message: string): never {
 
 const origin = (url: string | undefined) => {
   try {
-    return url && communityDestination(url);
+    return url && communityDestination(url).url;
   } catch {
     return undefined;
   }
@@ -87,6 +94,7 @@ async function readAsk(raw: unknown, session: RelaySession, community: string) {
   if (
     event.kind !== REQUEST_KIND ||
     tag(event, "u") !== PURPOSE ||
+    !origin(community) ||
     origin(tag(event, "relay")) !== origin(community) ||
     age > MAX_AGE_S ||
     age < -600
@@ -96,13 +104,14 @@ async function readAsk(raw: unknown, session: RelaySession, community: string) {
   if (!owner || owner !== session.viewer)
     refuse("Only its owner's agents can use someone's Workspaces.");
   try {
-    return { agent: event.pubkey, ask: JSON.parse(event.content) as Ask };
+    const ask = JSON.parse(event.content) as Ask;
+    return { agent: event.pubkey, id: workspaceId(event.id), ask };
   } catch {
     return refuse(bad);
   }
 }
 
-async function saved(session: RelaySession) {
+async function saved(session: RelaySession): Promise<SidebarGroups> {
   const preferences = session.sidebarPreferences;
   await preferences.refresh();
   const { status, cached, data, error } = preferences.snapshot();
@@ -116,15 +125,18 @@ async function conversation(session: RelaySession, id: string) {
   const author = session.relayAuthor;
   if (!session.snapshotRead || !author)
     throw new Error("Workspaces are unavailable.");
-  const events = await session.snapshotRead([
-    {
-      kinds: [39000, 39002],
-      authors: [author],
-      "#d": [id],
-      limit: 2,
-      consistency: "strong",
-    },
-  ]);
+  const events = await session.snapshotRead(
+    [
+      {
+        kinds: [39000, 39002],
+        authors: [author],
+        "#d": [id],
+        limit: 2,
+        consistency: "strong",
+      },
+    ],
+    { signal: AbortSignal.timeout(READ_MS) },
+  );
   const find = (kind: number) =>
     events.find(
       (event) =>
@@ -176,9 +188,14 @@ async function list(
 
 async function create(
   session: RelaySession,
+  id: string,
   ask: Extract<Ask, { op: "create" }>,
 ): Promise<Answer> {
-  const { id, name, icon } = ask;
+  const { icon } = ask;
+  const name = ask.name.trim();
+  if (!name || name.length > 80)
+    refuse("A Workspace's name is 1 to 80 characters.");
+  if (icon && !validSidebarSectionIcon(icon)) refuse("Invalid icon.");
   const workspace = { id, name };
   const canvas = (() => {
     try {
@@ -243,7 +260,7 @@ async function file(
   if (current?.id === workspace.id)
     return { status: "filed", workspace: named(workspace) };
   // Where the owner put a new chat themselves wins.
-  if (current && ask.keep) return { status: "kept", workspace: named(current) };
+  if (current && ask.keep) return { status: "kept" };
   const { metadata, roster } = await conversation(session, channel);
   const viewer = session.viewer ?? "";
   if (
@@ -274,12 +291,12 @@ export async function answerAsk(
   community: string,
 ): Promise<Answer | Readonly<{ error: string; retry?: true }>> {
   try {
-    const { agent, ask } = await readAsk(raw, session, community);
+    const { agent, id, ask } = await readAsk(raw, session, community);
     switch (ask.op) {
       case "list":
         return await list(session, agent, ask);
       case "create":
-        return await create(session, ask);
+        return await create(session, id, ask);
       case "file":
         return await file(session, ask);
       default:
@@ -353,7 +370,7 @@ export function startAgentWorkspaces({
           { machineId, signal },
         );
       } catch (error) {
-        const old = /Unknown method/.test(String(error));
+        const old = /Unknown method|not permitted/.test(String(error));
         await pause(old ? OLD_HOST_MS : RETRY_MS, signal);
       }
     }
