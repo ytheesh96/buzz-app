@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Context } from "@deepseek-ai/cordis";
 import type { RegisteredPanel } from "../../features/panels/service";
@@ -9,6 +9,8 @@ import {
   addRemoteMachine,
   resetRemoteMachinesCache,
   setAgentMachine,
+  updateDiscoveredMachineStatus,
+  updateRemoteMachine,
   type RemoteMachine,
 } from "../../features/agents/remote-machines";
 import { resetRemoteFsSessions } from "../../features/agents/remote-fs";
@@ -127,6 +129,15 @@ const home = {
   entries: [],
 };
 
+const source = {
+  ...project,
+  path: "/home/dev/project/src",
+  displayPath: "~/dev/project/src",
+  parent: "/home/dev/project",
+  parentDisplay: "~/dev/project",
+  entries: [],
+};
+
 const markdown = {
   path: "/home/dev/project/README.md",
   displayPath: "~/dev/project/README.md",
@@ -179,12 +190,12 @@ function panelFor(): RegisteredPanel {
 
 const findRow = (name: RegExp) =>
   // A cold worker can take over a second to finish the canvas read and first RPC.
-  screen.findByRole(
-    "button",
-    // Per-row action menus ("Actions for …") must not count as the row itself.
-    { name: (label) => name.test(label) && !label.startsWith("Actions for ") },
-    { timeout: 5_000 },
-  );
+  screen.findByRole("button", { name }, { timeout: 5_000 });
+
+const sent = (method: string) =>
+  FakeWebSocket.instances
+    .flatMap((socket) => socket.sent)
+    .filter((call) => call.method === method);
 
 function renderPanel() {
   const panel = panelFor();
@@ -244,50 +255,15 @@ beforeEach(() => {
   }));
   FakeWebSocket.instances = [];
   FakeWebSocket.handler = (ws, msg) => {
-    const display = (path: unknown) =>
-      String(path).replace(/^\/home\/dev/, "~");
-    const name = (path: unknown) => String(path).split("/").at(-1);
-    if (msg.method === "fs.write") {
-      const path = msg.params?.path;
-      ws.reply(msg.id, {
-        path,
-        displayPath: display(path),
-        name: name(path),
-        size: String(msg.params?.content ?? "").length,
-        mtimeMs: 2000,
-      });
-    }
-    if (msg.method === "fs.mkdir") {
-      const path = msg.params?.path;
-      ws.reply(msg.id, {
-        path,
-        displayPath: display(path),
-        name: name(path),
-        kind: "dir",
-        mtimeMs: 1,
-      });
-    }
-    if (msg.method === "fs.rename") {
-      const to = msg.params?.to;
-      ws.reply(msg.id, {
-        from: msg.params?.from,
-        to,
-        path: to,
-        displayPath: display(to),
-        name: name(to),
-      });
-    }
-    if (msg.method === "fs.delete") {
-      const path = msg.params?.path;
-      ws.reply(msg.id, { path, displayPath: display(path), deleted: true });
-    }
     if (msg.method === "fs.list") {
       const path = msg.params?.path;
       ws.reply(
         msg.id,
         path === "~/dev/project" || path === "/home/dev/project"
           ? project
-          : home,
+          : path === "~/dev/project/src"
+            ? source
+            : home,
       );
     }
     if (msg.method === "fs.read") {
@@ -325,12 +301,7 @@ it("defaults to the chat's mapped machine and first workspace folder", async () 
 
   expect(await findRow(/src/)).toBeVisible();
   expect(screen.getByText("Git")).toBeVisible();
-  expect(
-    screen.getByRole("button", {
-      name: (label) =>
-        /README\.md/.test(label) && !label.startsWith("Actions for "),
-    }),
-  ).toBeVisible();
+  expect(screen.getByRole("button", { name: /README\.md/ })).toBeVisible();
   expect(screen.getByText("2.0 KB")).toBeVisible();
   const socket = FakeWebSocket.instances.at(-1);
   expect(socket?.url).toBe("wss://studio.example.org/_buzz-host");
@@ -339,7 +310,7 @@ it("defaults to the chat's mapped machine and first workspace folder", async () 
     params: { path: "~/dev/project", showHidden: false },
   });
   expect(screen.getByRole("combobox", { name: "Folder" })).toHaveTextContent(
-    "~/dev/project",
+    "project",
   );
 });
 
@@ -420,7 +391,43 @@ it("shows a setup state when no remote machine is configured", () => {
   expect(screen.getByText("No remote machines")).toBeVisible();
 });
 
-it("launches the Files tab only when a browsable machine exists", () => {
+it("keeps an open file open when the machine's record refreshes", async () => {
+  renderPanel();
+  const user = userEvent.setup();
+  await user.click(await findRow(/^README\.md/));
+  await screen.findByRole("heading", { name: "Hello" }, { timeout: 5_000 });
+  const lists = sent("fs.list").length;
+
+  act(() => {
+    updateRemoteMachine(studio.id, { lastSeen: Date.now() });
+  });
+
+  expect(screen.getByRole("heading", { name: "Hello" })).toBeVisible();
+  expect(sent("fs.list")).toHaveLength(lists);
+});
+
+it("says a machine is offline, then loads when it comes back", async () => {
+  updateDiscoveredMachineStatus(studio.id, {
+    status: "stopped",
+    observedAt: Date.now(),
+  });
+  const online = FakeWebSocket.handler;
+  FakeWebSocket.handler = (ws) => ws.close();
+  renderPanel();
+  expect(await screen.findByText("Studio is offline")).toBeVisible();
+
+  FakeWebSocket.handler = online;
+  act(() =>
+    updateDiscoveredMachineStatus(studio.id, {
+      status: "online",
+      observedAt: Date.now(),
+    }),
+  );
+  expect(await findRow(/^src/)).toBeVisible();
+  expect(screen.queryByText("Studio is offline")).toBeNull();
+});
+
+it("keeps the Files button while every machine is offline, and hides it with none", async () => {
   const panel = panelFor();
   const Launcher = panel.channelLauncher;
   if (!Launcher) throw new Error("Files launcher did not register");
@@ -445,6 +452,22 @@ it("launches the Files tab only when a browsable machine exists", () => {
   expect(launcher).toBeInTheDocument();
   launcher.click();
   expect(toggle).toHaveBeenCalledWith("buzz.files");
+  act(() => {
+    for (const { id } of [studio, lab])
+      updateDiscoveredMachineStatus(id, {
+        status: "stopped",
+        observedAt: Date.now(),
+      });
+  });
+  const user = userEvent.setup();
+  await user.hover(screen.getByRole("button", { name: "Toggle files" }));
+  expect(
+    await screen.findByText(
+      "Files (all machines are offline)",
+      {},
+      { timeout: 5_000 },
+    ),
+  ).toBeVisible();
   unmount();
 
   resetRemoteMachinesCache();
@@ -452,19 +475,6 @@ it("launches the Files tab only when a browsable machine exists", () => {
   render(<Launcher {...props} />);
   expect(screen.queryByRole("button", { name: "Toggle files" })).toBeNull();
 });
-
-const sent = (method: string) =>
-  FakeWebSocket.instances
-    .flatMap((socket) => socket.sent)
-    .filter((call) => call.method === method);
-
-async function openEditor(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await findRow(/^README\.md/));
-  await user.click(await screen.findByRole("button", { name: "Edit" }));
-  const editor = await screen.findByRole("textbox", { name: "Edit README.md" });
-  await user.type(editor, "!");
-  return editor;
-}
 
 it("registers the folder icon as the tab identity", async () => {
   renderPanel();
@@ -476,225 +486,20 @@ it("registers the folder icon as the tab identity", async () => {
   expect(container.querySelector(".tabler-icon-info-circle")).toBeNull();
 });
 
-it("edits a text file and saves it with the expected mtime", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await openEditor(user);
-
-  expect(screen.getByText("Unsaved changes")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Save" }));
-
-  await waitFor(() => expect(sent("fs.write")).toHaveLength(1));
-  expect(sent("fs.write")[0]?.params).toEqual({
-    path: "/home/dev/project/README.md",
-    content: "# Hello\n\nWorld!",
-    expectedMtimeMs: 1000,
-  });
-  await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
-});
-
-it("saves with Ctrl+S from the editor", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await openEditor(user);
-
-  await user.keyboard("{Control>}s{/Control}");
-  await waitFor(() => expect(sent("fs.write")).toHaveLength(1));
-  expect(sent("fs.write")[0]?.params).toMatchObject({
-    content: "# Hello\n\nWorld!",
-    expectedMtimeMs: 1000,
-  });
-});
-
-it("discards edits and returns to the saved contents", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await openEditor(user);
-
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  expect(screen.queryByText("Unsaved changes")).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Edit README.md" })).toBeNull();
-  expect(sent("fs.write")).toHaveLength(0);
-});
-
-it("offers to overwrite when the file changed on disk", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  const previous = FakeWebSocket.handler;
-  FakeWebSocket.handler = (ws, msg) => {
-    if (msg.method === "fs.write" && msg.params?.expectedMtimeMs !== undefined)
-      return ws.fail(msg.id, "CONFLICT: README.md changed on disk");
-    previous(ws, msg);
-  };
-  await openEditor(user);
-
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText(/changed on disk since/)).toBeVisible();
-
-  await user.click(screen.getByRole("button", { name: "Overwrite anyway" }));
-  await waitFor(() => expect(sent("fs.write")).toHaveLength(2));
-  expect(sent("fs.write")[1]?.params).toEqual({
-    path: "/home/dev/project/README.md",
-    content: "# Hello\n\nWorld!",
-  });
-  await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
-});
-
-it("reloads the file from disk after a conflict", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  const previous = FakeWebSocket.handler;
-  FakeWebSocket.handler = (ws, msg) => {
-    if (msg.method === "fs.write")
-      return ws.fail(msg.id, "CONFLICT: README.md changed on disk");
-    if (msg.method === "fs.read" && sent("fs.read").length > 1)
-      return ws.reply(msg.id, {
-        ...markdown,
-        content: "# Fresh",
-        mtimeMs: 3000,
-      });
-    previous(ws, msg);
-  };
-  await openEditor(user);
-
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await user.click(
-    await screen.findByRole("button", { name: "Reload from disk" }),
-  );
-
-  const editor = await screen.findByRole("textbox", { name: "Edit README.md" });
-  await waitFor(() => expect(editor).toHaveValue("# Fresh"));
-  expect(screen.queryByText(/changed on disk since/)).toBeNull();
-});
-
-it("guards unsaved edits when another file is opened", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await openEditor(user);
-
-  await user.click(await findRow(/^archive\.zip/));
-  expect(
-    await screen.findByText(/unsaved changes to README\.md/i),
-  ).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Keep editing" }));
-  expect(screen.getByRole("textbox", { name: "Edit README.md" })).toHaveValue(
-    "# Hello\n\nWorld!",
-  );
-
-  await user.click(screen.getByRole("button", { name: "Close preview" }));
-  await user.click(screen.getByRole("button", { name: "Discard changes" }));
-  expect(screen.queryByRole("textbox", { name: "Edit README.md" })).toBeNull();
-});
-
-it("creates a folder in the current directory", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await findRow(/^src/);
-
-  await user.click(screen.getByRole("button", { name: "New folder" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "New folder name" }),
-    "docs",
-  );
-  await user.click(screen.getByRole("button", { name: "Create" }));
-
-  await waitFor(() => expect(sent("fs.mkdir")).toHaveLength(1));
-  expect(sent("fs.mkdir")[0]?.params).toEqual({ path: "~/dev/project/docs" });
-  await waitFor(() => expect(sent("fs.list").length).toBeGreaterThan(1));
-});
-
-it("creates a new file with createOnly and opens it in the editor", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await findRow(/^src/);
-
-  await user.click(screen.getByRole("button", { name: "New file" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "New file name" }),
-    "notes.txt",
-  );
-  await user.click(screen.getByRole("button", { name: "Create" }));
-
-  await waitFor(() => expect(sent("fs.write")).toHaveLength(1));
-  expect(sent("fs.write")[0]?.params).toEqual({
-    path: "/home/dev/project/notes.txt",
-    content: "",
-    createOnly: true,
-  });
-});
-
-it("shows a friendly message when the new file already exists", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  const previous = FakeWebSocket.handler;
-  FakeWebSocket.handler = (ws, msg) => {
-    if (msg.method === "fs.write")
-      return ws.fail(msg.id, "ALREADY_EXISTS: notes.txt already exists");
-    previous(ws, msg);
-  };
-  await findRow(/^src/);
-
-  await user.click(screen.getByRole("button", { name: "New file" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "New file name" }),
-    "notes.txt",
-  );
-  await user.click(screen.getByRole("button", { name: "Create" }));
-
-  expect(await screen.findByText("notes.txt already exists")).toBeVisible();
-});
-
-it("renames an entry from its actions menu", async () => {
-  renderPanel();
-  const user = userEvent.setup();
-  await findRow(/^archive\.zip/);
-
-  await user.click(
-    screen.getByRole("button", { name: "Actions for archive.zip" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
-  const input = screen.getByRole("textbox", { name: "Rename archive.zip" });
-  await user.clear(input);
-  await user.type(input, "backup.zip{Enter}");
-
-  await waitFor(() => expect(sent("fs.rename")).toHaveLength(1));
-  expect(sent("fs.rename")[0]?.params).toEqual({
-    from: "/home/dev/project/archive.zip",
-    to: "/home/dev/project/backup.zip",
-  });
-});
-
-it("confirms inline before deleting an entry", async () => {
-  const confirm = vi.spyOn(window, "confirm");
-  renderPanel();
-  const user = userEvent.setup();
-  await findRow(/^archive\.zip/);
-
-  await user.click(
-    screen.getByRole("button", { name: "Actions for archive.zip" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
-  expect(await screen.findByText("Delete archive.zip?")).toBeVisible();
-  expect(sent("fs.delete")).toHaveLength(0);
-
-  await user.click(screen.getByRole("button", { name: "Delete" }));
-  await waitFor(() => expect(sent("fs.delete")).toHaveLength(1));
-  expect(sent("fs.delete")[0]?.params).toEqual({
-    path: "/home/dev/project/archive.zip",
-    recursive: false,
-  });
-  expect(confirm).not.toHaveBeenCalled();
-});
-
 it("adds a folder to the chat workspace without leaving the listing", async () => {
   renderPanel();
   const user = userEvent.setup();
-  await findRow(/^src/);
+  await user.click(await findRow(/^src/));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "src" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    ),
+  );
   const listsBefore = sent("fs.list").length;
 
-  await user.click(screen.getByRole("button", { name: "Actions for src" }));
   await user.click(
-    await screen.findByRole("menuitem", { name: "Add to chat workspace" }),
+    screen.getByRole("button", { name: "Add this folder to chat workspace" }),
   );
 
   await waitFor(() => expect(canvasSave).toHaveBeenCalledTimes(1));
@@ -702,7 +507,9 @@ it("adds a folder to the chat workspace without leaving the listing", async () =
   expect(savedChannel).toBe(channelId);
   expect(parent).toBe("head-1");
   expect(content).toContain("~/dev/project/src");
-  expect(await screen.findByText("In workspace")).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: "Already in chat workspace" }),
+  ).toBeDisabled();
   expect(sent("fs.list")).toHaveLength(listsBefore);
 });
 
