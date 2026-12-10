@@ -1442,7 +1442,6 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
                 | "buzz.changesets"
                 | "buzz.charts"
                 | "buzz.performance-diagnostics"
-                | "local.buzz-host.sharing"
                 | "buzz.smart-routing"
                 | "buzz.bitties"
         );
@@ -1515,7 +1514,6 @@ fn bundled_defaults_are_pinned_for_fresh_and_untouched_existing_profiles() {
                 ("buzz.reminders", existing),
                 ("buzz.workflows", existing),
                 ("buzz.bestie", !existing),
-                ("local.buzz-host.sharing", existing),
                 ("buzz.docs", false),
             ] {
                 assert_eq!(
@@ -1557,7 +1555,6 @@ fn bundled_defaults_are_pinned_for_fresh_and_untouched_existing_profiles() {
             ("buzz.reminders", false),
             ("buzz.workflows", false),
             ("buzz.bestie", true),
-            ("local.buzz-host.sharing", false),
             ("buzz.docs", false),
         ] {
             assert_eq!(

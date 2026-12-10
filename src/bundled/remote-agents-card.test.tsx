@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import * as React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as corePlugin from "../../plugins/remote-agents/plugin.js";
-import * as sharingPlugin from "../../plugins/sharing/plugin.js";
 import {
   addRemoteMachine,
   resetRemoteMachinesCache,
@@ -193,16 +192,7 @@ it("registers no Self-hosted Agents Settings card and polls no machine on load",
   expect(calls).toEqual([]);
 });
 
-it("keeps the retired Host Sharing plugin inert, even with a client", async () => {
-  const client = { call: vi.fn() };
-  const { hasCard } = await mountPlugin(sharingPlugin, { client });
-  // Sharing moved to the Machines page's Share dialog.
-  expect(sharingPlugin.inject).toEqual([]);
-  expect(hasCard).toBe(false);
-  expect(client.call).not.toHaveBeenCalled();
-});
-
-it("accepts a passive invite with Self-hosted Agents while Host Sharing is disabled", async () => {
+it("accepts a passive invite with Self-hosted Agents", async () => {
   const calls = stubHost({
     auth: () => ({}),
     hello: () => hello({ role: "guest", label: "Me" }),
@@ -221,7 +211,6 @@ it("accepts a passive invite with Self-hosted Agents while Host Sharing is disab
     }),
     "```",
   ].join("\n");
-  // Only the core plugin is applied: Host Sharing contributes nothing here.
   await mountPlugin(corePlugin, {
     withRelay: true,
     invite: {

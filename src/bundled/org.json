@@ -11,19 +11,6 @@
   },
   {
     "manifest": {
-      "id": "local.buzz-host.sharing",
-      "name": "Host Sharing",
-      "apiVersion": 1,
-      "description": "Let friends run sandboxed agents on a buzz-host machine you administer: guest invites, quotas, permissions, and invites sent as Buzz DMs.",
-      "discovery": {
-        "category": "agent-tools",
-        "tags": ["self-hosted", "remote"]
-      }
-    },
-    "enabledByDefault": false
-  },
-  {
-    "manifest": {
       "id": "local.buzz-host.orchestrator",
       "name": "Orchestrator",
       "apiVersion": 1,

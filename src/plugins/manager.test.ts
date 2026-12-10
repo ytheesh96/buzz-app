@@ -3,7 +3,6 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import * as React from "react";
 import * as orchestrator from "../../plugins/orchestrator/plugin.js";
 import orchestratorManifest from "../../plugins/orchestrator/manifest.json";
-import sharingManifest from "../../plugins/sharing/manifest.json";
 import {
   createPluginManager,
   type PluginManager,
@@ -437,9 +436,8 @@ it("defaults to platform storage using the bundled manifests", async () => {
   expect(values.get("buzzodz.plugins.v1")).toContain('"example":false');
 });
 
-// Host Sharing is retired and adds nothing, so stand in a companion that
-// registers a settings card once Self-hosted Agents provides its client,
-// the way the old Host Sharing plugin did.
+// A companion that registers a settings card once Self-hosted Agents provides
+// its client.
 const cardCompanion = {
   inject: ["settingsCards"],
   apply(ctx: unknown) {
@@ -453,8 +451,8 @@ const cardCompanion = {
     plugin.inject(["buzzHostClient"], (scope) => {
       if (!scope.buzzHostClient) return;
       scope.settingsCards.register({
-        id: "sharing",
-        title: "Host Sharing",
+        id: "card",
+        title: "Companion",
         group: "Plugins",
         component: () => null,
       });
@@ -486,7 +484,7 @@ it("activates deferred companions without the client and scopes their contributi
   const plugins = createPluginManager(root, {
     bundled: [
       {
-        manifest: { ...sharingManifest, apiVersion: 1 },
+        manifest: { id: "example.companion", name: "Companion", apiVersion: 1 },
         module: cardCompanion,
         enabledByDefault: true,
       },
@@ -503,7 +501,7 @@ it("activates deferred companions without the client and scopes their contributi
   const tabKeys = () => tabs.added.snapshot().map(({ key }) => key);
   await vi.advanceTimersByTimeAsync(0);
   expect(plugins.snapshot().activation).toMatchObject({
-    "local.buzz-host.sharing": { status: "active" },
+    "example.companion": { status: "active" },
     "local.buzz-host.orchestrator": { status: "active" },
   });
   expect(cards.snapshot()).toEqual([]);
@@ -517,7 +515,7 @@ it("activates deferred companions without the client and scopes their contributi
   await provider.await();
   await vi.advanceTimersByTimeAsync(0);
   expect(cards.snapshot().map(({ key }) => key)).toEqual([
-    "local.buzz-host.sharing/sharing",
+    "example.companion/card",
   ]);
   expect(tabs.added.snapshot()).toMatchObject([
     { key: "local.buzz-host.orchestrator/orchestrator", title: "Orchestrator" },
@@ -532,7 +530,7 @@ it("activates deferred companions without the client and scopes their contributi
   await restored.await();
   await vi.advanceTimersByTimeAsync(0);
   expect(cards.snapshot().map(({ key }) => key)).toEqual([
-    "local.buzz-host.sharing/sharing",
+    "example.companion/card",
   ]);
   expect(tabKeys()).toEqual(["local.buzz-host.orchestrator/orchestrator"]);
   await restored.dispose();

@@ -316,11 +316,10 @@ if that desktop app is up and running.
   (desktop app; off by default). **Run on** in Create agent then picks the
   machine, and **Harness** picks from what runs there. Agents there use that
   machine's own Claude Code or Codex sign-in.
-  - **Host Sharing** (off for fresh profiles) adds the admin-only **Shared
-    access** card for creating, listing and revoking guest invites and sending
-    them in 1:1 DMs. The **Orchestrator** plugin adds an **Orchestrator** tab
-    to each self-hosted agent, with a switch that turns orchestration on
-    (restarting the agent) and its worker tasks.
+  - Share a machine with a friend from the **Machines** page. The
+    **Orchestrator** plugin adds an **Orchestrator** tab to each self-hosted
+    agent, with a switch that turns orchestration on (restarting the agent)
+    and its worker tasks.
   - A conversation with workspace folders gets a **Files** tab beside its
     threads to browse, preview, edit, create, rename and delete files on that
     machine. **Add folder…** and **Worktree location** offer **Browse

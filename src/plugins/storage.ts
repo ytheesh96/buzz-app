@@ -57,20 +57,11 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
           }
         } else throw new Error("Invalid browser plugin settings");
       }
-      const legacySelfHostedEnabled =
-        flags["local.buzz-host"] ??
-        catalog.plugins.find(
-          (plugin) => plugin.manifest.id === "local.buzz-host",
-        )?.enabled ??
-        false;
       for (const plugin of catalog.plugins) {
         const id = plugin.manifest.id;
         flags[id] ??=
           (plugin.enabled && !(existing && id === "buzz.bestie")) ||
-          (existing &&
-            (id === "buzz.reminders" ||
-              id === "buzz.workflows" ||
-              (id === "local.buzz-host.sharing" && legacySelfHostedEnabled)));
+          (existing && (id === "buzz.reminders" || id === "buzz.workflows"));
         plugin.enabled = flags[id];
       }
       const saved = JSON.stringify({ version: 3, enabled: flags });
