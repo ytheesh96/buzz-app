@@ -223,19 +223,16 @@
   transform: none;
 }
 
+/* Without room beside the map, the inspector replaces it. */
 .inspector {
-  flex: none;
-  width: 304px;
+  flex: 1;
   overflow: auto;
-  border-left: 1px solid var(--border-standard);
   background: var(--surface-panel);
 }
 
-/* In a narrow window the inspector replaces the list. */
-.inspector[data-narrow] {
-  flex: 1;
-  width: auto;
-  border-left: 0;
+.inspector[data-beside] {
+  flex: none;
+  border-left: 1px solid var(--border-standard);
 }
 
 .dot {
