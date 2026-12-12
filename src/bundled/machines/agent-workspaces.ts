@@ -15,7 +15,10 @@ import { prepareSoloMove } from "../../features/channel-navigation/solo-navigati
 import { channelIdentity } from "../../features/relay/channel-labels";
 import { openMetadata } from "../../features/relay/discovery";
 import { eventDto, hasTag, tag } from "../../features/relay/events";
-import type { SidebarGroups } from "../../features/relay/sidebar-preferences";
+import {
+  workspaceSectionOrder,
+  type SidebarGroups,
+} from "../../features/relay/sidebar-preferences";
 import { validSidebarSectionIcon } from "../../features/relay/sidebar-edits";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -43,7 +46,8 @@ type Named = Readonly<{ id: string; name: string }>;
 type Answer =
   | Readonly<{ status: "listed"; workspaces: readonly Named[] }>
   | Readonly<{ status: "created" | "exists" | "filed"; workspace: Named }>
-  | Readonly<{ status: "kept" }>;
+  | Readonly<{ status: "kept" | "removed" | "ordered" }>
+  | Readonly<{ status: "renamed"; workspace: Named }>;
 type Ask =
   | Readonly<{ op: "list"; channel: string }>
   | Readonly<{
@@ -53,7 +57,16 @@ type Ask =
       folders?: string[];
       instructions?: string;
     }>
-  | Readonly<{ op: "file"; channel: string; workspace: string; keep?: true }>;
+  | Readonly<{ op: "file"; channel: string; workspace: string; keep?: true }>
+  // `proof`: the agent's own signed request that created the Workspace.
+  | Readonly<{ op: "rename"; workspace: string; name: string; proof: unknown }>
+  | Readonly<{ op: "remove"; workspace: string; proof: unknown }>
+  | Readonly<{
+      op: "order";
+      workspaces: readonly string[];
+      proofs: readonly unknown[];
+      at?: "top" | "bottom";
+    }>;
 
 /** The Workspace a request creates: the request's own signed ID, so two of the
  * owner's apps, or a second try, make one, and a request can't name one of the
@@ -110,6 +123,34 @@ async function readAsk(raw: unknown, session: RelaySession, community: string) {
     return refuse(bad);
   }
 }
+
+/** Whether `proof` is `agent`'s own request, in this community, that created
+ * the Workspace `id`: an agent changes only the Workspaces it made. A
+ * Workspace's ID comes from its creating request's, so nothing else proves it. */
+function createdBy(
+  proof: unknown,
+  agent: string,
+  id: string,
+  community: string,
+) {
+  try {
+    const event = eventDto(proof);
+    const ask = JSON.parse(event.content) as { op?: unknown };
+    return (
+      event.kind === REQUEST_KIND &&
+      event.pubkey === agent &&
+      tag(event, "u") === PURPOSE &&
+      origin(tag(event, "relay")) === origin(community) &&
+      ask?.op === "create" &&
+      workspaceId(event.id) === id
+    );
+  } catch {
+    return false;
+  }
+}
+
+const notYours =
+  "Only a Workspace you created can be changed: your owner can change the others in their sidebar.";
 
 async function saved(session: RelaySession): Promise<SidebarGroups> {
   const preferences = session.sidebarPreferences;
@@ -284,6 +325,81 @@ async function file(
   return { status: "filed", workspace: named(workspace) };
 }
 
+async function rename(
+  session: RelaySession,
+  agent: string,
+  community: string,
+  ask: Extract<Ask, { op: "rename" }>,
+): Promise<Answer> {
+  const name = String(ask.name ?? "").trim();
+  if (!name || name.length > 80)
+    refuse("A Workspace's name is 1 to 80 characters.");
+  if (!createdBy(ask.proof, agent, ask.workspace, community)) refuse(notYours);
+  const workspace = (await saved(session)).sections.find(
+    ({ id }) => id === ask.workspace,
+  );
+  if (!workspace) refuse("That Workspace is no longer in the sidebar.");
+  if (workspace.name !== name)
+    await session.sidebarPreferences.renameSection(workspace.id, name);
+  return { status: "renamed", workspace: { id: workspace.id, name } };
+}
+
+async function remove(
+  session: RelaySession,
+  agent: string,
+  community: string,
+  ask: Extract<Ask, { op: "remove" }>,
+): Promise<Answer> {
+  if (!createdBy(ask.proof, agent, ask.workspace, community)) refuse(notYours);
+  const { sections } = await saved(session);
+  // Asked again after a lost answer, or done on another device.
+  if (!sections.some(({ id }) => id === ask.workspace))
+    return { status: "removed" };
+  // As the sidebar's own Remove: its chats go back to their usual sections.
+  await session.sidebarPreferences.removeSection(ask.workspace);
+  return { status: "removed" };
+}
+
+async function order(
+  session: RelaySession,
+  agent: string,
+  community: string,
+  ask: Extract<Ask, { op: "order" }>,
+): Promise<Answer> {
+  const ids = Array.isArray(ask.workspaces) ? ask.workspaces.map(String) : [];
+  const proofs = Array.isArray(ask.proofs) ? ask.proofs : [];
+  if (!ids.length || new Set(ids).size !== ids.length)
+    refuse("List each Workspace once.");
+  if (
+    ids.some(
+      (id) => !proofs.some((proof) => createdBy(proof, agent, id, community)),
+    )
+  )
+    refuse(notYours);
+  const data = await saved(session);
+  if (ids.some((id) => !data.sections.some((section) => section.id === id)))
+    refuse("One of these Workspaces is no longer in the sidebar.");
+  // Older layouts order only Workspaces, not the sidebar's own sections.
+  if (!Array.isArray(data.sectionOrder))
+    refuse("Your owner's sidebar order can't be changed from here yet.");
+  const current = workspaceSectionOrder(data);
+  const moved = ids.map((id) => `group:${id}`);
+  const others = current.filter(
+    (key) => key.startsWith("group:") && !moved.includes(key),
+  );
+  // The Workspaces take the places Workspaces had; the sidebar's own
+  // sections stay where the owner put them.
+  const groups =
+    ask.at === "bottom" ? [...others, ...moved] : [...moved, ...others];
+  const full = current.map((key) =>
+    key.startsWith("group:") ? (groups.shift() ?? key) : key,
+  );
+  if (full.some((key, index) => key !== current[index]))
+    await session.sidebarPreferences.reorderSections(moved[0] ?? "", full);
+  // No names: the agent may be asking where others can read.
+  return { status: "ordered" };
+}
+
 /** Does one waiting request as `session`'s user, if an agent of theirs made it. */
 export async function answerAsk(
   raw: unknown,
@@ -299,6 +415,12 @@ export async function answerAsk(
         return await create(session, id, ask);
       case "file":
         return await file(session, ask);
+      case "rename":
+        return await rename(session, agent, community, ask);
+      case "remove":
+        return await remove(session, agent, community, ask);
+      case "order":
+        return await order(session, agent, community, ask);
       default:
         return refuse("This version of Buzz doesn't know this request.");
     }
