@@ -5,6 +5,7 @@ import {
   pageVisible,
   whileVisible,
 } from "../self-hosted-agents/visible.js";
+import { attachPaste } from "./paste.js";
 
 /** How many turns' last screens are kept for their chat rows. */
 const TURNS_KEPT = 40;
@@ -119,6 +120,13 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
     });
     screen.addEventListener("pointerdown", () => {
       if (state.mine) rfb?.focus();
+    });
+    // Ctrl/Cmd+V pastes the owner's clipboard text while they hold the desktop.
+    const detachPaste = attachPaste({
+      screen,
+      rfb: () => rfb,
+      mine: () => state.mine,
+      onError: (error) => set({ error }),
     });
 
     function repaint(r) {
@@ -314,6 +322,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       takeOver,
       handBack,
       dispose() {
+        detachPaste();
         screen.remove();
         disconnect();
         listeners.clear();
