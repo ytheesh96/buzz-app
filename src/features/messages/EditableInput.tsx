@@ -110,6 +110,8 @@ import {
   MarkdownTable,
   sharedComponents,
 } from "../markdown/MarkdownDocument";
+import { composerEmoticon } from "./composer-emoticons";
+import { useEmoticonPreference } from "./emoticon-preference";
 import {
   MARKDOWN_IMAGE_LIMIT,
   type MarkdownImageOptions,
@@ -503,6 +505,7 @@ export function EditableInput({
   const view = useRef<EditorView | null>(null);
   const { enabled: autocorrect } = useMessageAutocorrectPreference();
   const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
+  const { enabled: emoticons } = useEmoticonPreference();
   const current = useRef({
     draft,
     decorationsFor,
@@ -525,6 +528,7 @@ export function EditableInput({
     placeholder,
     autocorrect,
     markdownAsTyped,
+    emoticons,
   });
   current.current = {
     draft,
@@ -548,6 +552,7 @@ export function EditableInput({
     placeholder,
     autocorrect,
     markdownAsTyped,
+    emoticons,
   };
   const tokenClassName = styles.token ?? "";
   const tokenClass = useRef(tokenClassName);
@@ -659,6 +664,46 @@ export function EditableInput({
     };
     const maxPendingPastedHandles = 128;
     let separateHistory = false;
+    // WebKit saves the caret as a character count before a system text
+    // replacement (smart quotes, autocorrect) and restores it by that count
+    // afterwards. Beside an uneditable chip that restore can fail, and WebKit
+    // falls back to one character past the replacement, so typing resumes
+    // inside the corrected word ("I’ltakel"). The caret from
+    // before the replacement, mapped through later edits, is put back before
+    // the next key or at the end of the task, whichever comes first.
+    let replacedCaret: number | undefined;
+    const restoreReplacedCaret = () => {
+      const head = replacedCaret;
+      replacedCaret = undefined;
+      if (head === undefined || editor.isDestroyed) return;
+      const { selection, doc } = editor.state;
+      if (
+        !selection.empty ||
+        selection.head === head ||
+        head > doc.content.size
+      )
+        return;
+      editor.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(doc, head)),
+      );
+    };
+    const rememberReplacedCaret = (event: InputEvent) => {
+      replacedCaret = undefined;
+      const { selection } = editor.state;
+      const [range] = event.getTargetRanges?.() ?? [];
+      if (
+        !selection.empty ||
+        !range ||
+        !editor.dom.contains(range.endContainer)
+      )
+        return;
+      if (
+        editor.posAtDOM(range.endContainer, range.endOffset) >= selection.head
+      )
+        return;
+      replacedCaret = selection.head;
+      setTimeout(restoreReplacedCaret);
+    };
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
     // command fires the paste event; the held chord, or the desktop menu's
     // `buzz:paste-plain` sent just before its command, marks it as raw.
@@ -1054,6 +1099,7 @@ export function EditableInput({
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {
+      replacedCaret = undefined;
       openTokens(start, end);
       // A plugin can restore an exact saved source range inside a table. Open
       // just that table as source, just as openTokens opens an indivisible chip.
@@ -1253,6 +1299,28 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
+    /** Without formatting, this app's copy pastes as its Markdown source. Its
+     * identity links stay source, so they become recipients as typed ones do. */
+    const flattenedSource = (copy: EditorNode) => {
+      const markdown = composerMarkdown(projectComposerDocument(copy).draft, {
+        authored: true,
+      });
+      const single =
+        copy.childCount === 1 &&
+        copy.firstChild?.type === composerSchema.nodes.paragraph;
+      if (single || !markdown) return markdown;
+      // A blank line keeps neighbouring text out of the block: a lazy line
+      // would join a quote or list, and some lists cannot interrupt prose.
+      const source = projection();
+      const { from, to } = editor.state.selection;
+      const before = source.draft.text.slice(0, source.source(from));
+      const after = source.draft.text.slice(source.source(to));
+      const gap = (text: string, edge: RegExp) =>
+        /[^\n]/.test(text)
+          ? "\n".repeat(Math.max(0, 2 - (edge.exec(text)?.[0].length ?? 0)))
+          : "";
+      return `${gap(before, /\n*$/)}${markdown}${gap(after, /^\n*/)}`;
+    };
     /** Paste this app's own copied blocks and marks as the nodes they are. One
      * paragraph joins the caret's line; anything else lands as sibling blocks,
      * splitting the caret's paragraph rather than merging into its text. The
@@ -1324,7 +1392,16 @@ export function EditableInput({
         onTooLong?.();
         return null;
       }
-      if (projected.tables.length && !fitsDocumentRenderBudget(markdown))
+      if (
+        projected.tables.length &&
+        !fitsDocumentRenderBudget(
+          markdown,
+          undefined,
+          current.current.markdownMode === "document"
+            ? current.current.maxLength
+            : undefined,
+        )
+      )
         preserveTableSources(tr, true);
       editor.dispatch(tr.scrollIntoView());
       editor.focus();
@@ -2517,7 +2594,11 @@ export function EditableInput({
             )
               tr.addStoredMark(code.create());
           }
-          const next = previous.applyTransaction(tr).state;
+          const applied = previous.applyTransaction(tr);
+          const next = applied.state;
+          if (replacedCaret !== undefined)
+            for (const each of applied.transactions)
+              replacedCaret = each.mapping.map(replacedCaret);
           if (previous === next) {
             editor.updateState(previous);
             return;
@@ -2657,7 +2738,8 @@ export function EditableInput({
           // A typed delimiter converts in a second transaction: the third
           // character of a lone ``` or ~~~ line opens a code block at once, the
           // space after a lone block marker opens that block, and a
-          // closing delimiter converts its inline span. One undo restores the
+          // closing delimiter converts its inline span, and a space after an
+          // emoticon such as :D types its emoji. One undo restores the
           // typed source, that character included, and the next keystroke never
           // merges into the conversion. Near maxLength the typed character
           // itself can be filtered out; then nothing converts. Completions
@@ -2680,7 +2762,10 @@ export function EditableInput({
                 editor.state,
                 text,
                 current.current.markdownMode,
-              );
+              ) ??
+              (current.current.emoticons
+                ? composerEmoticon(editor.state, text)
+                : null);
             const conversion = block ?? editor.state.tr;
             if (
               block ||
@@ -2804,6 +2889,22 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
+            // In chat, Backspace at an item's start drops its marker one
+            // level, as Shift+Tab does. joinBackward would instead merge the
+            // item into the one above as an indented second paragraph.
+            if (
+              current.current.markdownMode === "chat" &&
+              empty &&
+              !$from.parentOffset &&
+              event.key === "Backspace" &&
+              $from.depth > 1 &&
+              $from.node(-1).type === composerSchema.nodes.list_item &&
+              $from.index(-1) === 0 &&
+              liftListItem(composerSchema.nodes.list_item)(editor.state, (tr) =>
+                editor.dispatch(closeHistory(tr)),
+              )
+            )
+              return true;
             if (
               editable() &&
               (event.key === "Backspace" ? joinBackward : joinForward)(
@@ -2847,6 +2948,7 @@ export function EditableInput({
           },
           mousedown() {
             flushTokens();
+            replacedCaret = undefined;
             plainPaste = false;
             return false;
           },
@@ -2864,6 +2966,16 @@ export function EditableInput({
           // default capture otherwise prevents Escape before React can cancel edits.
           keydown(_view, event) {
             flushTokens();
+            if (replacedCaret !== undefined) {
+              if (
+                event.isComposing ||
+                event.metaKey ||
+                event.ctrlKey ||
+                /^(Arrow|Home$|End$|Page)/.test(keyboardKey(event))
+              )
+                replacedCaret = undefined;
+              else restoreReplacedCaret();
+            }
             // Let the shortcut dispatcher see Command arrows before ProseMirror
             // captures them for caret movement in an empty message input.
             if (
@@ -2899,6 +3011,7 @@ export function EditableInput({
           },
           compositionstart() {
             flushTokens();
+            replacedCaret = undefined;
             return false;
           },
           beforeinput(_view, event) {
@@ -2912,6 +3025,7 @@ export function EditableInput({
               return true;
             }
             flushTokens();
+            restoreReplacedCaret();
             // Native insertion can restore focus before its input/selectionchange
             // events. That focus must not overwrite the just-advanced caret.
             // Hold until the task ends: ProseMirror reads the inserted text in
@@ -2922,6 +3036,11 @@ export function EditableInput({
               nativeEditing.current = false;
             });
             if (!event.isComposing) syncNativeSelection();
+            if (
+              event.inputType === "insertReplacementText" &&
+              !event.isComposing
+            )
+              rememberReplacedCaret(event);
             // The host's native text-input path can commit a caret key as a
             // control character (Right Arrow arrives as U+001D, or as AppKit's
             // U+F703) typed as text. Cancel it before the DOM changes;
@@ -3034,7 +3153,9 @@ export function EditableInput({
               (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
-                : undefined;
+                : copy && markdownAsTyped()
+                  ? flattenedSource(copy)
+                  : undefined;
             const { $from, $to } = editor.state.selection;
             if (
               current.current.markdownMode === "document" &&
@@ -3083,7 +3204,7 @@ export function EditableInput({
             // Like the Link dialog, a selection inside a longer link re-targets
             // the whole link, while one crossing its edge splits it.
             const url = text.trim().replace(/^<(.*)>$/, "$1");
-            if (!code && !editor.state.selection.empty) {
+            if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
               const bare = (value: string) => {
                 let whole = false;
                 messageLinkParts(value, undefined, (start, end, href) => {
@@ -3327,6 +3448,24 @@ export function EditableInput({
           const inserted = !!tr || insert("\n");
           editor.focus();
           return inserted;
+        },
+      },
+      convertEmoticon: {
+        configurable: true,
+        value: () => {
+          if (
+            !current.current.emoticons ||
+            !editable() ||
+            composing.current ||
+            editor.composing
+          )
+            return false;
+          const tr = composerEmoticon(editor.state, "");
+          if (!tr) return false;
+          editor.dispatch(closeHistory(tr).scrollIntoView());
+          // Typing after an unsent Enter is its own step, as after Space.
+          separateHistory = true;
+          return true;
         },
       },
       editLink: { configurable: true, value: editLink },

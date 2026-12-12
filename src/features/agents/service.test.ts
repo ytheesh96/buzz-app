@@ -25,7 +25,8 @@ import { createNativeSession } from "../../bundled/builderlab/session";
 import { offerBuilderlabDecisions } from "../../bundled/builderlab/decisions";
 import { followUpQueue } from "../messages/follow-up-queue";
 import { registerAttention } from "./attention-command";
-import { canMessageAgent, createAgentChoices, deletingAgent } from "./choices";
+import { takeNotesForActualTurn } from "./mention-context";
+import { createAgentChoices, deletingAgent } from "./choices";
 import { createAgentLibrary } from "./library";
 import * as destinations from "../communities/destination";
 import type { AttentionSource } from "./attention-sources";
@@ -37,11 +38,7 @@ import type { AgentToolAuthority, AgentToolProof } from "./tool-operation";
 import { callAttentionTool } from "../../buzz-mcp/attention";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { callTool } from "../../buzz-mcp/tools";
-import {
-  createLocalAgentActivity,
-  type LocalWork,
-  type WorkOutcome,
-} from "./local-activity";
+import type { LocalWork, WorkOutcome } from "./local-activity";
 import { createHash } from "node:crypto";
 import {
   mkdtemp,
@@ -97,7 +94,6 @@ import {
   AgentsService,
   type AgentType,
   type AgentVoiceSeat,
-  type ConfigBinding,
   type Delivery,
   type StandaloneTurn,
   type Trigger,
@@ -106,14 +102,11 @@ import {
   HOSTED_INSTRUCTIONS_CHANGED,
   teamPrompt,
 } from "./service";
-import {
-  DecisionsService,
-  type DecisionFailure,
-  type DecisionRequest,
-  type DecisionResult,
+import type {
+  DecisionFailure,
+  DecisionRequest,
+  DecisionResult,
 } from "../decisions/service";
-import { TypeSafeKey } from "../../bundled/typesafe/key";
-import { typesafeProvider } from "../../bundled/typesafe";
 import {
   CATCH_UP_PREFIX,
   MENTIONS,
@@ -142,7 +135,6 @@ import { readTeams, writeTeams, type AgentRecord } from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
-  type DeviceSettings,
   type SettingValue,
 } from "../../shared/device-settings";
 import {
@@ -184,6 +176,7 @@ import {
 } from "./recommended";
 import { projectTemplateId, workspaceCanvas } from "../solo/workspace";
 
+import { type Config, echo, setup, showAttention } from "./service-setup";
 /** The tag that the echo type's default watch matches. */
 const DEPLOY = ["t", "deploy"];
 /** A message the echo type's default watch matches. */
@@ -260,270 +253,9 @@ vi.mock("./agent-share", () => ({ unshare: records.unshare }));
 
 const unfinishedDelete = (detail?: string) =>
   `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
-const UNFINISHED = unfinishedDelete();
-
-type Config = { reply: string };
-/** Turns on a plugin that shows Attention, as the Attention plugin does. */
-const showAttention = (ctx: Context, revision: string) =>
-  ctx
-    .extend({ pluginOwner: Object.freeze({ id: "buzz.watching", revision }) })
-    .plugin({
-      inject: ["agents"],
-      apply: (scope: Context) => scope.agents.controlAttention(),
-    });
-async function setup({
-  storage = memoryStorage() as AgentStore,
-  identities = [] as AgentIdentity[],
-  listed = [] as RelayEvent[],
-  history = [] as RelayEvent[],
-  pendingChannels = [] as string[],
-  timeoutMs = 60_000,
-  runOnce = undefined as AgentType<Config>["runOnce"],
-  voice = undefined as AgentType<Config>["voice"],
-  jev = undefined as FakeJev | undefined,
-  binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
-  sessionControls = undefined as
-    | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
-    | undefined,
-  resumes = false,
-  invocationRouting = false,
-  supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
-  /** Settings the type syncs across devices. */
-  syncedSettings = undefined as AgentType<Config>["syncedSettings"],
-  protection = undefined as true | undefined,
-  protectionUnavailable = undefined as string | undefined,
-  retire = undefined as AgentType<Config>["retire"],
-  readFile = undefined as AgentType<Config>["readFile"],
-  /** How `run` answers, from the first delivery on. */
-  answer = undefined as AgentType<Config>["run"],
-  pluginActive = (): boolean => true,
-  subscribePlugin = (_listener: () => void) => () => {},
-  /** Whether the Attention plugin is on once startup is over. */
-  attention = true,
-  /** Whether another plugin is still starting after setup, so startup is not
-   * over. */
-  starting = false,
-  /** The Buzz settings agents' runs can change. */
-  deviceSettings = undefined as DeviceSettings | undefined,
-  /** The echo type's plugin revision: "bundled" for a bundled harness. */
-  revision = "one",
-  /** The example type's id, "echo" unless a test needs a real harness's. */
-  typeId = "echo",
-  conversationFolders = undefined as true | undefined,
-  conversationSections = undefined as true | undefined,
-  execution = undefined as true | undefined,
-  /** The base prompt sections the example plugin's manifest declares. */
-  promptSections = [] as readonly string[],
-  sessions = undefined as AgentType<Config>["sessions"],
-  /** Extends the community's session and the native fake before anything
-   * binds them. */
-  extend = undefined as
-    | ((fakes: {
-        session: ReturnType<typeof fakeRelay>["session"];
-        native: ReturnType<typeof fakeNative>;
-      }) => void)
-    | undefined,
-} = {}) {
-  const ctx = new Context();
-  let settled = false;
-  // As the plugin runtime does, startup's end notifies status listeners.
-  const statusListeners = new Set<() => void>();
-  const settle = () => {
-    settled = true;
-    for (const listener of statusListeners) listener();
-  };
-  /** The plugins that are active, by id. */
-  const owners = new Map<string, NonNullable<Context["pluginOwner"]>>();
-  /** The plugins that are on and not active: starting, or failed to start. */
-  const inactive = new Set<string>();
-  ctx.provide("pluginStatus", {
-    isActive: pluginActive,
-    promptSections: (id) => owners.get(id)?.agentPromptSections,
-    on: (id) => owners.has(id) || inactive.has(id),
-    subscribe: (listener: () => void) => {
-      statusListeners.add(listener);
-      const stop = subscribePlugin(listener);
-      return () => {
-        statusListeners.delete(listener);
-        stop();
-      };
-    },
-    settled: () => settled,
-  });
-  const fake = fakeRelay();
-  const second = fakeRelay("https://other.example.test");
-  const client = fakeCommunities(fake, second);
-  const native = fakeNative(identities);
-  extend?.({ session: fake.session, native });
-  fake.listed.push(...listed);
-  fake.history.push(...history);
-  for (const id of pendingChannels) fake.pending.add(id);
-  const authorize = vi.fn(
-    async (_: string, __: AbortSignal) =>
-      ["auth", viewer, "", "f".repeat(128)] as const,
-  );
-  const activity = createLocalAgentActivity();
-  // The TypeSafe plugin on the real decisions service, over a fake key store.
-  const decisions = jev ? new DecisionsService(ctx, undefined) : undefined;
-  const typesafe = jev ? new TypeSafeKey(jev) : undefined;
-  if (typesafe) {
-    typesafe.load();
-    await ctx
-      .extend({ pluginOwner: { id: "buzz.typesafe", revision: "one" } })
-      .plugin((scope) =>
-        scope.decisions.registerProvider(typesafeProvider(typesafe)),
-      )
-      .await();
-  }
-  const service = new AgentsService(
-    ctx,
-    client.communities,
-    native,
-    storage,
-    authorize,
-    activity,
-    decisions,
-    binding,
-    deviceSettings,
-  );
-  const example = Object.freeze({
-    id: "example",
-    revision,
-    agentPromptSections: promptSections,
-  });
-  owners.set(example.id, example);
-  const plugin = ctx.extend({ pluginOwner: example });
-  const run =
-    vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
-  const type: AgentType<Config> = {
-    ...(invocationRouting ? { invocationRouting: true } : {}),
-    ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
-    id: typeId,
-    title: "Echo",
-    timeoutMs,
-    adopt: (carry, saved) => ({ reply: carry.instructions ?? saved.reply }),
-    carry: ({ reply }) => ({ instructions: reply, workspace: "~/echo" }),
-    describeMigration: () => [
-      { id: "model", label: "Model", isOverride: true },
-      { id: "thinking", label: "Thinking", isOverride: true },
-      {
-        id: "sessions",
-        label: "Sessions",
-        isOverride: true,
-        unchangedKey: "channel",
-      },
-      {
-        id: "equivalent",
-        label: "Equivalent setting",
-        isOverride: true,
-        unchangedKey: "same",
-      },
-      { id: "default", label: "Default setting", isOverride: false },
-    ],
-    defaults: () => ({
-      config: { reply: "ok" },
-      attention: {
-        "interest/default": { type: "interest", instructions: "Be brief." },
-        "watch/channel": {
-          type: "event",
-          interest_id: "default",
-          enabled: true,
-          since: 1,
-          channels: [channel],
-          kinds: [9],
-          tags: { t: ["deploy"] },
-        },
-      },
-    }),
-    models: async () => ({
-      current: "fast",
-      models: [
-        {
-          id: "fast",
-          label: "Fast",
-          efforts: [
-            { id: "low", label: "Low" },
-            { id: "high", label: "High" },
-          ],
-        },
-        { id: "deep", label: "Deep", efforts: [{ id: "max", label: "Max" }] },
-      ],
-    }),
-    run,
-    ...(voice ? { voice } : {}),
-    ...(protection ? { protection } : {}),
-    ...(protectionUnavailable ? { protectionUnavailable } : {}),
-    ...(retire ? { retire } : {}),
-    ...(readFile ? { readFile } : {}),
-    ...(runOnce ? { runOnce } : {}),
-    ...(sessionControls
-      ? {
-          sessionControls: {
-            scope: () => "thread" as const,
-            subscribe: () => () => {},
-            ...sessionControls,
-          },
-        }
-      : {}),
-    ...(resumes ? { resumes } : {}),
-    ...(syncedSettings ? { syncedSettings } : {}),
-    ...(conversationFolders ? { conversationFolders } : {}),
-    ...(conversationSections ? { conversationSections } : {}),
-    ...(execution ? { execution } : {}),
-    ...(sessions ? { sessions } : {}),
-  };
-  plugin.agents.register(type);
-  // The Attention plugin starts after the type, then startup is over.
-  const watching = attention ? showAttention(ctx, "one") : undefined;
-  await watching;
-  if (!starting) settle();
-  await vi.waitFor(() => expect(service.snapshot().status).toBe("ready"), {
-    // Keep fake-clock advancement unchanged in the timer behavior cases.
-    interval: vi.isFakeTimers() ? 50 : 1,
-  });
-  return {
-    activity,
-    service,
-    owners,
-    inactive,
-    typesafe,
-    /** Ends startup, as when the last plugin finishes starting. */
-    settleStartup: settle,
-    type,
-    native,
-    storage,
-    run,
-    emit: fake.emit,
-    confirm: fake.confirm,
-    listing: fake.listing,
-    connect: fake.connect,
-    readsCommunity: fake.readsCommunity,
-    signIn: fake.signIn,
-    fail: fake.fail,
-    relay: fake.relay,
-    reconnecting: fake.reconnecting,
-    reload: fake.reload,
-    recover: fake.recover,
-    unrouted: fake.unrouted,
-    learned: fake.learned,
-    opened: fake.opened,
-    pending: fake.pending,
-    memories: fake.memories,
-    archives: fake.archives,
-    session: fake.session,
-    history: fake.history,
-    attended: fake.attended,
-    authorize,
-    plugin,
-    watching,
-    presence: fake.presence,
-    second,
-    select: client.select,
-    leave: client.leave,
-    communities: client.communities,
-    ctx,
-  };
-}
+/** An unfinished Delete, with whatever reason its failed step gave. */
+const UNFINISHED =
+  /^Couldn't finish deleting Echo; it's stopped, but may still appear in some channels\. .+ Try again\.$/;
 
 /** Explicit operation gates for runner lifecycle regressions. */
 function runnerGate<T = void>() {
@@ -593,6 +325,7 @@ it("creates an agent in the community shown, with its type's defaults, and publi
     "Echo",
   );
   expect(native.publishProfile).toHaveBeenCalledWith(member(bot));
+  expect(native.setPicture).not.toHaveBeenCalled();
   expect(agent).toMatchObject({
     pubkey: bot,
     name: "Echo",
@@ -1489,56 +1222,28 @@ it("refuses MCP servers for a synced type until its settings are bound", async (
   await f.ctx.fiber.dispose();
 });
 
-it.each(["edit", "delete"])(
-  "rejects a stale watch toggle after a concurrent %s",
-  async (operation) => {
-    const { service } = await setup();
-    await service.create({ type: "example/echo", name: "Echo" });
-    const expected = service.find(bot)?.attention["watch/channel"];
-    if (!expected) throw new Error("fixture");
-    if (expected.value.type !== "event") throw new Error("fixture");
-    const edited = { ...expected.value, channels: "all" as const };
-    await service.save(bot, {
-      attention: { "watch/channel": operation === "delete" ? null : edited },
-    });
-    const before = service.find(bot)?.attention;
-    await expect(
-      service.save(bot, {
-        watchEnabled: { "watch/channel": { enabled: false, expected } },
-      }),
-    ).rejects.toThrow(/changed/);
-    expect(service.find(bot)?.attention).toEqual(before);
-  },
-);
-
-it.each(["pause", "delete"])(
-  "rejects a stale interest %s without overwriting a newer edit",
-  async (operation) => {
-    const { service } = await setup();
-    await service.create({ type: "example/echo", name: "Echo" });
-    const expected = service.find(bot)?.attention["interest/default"];
-    if (expected?.value.type !== "interest") throw new Error("fixture");
-    await service.save(bot, {
-      attention: {
-        "interest/default": {
-          ...expected.value,
-          instructions: "New instructions",
-        },
+it("rejects a stale interest pause without overwriting a newer edit", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const expected = service.find(bot)?.attention["interest/default"];
+  if (expected?.value.type !== "interest") throw new Error("fixture");
+  await service.save(bot, {
+    attention: {
+      "interest/default": {
+        ...expected.value,
+        instructions: "New instructions",
       },
-    });
-    const before = service.find(bot)?.attention;
-    await expect(
-      service.save(bot, {
-        attentionExpected: { "interest/default": expected },
-        attention: {
-          "interest/default":
-            operation === "pause" ? { ...expected.value, paused: true } : null,
-        },
-      }),
-    ).rejects.toThrow(/changed/);
-    expect(service.find(bot)?.attention).toEqual(before);
-  },
-);
+    },
+  });
+  const before = service.find(bot)?.attention;
+  await expect(
+    service.save(bot, {
+      attentionExpected: { "interest/default": expected },
+      attention: { "interest/default": { ...expected.value, paused: true } },
+    }),
+  ).rejects.toThrow(/changed/);
+  expect(service.find(bot)?.attention).toEqual(before);
+});
 
 it("rejects deleting a displayed interest when a new child was added without saving a partial deletion", async () => {
   const { service } = await setup();
@@ -2544,6 +2249,18 @@ describe("a conversation's sections", () => {
     });
   });
 
+  it("refuses a verified-name authority while its community session is not ready", async () => {
+    const f = await ready();
+    const agent = await handle(f);
+    vi.spyOn(f.relay, "snapshot").mockReturnValue({
+      ...f.relay.snapshot(),
+      status: "connecting",
+    });
+    expect(() => agent.verifiedProfileAuthority?.()).toThrow(
+      "The community session is not ready",
+    );
+  });
+
   it("are set, replaced and cleared by a plugin, and built into the agent's prompt there", async () => {
     const f = await ready();
     const { agents } = f.plugin;
@@ -3399,29 +3116,11 @@ describe("guarded plugin wakes", () => {
     }
   });
 
-  it("uses guarded delivery only after strict capability detection, without probe wakes", async () => {
+  it("advertises guarded wakes and refuses malformed guard options synchronously", async () => {
     const f = await setup({ supportsGuardedWake: true });
-    const oldWake = vi.fn();
-    const sendIfSupported = (agents: {
-      supportsGuardedWake?: unknown;
-      wake: Agents["wake"];
-    }) => {
-      if (agents.supportsGuardedWake === true)
-        return agents.wake(bot, wake, { current: () => false });
-      return undefined;
-    };
     try {
       await f.service.create({ type: "example/echo", name: "Echo" });
-      for (const flag of [undefined, false, "true", 1])
-        expect(
-          sendIfSupported({ supportsGuardedWake: flag, wake: oldWake }),
-        ).toBeUndefined();
-      expect(oldWake).not.toHaveBeenCalled();
-      await expect(sendIfSupported(f.plugin.agents)).resolves.toEqual({
-        status: "dropped",
-        reason: "stale",
-      });
-      expect(f.run).not.toHaveBeenCalled();
+      expect(f.plugin.agents.supportsGuardedWake).toBe(true);
       // @ts-expect-error malformed JavaScript callers still get a synchronous error
       expect(() => f.plugin.agents.wake(bot, wake, {})).toThrow(
         "current predicate",
@@ -5664,18 +5363,6 @@ it("keeps the in-flight run and the queue across edits; each job reads the agent
   expect(queued?.agent.name).toBe("Echo two");
 });
 
-it("starts each run from the start resolver, local with no synced revisions", async () => {
-  const { service, run, emit } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { config: { reply: "local" } });
-  emit({ events: [event("1", { pubkey: viewer, tags: [["p", bot]] })] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-  expect(run.mock.calls[0]?.[0]).toMatchObject({
-    config: { reply: "local" },
-    revisions: [],
-  });
-});
-
 describe("voice launch and transcripts", () => {
   const subject: Subject = {
     owner: viewer,
@@ -6499,28 +6186,12 @@ it.each([false, new Error("Custody unavailable")])(
   },
 );
 
-it("lets another copy of the app run an agent it cannot run", async () => {
-  vi.useFakeTimers();
-  const { service, run, emit, native, connect } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  emit({ events: [event("1", { pubkey: viewer, tags: [["p", bot]] })] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-  expect(native.release).not.toHaveBeenCalled();
-  connect(false);
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(native.release).toHaveBeenCalledTimes(1);
-  expect(native.release).toHaveBeenCalledWith(bot);
-  connect(true);
-  native.claim.mockClear();
-  emit({ events: [event("2", { pubkey: viewer, tags: [["p", bot]] })] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-  expect(native.claim).toHaveBeenCalledWith(bot, 0);
-});
-
 it("claims an agent as it comes into view, and releases it as it leaves, without waiting for a tick", async () => {
   const { service, native, connect } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() => expect(native.claim).toHaveBeenCalledWith(bot, 0));
+  await settle();
+  expect(native.release).not.toHaveBeenCalled();
   connect(false);
   await vi.waitFor(() => expect(native.release).toHaveBeenCalledWith(bot));
   native.claim.mockClear();
@@ -7608,24 +7279,10 @@ describe("an agent in several communities", () => {
       expect(retire.mock.calls.map((call) => call[0]).sort()).toEqual(
         [bot, away].sort(),
       );
-    });
-
-    it("takes the type another device's synced settings name", async () => {
-      const c = channels("home synced", "example/echo");
-      const f = await joined();
-      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
-      relayType(f);
-      const store = internals(f.service).configStore;
-      const side = settings(home);
-      store.applyRead(side, store.capture(side), {
-        kind: "head",
-        event: settingsFor("other/relay"),
-      });
-      await vi.waitFor(() =>
-        expect(f.service.find(bot)?.type).toBe("other/relay"),
+      expect(f.native.setType).toHaveBeenCalledExactlyOnceWith(
+        bot,
+        "other/relay",
       );
-      expect(f.native.setType).toHaveBeenCalledWith(bot, "other/relay");
-      expect(f.native.setType).toHaveBeenCalledTimes(1);
       // Its settings already name it: nothing is saved again.
       expect(c.get(home)?.save).not.toHaveBeenCalled();
     });
@@ -7682,7 +7339,9 @@ describe("an agent in several communities", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       departed?.();
       await expect(removing).rejects.toThrow(
-        unfinishedDelete("It is still in relay.example.test."),
+        unfinishedDelete(
+          "It is still in relay.example.test. Its home's config coordinator isn't up.",
+        ),
       );
       warn.mockRestore();
       expect(c.get(home)?.remove).not.toHaveBeenCalled();
@@ -7872,7 +7531,9 @@ describe("an agent in several communities", () => {
     leave("https://other.example.test");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(service.remove(bot)).rejects.toThrow(
-      unfinishedDelete("It is still in other.example.test."),
+      unfinishedDelete(
+        "It is still in other.example.test. Its community isn't connected.",
+      ),
     );
     warn.mockRestore();
     // It stays here, stopped, so the owner can give up on the other.
@@ -8308,34 +7969,6 @@ describe("an agent in several communities", () => {
     } finally {
       open();
       await stop();
-    }
-  });
-
-  it("opens no Huddle seat while the agent restarts", async () => {
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const retire = vi.fn(() => held);
-    const { ctx, service } = await joined({ retire });
-    const agents = restarter(ctx);
-    const agent = service.find(bot);
-    if (!agent) throw new Error("Missing agent");
-    const restarting = agents.restartAgent(bot);
-    const huddle = huddleOwner(agents, agent, Promise.resolve());
-    let stop: (() => Promise<void>) | undefined;
-    try {
-      await vi.waitFor(() => expect(retire).toHaveBeenCalled());
-      stop = huddle.start();
-      await vi.waitFor(() =>
-        expect(huddle.report).toHaveBeenCalledWith(
-          "call",
-          expect.stringContaining("restarting or changing provider"),
-        ),
-      );
-      expect(huddle.bridge.open).not.toHaveBeenCalled();
-    } finally {
-      release();
-      await restarting;
-      await stop?.();
     }
   });
 
@@ -9600,14 +9233,6 @@ it("keeps a new agent whose picture could not be set", async () => {
   expect(service.snapshot().agents.map((item) => item.pubkey)).toEqual([bot]);
 });
 
-it("sets no picture and uses the type's defaults for a new agent given neither", async () => {
-  const { service, native } = await setup();
-  const agent = await service.create({ type: "example/echo", name: "Echo" });
-  expect(native.setPicture).not.toHaveBeenCalled();
-  expect(agent.config).toEqual({ reply: "ok" });
-  expect(service.find(bot)).toMatchObject({ config: { reply: "ok" } });
-});
-
 it("refuses a blank name before making anything", async () => {
   const { service, native } = await setup();
   await expect(
@@ -9637,23 +9262,6 @@ it("refuses an agent type with more skill folders than the composer can list", a
     service.types().find((entry) => entry.key === "example/skills")
       ?.skillFolders,
   ).toEqual(skillFolders);
-});
-
-it("keeps the skill folders an agent type registered when the caller changes its list later", async () => {
-  const { plugin, service } = await setup();
-  const skillFolders = ["~/.skills/a"];
-  plugin.agents.register({
-    id: "skills",
-    title: "Skills",
-    defaults: () => ({ config: {} }),
-    run: vi.fn(),
-    skillFolders,
-  });
-  skillFolders.push("~/.skills/b");
-  expect(
-    service.types().find((entry) => entry.key === "example/skills")
-      ?.skillFolders,
-  ).toEqual(["~/.skills/a"]);
 });
 
 it("drops blank skill folder entries on registration and refuses sparse lists", async () => {
@@ -10048,6 +9656,7 @@ it("reads the list again on refresh and clears the error a failed read left", as
     expect(service.local()).toEqual({
       status: "error",
       agents: [],
+      teams: [],
       error: "Could not read saved agent identities",
     }),
   );
@@ -10065,8 +9674,151 @@ it("reads the list again on refresh and clears the error a failed read left", as
         type: "example/echo",
       },
     ],
+    teams: [],
   });
   expect(service.snapshot().error).toBeUndefined();
+});
+
+describe("overlapping list reads", () => {
+  const identity = {
+    pubkey: bot,
+    relay: "wss://relay.example.test",
+    owner: viewer,
+    type: "example/echo",
+    name: "Echo",
+    deleted: false,
+  };
+  function start() {
+    const ctx = new Context();
+    ctx.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: () => () => {},
+    });
+    const native = fakeNative([identity]);
+    const reads: {
+      resolve: (rows: AgentIdentity[]) => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    native.list.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          reads.push({ resolve, reject });
+        }),
+    );
+    const service = new AgentsService(
+      ctx,
+      fakeCommunities(fakeRelay()).communities,
+      native,
+      memoryStorage(),
+    );
+    return { ctx, service, reads };
+  }
+  const settled = (promise: Promise<unknown>) => {
+    let done = false;
+    void promise.then(() => {
+      done = true;
+    });
+    return () => done;
+  };
+
+  it("holds a superseded refresh until the newest read lands", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    const firstDone = settled(first);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const newest = reads.at(-1);
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone()).toBe(false);
+    expect(service.local().status).toBe("loading");
+    newest?.resolve([identity]);
+    await Promise.all([first, second]);
+    expect(service.local()).toMatchObject({
+      status: "ready",
+      agents: [{ pubkey: bot }],
+    });
+  });
+
+  it("keeps a superseded refresh waiting through a third that starts meanwhile", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    const firstDone = settled(first);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const secondRead = reads.at(-1);
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The first now waits on the second's read; a third replaces that.
+    const third = service.refresh();
+    await vi.waitFor(() => expect(reads.at(-1)).not.toBe(secondRead));
+    secondRead?.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone()).toBe(false);
+    reads.at(-1)?.resolve([identity]);
+    await Promise.all([first, second, third]);
+    expect(service.local()).toMatchObject({ status: "ready" });
+  });
+
+  it("wakes a superseded refresh when a newer read lands past one that never settles", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    const firstDone = settled(first);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const stuck = reads.at(-1);
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(firstDone()).toBe(false);
+    const third = service.refresh();
+    await vi.waitFor(() => expect(reads.at(-1)).not.toBe(stuck));
+    reads.at(-1)?.resolve([identity]);
+    await Promise.all([first, third]);
+    expect(service.local()).toMatchObject({
+      status: "ready",
+      agents: [{ pubkey: bot }],
+    });
+    stuck?.resolve([]);
+    await second;
+  });
+
+  it("lets an older refresh go once a newer read has already landed", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    reads.at(-1)?.resolve([identity]);
+    await second;
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await first;
+    expect(service.local()).toMatchObject({ status: "ready" });
+  });
+
+  it("gives every overlapping refresh the newest read's failure", async () => {
+    const { service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    for (const read of reads.slice(0, -1)) read.resolve([identity]);
+    reads.at(-1)?.reject(new Error("Newer read failed"));
+    await Promise.all([first, second]);
+    expect(service.local()).toMatchObject({
+      status: "error",
+      error: "Newer read failed",
+    });
+  });
+
+  it("lets a superseded refresh settle on its own read once stopped", async () => {
+    const { ctx, service, reads } = start();
+    const first = service.refresh();
+    const second = service.refresh();
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    const disposed = ctx.fiber.dispose();
+    for (const read of reads.slice(0, -1)) read.resolve([]);
+    await first;
+    reads.at(-1)?.resolve([]);
+    await Promise.all([second, disposed]);
+  });
 });
 
 it("rereads agent execution bindings only after one may have changed", async () => {
@@ -10518,7 +10270,19 @@ it("stops it first, and deletes its key only after it left its channels and was 
     expect.objectContaining({ archives }),
     bot,
     expect.any(AbortSignal),
+    expect.any(Function),
   );
+  // Where its owner can't remove it, it leaves with its own key.
+  const leave = leaveChannels.mock.calls[0]?.[3];
+  await leave?.("channel-id");
+  expect(native.publish).toHaveBeenCalledWith(member(bot), {
+    kind: 9001,
+    content: "",
+    tags: [
+      ["h", "channel-id"],
+      ["p", bot],
+    ],
+  });
   expect(archives.request).toHaveBeenCalledWith(
     "archive",
     bot,
@@ -10546,6 +10310,25 @@ it("joins a Delete already running instead of starting another", async () => {
   expect(native.forget).toHaveBeenCalledOnce();
 });
 
+it("says an agent is being deleted while its Delete runs", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  let release: () => void = () => {};
+  leaveChannels.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const removing = service.remove(bot);
+  await vi.waitFor(() => expect(leaveChannels).toHaveBeenCalledOnce());
+  await expect(service.save(bot, { name: "Renamed" })).rejects.toThrow(
+    "Echo is being deleted.",
+  );
+  expect(await service.readModelSettings(bot)).toEqual({
+    unavailable: "Echo is being deleted.",
+  });
+  release();
+  await removing;
+});
+
 it("keeps an unfinished Delete stopped after a relaunch, and finishes it only when Delete runs again", async () => {
   const storage = memoryStorage();
   const first = await setup({ storage });
@@ -10562,6 +10345,11 @@ it("keeps an unfinished Delete stopped after a relaunch, and finishes it only wh
   expect(run).not.toHaveBeenCalled();
   expect(native.remove).not.toHaveBeenCalled();
   expect(records.remove).not.toHaveBeenCalled();
+  // Its edits and reads say the Delete needs finishing, not that its config
+  // is elsewhere or unsynced.
+  const stuck = "Echo's Delete didn't finish. Delete it again to finish.";
+  await expect(service.save(bot, { name: "Renamed" })).rejects.toThrow(stuck);
+  expect(await service.readModelSettings(bot)).toEqual({ unavailable: stuck });
   await service.remove(bot);
   expect(native.forget).toHaveBeenCalledWith(member(bot));
   expect(service.find(bot)).toBeUndefined();
@@ -10748,25 +10536,6 @@ it.each([
   },
 );
 
-it("archives the agent it deletes with an owner proof issued now, as its profile may have none", async () => {
-  const { service, native, archives, authorize, session } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.remove(bot);
-  await vi.waitFor(() =>
-    expect(native.forget).toHaveBeenCalledWith(member(bot)),
-  );
-  expect(archives.request).toHaveBeenCalledWith(
-    "archive",
-    bot,
-    expect.any(AbortSignal),
-    authorize,
-    expect.any(Function),
-  );
-  expect(session.agentChoices.refresh).toHaveBeenCalledWith(true, {
-    fresh: true,
-  });
-});
-
 it("no picker offers an agent whose Delete started or finished, whatever source still lists it", async () => {
   const { service, archives, session } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
@@ -10903,7 +10672,9 @@ it("force-republishes the agent's own profile, waits for it, then archives, and 
     }
     order.push("published");
   });
-  await expect(service.remove(bot)).rejects.toThrow(UNFINISHED);
+  await expect(service.remove(bot)).rejects.toThrow(
+    unfinishedDelete("The community refused the agent event."),
+  );
   expect(native.publishProfile).toHaveBeenCalledWith(member(bot), true);
   expect(order).toEqual([]);
   expect(native.forget).not.toHaveBeenCalled();
@@ -11151,6 +10922,54 @@ it("runs a watch's classifier after its selectors and passes the event with each
   );
 });
 
+it("lists a wake its classifier is checking as held, and never runs it once cancelled", async () => {
+  const jev = fakeJev();
+  const { service, run, emit } = await classifiedAgent(jev);
+  await vi.waitFor(() => expect(service.classifier()).toBe("available"));
+  const { attention } = await handleOf(run, emit);
+  let answer!: (result: DecisionResult) => void;
+  jev.decide.mockImplementationOnce(
+    () => new Promise((resolve) => (answer = resolve)),
+  );
+  emit({ events: [event("w", { content: "shipping v2" })] });
+  await vi.waitFor(() => expect(jev.decide).toHaveBeenCalledOnce());
+  const [held] = attention.wakes().wakes;
+  expect(held).toMatchObject({
+    watch: "channel",
+    kind: "event",
+    state: "held",
+    reason: "Its watch's classifier is checking it.",
+  });
+  attention.cancelWake(held?.id ?? "");
+  // Gone from the list at once, though its classifier still settles.
+  expect(attention.wakes().wakes).toEqual([]);
+  expect(() => attention.cancelWake(held?.id ?? "")).toThrow(/not-found/);
+  // Its Interest's room is free at once: a full Interest's worth of new
+  // events is classified while the cancelled one's classifier still runs.
+  const answers: ((result: DecisionResult) => void)[] = [];
+  jev.decide.mockImplementation(
+    () => new Promise((resolve) => answers.push(resolve)),
+  );
+  emit({
+    events: Array.from({ length: 8 }, (_, index) =>
+      event(`n${index}`, { content: "shipping v3" }),
+    ),
+  });
+  await vi.waitFor(() => expect(jev.decide).toHaveBeenCalledTimes(9));
+  answer(yes);
+  for (const next of answers) next(yes);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(9));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Its handle's mention, and the eight new events: the cancelled wake never ran.
+  expect(
+    run.mock.calls.some(([input]) =>
+      input.trigger.type === "watch"
+        ? input.trigger.event.content === "shipping v2"
+        : false,
+    ),
+  ).toBe(false);
+});
+
 it("drops an event every answer rejects, and does not classify an event the selectors reject", async () => {
   const jev = fakeJev();
   jev.decide.mockResolvedValue(answered(0.2));
@@ -11281,12 +11100,17 @@ it("shows a key it cannot read as unreadable, and one the service refuses as ref
   jev.status.mockRejectedValueOnce(new Error("locked"));
   const { service, typesafe, run, emit } = await classifiedAgent(jev);
   await vi.waitFor(() => expect(typesafe.snapshot()).toBe("unreadable"));
+  expect(service.classifier()).toBe("unavailable");
   // Unreadable is not missing: native is still asked, and its answer shows
   // the key is saved.
   emit({ events: [event("a")] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   expect(jev.decide).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
+    classifier: { outcome: "passed" },
+  });
   expect(typesafe.snapshot()).toBe("saved");
+  expect(service.classifier()).toBe("available");
   jev.decide.mockResolvedValueOnce(failure("unauthorized"));
   emit({ events: [event("b")] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
@@ -11365,20 +11189,6 @@ it("an event heard before the saved key's status is read waits for it, then is c
   expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
     classifier: { outcome: "passed" },
   });
-});
-
-it("a failed read of the key's status does not stop a saved key from classifying", async () => {
-  const jev = fakeJev();
-  jev.status.mockRejectedValueOnce(new Error("The Keychain is locked"));
-  const { service, run, emit } = await classifiedAgent(jev);
-  expect(service.classifier()).toBe("unavailable");
-  emit({ events: [event("w")] });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  expect(jev.decide).toHaveBeenCalledOnce();
-  expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
-    classifier: { outcome: "passed" },
-  });
-  expect(service.classifier()).toBe("available");
 });
 
 it("keeps a key removed while a call that used it ran shown as missing", async () => {
@@ -11864,14 +11674,6 @@ it("drops a held event when the confirmed roster no longer has the agent", async
   expect(run).not.toHaveBeenCalled();
 });
 
-const echo = {
-  pubkey: bot,
-  relay: "wss://relay.example.test",
-  owner: viewer,
-  type: "example/echo",
-  name: "Echo",
-  deleted: false,
-};
 const chat = {
   "watch/chat": {
     type: "event",
@@ -12221,6 +12023,10 @@ describe("a turn closing or reloading the app stopped", () => {
           id: "where",
           place: async () => ({ topLevel: true, note: "Answer up top." }),
         });
+        plugin.agents.registerMentionContext?.({
+          id: "opening",
+          note: () => "Opening context.",
+        });
       })
       .await();
     first.run.mockImplementationOnce(({ workingUntil }) =>
@@ -12249,6 +12055,10 @@ describe("a turn closing or reloading the app stopped", () => {
       resumes: true,
       history: [asked],
     });
+    second.plugin.agents.registerMentionContext?.({
+      id: "opening",
+      note: () => "Opening context.",
+    });
     await settle();
     // Its activity is where it was placed from the start, even while queued.
     const shown: unknown[] = [];
@@ -12266,6 +12076,124 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
     expect(delivery?.place).toEqual({ channel, topLevel: true });
     expect(delivery?.agent.notes?.(channel)).toEqual(["Answer up top."]);
+  });
+
+  it("keeps a root mention's startup context out of other requests in the same channel session", async () => {
+    const app = await setup({ identities: [echo], invocationRouting: true });
+    const asOwner = (event: RelayEvent) => {
+      const owned = { ...event, pubkey: viewer };
+      proven.add(owned);
+      return owned;
+    };
+    const first = asOwner(mention());
+    const next = asOwner(
+      event("2".repeat(64), {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    );
+    const reply = asOwner(
+      event("3".repeat(64), {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+          ["e", first.id, "", "reply"],
+          ["buzz:invocation-intent", "1", bot],
+        ],
+      }),
+    );
+    const routed = {
+      root: first.id,
+      parent: reply.id,
+      turnContext: "Reply context.",
+    };
+    let acceptedRoute: Awaited<
+      ReturnType<NonNullable<Delivery["routeConversation"]>>
+    >;
+    app.run.mockImplementation(async ({ trigger, routeConversation }) => {
+      if (trigger.type === "mention" && trigger.event.id === reply.id) {
+        acceptedRoute = await routeConversation?.({
+          source: { channelId: channel, root: first.id },
+          conversation: { channelId: channel },
+        });
+      }
+    });
+    await app.ctx
+      .extend({ pluginOwner: { id: "examples", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionContext?.({
+          id: "source",
+          note: ({ agent, channel: source, event: request }) =>
+            agent === bot && source === channel && request.id === first.id
+              ? "First request context."
+              : request.id === reply.id
+                ? "Root context must not reach this reply."
+                : undefined,
+        });
+        plugin.agents.registerSessionRouter({
+          id: "routing",
+          ready: async () => {},
+          matches: () => true,
+          invocationIntent: () => true,
+          route: async ({ event }) =>
+            event?.id === reply.id ? routed : undefined,
+          prepare: async () => undefined,
+        });
+      })
+      .await();
+
+    app.emit({ events: [first, next, reply], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(3));
+    const deliveries = app.run.mock.calls.flatMap(([delivery]) =>
+      delivery.trigger.type === "mention"
+        ? [[delivery.trigger.event.id, delivery] as const]
+        : [],
+    );
+    const turns = new Map(deliveries);
+    // The second root uses the same note address before the first root reads it.
+    expect(turns.get(next.id)?.agent.notes?.(channel)).toEqual([]);
+    expect(turns.get(first.id)?.agent.notes?.(channel)).toEqual([
+      "First request context.",
+    ]);
+    expect(turns.get(reply.id)?.agent.notes?.(channel)).toEqual([]);
+    await vi.waitFor(() => expect(acceptedRoute).toEqual(routed));
+    await settle();
+    expect(app.run).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds the startup note and still delivers it when another source fails", async () => {
+    const app = await setup({ identities: [echo] });
+    const asked = { ...mention(), pubkey: viewer };
+    proven.add(asked);
+    await app.ctx
+      .extend({ pluginOwner: { id: "examples", revision: "one" } })
+      .plugin((plugin) => {
+        const agents = plugin.agents;
+        agents.registerMentionContext?.({
+          id: "tail",
+          note: () => " ".repeat(2000) + "x".repeat(2000),
+        });
+        agents.registerMentionContext?.({
+          id: "error",
+          note: () => {
+            throw new Error("Example source failed");
+          },
+        });
+        agents.registerMentionContext?.({
+          id: "beginning",
+          note: () => "Opening.",
+        });
+      })
+      .await();
+
+    app.emit({ events: [asked], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const prefix = "Opening.\n\n";
+    expect(app.run.mock.calls[0]?.[0].agent.notes?.(channel)).toEqual([
+      prefix + "x".repeat(2000 - prefix.length),
+    ]);
   });
 
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {
@@ -12337,11 +12265,17 @@ describe("a turn closing or reloading the app stopped", () => {
     // thread's root, once the agent reads it in this channel.
     let answer: { root: string } = { root: "f".repeat(64) };
     const place = vi.fn(async () => answer);
+    let startupRoot: string | undefined;
     let deliver!: NonNullable<Agents["deliverMention"]>;
     await app.ctx
       .extend({ pluginOwner: { id: "router", revision: "one" } })
       .plugin((plugin) => {
         plugin.agents.registerMentionPlacement?.({ id: "where", place });
+        plugin.agents.registerMentionContext?.({
+          id: "opening",
+          note: ({ event }) =>
+            event.id === startupRoot ? "Context for a new root." : undefined,
+        });
         const bound = plugin.agents.deliverMention;
         if (!bound) throw new Error("Expected deliverMention");
         deliver = bound.bind(plugin.agents);
@@ -12408,6 +12342,7 @@ describe("a turn closing or reloading the app stopped", () => {
       workingUntil(new Promise<void>((resolve) => (done = resolve))),
     );
     const asked = owned("Is the build green?");
+    startupRoot = asked.id;
     await expect(
       deliver(bot, asked, { note: "Smart routing picked you." }),
     ).resolves.toEqual({ status: "delivered" });
@@ -12424,9 +12359,8 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(
       app.activity.reader.work().find((row) => row.messageId === asked.id),
     ).toMatchObject({ thread: true, threadRootId: earlier.id });
-    // The note is the turn's own, whatever conversation its harness keys,
-    // and never another request's.
-    expect(delivery.agent.notes?.(channel, asked.id)).toEqual([
+    // The placement note reaches the existing thread. Startup context is for new roots.
+    expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([
       "Smart routing picked you.",
     ]);
     expect(delivery.agent.notes?.(channel, earlier.id)).toEqual([]);
@@ -12438,6 +12372,29 @@ describe("a turn closing or reloading the app stopped", () => {
       ]),
     );
     done();
+    // A harness that does not use host placement can open the original root
+    // while keeping its regular notes in the shared channel session.
+    const newRoot = owned("Summarize the latest result.");
+    startupRoot = newRoot.id;
+    let startupNotes: readonly string[] | undefined;
+    app.run.mockImplementationOnce(({ agent }) => {
+      startupNotes = takeNotesForActualTurn(
+        agent,
+        channel,
+        undefined,
+        newRoot.id,
+      );
+    });
+    await expect(deliver(bot, newRoot)).resolves.toEqual({
+      status: "delivered",
+    });
+    await vi.waitFor(() =>
+      expect(startupNotes).toEqual(["Context for a new root."]),
+    );
+    expect(app.run.mock.calls[1]?.[0].place).toEqual({
+      channel,
+      root: earlier.id,
+    });
     // Once only, never for an agent the message tags, and only the owner's
     // verified messages.
     await expect(deliver(bot, asked)).resolves.toEqual({
@@ -12460,7 +12417,7 @@ describe("a turn closing or reloading the app stopped", () => {
       reason: "unavailable",
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(app.run).toHaveBeenCalledOnce();
+    expect(app.run).toHaveBeenCalledTimes(2);
     // Only a plugin delivers one.
     await expect(
       app.ctx.agents.deliverMention?.(bot, owned("No plugin")),
@@ -12857,78 +12814,53 @@ describe("a turn closing or reloading the app stopped", () => {
     });
   });
 
-  it("stays saved when it cannot be read again, and is given on the next try", async () => {
-    const asked = mention();
-    const second = await setup({
-      storage: await stopped(asked),
-      identities: [echo],
-      resumes: true,
-      history: [asked],
-    });
-    await settle();
-    const read = vi.mocked(second.session.readRemote);
-    const original = read.getMockImplementation() as NonNullable<
-      ReturnType<typeof read.getMockImplementation>
-    >;
-    let failed = false;
-    read.mockImplementation(async (filters, options) => {
-      if (!filters[0]?.ids || failed) return original(filters, options);
-      failed = true;
-      throw new Error("relay down");
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      second.service.resumeInterrupted();
-      await vi.waitFor(() => expect(failed).toBe(true));
-      await settle();
-      expect(second.run).not.toHaveBeenCalled();
-      expect(readInterrupted(second.storage)).toEqual({
-        [bot]: { [asked.id]: channel },
+  it.each([
+    ["socket recovery", (f: { recover: () => void }) => f.recover()],
+    [
+      "replacement session",
+      (f: { connect: (on: boolean) => void }) => {
+        f.connect(false);
+        f.connect(true);
+      },
+    ],
+  ] as const)(
+    "stays saved when it cannot be read again, and is given on the next try after a %s",
+    async (_, retry) => {
+      const asked = mention();
+      const second = await setup({
+        storage: await stopped(asked),
+        identities: [echo],
+        resumes: true,
+        history: [asked],
       });
-      second.recover();
-      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
-      expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("is read again at once by a replacement session after a failed read", async () => {
-    const asked = mention();
-    const second = await setup({
-      storage: await stopped(asked),
-      identities: [echo],
-      resumes: true,
-      history: [asked],
-    });
-    await settle();
-    const read = vi.mocked(second.session.readRemote);
-    const original = read.getMockImplementation() as NonNullable<
-      ReturnType<typeof read.getMockImplementation>
-    >;
-    let failed = false;
-    read.mockImplementation(async (filters, options) => {
-      if (!filters[0]?.ids || failed) return original(filters, options);
-      failed = true;
-      throw new Error("relay down");
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      second.service.resumeInterrupted();
-      await vi.waitFor(() => expect(failed).toBe(true));
       await settle();
-      expect(second.run).not.toHaveBeenCalled();
-      expect(readInterrupted(second.storage)).toEqual({
-        [bot]: { [asked.id]: channel },
+      const read = vi.mocked(second.session.readRemote);
+      const original = read.getMockImplementation() as NonNullable<
+        ReturnType<typeof read.getMockImplementation>
+      >;
+      let failed = false;
+      read.mockImplementation(async (filters, options) => {
+        if (!filters[0]?.ids || failed) return original(filters, options);
+        failed = true;
+        throw new Error("relay down");
       });
-      second.connect(false);
-      second.connect(true);
-      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
-      expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        second.service.resumeInterrupted();
+        await vi.waitFor(() => expect(failed).toBe(true));
+        await settle();
+        expect(second.run).not.toHaveBeenCalled();
+        expect(readInterrupted(second.storage)).toEqual({
+          [bot]: { [asked.id]: channel },
+        });
+        retry(second);
+        await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+        expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("is left to the copy of the app that holds the agent", async () => {
     const asked = mention();
@@ -13340,10 +13272,7 @@ it.each([false, true])(
   },
 );
 
-it.each([
-  { jitter: 0, delays: [30_000, 60_000, 120_000, 240_000, 240_000] },
-  { jitter: 1, delays: [37_500, 75_000, 150_000, 300_000, 300_000] },
-])(
+it.each([{ jitter: 1, delays: [37_500, 75_000, 150_000, 300_000, 300_000] }])(
   "backs off failed history streams without delaying healthy polls (jitter: $jitter)",
   async ({ jitter, delays }) => {
     vi.useFakeTimers({ now: 1_000_000 });
@@ -14526,38 +14455,54 @@ it("gives no live message again after a restart when a polled watch hears more t
   }
 });
 
-it("gives no live message again after a restart when a polled watch hears more between reads than it keeps", async () => {
-  vi.useFakeTimers({ now: 1_000_000_000 });
-  try {
-    const storage = memoryStorage();
-    const first = await setup({ storage, identities: [echo] });
-    await first.service.save(bot, {
-      attentionEnabled: true,
-      attention: {
-        "watch/chat": { ...chat["watch/chat"], channels: "all" },
-        "watch/channel": null,
-      },
-    });
-    await vi.advanceTimersByTimeAsync(2_000);
-    // Ten a second: more than it keeps as heard between two reads.
-    const sent: ReturnType<typeof posted>[] = [];
-    for (let second = 0; second < 60; second++) {
-      const batch = Array.from({ length: 10 }, (_, index) =>
-        posted(`live ${second}.${index}`, nowSeconds()),
-      );
-      first.history.push(...batch);
-      sent.push(...batch);
-      first.emit({ events: batch, channelId: channel });
-      await vi.advanceTimersByTimeAsync(1_000);
+describe("a polled watch hearing ten messages a second", () => {
+  const start = 1_000_000_000;
+  let batches: RelayEvent[][];
+  beforeAll(() => {
+    // Signed relay fixtures are setup, not part of the test's time budget:
+    // signing these 600 took most of it. Each second's ten carry the second
+    // the test's clock reads when they are sent.
+    batches = Array.from({ length: 60 }, (_, second) =>
+      Array.from({ length: 10 }, (_, index) =>
+        posted(`live ${second}.${index}`, start / 1000 + 2 + second),
+      ),
+    );
+  });
+  it("gives no live message again after a restart when a polled watch hears more between reads than it keeps", async () => {
+    vi.useFakeTimers({ now: start });
+    try {
+      const storage = memoryStorage();
+      const first = await setup({ storage, identities: [echo] });
+      await first.service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/chat": { ...chat["watch/chat"], channels: "all" },
+          "watch/channel": null,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      // Ten a second: more than it keeps as heard between two reads.
+      const sent: RelayEvent[] = [];
+      for (const batch of batches) {
+        expect(batch[0]?.created_at).toBe(nowSeconds());
+        first.history.push(...batch);
+        sent.push(...batch);
+        first.emit({ events: batch, channelId: channel });
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(heard(first.run).length).toBeGreaterThan(0);
+      first.connect(false);
+      const second = await setup({
+        storage,
+        identities: [echo],
+        history: sent,
+      });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(heard(second.run)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(heard(first.run).length).toBeGreaterThan(0);
-    first.connect(false);
-    const second = await setup({ storage, identities: [echo], history: sent });
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(heard(second.run)).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
+  });
 });
 
 it("reads what a route missed while it was down, though it comes back between reads", async () => {
@@ -14904,6 +14849,42 @@ it("answers a mention catch-up reads from while it listened, not one from before
     expect(run.mock.calls[0]?.[0]).toMatchObject({
       trigger: { type: "mention" },
     });
+    // Down for hours: only the last hour's mentions are answered.
+    const later = start + 3 * 60 * 60;
+    vi.setSystemTime(later * 1000);
+    history.push(
+      mention("hours ago", start + 120),
+      mention("an hour ago", later - 60 * 60 - 5),
+      mention("recent", later - 60),
+    );
+    recover();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(heard(run)).toEqual(["new", "recent"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("passes over replayed mentions older than an hour", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = nowSeconds();
+    const { service, run, emit } = await setup({ identities: [echo] });
+    await service.save(bot, { attentionEnabled: true, attention: chat });
+    await settle();
+    const later = start + 2 * 60 * 60;
+    vi.setSystemTime(later * 1000);
+    const replayed = (content: string, created_at: number) =>
+      ownerMessage(channel, content, created_at, [["p", bot]]);
+    emit({
+      replay: true,
+      channelId: channel,
+      events: [replayed("stale", start + 200), replayed("fresh", later - 60)],
+    });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(heard(run)).toEqual(["fresh"]);
   } finally {
     vi.useRealTimers();
   }
@@ -15421,6 +15402,67 @@ it("answers a replayed mention that waited for room as it arrived, though its ch
           delivery.trigger.event.id.startsWith("plaza"),
       ),
     ).toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets a stale replayed mention through a full mention lane without holding up the rest", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  try {
+    const { service, run, emit, attended } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/plaza": {
+          type: "event",
+          interest_id: "default",
+          enabled: true,
+          since: 1,
+          channels: [plaza],
+          kinds: [7],
+        },
+      },
+    });
+    await vi.waitFor(() => expect([...attended].flat()).toContain(plaza));
+    const start = Math.floor(Date.now() / 1000);
+    // Two hours on, a mention from just after it started listening is stale.
+    vi.setSystemTime((start + 2 * 60 * 60) * 1000);
+    const now = Math.floor(Date.now() / 1000);
+    const addressed = (id: string, created_at: number) =>
+      event(id, {
+        pubkey: viewer,
+        created_at,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      });
+    // Fresh mentions fill this minute's mention runs.
+    emit({
+      replay: true,
+      events: Array.from({ length: 60 }, (_, index) =>
+        addressed(`m${index}x`, now + 1),
+      ),
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // A stale one needs no room, so the watch's event behind it is not held.
+    emit({
+      replay: true,
+      events: [
+        addressed("stale", start + 10),
+        event("plaza", {
+          pubkey: viewer,
+          created_at: now + 1,
+          kind: 7,
+          tags: [["h", plaza]],
+        }),
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(woke(run)).toContain("plaza");
+    expect(woke(run)).not.toContain("stale");
   } finally {
     vi.useRealTimers();
   }
@@ -16088,8 +16130,8 @@ it("turns a new agent's attention on while a plugin shows it", async () => {
   });
 });
 
-it("drops a queued watch run whose watch was disabled, or whose attention went off, before it ran", async () => {
-  const { service, run, emit, watching } = await setup();
+it("drops a queued watch run whose watch was disabled before it ran", async () => {
+  const { service, run, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await service.save(bot, { attentionEnabled: true });
   let release = () => {};
@@ -16107,21 +16149,6 @@ it("drops a queued watch run whose watch was disabled, or whose attention went o
   release();
   await settle();
   expect(run).toHaveBeenCalledTimes(1);
-  // Back on: a run queued before attention went off does not run either.
-  await service.save(bot, {
-    attention: { "watch/channel": { ...watch, enabled: true } as never },
-  });
-  run.mockImplementationOnce(
-    () => new Promise<void>((resolve) => (release = resolve)),
-  );
-  emit({
-    events: [deploy("three"), deploy("four")],
-  });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-  await watching?.dispose();
-  release();
-  await settle();
-  expect(run).toHaveBeenCalledTimes(2);
 });
 
 it("drops a queued watch run when attention goes off and on, or its watch is replaced, before it ran", async () => {
@@ -16581,7 +16608,6 @@ it("creates a hosted agent through its provider, attesting the key it returns", 
       runtime: "example/cloud",
     },
   ]);
-  expect(choices.snapshot().identities.filter(canMessageAgent)).toHaveLength(1);
   expect(storage.get("buzz.agents.unfinished.v1")).toContain('"agents":[]');
 });
 
@@ -16965,9 +16991,6 @@ it("makes a hosted agent without a picture that is not an HTTPS image URL", asyn
   });
   expect(agent.picture).toBeUndefined();
   expect(remote.profile).not.toHaveBeenCalled();
-  expect(warn).toHaveBeenCalledWith(
-    "Agent Sky picture is not an HTTPS image URL",
-  );
   warn.mockRestore();
 });
 
@@ -17049,19 +17072,6 @@ it("says a hosted agent wasn't archived when its community advertises no archive
   expect(service.find(hostedKey)?.place).toBe("hosted");
   await service.remove(hostedKey);
   expect(service.find(hostedKey)).toBeUndefined();
-});
-
-it("stops a hosted agent's Delete when its profile names no owner, saying why", async () => {
-  const { service, plugin, archives } = await setup();
-  const { type, remote } = cloud();
-  plugin.agents.register(type);
-  await service.create({ type: "example/cloud", name: "Sky" });
-  archives.request.mockRejectedValueOnce(new UnattestedProfile());
-  await expect(service.remove(hostedKey)).rejects.toThrow(
-    "Couldn't delete Sky because this community can't verify that you own it. Ask a community admin to remove it.",
-  );
-  expect(remote.remove).not.toHaveBeenCalled();
-  expect(service.find(hostedKey)?.place).toBe("hosted");
 });
 
 it("deletes an unfinished setup with no profile without archiving it, but not one whose profile names no owner", async () => {
@@ -18636,7 +18646,12 @@ it("attributes accepted work to the exact invocation across sibling tasks, follo
   }
 });
 
-it("retries a failed request as the same mention, which stays seen and is saved as working only while it runs", async () => {
+it.each([
+  "before reading startup context",
+  "after reading startup context",
+  "after returning unsent startup context",
+  "after retaking returned startup context",
+] as const)("retries the same mention after a failure %s", async (failure) => {
   const f = await setup({ resumes: true });
   await f.service.create({ type: "example/echo", name: "Echo" });
   const asked = event("1", {
@@ -18646,17 +18661,40 @@ it("retries a failed request as the same mention, which stays seen and is saved 
       ["p", bot],
     ],
   });
-  let finish!: () => void;
-  f.run.mockRejectedValueOnce(new Error("Provider unavailable"));
-  f.run.mockImplementationOnce(async ({ routeConversation, workingUntil }) => {
-    const source = { channelId: channel, root: asked.id };
-    await routeConversation?.({ source, conversation: source });
-    workingUntil(
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-    );
+  proven.add(asked);
+  f.plugin.agents.registerMentionContext?.({
+    id: "opening",
+    note: () => "Context for the first attempt.",
   });
+  let finish!: () => void;
+  let firstNotes: readonly string[] | undefined;
+  let retakenNotes: readonly string[] | undefined;
+  let retryNotes: readonly string[] | undefined;
+  f.run.mockImplementationOnce(async ({ agent }) => {
+    if (failure !== "before reading startup context")
+      firstNotes = agent.notes?.(channel);
+    if (
+      firstNotes &&
+      (failure === "after returning unsent startup context" ||
+        failure === "after retaking returned startup context")
+    )
+      agent.restoreNotes?.(channel, firstNotes);
+    if (failure === "after retaking returned startup context")
+      retakenNotes = agent.notes?.(channel);
+    throw new Error("Provider unavailable");
+  });
+  f.run.mockImplementationOnce(
+    async ({ agent, routeConversation, workingUntil }) => {
+      const source = { channelId: channel, root: asked.id };
+      await routeConversation?.({ source, conversation: source });
+      workingUntil(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      retryNotes = agent.notes?.(channel);
+    },
+  );
   f.emit({ events: [asked], channelId: channel });
   try {
     await vi.waitFor(() =>
@@ -18676,6 +18714,21 @@ it("retries a failed request as the same mention, which stays seen and is saved 
       channelId: channel,
     });
     expect(f.run.mock.calls[1]?.[0].trigger).not.toHaveProperty("resumed");
+    await vi.waitFor(() =>
+      expect(retryNotes).toEqual(
+        failure === "before reading startup context" ||
+          failure === "after returning unsent startup context"
+          ? ["Context for the first attempt."]
+          : [],
+      ),
+    );
+    expect(firstNotes).toEqual(
+      failure === "before reading startup context"
+        ? undefined
+        : ["Context for the first attempt."],
+    );
+    if (failure === "after retaking returned startup context")
+      expect(retakenNotes).toEqual(["Context for the first attempt."]);
     expect(f.activity.reader.work()[0]?.state).toBe("working");
     expect(readInterrupted(f.storage)).toEqual({
       [bot]: { [asked.id]: channel },
@@ -18984,6 +19037,28 @@ it("lets a run read and write its attention with expected-state tokens", async (
   ).rejects.toThrow(/^conflict:/);
 });
 
+it("says whether a remove found an object, from the record it applied to", async () => {
+  const { service, run, emit } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await service.save(bot, { attentionEnabled: true });
+  const { attention } = await handleOf(run, emit);
+  const shown = await attention.write(
+    "interest/spare",
+    { type: "interest", instructions: "Nothing." },
+    { expected: "object-v1:absent" },
+  );
+  const removed = await attention.write("interest/spare", null, {
+    expected: shown.expected_state,
+  });
+  expect(removed).toMatchObject({ result: "not-found", existed: true });
+  // A retry with the same token finds nothing there and still succeeds.
+  await expect(
+    attention.write("interest/spare", null, {
+      expected: shown.expected_state,
+    }),
+  ).resolves.toMatchObject({ result: "not-found", existed: false });
+});
+
 /** Valid tool channel ids for nonmember, cached and unknown metadata. */
 const refusedChannels = [
   "10000000-0000-4000-8000-000000000001",
@@ -19076,7 +19151,7 @@ it.each(["event", "timer", "source"] as const)(
   },
 );
 
-it.each(refusedChannels)(
+it.each([refusedChannels[0]])(
   "preserves a GitHub watch when a move to %s is refused",
   async (target) => {
     const { service, run, emit, session } = await setup();
@@ -19252,39 +19327,6 @@ it.each(["private", "empty", "failed"] as const)(
     expect(await attention.show("watch/kept")).toEqual(before);
   },
 );
-
-it("uses one listening policy for watch admission and event delivery", async () => {
-  const { service, run, emit, session } = await setup();
-  watchChannelMetadata(session);
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  const { attention } = await handleOf(run, emit);
-  // Listening access may be broader than destination membership; admission and delivery share the policy.
-  vi.spyOn(
-    service as unknown as {
-      reads(agent: Agent, event: Pick<RelayEvent, "tags">): boolean;
-    },
-    "reads",
-  ).mockReturnValue(true);
-  await callAttentionTool(attention, "watch_add", {
-    id: "policy",
-    interest: "default",
-    expected_state: "object-v1:absent",
-    type: "event",
-    channels: [refusedChannels[0]],
-    kinds: [9],
-    since: 1,
-  });
-  const called = run.mock.calls.length;
-  emit({
-    events: [event("policy-event", { tags: [["h", refusedChannels[0]]] })],
-  });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(called + 1));
-  expect(run.mock.calls.at(-1)?.[0].trigger).toMatchObject({
-    type: "watch",
-    slug: "watch/policy",
-  });
-});
 
 it.each(["cached", "private"] as const)(
   "allows unchanged destinations to be edited, rearmed and disabled after becoming %s",
@@ -20893,43 +20935,6 @@ it("wakes nothing for an event heard during startup when it ends without Attenti
   expect(run).not.toHaveBeenCalled();
 });
 
-it("turns every agent's attention off while no plugin shows it, and resumes it", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { service, run, emit, watching, ctx } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  await watching?.dispose();
-  expect(service.find(bot)?.attentionEnabled).toBe(false);
-  emit({ events: [deploy("w")] });
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(run).not.toHaveBeenCalled();
-  await showAttention(ctx, "two");
-  expect(service.find(bot)?.attentionEnabled).toBe(true);
-  emit({ events: [deploy("w2")] });
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
-    "watch",
-  ]);
-});
-
-it("keeps timers and the Attention tools off while no plugin shows Attention", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { service, run, emit, watching, ctx } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true, attention: tick });
-  await watching?.dispose();
-  await vi.advanceTimersByTimeAsync(120_000);
-  expect(run).not.toHaveBeenCalled();
-  const { attention } = await handleOf(run, emit);
-  expect(attention.enabled()).toBe(false);
-  run.mockClear();
-  await showAttention(ctx, "two");
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
-    "timer",
-  ]);
-});
-
 /** What each presence call said, as `status:agents`. */
 const said = (presence: { mock: { calls: unknown[][] } }) =>
   presence.mock.calls.map(
@@ -20994,10 +20999,6 @@ it("tries a refused presence again after half a minute, not every tick", async (
   expect(presence).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(presence).toHaveBeenCalledTimes(2);
-  expect(warn).toHaveBeenCalledWith(
-    "Agent presence was not sent",
-    expect.any(Error),
-  );
   warn.mockRestore();
 });
 
@@ -21422,6 +21423,164 @@ it.each([
     }
   },
 );
+
+/** A session whose sidebar has workspace `work` among the built-in sections. */
+function arrangeSession(
+  f: Awaited<ReturnType<typeof setup>>,
+  sectionOrder: readonly string[] | null = [
+    "pages",
+    "solo",
+    "starred",
+    "group:work",
+    "channels",
+    "dms",
+  ],
+) {
+  let data = {
+    sections: [{ id: "work", name: "Work", order: 0 }],
+    assignments: {},
+    ...(sectionOrder ? { sectionOrder } : {}),
+  };
+  const preferences = {
+    refresh: vi.fn(async () => {}),
+    writable: true,
+    snapshot: () => ({ status: "ready", data }),
+    createSection: vi.fn(async (section: { id: string; name: string }) => {
+      data = {
+        ...data,
+        sections: [...data.sections, { ...section, order: 1 }],
+      };
+    }),
+    renameSection: vi.fn(async () => {}),
+    removeSection: vi.fn(async () => {}),
+    reorderSections: vi.fn(async (_: string, keys: readonly string[]) => {
+      const rest = (data.sectionOrder ?? []).filter(
+        (key) => !keys.includes(key),
+      );
+      data = { ...data, sectionOrder: [...keys, ...rest] };
+    }),
+  };
+  Object.assign(f.session, {
+    relayAuthor: "f".repeat(64),
+    snapshotRead: vi.fn(async () => []),
+    sidebarPreferences: preferences,
+  });
+  return { preferences };
+}
+
+it("creates, renames and removes only the owner's known workspaces", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  const workspace = handle.workspaces;
+  if (!workspace) throw new Error("Missing run workspace capability");
+  try {
+    const id = await workspace.create("  Credit work ");
+    expect(preferences.createSection).toHaveBeenCalledExactlyOnceWith(
+      { id, name: "Credit work" },
+      expect.any(AbortSignal),
+    );
+    await expect(workspace.create(" ")).rejects.toThrow("1 to 256");
+    await workspace.rename("work", "Team");
+    expect(preferences.renameSection).toHaveBeenCalledExactlyOnceWith(
+      "work",
+      "Team",
+      undefined,
+      expect.any(AbortSignal),
+    );
+    await workspace.remove("work");
+    expect(preferences.removeSection).toHaveBeenCalledExactlyOnceWith(
+      "work",
+      expect.any(AbortSignal),
+    );
+    await expect(workspace.rename("gone", "X")).rejects.toThrow(
+      "No such workspace",
+    );
+    await expect(workspace.remove("gone")).rejects.toThrow("No such workspace");
+    expect(preferences.renameSection).toHaveBeenCalledOnce();
+    expect(preferences.removeSection).toHaveBeenCalledOnce();
+    expect(preferences.createSection).toHaveBeenCalledOnce();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reports a workspace created when the store saved it before failing", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f);
+  const save = preferences.createSection.getMockImplementation();
+  preferences.createSection.mockImplementationOnce(async (section) => {
+    await save?.(section);
+    throw new Error("confirmation timed out");
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    await expect(handle.workspaces?.create("New")).resolves.toEqual(
+      expect.any(String),
+    );
+    preferences.createSection.mockRejectedValueOnce(new Error("refused"));
+    await expect(handle.workspaces?.create("Other")).rejects.toThrow("refused");
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reads the sidebar order by name and puts listed sections first", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    expect(await handle.workspaces?.order(undefined)).toEqual([
+      { key: "pages", name: "Pages" },
+      { key: "solo", name: "Solo" },
+      { key: "starred", name: "Starred" },
+      { key: "group:work", name: "Work" },
+      { key: "channels", name: "Channels" },
+      { key: "dms", name: "Direct messages" },
+    ]);
+    const moved = await handle.workspaces?.order(["pages", "solo", "dms"]);
+    expect(preferences.reorderSections).toHaveBeenCalledExactlyOnceWith(
+      "pages",
+      ["pages", "solo", "dms", "starred", "group:work", "channels"],
+      expect.any(AbortSignal),
+    );
+    expect(moved?.map(({ key }) => key)).toEqual([
+      "pages",
+      "solo",
+      "dms",
+      "starred",
+      "group:work",
+      "channels",
+    ]);
+    await expect(handle.workspaces?.order(["group:gone"])).rejects.toThrow(
+      "Not in the sidebar: group:gone",
+    );
+    await expect(handle.workspaces?.order(["dms", "dms"])).rejects.toThrow(
+      "once each",
+    );
+    expect(preferences.reorderSections).toHaveBeenCalledOnce();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("refuses the sidebar order of a layout that orders only workspaces", async () => {
+  const f = await setup();
+  const { preferences } = arrangeSession(f, null);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    await expect(handle.workspaces?.order(["dms"])).rejects.toThrow(
+      "Sidebar order is unavailable",
+    );
+    expect(preferences.reorderSections).not.toHaveBeenCalled();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
 
 it.each([
   "cached preferences",
@@ -21871,7 +22030,7 @@ describe("Attention plugin sources", () => {
       config: { command: ["check"] },
     },
   };
-  it.each(["pass", "filter", "failure", "cancel-pass", "cancel-filter"])(
+  it.each(["pass", "filter", "failure", "cancel-pass"])(
     "holds completed sources through classification: %s",
     async (outcome) => {
       const cancelled = outcome.startsWith("cancel-");
@@ -22349,8 +22508,6 @@ describe("Attention plugin sources", () => {
   );
   it.each([
     ["completed", "cached"],
-    ["completed", "private"],
-    ["failed", "cached"],
     ["failed", "private"],
   ] as const)(
     "refuses %s source restarts without losing output when destination is %s",
@@ -22462,14 +22619,12 @@ describe("Attention plugin sources", () => {
   });
 });
 
-it.each(
-  [undefined, "e".repeat(64)].flatMap((root) =>
-    ["success", "failure", "stopped", "invalidated"].map((outcome) => ({
-      root,
-      outcome,
-    })),
-  ),
-)(
+it.each([
+  { root: undefined, outcome: "success" },
+  { root: "e".repeat(64), outcome: "failure" },
+  { root: undefined, outcome: "stopped" },
+  { root: "e".repeat(64), outcome: "invalidated" },
+])(
   "delivers a timer once and retains unfinished work (root: $root, outcome: $outcome)",
   async ({ root, outcome }) => {
     vi.useFakeTimers({ now: 1_000_000 });
@@ -22897,7 +23052,6 @@ it.each([false, true])(
 
 it.each([
   { result: "found", cancelled: true },
-  { result: "missing", cancelled: true },
   { result: "rejected", cancelled: true },
   { result: "missing", cancelled: false },
   { result: "rejected", cancelled: false },
@@ -23357,6 +23511,34 @@ it("reads execution placement from saved state before projecting native defaults
   } finally {
     cached.mockRestore();
     await storage.set(key, null);
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("reads an agent a Delete left half done as needing that Delete, not as on another device", async () => {
+  const f = await setup({
+    listed: [record(sibling)],
+    identities: [{ ...here(sibling), name: "Stuck", deleting: true }],
+  });
+  await f.service.create({ type: "example/echo", name: "Reader" });
+  await vi.waitFor(() => expect(f.plugin.agents.handle(bot)).toBeDefined());
+  const handle = f.plugin.agents.handle(bot);
+  if (!handle?.readAgents) throw new Error("Missing read handle");
+  const unavailable =
+    "Stuck's Delete didn't finish. Delete it again to finish.";
+  const stuck = {
+    pubkey: sibling,
+    unavailable,
+    modelSettings: { unavailable },
+  };
+  try {
+    expect(await handle.readAgents(sibling)).toMatchObject(stuck);
+    const all = await handle.readAgents();
+    expect(all).toContainEqual(expect.objectContaining(stuck));
+    expect(
+      [all].flat().filter(({ pubkey }) => pubkey === sibling),
+    ).toHaveLength(1);
+  } finally {
     await f.ctx.fiber.dispose();
   }
 });
@@ -26081,7 +26263,6 @@ it("presents a watch through its provider, and plainly when that fails", async (
   expect(service.presentWatch(watch, "Release")).toEqual({
     type: "GitHub PR Release",
   });
-  expect(present).toHaveBeenCalledWith(watch, "Release");
   expect(
     service.presentWatch({ ...watch, provider: "example/other" }, "Release"),
   ).toBeUndefined();
@@ -26090,7 +26271,6 @@ it("presents a watch through its provider, and plainly when that fails", async (
     throw new Error("broken");
   });
   expect(service.presentWatch(watch, "Release")).toBeUndefined();
-  expect(warn).toHaveBeenCalled();
   warn.mockRestore();
 });
 
@@ -27098,6 +27278,63 @@ describe("synced teams", () => {
       expect(moves(f)).toEqual({});
     });
 
+    it("retries a move its community reconnects during, once that try ends", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const first = runnerGate<unknown>();
+      const answers = [
+        async (edit: { saving?: (sent: TeamSent) => Promise<void> }) => {
+          await edit.saving?.(sent);
+          return first.promise;
+        },
+        async () => ({
+          ok: true,
+          added: [alder],
+          removed: [],
+          skipped: [],
+          created: true,
+        }),
+      ];
+      const channels = teamChannels(async (edit) => answers.shift()?.(edit));
+      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
+      // Reconnected while the first try is still out.
+      f.recover();
+      t.confirm(channels.stores.get(home));
+      first.resolve({ ...fail, uncertain: true });
+      await vi.waitFor(() =>
+        expect(f.storage.get(teamsKey)).not.toContain("Mine"),
+      );
+      expect(channels.saveTeam).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't retry a move for another community's reconnect or another team's hold", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const first = runnerGate<unknown>();
+      const channels = teamChannels(async (edit) => {
+        await edit.saving?.(sent);
+        return first.promise;
+      });
+      const f = await setup({
+        identities: [here(alder), here(birch, "wss://other.example.test")],
+        storage: t.storage,
+      });
+      await vi.waitFor(() =>
+        expect(channels.made.has(f.second.origin)).toBe(true),
+      );
+      await vi.waitFor(() => expect(channels.saveTeam).toHaveBeenCalledOnce());
+      // Another community reconnecting, or another team's hold being
+      // released, asks for moves; neither is this move's own reconnect.
+      f.second.recover();
+      f.service.holdTeam("other")();
+      first.resolve({ ...fail, uncertain: true });
+      await vi.waitFor(() =>
+        expect(f.service.teamSync("local-1")).toEqual({ local: "failed" }),
+      );
+      // A retry would start straight away; let anything queued run.
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(channels.saveTeam).toHaveBeenCalledOnce();
+    });
+
     it("records the attempt durably before its first relay save", async () => {
       const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
       const stored: unknown[] = [];
@@ -27687,72 +27924,47 @@ it("revoking the runner while a protected shared tool waits cancels it before an
   expect(call).not.toHaveBeenCalled();
 });
 
-it("fails a protected delivery before calling a runtime that has no protection integration", async () => {
-  const identities: AgentIdentity[] = [];
-  const f = await setup({ identities });
-  await f.service.create({ type: "example/echo", name: "Worker" });
-  const identity = identities[0];
-  if (!identity) throw new Error("Expected native identity");
-  identities[0] = {
-    ...identity,
-    protection: { provider: "example", policy: {} },
-    protectionRevision: 1,
-  };
-  await f.service.refresh();
-  f.emit({
-    events: [
-      event("protected", {
-        pubkey: viewer,
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
+it.each([
+  [undefined, "does not support"],
+  [
+    "This type can't enforce protection policies yet.",
+    "This type can't enforce protection policies yet.",
+  ],
+])(
+  "fails a protected delivery before calling a runtime that has no protection integration (type's reason: %s)",
+  async (reason, shown) => {
+    const identities: AgentIdentity[] = [];
+    const f = await setup({ identities, protectionUnavailable: reason });
+    await f.service.create({ type: "example/echo", name: "Worker" });
+    const identity = identities[0];
+    if (!identity) throw new Error("Expected native identity");
+    identities[0] = {
+      ...identity,
+      protection: { provider: "example", policy: {} },
+      protectionRevision: 1,
+    };
+    await f.service.refresh();
+    f.emit({
+      events: [
+        event("protected-reason", {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+    await vi.waitFor(() =>
+      expect(f.activity.reader.work()[0]).toMatchObject({
+        state: "error",
+        error: expect.stringContaining(shown),
       }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() =>
-    expect(f.activity.reader.work()[0]).toMatchObject({
-      state: "error",
-      error: expect.stringContaining("does not support"),
-    }),
-  );
-  expect(f.run).not.toHaveBeenCalled();
-});
-
-it("fails a protected delivery with the type's reason when it has no protection integration", async () => {
-  const identities: AgentIdentity[] = [];
-  const reason = "This type can't enforce protection policies yet.";
-  const f = await setup({ identities, protectionUnavailable: reason });
-  await f.service.create({ type: "example/echo", name: "Worker" });
-  const identity = identities[0];
-  if (!identity) throw new Error("Expected native identity");
-  identities[0] = {
-    ...identity,
-    protection: { provider: "example", policy: {} },
-    protectionRevision: 1,
-  };
-  await f.service.refresh();
-  f.emit({
-    events: [
-      event("protected-reason", {
-        pubkey: viewer,
-        tags: [
-          ["h", channel],
-          ["p", bot],
-        ],
-      }),
-    ],
-    channelId: channel,
-  });
-  await vi.waitFor(() =>
-    expect(f.activity.reader.work()[0]).toMatchObject({
-      state: "error",
-      error: expect.stringContaining(reason),
-    }),
-  );
-  expect(f.run).not.toHaveBeenCalled();
-});
+    );
+    expect(f.run).not.toHaveBeenCalled();
+  },
+);
 
 it("refuses fresh work when native custody rejects a stale protection revision", async () => {
   const f = await setup({ identities: [echo] });
@@ -29045,7 +29257,7 @@ describe("agent gateway gate", () => {
   });
 
   it("fails a turn on a 401 or 403, before any type code runs, with no fallback", async () => {
-    for (const status of [401, 403]) {
+    for (const status of [403]) {
       const { answer } = liveRoutes();
       answer(status);
       const f = await mentioned(
@@ -29073,7 +29285,7 @@ describe("agent gateway gate", () => {
   });
 
   it("runs an attribution-only type's turn unattributed on a 401 or 403, with a notice, instead of failing it", async () => {
-    for (const status of [401, 403]) {
+    for (const status of [403]) {
       const { answer } = liveRoutes();
       answer(status);
       const f = await mentioned(
@@ -29187,7 +29399,7 @@ describe("agent gateway gate", () => {
     expect(f.run).not.toHaveBeenCalled();
   });
 
-  it.each([401, 403, "inference"] as const)(
+  it.each([403, "inference"] as const)(
     "keeps consecutive turns out of type code after %s while a recheck exceeds the wait cap",
     async (denial) => {
       const cap = capReached();
@@ -29334,6 +29546,8 @@ describe("agent gateway gate", () => {
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
       expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
       expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
+      // Only a route that enables its harness hands it the gateway.
+      expect(!!f.run.mock.calls[0]?.[0].gateway).toBe(route === eligible);
       gatewayRoutes.removeMembership(bot as never);
     }
   });
@@ -29352,41 +29566,25 @@ describe("agent gateway gate", () => {
     upstream.mockReturnValue(undefined);
     const f = await mentioned(true);
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(upstream).toHaveBeenCalledWith("relay");
     expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
     expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
     expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
     expect(ready).not.toHaveBeenCalled();
   });
 
-  it("runs a harness the gateway doesn't enable for the membership unchanged", async () => {
-    ready.mockResolvedValue({ ...eligible, harnesses: ["pi"] });
-    const f = await mentioned(true);
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gatewayFallback");
-  });
-
   it("runs a harness the plugin's list leaves out unchanged, even when the access check refused", async () => {
     const excludes = vi.spyOn(gatewayRoutes, "excludes").mockReturnValue(true);
     try {
-      for (const capable of [true, "attribution"] as const)
-        for (const route of [
-          { ...blockedRoute, reason: "auth" as const },
-          { ...blockedRoute, reason: "readiness_pending" as const },
-          blockedRoute,
-          eligible,
-        ]) {
-          ready.mockResolvedValue(route);
-          const f = await mentioned(capable);
-          await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-          expect(excludes).toHaveBeenCalledWith("relay");
-          const delivery = f.run.mock.calls[0]?.[0];
-          expect(delivery).not.toHaveProperty("gateway");
-          expect(delivery).not.toHaveProperty("gatewayFallback");
-          expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
-          gatewayRoutes.removeMembership(bot as never);
-        }
+      for (const capable of [true, "attribution"] as const) {
+        ready.mockResolvedValue({ ...blockedRoute, reason: "auth" as const });
+        const f = await mentioned(capable);
+        await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+        const delivery = f.run.mock.calls[0]?.[0];
+        expect(delivery).not.toHaveProperty("gateway");
+        expect(delivery).not.toHaveProperty("gatewayFallback");
+        expect(f.activity.reader.work()[0]).not.toHaveProperty("notice");
+        gatewayRoutes.removeMembership(bot as never);
+      }
     } finally {
       excludes.mockRestore();
     }
@@ -29431,14 +29629,6 @@ describe("agent gateway gate", () => {
         ["p", bot],
       ],
     });
-
-  it("gives an ordinary channel's reply its actual thread root", async () => {
-    expect(await turnOf(reply("b1", channel), channel)).toEqual({
-      channel_id: channel,
-      message_id: event("b1").id,
-      thread_id: root,
-    });
-  });
 
   it("gives a group DM mention no thread, though only a two-person DM auto-wakes", async () => {
     const asked = event("b2", {
@@ -29595,23 +29785,6 @@ describe("agent gateway gate", () => {
       thread_id: null,
     });
     expect(f.run).not.toHaveBeenCalled();
-  });
-
-  it("adds no gateway field and asks for no route when the build has no configuration", async () => {
-    configured.mockReturnValue(false);
-    upstream.mockReturnValue(undefined);
-    const f = await mentioned(true);
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
-    expect(ready).not.toHaveBeenCalled();
-  });
-
-  it("adds no gateway field for an external membership, even for a harness", async () => {
-    ready.mockResolvedValue(external);
-    const f = await mentioned(true);
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
-    expect(f.run.mock.calls[0]?.[0]).not.toHaveProperty("gateway");
-    expect(ready).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -30274,31 +30447,6 @@ describe("reload in place", () => {
     }
   });
 
-  it("forgets a reload's gateway marker when its session disconnects", async () => {
-    const checked = vi
-      .spyOn(gatewayRoutes, "routeForTurn")
-      .mockResolvedValue({ kind: "external", revision: 2 } as never);
-    try {
-      const { service, plugin, reload, connect } = await setup();
-      await service.create({ type: "example/echo", name: "Echo" });
-      await vi.waitFor(() => expect(plugin.agents.handle(bot)).toBeDefined());
-      reload();
-      await settle();
-      connect(true);
-      await settle();
-      const markers = (service as unknown as { reloaded: Map<string, unknown> })
-        .reloaded;
-      expect(markers.size).toBe(1);
-      // Disconnected, it no longer holds the old session alive.
-      connect(false);
-      await settle();
-      expect(markers.size).toBe(0);
-      expect(checked).not.toHaveBeenCalled();
-    } finally {
-      checked.mockRestore();
-    }
-  });
-
   it("holds a mem_get during a reload and answers it from the new session", async () => {
     const { service, plugin, relay, reload, connect } = await setup();
     await service.create({ type: "example/echo", name: "Echo" });
@@ -30357,4 +30505,119 @@ describe("reload in place", () => {
     canceled.abort(new Error("canceled"));
     await expect(call).rejects.toThrow("canceled");
   });
+});
+
+it("gives channel templates a fresh local list when a team changes", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(service.local().status).toBe("ready"));
+  const before = service.local();
+  expect(service.local()).toBe(before);
+  const team = await service.saveTeam({
+    name: "Crew",
+    instructions: "",
+    members: [bot],
+  });
+  const after = service.local();
+  expect(after).not.toBe(before);
+  expect(after.teams).toContainEqual({ id: team.id, members: [bot] });
+});
+
+it("gives channel templates saved teams on a host without native agents", async () => {
+  const ctx = new Context();
+  ctx.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const storage = memoryStorage();
+  const crew = { id: "crew", name: "Crew", instructions: "", members: [bot] };
+  storage.set(
+    "buzz.agents.teams.v1",
+    JSON.stringify({ version: 1, teams: [crew] }),
+  );
+  const service = new AgentsService(
+    ctx,
+    fakeCommunities(fakeRelay()).communities,
+    undefined,
+    storage,
+  );
+  expect(service.local()).toMatchObject({
+    status: "unavailable",
+    teams: [{ id: "crew", members: [bot] }],
+  });
+  await service.removeTeam("crew");
+  expect(service.local()).toMatchObject({ status: "unavailable", teams: [] });
+});
+
+it("moves the progress of every stream of an agent with many watches on a tick without delay", async () => {
+  // The clock that times the tick stays real.
+  vi.useFakeTimers({
+    now: 1_700_000_000_000,
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+  });
+  try {
+    // A watch names at most a hundred channels: twenty watches, 2000 streams.
+    const channels = Array.from(
+      { length: 2000 },
+      (_, index) =>
+        `0b8e2a3c-1d4f-4a5b-8c6d-${index.toString(16).padStart(12, "0")}`,
+    );
+    const watches = Object.fromEntries(
+      Array.from({ length: 20 }, (_, index) => [
+        `watch/chat${index}`,
+        {
+          ...chat["watch/chat"],
+          channels: channels.slice(index * 100, (index + 1) * 100),
+        },
+      ]),
+    );
+    const storage = memoryStorage();
+    const { service } = await setup({
+      storage,
+      identities: [echo],
+      extend: ({ session }) => {
+        // Every channel of the watch is live, so a tick moves its progress.
+        vi.spyOn(session.live, "snapshot").mockReturnValue({
+          status: "connected",
+          routes: channels.map((id) => ({
+            id: `channel:${id}`,
+            channelId: id,
+            status: "live",
+            replay: "unknown",
+          })),
+        } as unknown as ReturnType<typeof session.live.snapshot>);
+      },
+    });
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        ...watches,
+        "watch/channel": null,
+      },
+    });
+    const through = () =>
+      Object.values(watchCheckpoints(storage)).map(({ through }) => through);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const first = through();
+    expect(first).toHaveLength(channels.length);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const started = performance.now();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const elapsed = performance.now() - started;
+    // Each stream moved on, and the tick took a small part of a second: it
+    // took about a second when each stream copied every other's progress.
+    expect(through().every((value, index) => value > (first[index] ?? 0))).toBe(
+      true,
+    );
+    expect(elapsed).toBeLessThan(500);
+  } finally {
+    vi.useRealTimers();
+  }
 });

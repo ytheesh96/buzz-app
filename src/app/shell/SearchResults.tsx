@@ -31,10 +31,7 @@ import {
   useUnreadThreadOnly,
 } from "../../bundled/channels/useSidebarFilters";
 import { useAgentChoices } from "../../features/agents/use-choices";
-import {
-  agentUnavailable,
-  canMessageAgent,
-} from "../../features/agents/choices";
+import { agentUnavailable } from "../../features/agents/choices";
 import { useMentionArchives } from "../../features/messages/use-mention-archives";
 import { archiveHides } from "../../features/relay/identity-archives";
 import { searchedProfiles } from "../../features/relay/profile-search";
@@ -1336,9 +1333,7 @@ export function SearchResults({
       run();
     };
   const messageableAgents = new Map(
-    agents.identities
-      .filter(canMessageAgent)
-      .map((agent) => [agent.pubkey, agent]),
+    agents.identities.map((agent) => [agent.pubkey, agent]),
   );
   const people: (PersonCandidate & { picture?: string | undefined })[] = [];
   if (peopleActive) {
@@ -1804,14 +1799,14 @@ export function SearchResults({
       ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
       : "Direct message";
   };
-  // A DM shows who it is with, as person rows do and as its name does: their
-  // avatar for one (squircle for an agent), the people icon for more.
+  // A DM shows who it is with, as its sidebar row does: the avatar of its one
+  // other member (squircle for an agent), or the people icon when it has more,
+  // agents included.
   const dmFace = (
     channel: ChannelSummary,
   ): Pick<SearchDestination, "icon" | "avatar"> => {
     const identity =
-      channel.channelType === "dm" &&
-      dmIdentity(channel.participants ?? [], profiles);
+      channel.channelType === "dm" && dmIdentity(channel.participants ?? []);
     if (!identity) return { icon: channelIcon(channel) };
     if (!("face" in identity)) return { icon: UsersIcon };
     const pubkey = identity.face;
@@ -1942,9 +1937,7 @@ export function SearchResults({
         (agent &&
           !session.agentChoices
             .snapshot()
-            .identities.some(
-              (item) => canMessageAgent(item) && item.pubkey === pubkey,
-            )))
+            .identities.some((item) => item.pubkey === pubkey)))
     ) {
       setPersonOpen({
         name,

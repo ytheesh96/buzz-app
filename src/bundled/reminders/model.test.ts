@@ -138,13 +138,20 @@ describe("reminder targets", () => {
     ).toBeUndefined();
   });
 
-  it("marks a message only while its reminder is pending, once per snapshot", () => {
+  it("marks a message only while its reminder is pending and dated, once per snapshot", () => {
     const state = {
       status: "ready" as const,
       hydrated: true,
       reminders: [
-        reminder({ id: "a", target: target("m") }),
-        reminder({ id: "b", target: target("d"), status: "done" }),
+        reminder({ id: "a", target: target("m"), notBefore: NOW }),
+        // A newer client's undated saved item has no reminder to show.
+        reminder({ id: "u", target: target("u") }),
+        reminder({
+          id: "b",
+          target: target("d"),
+          status: "done",
+          notBefore: NOW,
+        }),
         reminder({ id: "c" }),
       ],
     };

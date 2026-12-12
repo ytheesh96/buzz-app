@@ -1093,6 +1093,30 @@ export function SearchChoices({
         {peek?.hints}
       </div>
       <div className={previewing ? "search-peek-workspace" : "contents"}>
+        {peek?.ranked &&
+          tabs.length === 0 &&
+          (!!peek.busy || query.trim().length === 1) && (
+            <fieldset
+              className="search-peek-rail"
+              aria-hidden="true"
+              style={{ visibility: "hidden" }}
+            >
+              <Button
+                size="xs"
+                variant="outline-subtle"
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <span className="search-peek-filter-dot" aria-hidden="true" />
+                Top results
+                {!!query.trim() && (
+                  <Badge size="xs" tone="success">
+                    Best match
+                  </Badge>
+                )}
+              </Button>
+            </fieldset>
+          )}
         {peek?.ranked && tabs.length > 0 && (
           // Escape from one group returns to Top results, from a filter
           // as from the field, not out of search.

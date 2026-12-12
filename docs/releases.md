@@ -1,8 +1,8 @@
 # Desktop releases
 
-Buzz ships on two channels. **Previews** build from `main` every day and reach
-preview installs automatically. **Stable** releases (and betas) are cut by an
-admin from a tag, and reach installed apps only after a second, approved step
+Buzz ships on two channels. **Previews** build from `main` every two hours and
+reach preview installs automatically. **Stable** releases (and betas) are cut by
+an admin from a tag, and reach installed apps only after a second, approved step
 promotes them to the stable updater feed.
 
 Public builds offer two [selectable channels](#distributor-channel-selection):
@@ -71,12 +71,18 @@ history when they save an agent record. Buzz offers an older release only when
 the feed has a top-level JSON field `"preservesCalendarTimerHistory": true`.
 Set it only for a verified release that preserves this history on ordinary
 saves. Older releases without confirmation stay unavailable for installation.
+Feed promotion (`scripts/promote-updater-feed.sh`) sets it when the release's
+tag contains calendar timers (#4526), and stops if GitHub can't answer that
+comparison.
 
 ## Previews
 
 The **Desktop previews** workflow (`release.yml`) runs:
-- daily from `main` at 09:37 UTC (Sunday's run also rebuilds the CI caches from
-  scratch);
+- every two hours from `main`, at 37 minutes past odd hours UTC. A scheduled
+  run builds nothing when the preview feed already serves `main`'s head (the
+  commit its `v<version>` tag points to); it builds whenever that can't be
+  checked. Sunday's 09:37 run always builds and also rebuilds the CI caches
+  from scratch;
 - after each stable release, so preview installs get the release's code;
 - by hand: `gh workflow run release.yml --repo block/buzz-app --ref main`.
 

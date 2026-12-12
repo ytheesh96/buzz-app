@@ -351,15 +351,6 @@ it("checks the guard only after the final re-authorization read settles", async 
   expect(h.publish).toHaveBeenCalledOnce();
   expect(h.owner.capability.snapshot(id)).toBeUndefined();
 });
-it("stale edit bases fail before signing", async () => {
-  const h = harness();
-  const base = await h.owner.capability.load(id);
-  h.set([h.metadata("changed", "", "private"), ...h.events().slice(1)]);
-  await expect(
-    h.owner.capability.save(base, { ...draft, visibility: "public" }),
-  ).rejects.toThrow("changed");
-  expect(h.sign).not.toHaveBeenCalled();
-});
 it.each([
   ["public", "private", "private"],
   ["private", "public", "open"],

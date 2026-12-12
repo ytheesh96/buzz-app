@@ -625,6 +625,8 @@ function SheetRoot({
             (details.reason === "escape-key" && behindModal(popup.current)))
         ) {
           details.cancel();
+          // The modal over the sheet owns Escape; let it reach that modal.
+          if (details.reason === "escape-key") details.allowPropagation();
           return;
         }
         onOpenChange(next);
@@ -662,6 +664,7 @@ export function ComposerSheet({
   readerOnly = false,
   scrollBehind = false,
   tall = false,
+  list = false,
   onClosed,
   onMoveToTab,
   spotlight,
@@ -697,6 +700,10 @@ export function ComposerSheet({
   /** A layer sits over it: it grows to fit that layer and its covered header
    * is inert, then settles back to its content after. */
   tall?: boolean;
+  /** A short list of rows: the sheet hugs it, even over a thread instead of
+   * covering it, and the rows' text lines up with the title while their
+   * hover backgrounds reach past it. */
+  list?: boolean;
   /** Once a close has finished its motion. */
   onClosed?: (() => void) | undefined;
   /** Hands what this sheet reads to a side-pane tab. */
@@ -787,6 +794,7 @@ export function ComposerSheet({
           data-contained-composer={containsComposer || undefined}
           data-reader-only={readerOnly || undefined}
           data-tall={tall || undefined}
+          data-list={list || undefined}
           data-quick={quick ? "" : undefined}
           // Threads and details fit their content and grow with it, up to the
           // maximum; a panel takes the full height (`data-reader-only`).

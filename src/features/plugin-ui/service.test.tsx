@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,6 +16,7 @@ import { createRelaySession } from "../relay/session";
 import { keypair, scriptedTransport, signed } from "../relay/testing";
 import type { PluginMenuItem, PluginUi } from "./contract";
 import { createPluginUi, pluginUi } from "./service";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 
 afterEach(cleanup);
 
@@ -962,4 +970,32 @@ it("shows a person's status from the host's own session, which plugins never pas
   } finally {
     owner.dispose();
   }
+});
+
+it("lets a plugin offer Undo in a host toast", async () => {
+  const ui = createPluginUi();
+  const toast = ui.toast ?? fail("toast is missing");
+  // No host toasts yet: the plugin learns nothing showed.
+  expect(toast({ message: "Shown as one line" })).toBeUndefined();
+  render(h(ToastProvider, null, h("main")));
+  const undo = vi.fn();
+  act(() => {
+    toast({
+      message: "Shown as one line",
+      action: { label: "Undo", onClick: undo },
+    });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(undo).toHaveBeenCalledOnce();
+  // Plain JS can pass anything; a toast needs words.
+  expect(
+    toast({ message: 7 } as unknown as Parameters<typeof toast>[0]),
+  ).toBeUndefined();
+  let close: (() => void) | undefined;
+  act(() => {
+    close = toast({ message: "Saved" });
+  });
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  act(() => close?.());
+  await vi.waitFor(() => expect(screen.queryByText("Saved")).toBeNull());
 });

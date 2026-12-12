@@ -85,12 +85,17 @@ it.each([0, UPLOAD_MAX_BYTES + 1])(
   },
 );
 
-it.each(["capacity", "failed"])("preserves broker failure %s", async (code) => {
-  vi.stubGlobal("fetch", async () => Response.json({ code }, { status: 400 }));
-  await expect(
-    brokerUpload("/api/relay", origin)(file, new AbortController().signal),
-  ).rejects.toMatchObject({ code });
-});
+it.each(["capacity", "failed", "type"])(
+  "preserves broker failure %s",
+  async (code) => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ code }, { status: 400 }),
+    );
+    await expect(
+      brokerUpload("/api/relay", origin)(file, new AbortController().signal),
+    ).rejects.toMatchObject({ code });
+  },
+);
 
 it("rejects oversized/malformed bodies and cancels response consumption", async () => {
   const cancel = vi.fn();
@@ -506,10 +511,4 @@ it("lets a cancellation during a 413 body read propagate", async () => {
   await expect(
     readUploadResponse(new Response(body, { status: 413 })),
   ).rejects.toBe(abort);
-});
-
-it("takes the broker's name for a refused type", async () => {
-  await expect(
-    readUploadResponse(Response.json({ code: "type" }, { status: 400 })),
-  ).rejects.toMatchObject({ code: "type" });
 });

@@ -10,7 +10,7 @@ import {
   setRememberAgentsPreference,
 } from "../features/messages/mention-preferences";
 import { ownerChoices } from "../features/agents/prompt-sections";
-import type { Agents } from "../features/agents/service";
+import type { Agents, RegisteredAgentType } from "../features/agents/service";
 import { localStore } from "../features/agents/store";
 import {
   bindKeepAwake,
@@ -265,4 +265,47 @@ it("does not prefill when storage cannot be read", () => {
     throw new Error("storage unavailable");
   });
   expect(rememberAgentsPreference()).toBe(false);
+});
+
+it("renders registered agent type behavior controls only while that type is registered", () => {
+  const listeners = new Set<() => void>();
+  let registered: readonly RegisteredAgentType[] = [
+    {
+      key: "example.harness/sample",
+      pluginId: "example.harness",
+      id: "sample",
+      title: "Sample",
+      Behavior: ({ active }: { active: boolean }) => (
+        <div data-testid="type-behavior" data-active={String(active)}>
+          Sample behavior
+        </div>
+      ),
+    } as unknown as RegisteredAgentType,
+  ];
+  const agents = {
+    storage: localStore(),
+    types: () => registered,
+    snapshot: () => ({ status: "ready", running: [] }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as Agents;
+  const view = render(<AgentSettings agents={agents} />, {
+    wrapper: ToastProvider,
+  });
+  expect(screen.getByTestId("type-behavior")).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  view.rerender(<AgentSettings agents={agents} active={false} />);
+  expect(screen.getByTestId("type-behavior")).toHaveAttribute(
+    "data-active",
+    "false",
+  );
+  act(() => {
+    registered = [];
+    for (const listener of listeners) listener();
+  });
+  expect(screen.queryByTestId("type-behavior")).not.toBeInTheDocument();
 });

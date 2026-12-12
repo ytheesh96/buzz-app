@@ -208,6 +208,9 @@ export type ChannelMessage = Readonly<{
     names: readonly string[];
     /** Their verified username, which outranks a namesake's other names. */
     handle?: string | undefined;
+    /** Their names the relay verified, which may outrank a handle. Absent
+     * on a forwarded copy, whose names are the ones that bound. */
+    verified?: readonly string[] | undefined;
   }[];
   /** Authorized edit supplying current imeta; absent when sourced from the original. */
   attachmentSourceId?: string;

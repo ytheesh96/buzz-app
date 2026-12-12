@@ -249,6 +249,7 @@ async function channelsPage({ root = true, cached = false } = {}) {
     const lifetime = new AbortController();
     const navigation: PageNavigation = {
       entryId,
+      openingId: entryId,
       target: to,
       signal: lifetime.signal,
       ...(traversal && { traversal: true as const }),

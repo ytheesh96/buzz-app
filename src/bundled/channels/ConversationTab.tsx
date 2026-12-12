@@ -33,7 +33,10 @@ import {
   MainComposer,
   PassMainDraft,
 } from "../../features/messages/reply-hold";
+import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
+import { Button } from "../../shared/design-system/ui/Button";
+import messageStyles from "../../features/messages/Messages.module.css";
 import styles from "./ChannelTabs.module.css";
 
 type ConversationTabProps = {
@@ -60,10 +63,12 @@ type ConversationTabProps = {
   close(): void;
   /** The current route's request, only for the thread it addresses. */
   navigation?: PageNavigation | undefined;
+  /** Host navigator for conversation-level actions such as forwarding. */
+  navigator?: Navigation | undefined;
   onRetryNavigation?: (() => void) | undefined;
   onResolvedRoot?: ((rootId: string) => void) | undefined;
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
-  /** Where a thread shown here lives, when it can open there. */
+  /** Where this conversation lives, when it can open there. */
   parent?: ThreadPanelProps["parent"];
 };
 /** Each secondary conversation retains its own editing and media-review scope. */
@@ -86,6 +91,7 @@ export function ConversationTab({
   openThread,
   close,
   navigation,
+  navigator,
   onRetryNavigation,
   onResolvedRoot,
   onDifferentThread,
@@ -168,6 +174,7 @@ export function ConversationTab({
         extensions={extensions}
         channel={channel}
         active={active && visit}
+        navigation={navigator}
         interactions={{
           onOpenLink,
           canOpenLink,
@@ -237,6 +244,18 @@ export function ConversationTab({
                 </PassMainDraft>
               ) : (
                 <SoloColumn enabled={soloConversation}>
+                  {parent && !soloConversation && (
+                    <p className={messageStyles.threadParent}>
+                      In{" "}
+                      <Button
+                        variant="link"
+                        size="inline"
+                        onClick={parent.open}
+                      >
+                        {parent.label}
+                      </Button>
+                    </p>
+                  )}
                   <ChannelBody
                     intro={intro}
                     trailing={trailing}

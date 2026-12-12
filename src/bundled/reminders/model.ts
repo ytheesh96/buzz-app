@@ -40,13 +40,16 @@ export function nextDelay(reminders: readonly Reminder[], now: number) {
 }
 
 const pendingIds = new WeakMap<RemindersState, ReadonlySet<string>>();
-/** Message ids with a pending reminder, derived once per reminders snapshot. */
+/** Message ids with a pending reminder, derived once per reminders snapshot.
+ * An undated saved item is pending too, but has no reminder to mark. */
 export function pendingMessageIds(state: RemindersState) {
   let ids = pendingIds.get(state);
   if (!ids) {
     ids = new Set(
       state.reminders.flatMap((reminder) =>
-        reminder.status === "pending" && reminder.target
+        reminder.status === "pending" &&
+        reminder.notBefore !== undefined &&
+        reminder.target
           ? [reminder.target.eventId]
           : [],
       ),

@@ -100,6 +100,7 @@ declare global {
     capturedPendingRequest?: PageNavigation | undefined;
     pendingMounted?: boolean;
     fixtureRelay?: RelayData;
+    fixtureReload?: { commands: number; mounts: number };
     revocationProbe?: "complete" | "resolve";
     revocationAccepted?: boolean;
     fixtureMessageLinks?: {
@@ -172,11 +173,6 @@ function SidebarWorkIcon() {
   return <FolderOpenIcon aria-hidden="true" />;
 }
 
-// Full-window paint, so any pixel the shell leaves uncovered shows which wins.
-const fill = (background: string, zIndex?: number) => () => (
-  <div style={{ position: "absolute", inset: 0, background, zIndex }} />
-);
-
 function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
   const [note, setNote] = useState("");
   return (
@@ -246,6 +242,67 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   newChatFixture,
   {
     manifest: {
+      id: "fixture.details-policy",
+      name: "Details policy fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["conversation"],
+      apply(ctx) {
+        // Opens only messages written for it, so other journeys are unchanged:
+        // each kind of conversation opens its own prefix.
+        const prefixes = {
+          channel: "Policy brief",
+          solo: "Solo policy brief",
+          dm: "DM policy brief",
+        };
+        ctx.conversation.registerDetailsPolicy({
+          id: "policy-brief",
+          title: "Policy briefs",
+          opensByDefault: (message, { conversationKind }) =>
+            message.content.startsWith(prefixes[conversationKind])
+              ? true
+              : undefined,
+        });
+      },
+    },
+  },
+  {
+    manifest: {
+      id: "fixture.row-button",
+      name: "Row button fixture",
+      apiVersion: 1,
+    },
+    module: {
+      inject: ["panels"],
+      apply(ctx) {
+        const params = new URL(location.href).searchParams;
+        if (!params.has("channel-row-button")) return;
+        // The menu item and the row button have their own eligibility:
+        // channels in row-button-off keep the item but lose the button.
+        const off = params.getAll("row-button-off");
+        ctx.panels.register({
+          id: "row-button-panel",
+          title: "New Lead",
+          matches: () => false,
+          channelPlacement: "side",
+          channelMenu: {
+            label: "New Lead",
+            eligible: () => !params.has("row-button-ineligible"),
+            rowButton: {
+              text: "Lead",
+              eligible: (channel) => !off.includes(channel.id),
+            },
+          },
+          component: ({ target }) => (
+            <p data-fixture-row-button-panel={target}>New Lead for {target}</p>
+          ),
+        });
+      },
+    },
+  },
+  {
+    manifest: {
       id: "fixture.notices",
       name: "Notice fixture",
       apiVersion: 1,
@@ -266,25 +323,6 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             notices.show({ title: `Answered ${answer ?? "nothing"}` }),
           );
         void notices?.show({ title: "Fixture is waiting" });
-      },
-    },
-  },
-  {
-    manifest: {
-      id: "fixture.backdrops",
-      name: "Backdrop fixture",
-      apiVersion: 1,
-    },
-    enabledByDefault: false,
-    module: {
-      apply(ctx) {
-        const backdrops = ctx.reflect.get("backdrops");
-        // The earlier layer raises its content; the later one must still win.
-        backdrops?.register({
-          id: "under",
-          component: fill("rgb(255 0 0)", 1),
-        });
-        backdrops?.register({ id: "over", component: fill("rgb(0 0 255)") });
       },
     },
   },
@@ -342,6 +380,14 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               id: "reverse",
               label: "Reverse name",
               compare: (a, b) => b.label.localeCompare(a.label),
+            },
+          ],
+          sortModifiers: [
+            {
+              id: "beta-first",
+              label: "Beta first",
+              compare: (a, b) =>
+                Number(b.id === "beta") - Number(a.id === "beta"),
             },
           ],
         });
@@ -929,14 +975,19 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           title: "Pages",
           matches: (url) => new URL(url).host === "pages.example",
           drafts: true,
-          component: ({ url }) => (
-            <a
-              data-page-card
-              href={url}
-              style={{ display: "block", width: "24rem", height: "98px" }}
-            >
-              Page {new URL(url).pathname}
-            </a>
+          component: ({ url, dismiss }) => (
+            <p data-page-card style={{ width: "24rem", height: "98px" }}>
+              <a href={url}>Page {new URL(url).pathname}</a>
+              {dismiss ? (
+                <button
+                  type="button"
+                  aria-label="Remove preview"
+                  onClick={() => void dismiss()}
+                >
+                  Remove
+                </button>
+              ) : null}
+            </p>
           ),
         });
         function TrackerSetup() {
@@ -972,8 +1023,13 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
     enabledByDefault: false,
     module: {
-      inject: ["pages"],
+      inject: ["pages", "shortcuts"],
       apply(ctx) {
+        const observed = { commands: 0, mounts: 0 };
+        window.fixtureReload = observed;
+        ctx.shortcuts.onReload?.(() => {
+          observed.commands++;
+        });
         let counts = { first: 0, second: 0 };
         const listeners = new Set<() => void>();
         const subscribe = (listener: () => void) => {
@@ -993,6 +1049,9 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           title: string;
           navigation?: PageNavigation;
         }) {
+          useEffect(() => {
+            observed.mounts++;
+          }, []);
           const snapshot = useSyncExternalStore(subscribe, () => counts);
           const [consume, setConsume] = useState(true);
           const [draft, setDraft] = useState("");

@@ -115,6 +115,7 @@ export function InlineThreadSheet({
   rootId,
   messageId,
   linkNavigation,
+  composerOpening,
   tall,
   seen,
   close,
@@ -135,6 +136,7 @@ export function InlineThreadSheet({
   /** The reply a link named, which the thread opens at. */
   messageId?: string | undefined;
   linkNavigation?: PageNavigation | undefined;
+  composerOpening?: ThreadPanelProps["composerOpening"];
   /** A layer sits over it: it grows to fit that layer until it closes. */
   tall: boolean;
   /** Records that the viewer has been shown the intro. */
@@ -219,6 +221,7 @@ export function InlineThreadSheet({
                     messageId={messageId ?? rootId}
                     revealSelected={messageId !== undefined}
                     linkNavigation={linkNavigation}
+                    composerOpening={composerOpening}
                     focusRequest={focusRequest}
                     onResolvedRoot={onResolvedRoot}
                     threadRootId={rootId}

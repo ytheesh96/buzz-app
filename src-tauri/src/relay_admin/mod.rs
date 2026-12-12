@@ -213,7 +213,7 @@ pub(crate) async fn sign_nip98(
             tags: vec![
                 vec!["u".into(), url.as_str().into()],
                 vec!["method".into(), method.into()],
-                vec!["payload".into(), format!("{:x}", Sha256::digest(body))],
+                vec!["payload".into(), hex::encode(Sha256::digest(body))],
                 vec!["nonce".into(), uuid::Uuid::new_v4().to_string()],
             ],
         })

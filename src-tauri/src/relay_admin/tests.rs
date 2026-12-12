@@ -338,7 +338,7 @@ async fn signature_binds_the_exact_url_method_and_body() {
         assert_eq!(tag("method").unwrap(), method);
         assert_eq!(
             tag("payload").unwrap(),
-            format!("{:x}", Sha256::digest(&seen.body))
+            hex::encode(Sha256::digest(&seen.body))
         );
         assert!(tag("nonce").is_some());
     }
@@ -524,7 +524,7 @@ async fn relay_info_that_fails_to_load_is_a_connection_failure() {
 #[tokio::test]
 async fn attachment_fetch_checks_type_size_and_hash() {
     let bytes = b"\x89PNG fake";
-    let hash = format!("{:x}", Sha256::digest(bytes));
+    let hash = hex::encode(Sha256::digest(bytes));
     let png = || {
         let mut raw = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\n\r\n",

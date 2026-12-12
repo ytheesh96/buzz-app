@@ -29,7 +29,7 @@ import { markMessage } from "./read-state-retention";
 import { LIVE_RESUME_LAG } from "./live";
 import type { Priority, RelayReader } from "./reader";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
-import { eventMs } from "./message-order";
+import { compareIds, eventMs } from "./message-order";
 import { threadReference } from "./thread-reference";
 import {
   memoryThreadFollows,
@@ -355,7 +355,7 @@ const previewText = (message: ChannelMessage) => {
 
 /** Rendered message order: effective ms, then event id. */
 const order = (a: RelayEvent, b: RelayEvent) =>
-  eventMs(a) - eventMs(b) || a.id.localeCompare(b.id);
+  eventMs(a) - eventMs(b) || compareIds(a.id, b.id);
 const contentKind = (event: RelayEvent) =>
   event.kind === 9 || event.kind === 40002 || event.kind === 40008;
 /** One channel's contribution to the Inbox, valid while what it was computed
@@ -1262,9 +1262,7 @@ export function createUnread({
     const event = events.get(messageId);
     if (!event || channelOf(event) !== channelId || !contentKind(event))
       return unknown;
-    const entry = byChannel
-      .get(channelId)
-      ?.find((row) => row.event.id === messageId);
+    const entry = byId.get(messageId);
     if (!entry || event.pubkey === viewer || entry.quiet)
       return Object.freeze({
         status: "ineligible",

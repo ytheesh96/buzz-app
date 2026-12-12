@@ -168,7 +168,8 @@ export type SearchSupplement = Readonly<{
 }>;
 export type RegisteredSearchSupplement = Contribution<SearchSupplement>;
 export type Pages = PagesReader & {
-  register(page: Page): void;
+  /** Returns a function that removes the page again. */
+  register(page: Page): () => void;
   /** Newer hosts. Check it exists before calling. */
   registerSearchSupplement?(supplement: SearchSupplement): void;
   readonly searchSupplements?: Readonly<{
@@ -351,7 +352,7 @@ export class PagesService extends Service implements Pages {
           typeof page.route.resolveMessageLink !== "function"))
     )
       throw new Error("Invalid page route contract");
-    this.contributions.register(
+    return this.contributions.register(
       this.ctx,
       this.withAcceptedPlacement(
         this.withAcceptedIcon(withoutNavigation(page)),

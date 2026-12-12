@@ -8,6 +8,7 @@ import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
 import { MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
+import { ARTIFACT_REVISION_KIND } from "./artifact-sync-filter";
 import {
   bytes,
   isCatalogKind,
@@ -1041,22 +1042,29 @@ export function createOutbox(
           "Sharing is changing too quickly or your clock changed. Wait a moment and try again.",
         );
     }
+    // NIP-AR allows only envelope and verified auth tags on a delete.
+    const artifactDelete =
+      input.kind === ARTIFACT_REVISION_KIND &&
+      input.tags.some(([name, value]) => name === "op" && value === "delete");
     const template = {
       ...input,
       pubkey: viewer,
       created_at: createdAt,
       tags: [
         ...input.tags.map((tag) => [...tag]),
-        ["client-id", crypto.randomUUID()],
+        ...(artifactDelete ? [] : [["client-id", crypto.randomUUID()]]),
         ...(channelId ? [["ms", String(ms % 1000)]] : []),
       ],
     };
+    const id = getEventHash(template);
+    if (artifactDelete && kept.some((item) => item.event.id === id))
+      throw new Error("This artifact deletion is already in the outbox");
     const event = Object.freeze({
       ...template,
       tags: freezeArray(
         template.tags.map((tag) => freezeArray(tag)),
       ) as unknown as string[][],
-      id: getEventHash(template),
+      id,
     });
     const operation = Object.freeze({
       event,

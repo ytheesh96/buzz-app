@@ -1,3 +1,4 @@
+import { SubtaskIcon } from "../../shared/design-system/icons";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
@@ -52,9 +53,11 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
     apply(ctx) {
       const conversation = ctx.conversation;
       expect(conversation.messageOpenActions).toBe(true);
+      expect(conversation.summaryAccessories).toBe(true);
       expect(conversation.ui.MembersDialog).toBe(ChannelMembersDialog);
       expect(conversation.ui.GeneralAccess).toBe(ChannelGeneralAccess);
       expect(conversation.ui.DocumentEditor).toBe(DocumentEditor);
+      expect(conversation.ui.SubtaskIcon).toBe(SubtaskIcon);
       expect(conversation.ui.Composer).toBe(conversation.ui.Composer);
       expect(conversation.ui.Message).toBe(conversation.ui.Message);
       expect(conversation.ui.Thread).toBe(conversation.ui.Thread);
@@ -255,6 +258,46 @@ it("bundled Links registers, withdraws, and restores a fresh renderer", async ()
   expect(h.service.links.snapshot()[0]?.revision).toBe("two");
 });
 
+it("accepts a boolean ownsSurface on a message renderer and rejects anything else", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const base = { title: "Card", matches: () => true, component: Component };
+      for (const ownsSurface of ["true", 1, null, {}])
+        expect(() =>
+          ctx.conversation.registerMessage({
+            ...base,
+            id: "bad",
+            ownsSurface,
+          } as never),
+        ).toThrow("ownsSurface");
+      ctx.conversation.registerMessage({ ...base, id: "plain" });
+      ctx.conversation.registerMessage({
+        ...base,
+        id: "boxed",
+        ownsSurface: false,
+      });
+      ctx.conversation.registerMessage({
+        ...base,
+        id: "owned",
+        ownsSurface: true,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(
+      h.service.messages
+        .snapshot()
+        .map((entry) => [entry.id, entry.ownsSurface]),
+    ).toEqual([
+      ["plain", undefined],
+      ["boxed", false],
+      ["owned", true],
+    ]),
+  );
+});
+
 it("rejects a link renderer order that is neither a number nor a function", async () => {
   const h = harness({
     inject: ["conversation"],
@@ -400,6 +443,67 @@ it("registers a send gate with only an id and hold, and withdraws it with its pl
   h.runtime.reconcile([]);
   await vi.waitFor(() =>
     expect(h.service.sendGates.snapshot()).toHaveLength(0),
+  );
+});
+
+it("registers a details policy and withdraws it with its plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerDetailsPolicy({
+          id: "solo",
+          title: "Solo",
+        } as never),
+      ).toThrow("id, title and opensByDefault");
+      expect(() =>
+        ctx.conversation.registerDetailsPolicy({
+          id: "Bad id",
+          title: "Solo",
+          opensByDefault: () => true,
+        }),
+      ).toThrow("id, title and opensByDefault");
+      ctx.conversation.registerDetailsPolicy({
+        id: "solo",
+        title: "Solo",
+        opensByDefault: () => true,
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.detailsPolicies.snapshot()).toHaveLength(1),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.detailsPolicies.snapshot()).toHaveLength(0),
+  );
+});
+
+it("registers a composer default and withdraws it with its plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerComposerDefault({
+          id: "lead",
+          recipient: () => undefined,
+        } as never),
+      ).toThrow("id, recipient and subscribe");
+      ctx.conversation.registerComposerDefault({
+        id: "lead",
+        recipient: () => "a".repeat(64),
+        subscribe: () => () => {},
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.composerDefaults.snapshot()).toHaveLength(1),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.composerDefaults.snapshot()).toHaveLength(0),
   );
 });
 
@@ -581,52 +685,64 @@ it.each([
   },
 );
 
-it("owns accessories through disable, replacement and failed activation", async () => {
-  const h = harness({
-    inject: ["conversation"],
-    apply(ctx) {
-      ctx.conversation.registerAccessory({
-        id: "status",
-        title: "Status",
-        placement: "message",
-        component: Component,
-      });
-    },
-  });
-  h.runtime.reconcile([h.plugin]);
-  await vi.waitFor(() =>
-    expect(h.service.accessories.snapshot()).toHaveLength(1),
-  );
-  const first = h.service.accessories.snapshot()[0];
-  h.runtime.reconcile([]);
-  await vi.waitFor(() =>
-    expect(h.service.accessories.snapshot()).toHaveLength(0),
-  );
-  h.runtime.reconcile([h.plugin]);
-  await vi.waitFor(() =>
-    expect(h.service.accessories.snapshot()).toHaveLength(1),
-  );
-  expect(h.service.accessories.snapshot()[0]).not.toBe(first);
-  const broken = harness({
-    inject: ["conversation"],
-    apply(ctx) {
-      ctx.conversation.registerAccessory({
-        id: "status",
-        title: "Status",
-        placement: "message",
-        component: Component,
-      });
-      throw new Error("failed after registration");
-    },
-  });
-  broken.runtime.reconcile([broken.plugin]);
-  await vi.waitFor(() =>
-    expect(broken.runtime.snapshot()[broken.plugin.manifest.id]?.status).toBe(
-      "failed",
-    ),
-  );
-  expect(broken.service.accessories.snapshot()).toHaveLength(0);
-});
+it.each(["accessories", "gutterMarks"] as const)(
+  "owns %s through disable, replacement and failed activation",
+  async (registry) => {
+    const register = (ctx: Context) => {
+      if (registry === "gutterMarks") {
+        const Badge = ctx.conversation.ui.SubtaskIcon;
+        if (!Badge) throw new Error("The host must provide its subtask icon");
+        ctx.conversation.registerGutterMark?.({
+          id: "task",
+          title: "Task",
+          matches: () => true,
+          badge: Badge,
+          open: () => false,
+        });
+      } else
+        ctx.conversation.registerAccessory({
+          id: "status",
+          title: "Status",
+          placement: "summary",
+          component: Component,
+        });
+    };
+    const h = harness({
+      inject: ["conversation"],
+      apply(ctx) {
+        register(ctx);
+      },
+    });
+    h.runtime.reconcile([h.plugin]);
+    await vi.waitFor(() =>
+      expect(h.service[registry].snapshot()).toHaveLength(1),
+    );
+    const first = h.service[registry].snapshot()[0];
+    h.runtime.reconcile([]);
+    await vi.waitFor(() =>
+      expect(h.service[registry].snapshot()).toHaveLength(0),
+    );
+    h.runtime.reconcile([h.plugin]);
+    await vi.waitFor(() =>
+      expect(h.service[registry].snapshot()).toHaveLength(1),
+    );
+    expect(h.service[registry].snapshot()[0]).not.toBe(first);
+    const broken = harness({
+      inject: ["conversation"],
+      apply(ctx) {
+        register(ctx);
+        throw new Error("failed after registration");
+      },
+    });
+    broken.runtime.reconcile([broken.plugin]);
+    await vi.waitFor(() =>
+      expect(broken.runtime.snapshot()[broken.plugin.manifest.id]?.status).toBe(
+        "failed",
+      ),
+    );
+    expect(broken.service[registry].snapshot()).toHaveLength(0);
+  },
+);
 
 it("retires plugin chat menu contributions when their plugin is disabled", async () => {
   const h = harness({

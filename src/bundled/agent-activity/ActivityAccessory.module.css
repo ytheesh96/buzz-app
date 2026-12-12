@@ -3,6 +3,16 @@
   min-width: 0;
   flex-shrink: 0;
 }
+/* Work under its agent's own message is that message's next row, so the
+   row's own stacked spacing is the whole gap. */
+.joined {
+  margin-block-start: 0;
+}
+/* Work that moved under its agent's message was already showing: no arrival. */
+.moved,
+.moved > * {
+  animation: none;
+}
 .previews {
   display: flex;
   flex-direction: column;
@@ -83,9 +93,18 @@
   padding: var(--space-1);
 }
 
+/* Dots alone are narrower than Stop: keep room for the inset, the dots and the
+   Stop slot, so the dots stay visible and open Activity beside Stop. */
 .overlayControls:has(> .inlineStop) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  min-width: calc(
+    var(--space-4) +
+    var(--space-5) +
+    var(--space-2) +
+    var(--space-16) +
+    var(--space-8)
+  );
 }
 .overlayControls > * {
   grid-area: 1 / 1;
@@ -121,20 +140,38 @@
     opacity: 0;
     pointer-events: none;
   }
-  /* Not :focus-within: inside :is() or :not() before a descendant, WebKit
+  /* Focus on the bubble reveals Stop only during keyboard navigation, so
+     focus a click or a focus handoff leaves behind stays quiet. Focus on Stop
+     itself always reveals it, so Enter never acts on a hidden Stop. Not
+     :focus-within: inside :is() or :not() before a descendant, WebKit
      restyles the whole document on every focus change. */
-  .overlayControls:not(:hover, :focus, :has(:focus)):not(:has([data-stopping]))
-  .overlayContent {
+  .overlayControls:not(
+    :hover,
+    :has(:focus-visible),
+    :has(> .inlineStop :focus)
+  ):not(:has([data-stopping])) .overlayContent,
+  html:not([data-keyboard-navigation])
+    .overlayControls:not(:hover, :has(> .inlineStop :focus)):not(
+      :has([data-stopping])
+    )
+    .overlayContent {
     mask-image: none;
   }
   .overlayControls:hover > .inlineStop,
-  .overlayControls:focus-within > .inlineStop,
-  .overlayControls > .inlineStop[data-stopping] {
+  .overlayControls > .inlineStop[data-stopping],
+  .overlayControls > .inlineStop:has(:focus),
+  html[data-keyboard-navigation]
+    .overlayControls:has(:focus-visible)
+    > .inlineStop {
     opacity: 1;
   }
   .overlayControls:hover > .inlineStop > button,
-  .overlayControls:focus-within > .inlineStop > button,
-  .overlayControls > .inlineStop[data-stopping] > button {
+  .overlayControls > .inlineStop[data-stopping] > button,
+  .overlayControls > .inlineStop:has(:focus) > button,
+  html[data-keyboard-navigation]
+    .overlayControls:has(:focus-visible)
+    > .inlineStop
+    > button {
     pointer-events: auto;
   }
 }

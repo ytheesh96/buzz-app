@@ -36,6 +36,7 @@ export function publicMessageNeighbor(
   rows: readonly ChannelMessage[],
   index: number,
   direction: -1 | 1,
+  gutterIds?: ReadonlySet<string>,
 ) {
   for (
     let next = index + direction;
@@ -43,11 +44,19 @@ export function publicMessageNeighbor(
     next += direction
   ) {
     const row = rows[next];
-    if (!row) continue;
+    if (!row || gutterIds?.has(row.id)) continue;
     if (row.audience !== "agents") return row;
     if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;
   }
   return undefined;
+}
+
+/** The conversation's latest message for its working cue: the newest public
+ * message, past agent-only activity and membership notes. A note about who
+ * joined or left sits beside the work it follows; it never pushes a live
+ * bubble out of view of the conversation's end. */
+export function latestConversationMessage(rows: readonly ChannelMessage[]) {
+  return newestRow(rows, (row) => row.audience !== "agents" && !row.membership);
 }
 
 /** The newest row passing `test`, without copying every row before it. */
@@ -60,4 +69,33 @@ export function newestRow(
     if (row && test(row)) return row;
   }
   return undefined;
+}
+
+/** Consecutive eligible titles share a measured seam. Day and unread dividers
+ * remain in chronological order rather than disappearing inside a stack. */
+export function gutterRuns(
+  rows: readonly ChannelMessage[],
+  eligible: (row: ChannelMessage) => boolean,
+  boundary?: string,
+) {
+  const runs: { ids: string[]; gutter: ChannelMessage[] }[] = [];
+  let run: (typeof runs)[number] | undefined;
+  for (const row of rows) {
+    if (!eligible(row)) {
+      run = undefined;
+      continue;
+    }
+    if (
+      !run ||
+      row.id === boundary ||
+      calendarDay(run.gutter[0]?.createdAt ?? row.createdAt) !==
+        calendarDay(row.createdAt)
+    ) {
+      run = { ids: [], gutter: [] };
+      runs.push(run);
+    }
+    run.ids.push(row.id);
+    run.gutter.push(row);
+  }
+  return runs;
 }

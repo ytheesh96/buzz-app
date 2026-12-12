@@ -18,6 +18,7 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
+import { composerMarkdown } from "./composer-markdown";
 
 composerDOMFixture();
 afterEach(cleanup);
@@ -262,6 +263,30 @@ it("restores a chip only from chip data its snapshot keeps", () => {
   ]) {
     expect(chips(mentionDraft(token(attrs)))).toEqual([]);
   }
+  // A chip of a kind a newer build writes stays as its text, and the chips
+  // this build knows still restore beside it.
+  const newer = mentionDraft(
+    token({ source: folder.id, semantic: folder }, [
+      { type: "text", text: " " },
+      {
+        type: "token",
+        attrs: {
+          source: "**Launch**",
+          semantic: {
+            kind: "plugin",
+            id: "plan",
+            label: "**Launch**",
+            owner: "example/plans",
+            context: "Ship it",
+          },
+        },
+      },
+    ]),
+  );
+  expect(newer.text).toBe(`${folder.id} **Launch**`);
+  expect(chips(newer).map((span) => span.token)).toEqual([folder]);
+  // It is still the literal text: the message doesn't make it bold.
+  expect(composerMarkdown(newer)).toBe(`${folder.id} \\*\\*Launch\\*\\*`);
   // A supported chip in a snapshot rejected for another reason.
   expect(
     chips(

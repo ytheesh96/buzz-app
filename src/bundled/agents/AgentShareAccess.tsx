@@ -68,7 +68,9 @@ export function useProfiles(session: RelaySession, ids: readonly string[]) {
   const last = useRef<ReadonlyMap<string, Profile>>(undefined);
   const selection = useMemo(
     () =>
-      selectProfiles(session.profiles, key ? key.split(":") : [], last.current),
+      selectProfiles(session.profiles, key ? key.split(":") : [], {
+        previous: last.current,
+      }),
     [session, key],
   );
   useEffect(() => {
