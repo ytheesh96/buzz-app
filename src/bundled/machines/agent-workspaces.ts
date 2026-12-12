@@ -124,28 +124,22 @@ async function readAsk(raw: unknown, session: RelaySession, community: string) {
   }
 }
 
-/** Whether `proof` is `agent`'s own request, in this community, that created
- * the Workspace `id`: an agent changes only the Workspaces it made. A
- * Workspace's ID comes from its creating request's, so nothing else proves it. */
-function createdBy(
-  proof: unknown,
-  agent: string,
-  id: string,
-  community: string,
-) {
+/** The Workspace `proof` made, if it is `agent`'s own create request in this
+ * community: an agent changes only the Workspaces it made. A Workspace's ID
+ * comes from its creating request's, so nothing else proves it. */
+function madeBy(proof: unknown, agent: string, community: string) {
   try {
     const event = eventDto(proof);
     const ask = JSON.parse(event.content) as { op?: unknown };
-    return (
-      event.kind === REQUEST_KIND &&
+    return event.kind === REQUEST_KIND &&
       event.pubkey === agent &&
       tag(event, "u") === PURPOSE &&
       origin(tag(event, "relay")) === origin(community) &&
-      ask?.op === "create" &&
-      workspaceId(event.id) === id
-    );
+      ask?.op === "create"
+      ? workspaceId(event.id)
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -334,7 +328,7 @@ async function rename(
   const name = String(ask.name ?? "").trim();
   if (!name || name.length > 80)
     refuse("A Workspace's name is 1 to 80 characters.");
-  if (!createdBy(ask.proof, agent, ask.workspace, community)) refuse(notYours);
+  if (madeBy(ask.proof, agent, community) !== ask.workspace) refuse(notYours);
   const workspace = (await saved(session)).sections.find(
     ({ id }) => id === ask.workspace,
   );
@@ -350,7 +344,7 @@ async function remove(
   community: string,
   ask: Extract<Ask, { op: "remove" }>,
 ): Promise<Answer> {
-  if (!createdBy(ask.proof, agent, ask.workspace, community)) refuse(notYours);
+  if (madeBy(ask.proof, agent, community) !== ask.workspace) refuse(notYours);
   const { sections } = await saved(session);
   // Asked again after a lost answer, or done on another device.
   if (!sections.some(({ id }) => id === ask.workspace))
@@ -368,14 +362,14 @@ async function order(
 ): Promise<Answer> {
   const ids = Array.isArray(ask.workspaces) ? ask.workspaces.map(String) : [];
   const proofs = Array.isArray(ask.proofs) ? ask.proofs : [];
-  if (!ids.length || new Set(ids).size !== ids.length)
-    refuse("List each Workspace once.");
-  if (
-    ids.some(
-      (id) => !proofs.some((proof) => createdBy(proof, agent, id, community)),
-    )
-  )
-    refuse(notYours);
+  if (!ids.length || ids.length > 20 || new Set(ids).size !== ids.length)
+    refuse("List 1 to 20 Workspaces, each once.");
+  if (proofs.length > ids.length) refuse(notYours);
+  // Each proof is checked once.
+  const proven = new Set(
+    proofs.map((proof) => madeBy(proof, agent, community)),
+  );
+  if (ids.some((id) => !proven.has(id))) refuse(notYours);
   const data = await saved(session);
   if (ids.some((id) => !data.sections.some((section) => section.id === id)))
     refuse("One of these Workspaces is no longer in the sidebar.");
