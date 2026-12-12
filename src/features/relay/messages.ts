@@ -474,6 +474,74 @@ export function createMessages(
       );
     return event;
   };
+  const messageTemplate = (
+    channelId: string,
+    content: string,
+    mentions: readonly string[],
+    attachments: readonly UploadedAttachment[],
+    references: readonly string[],
+    picks: MentionPicks,
+  ) => {
+    if (!channelId) throw new Error("A channel is required");
+    const message = attachmentMessage(content, attachments, relayOrigin);
+    return {
+      kind: 9,
+      content: text(message.content),
+      tags: [
+        ["h", channelId],
+        ...mentionTags(channelId, withDmAgents(channelId, mentions)),
+        ...referenceTags(references),
+        ...pickTags(channelId, mentions, picks),
+        ...emojiTags(content),
+        ...message.tags,
+        ...signedMessageTokenTags(),
+      ],
+    };
+  };
+  const replyTemplate = (
+    channelId: string,
+    rootId: string,
+    content: string,
+    mentions: readonly string[],
+    attachments: readonly UploadedAttachment[],
+    parentId: string,
+    references: readonly string[],
+    picks: MentionPicks,
+    mediaTargetUrl?: string,
+  ) => {
+    if (!channelId) throw new Error("A channel is required");
+    if (!/^[0-9a-f]{64}$/.test(rootId))
+      throw new Error("A valid thread root is required");
+    if (!/^[0-9a-f]{64}$/.test(parentId))
+      throw new Error("A valid reply parent is required");
+    const mediaTarget = mediaTargetUrl
+      ? safeMessageUrl(mediaTargetUrl)
+      : undefined;
+    if (mediaTargetUrl && !mediaTarget)
+      throw new Error("A valid media target is required");
+    const message = attachmentMessage(content, attachments, relayOrigin);
+    const recipients = mentionTags(
+      channelId,
+      withDmAgents(channelId, mentions),
+    );
+    return {
+      kind: 9,
+      content: text(message.content),
+      tags: [
+        ["h", channelId],
+        ...(parentId === rootId ? [] : [["e", rootId, "", "root"]]),
+        ["e", parentId, "", "reply"],
+        ...recipients,
+        ...invocationTags(channelId, rootId, parentId, recipients),
+        ...referenceTags(references),
+        ...pickTags(channelId, mentions, picks),
+        ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
+        ...emojiTags(content),
+        ...message.tags,
+        ...signedMessageTokenTags(),
+      ],
+    };
+  };
   return Object.freeze({
     forwardProblem(
       channelId: string,
@@ -499,23 +567,37 @@ export function createMessages(
       references: readonly string[] = [],
       picks: MentionPicks = {},
     ) {
-      if (!channelId) throw new Error("A channel is required");
-      const message = attachmentMessage(content, attachments, relayOrigin);
-      return writer(9, channelId).send(
-        {
-          kind: 9,
-          content: text(message.content),
-          tags: [
-            ["h", channelId],
-            ...mentionTags(channelId, withDmAgents(channelId, mentions)),
-            ...referenceTags(references),
-            ...pickTags(channelId, mentions, picks),
-            ...emojiTags(content),
-            ...message.tags,
-            ...signedMessageTokenTags(),
-          ],
-        },
+      const out = writer(9, channelId);
+      return out.send(
+        messageTemplate(
+          channelId,
+          content,
+          mentions,
+          attachments,
+          references,
+          picks,
+        ),
         ...(recovery ? [recovery] : []),
+      );
+    },
+    /** The unsigned message `send` would publish, for a scheduled send. */
+    sendTemplate(
+      channelId: string,
+      content: string,
+      mentions: readonly string[] = [],
+      attachments: readonly UploadedAttachment[] = [],
+      references: readonly string[] = [],
+      picks: MentionPicks = {},
+    ) {
+      if (!canWrite(channelId))
+        throw new Error("You don’t have write access to this conversation.");
+      return messageTemplate(
+        channelId,
+        content,
+        mentions,
+        attachments,
+        references,
+        picks,
       );
     },
     /** Forward only the reconciled row supplied by an authorized source reader. */
@@ -683,39 +765,46 @@ export function createMessages(
       picks: MentionPicks = {},
       mediaTargetUrl?: string,
     ) {
-      if (!channelId) throw new Error("A channel is required");
-      if (!/^[0-9a-f]{64}$/.test(rootId))
-        throw new Error("A valid thread root is required");
-      if (!/^[0-9a-f]{64}$/.test(parentId))
-        throw new Error("A valid reply parent is required");
-      const mediaTarget = mediaTargetUrl
-        ? safeMessageUrl(mediaTargetUrl)
-        : undefined;
-      if (mediaTargetUrl && !mediaTarget)
-        throw new Error("A valid media target is required");
-      const message = attachmentMessage(content, attachments, relayOrigin);
       const out = writer(9, channelId);
-      const recipients = mentionTags(
-        channelId,
-        withDmAgents(channelId, mentions),
+      return out.send(
+        replyTemplate(
+          channelId,
+          rootId,
+          content,
+          mentions,
+          attachments,
+          parentId,
+          references,
+          picks,
+          mediaTargetUrl,
+        ),
       );
-      return out.send({
-        kind: 9,
-        content: text(message.content),
-        tags: [
-          ["h", channelId],
-          ...(parentId === rootId ? [] : [["e", rootId, "", "root"]]),
-          ["e", parentId, "", "reply"],
-          ...recipients,
-          ...invocationTags(channelId, rootId, parentId, recipients),
-          ...referenceTags(references),
-          ...pickTags(channelId, mentions, picks),
-          ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
-          ...emojiTags(content),
-          ...message.tags,
-          ...signedMessageTokenTags(),
-        ],
-      });
+    },
+    /** The unsigned reply `reply` would publish, for a scheduled send. */
+    replyTemplate(
+      channelId: string,
+      rootId: string,
+      content: string,
+      mentions: readonly string[] = [],
+      attachments: readonly UploadedAttachment[] = [],
+      parentId: string = rootId,
+      references: readonly string[] = [],
+      picks: MentionPicks = {},
+      mediaTargetUrl?: string,
+    ) {
+      if (!canWrite(channelId))
+        throw new Error("You don’t have write access to this conversation.");
+      return replyTemplate(
+        channelId,
+        rootId,
+        content,
+        mentions,
+        attachments,
+        parentId,
+        references,
+        picks,
+        mediaTargetUrl,
+      );
     },
     /** Supply the current folded attachmentSourceId, or the row ID for original media. */
     edit: (messageId: string, content: string, attachmentSourceId: string) =>

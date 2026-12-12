@@ -89,7 +89,7 @@ const messages: readonly Contribution<MessageRenderer>[] = [
     component: DiffMessage,
   },
 ];
-const allCodeBlocks: readonly Contribution<CodeBlockRenderer>[] = [
+const codeBlocks: readonly Contribution<CodeBlockRenderer>[] = [
   {
     id: "mermaid",
     key: "gallery/mermaid",
@@ -111,10 +111,6 @@ const allCodeBlocks: readonly Contribution<CodeBlockRenderer>[] = [
     action: ChartExpand,
   },
 ];
-const codeBlocks =
-  new URLSearchParams(location.search).get("charts") === "off"
-    ? allCodeBlocks.filter((block) => block.id !== "buzz-chart")
-    : allCodeBlocks;
 const emptyTools: ReturnType<ConversationExtensions["tools"]["snapshot"]> = [];
 const subscribe = () => () => {};
 const extensions: ConversationExtensions = {

@@ -162,3 +162,75 @@ test("a Solo chat link goes to the chat instead of opening its tab", async ({
   await page.goBack();
   await expect.poll(async () => (await address(page)).channelId).toBe("alpha");
 });
+
+test.describe("A thread a page opens", () => {
+  test.use({ enabledPlugins: ["fixture.navigation"] });
+
+  test("closing its sheet returns to the page past each visit of the sheet, and Forward leaves it closed", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.append("primary", "alpha", "Source root");
+    const reply = app.append(
+      "primary",
+      "alpha",
+      "Source reply",
+      true,
+      true,
+      root.id,
+    );
+    const later = app.append(
+      "primary",
+      "alpha",
+      "Later reply",
+      true,
+      true,
+      root.id,
+    );
+    const visit = () =>
+      page.evaluate(() => window.fixtureNavigation.snapshot().entry.id);
+    const fixturePage = page.getByRole("button", {
+      name: "Break fixture page",
+      exact: true,
+    });
+    await page.evaluate(() =>
+      window.fixtureNavigation.open({
+        version: 1,
+        kind: "page",
+        pluginId: "fixture.navigation",
+        pageId: "retry",
+      }),
+    );
+    await expect(fixturePage).toBeVisible();
+    const opener = await visit();
+    const openMessage = (messageId) =>
+      page.evaluate((target) => void window.fixtureNavigation.open(target), {
+        version: 1,
+        kind: "conversation",
+        scope: {
+          viewer: app.viewer,
+          communityOrigin: "https://primary.example",
+        },
+        channelId: "alpha",
+        messageId,
+        threadRootId: root.id,
+      });
+    // A control on the page opens a message in a channel, and a second
+    // opening in the same thread adds a visit of the sheet of its own.
+    await openMessage(reply.id);
+    const thread = titled(page, "Thread");
+    await expect(thread.getByText("Source reply")).toBeVisible();
+    const first = await visit();
+    await openMessage(later.id);
+    await expect.poll(visit).not.toBe(first);
+    await expect(thread.getByText("Later reply")).toBeVisible();
+    await thread.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(fixturePage).toBeVisible();
+    await expect(sheets(page)).toHaveCount(0);
+    expect(await visit()).toBe(opener);
+    await page.goForward();
+    await expect(fixturePage).toBeVisible();
+    await expect(sheets(page)).toHaveCount(0);
+  });
+});

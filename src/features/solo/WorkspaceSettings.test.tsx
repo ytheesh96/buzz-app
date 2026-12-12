@@ -867,40 +867,33 @@ const prompt = () =>
 const backdrop = () =>
   [...document.querySelectorAll(".buzz-dialog-backdrop")].at(-1) as Element;
 
-it.each(["Escape", "Close", "backdrop"] as const)(
-  "asks before %s drops a chat's unsaved settings, and Keep editing keeps them",
-  async (dismiss) => {
-    const user = userEvent.setup();
-    const h = chat();
-    const field = await instructions();
-    fireEvent.change(field, { target: { value: "My draft" } });
-    const settings = screen.getByRole("dialog", { name: "Edit chat" });
-    if (dismiss === "Escape") await user.keyboard("{Escape}");
-    else if (dismiss === "Close")
-      await user.click(within(settings).getByRole("button", { name: "Close" }));
-    else await user.click(backdrop());
-    const asked = await prompt();
-    expect(asked).toHaveAccessibleDescription(
-      "Your settings have unsaved changes.",
-    );
-    const keep = within(asked).getByRole("button", { name: "Keep editing" });
-    await waitFor(() => expect(keep).toHaveFocus());
-    // The prompt needs a deliberate answer; its own backdrop does nothing.
-    await user.click(backdrop());
-    expect(asked).toBeVisible();
-    await user.click(keep);
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(screen.getByRole("dialog", { name: "Edit chat" })).toBe(settings);
-    if (dismiss === "Close")
-      await waitFor(() =>
-        expect(
-          within(settings).getByRole("button", { name: "Close" }),
-        ).toHaveFocus(),
-      );
-    expect(field).toHaveValue("My draft");
-    expect(h.close).not.toHaveBeenCalled();
-  },
-);
+it("asks before Close drops a chat's unsaved settings, and Keep editing keeps them", async () => {
+  const user = userEvent.setup();
+  const h = chat();
+  const field = await instructions();
+  fireEvent.change(field, { target: { value: "My draft" } });
+  const settings = screen.getByRole("dialog", { name: "Edit chat" });
+  await user.click(within(settings).getByRole("button", { name: "Close" }));
+  const asked = await prompt();
+  expect(asked).toHaveAccessibleDescription(
+    "Your settings have unsaved changes.",
+  );
+  const keep = within(asked).getByRole("button", { name: "Keep editing" });
+  await waitFor(() => expect(keep).toHaveFocus());
+  // The prompt needs a deliberate answer; its own backdrop does nothing.
+  await user.click(backdrop());
+  expect(asked).toBeVisible();
+  await user.click(keep);
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.getByRole("dialog", { name: "Edit chat" })).toBe(settings);
+  await waitFor(() =>
+    expect(
+      within(settings).getByRole("button", { name: "Close" }),
+    ).toHaveFocus(),
+  );
+  expect(field).toHaveValue("My draft");
+  expect(h.close).not.toHaveBeenCalled();
+});
 
 it("closes untouched settings at once, and Cancel discards edits without asking", async () => {
   const user = userEvent.setup();

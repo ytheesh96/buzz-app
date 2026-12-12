@@ -46,6 +46,15 @@ describe("NIP-ER reminder parsing", () => {
     expect(
       parseReminder(tagged, { target, status: "pending", extra: 1 }),
     ).toBeDefined();
+    // Label ids mirror the native rule: 1-64 of `a-z`, `0-9` and `-`.
+    for (const label of [
+      "reply",
+      "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d",
+      "a".repeat(64),
+    ])
+      expect(
+        parseReminder(tagged, { target, status: "pending", label })?.label,
+      ).toBe(label);
   });
 
   it("fails closed on off-shape plaintext", () => {
@@ -59,6 +68,15 @@ describe("NIP-ER reminder parsing", () => {
       { note: 3, status: "pending" },
       { target: { ...target, eventId: 1 }, status: "pending" },
       { target: { id: "x", a: "y", relays: [] }, status: "pending" },
+      ...[
+        "",
+        "a".repeat(65),
+        "Reply",
+        "0B8E2A3C-1D4F-4A5B-8C6D-7E8F9A0B1C2D",
+        "café",
+        null,
+        1,
+      ].map((label) => ({ target, status: "pending", label })),
     ])
       expect(parseReminder(tagged, content)).toBeUndefined();
     expect(
@@ -88,6 +106,7 @@ const wire = (
   createdAt: number,
   status: string,
   d = "r1",
+  label?: string,
 ): RelayEvent =>
   ({
     id,
@@ -95,7 +114,7 @@ const wire = (
     kind: 30300,
     created_at: createdAt,
     tags: [["d", d]],
-    content: JSON.stringify({ target, status }),
+    content: JSON.stringify({ target, status, label }),
     sig: "",
   }) as unknown as RelayEvent;
 
@@ -116,6 +135,7 @@ function harness(history: RelayEvent[] = []) {
           intent.createdAt,
           intent.content.status,
           intent.d,
+          intent.content.label,
         );
       },
     },
@@ -173,19 +193,25 @@ describe("reminder writes and reconciliation", () => {
     expect(h.head()).toMatchObject({ eventId: "0000", status: "pending" });
   });
 
-  it("runs overlapping Done and Snooze one after the other", async () => {
+  it("runs overlapping Done and Snooze one after the other, keeping the label", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
-    const h = harness([wire("e0", 90, "pending")]);
+    const h = harness([wire("e0", 90, "pending", "r1", "bookmark")]);
     await h.model.capability.refresh();
     await Promise.all([
       h.model.capability.complete("r1"),
       h.model.capability.snooze("r1", 500),
     ]);
-    expect(h.signed.map((i) => [i.createdAt, i.content.status])).toEqual([
-      [100, "done"],
-      [101, "pending"],
+    expect(
+      h.signed.map((i) => [i.createdAt, i.content.status, i.content.label]),
+    ).toEqual([
+      [100, "done", "bookmark"],
+      [101, "pending", "bookmark"],
     ]);
-    expect(h.head()).toMatchObject({ createdAt: 101, status: "pending" });
+    expect(h.head()).toMatchObject({
+      createdAt: 101,
+      status: "pending",
+      label: "bookmark",
+    });
   });
 
   it("recovers after a failed write", async () => {

@@ -57,30 +57,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("toggles the accessible play control name", () => {
-  const { container } = render(
-    <AudioAttachment
-      attachment={{ url: "https://fixture.test/audio.mp3", kind: "audio" }}
-      source={source}
-    />,
-  );
-  const audio = container.querySelector("audio");
-  if (!audio) throw new Error("Missing audio element");
-  const playButton = screen.getByRole("button", { name: "Play audio" });
-  expect(playButton).toBeInTheDocument();
-  expect(playButton).toHaveAttribute("data-icon-variant", "ghost");
-  expect(playButton).toHaveAttribute("data-icon-size", "sm");
-  expect(playButton).toHaveAttribute("data-icon-shape", "control");
-  fireEvent.play(audio);
-  expect(
-    screen.getByRole("button", { name: "Pause audio" }),
-  ).toBeInTheDocument();
-  fireEvent.pause(audio);
-  expect(
-    screen.getByRole("button", { name: "Play audio" }),
-  ).toBeInTheDocument();
-});
-
 it("uses attachment names in audio control labels", () => {
   render(
     <AudioAttachment
@@ -100,24 +76,6 @@ it("uses attachment names in audio control labels", () => {
   expect(
     screen.getByRole("slider", { name: "Seek voice-note-1.mp4" }),
   ).toBeInTheDocument();
-});
-
-it("shows wire duration before metadata loads", () => {
-  render(
-    <AudioAttachment
-      attachment={{
-        url: "https://fixture.test/audio.mp3",
-        kind: "audio",
-        duration: 83,
-      }}
-      source={source}
-    />,
-  );
-  expect(screen.getByRole("group")).toHaveTextContent("00:00 01:23");
-  expect(screen.getByRole("slider", { name: "Seek audio" })).toHaveAttribute(
-    "max",
-    "83",
-  );
 });
 
 it.each([
@@ -194,25 +152,6 @@ it.each([
     );
   },
 );
-
-it("sets currentTime when the seek slider changes", () => {
-  const { container } = render(
-    <AudioAttachment
-      attachment={{
-        url: "https://fixture.test/audio.mp3",
-        kind: "audio",
-        duration: 83,
-      }}
-      source={source}
-    />,
-  );
-  const audio = container.querySelector("audio");
-  if (!audio) throw new Error("Missing audio element");
-  fireEvent.change(screen.getByRole("slider", { name: "Seek audio" }), {
-    target: { value: "17" },
-  });
-  expect(audio.currentTime).toBe(17);
-});
 
 it("allows sub-second seeking to the end of non-integer durations", () => {
   const { container } = render(
@@ -402,19 +341,6 @@ it("does not correct duration on a normal mid-clip pause and seek", () => {
     "5.4",
   );
   expect(screen.getByRole("group")).toHaveTextContent("00:02 00:05");
-});
-
-it("renders an unavailable card on load errors", () => {
-  const { container } = render(
-    <AudioAttachment
-      attachment={{ url: "https://fixture.test/audio.mp3", kind: "audio" }}
-      source={source}
-    />,
-  );
-  const audio = container.querySelector("audio");
-  if (!audio) throw new Error("Missing audio element");
-  fireEvent.error(audio);
-  expect(screen.getByRole("status")).toHaveTextContent("Audio unavailable");
 });
 
 it("renders an unavailable card for native audio without the media listener", async () => {

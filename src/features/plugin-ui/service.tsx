@@ -118,6 +118,10 @@ import {
 } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { Tabs, plugin as tabs } from "../../shared/design-system/ui/Tabs";
 import {
+  dismissHostToast,
+  showHostToast,
+} from "../../shared/design-system/ui/Toast";
+import {
   Tooltip,
   plugin as tooltip,
 } from "../../shared/design-system/ui/Tooltip";
@@ -176,6 +180,7 @@ import type {
   PluginSwitchPreferenceRowProps,
   PluginSwitchProps,
   PluginTabsProps,
+  PluginToastOptions,
   PluginTooltipProps,
   PluginUi,
   PluginUserStatusProps,
@@ -324,6 +329,27 @@ function named<Controls extends Record<string, ComponentType<never> | true>>(
   return Object.freeze(controls);
 }
 
+/** A host toast from untrusted options: anything malformed is left out. */
+function toast(options: PluginToastOptions) {
+  const text = (value: unknown) =>
+    typeof value === "string" ? value.trim() : "";
+  const message = text(options?.message);
+  if (!message) return undefined;
+  const label = text(options.action?.label);
+  const onClick = options.action?.onClick;
+  const id = showHostToast(
+    message,
+    options.tone === "success" || options.tone === "error"
+      ? options.tone
+      : "info",
+    label && typeof onClick === "function" ? { label, onClick } : undefined,
+    typeof options.duration === "number" && options.duration > 0
+      ? options.duration
+      : undefined,
+  );
+  return id === undefined ? undefined : () => dismissHostToast(id);
+}
+
 // Each control in `pluginUi` below, but `UserStatus`, which reads a community.
 const controls = {
   Button: adapt<PluginButtonProps>()(Button, button),
@@ -467,7 +493,7 @@ const controls = {
 export function createPluginUi(
   relay: () => PluginUiRelay | undefined = () => undefined,
 ): PluginUi {
-  return named({
+  const views = named({
     ...controls,
     UserStatus: function PluginUserStatus(props: PluginUserStatusProps) {
       const source = relay();
@@ -481,6 +507,7 @@ export function createPluginUi(
       ) : null;
     },
   });
+  return Object.freeze({ ...views, toast });
 }
 
 /** The controls without a community, as on a host that has none. */

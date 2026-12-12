@@ -65,3 +65,7 @@ instead of the line when:
 Clients that do not know the tag ignore it and show an ordinary message, which
 reads the same. Authors should therefore keep a thread title's content short
 and readable on its own.
+
+A client may offer a viewer preference to fold consecutive title lines into
+gutter marks, with the title rows available in an inline tray. This changes
+only their presentation; the messages and their threads keep their meaning.

@@ -235,7 +235,7 @@ export function TimelineNotice({
   const last = useRef<ReadonlyMap<string, Profile>>(new Map());
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` stands for `ids`.
   const selection = useMemo(
-    () => selectProfiles(session.profiles, ids, last.current),
+    () => selectProfiles(session.profiles, ids, { previous: last.current }),
     [session.profiles, key],
   );
   const profiles = useSyncExternalStore(

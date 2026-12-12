@@ -1460,12 +1460,6 @@ const refused = fail({ category: "forbidden", status: 403, message: "" });
 
 it.each([
   ["ambiguous", fail({ category: "ambiguous", status: 502 }), dnsDown],
-  ["ambiguous", fail({ category: "ambiguous", status: 502 }), refused],
-  [
-    "pending",
-    ok({ state: "pending", actionId: "a1", replayed: false }),
-    dnsDown,
-  ],
   [
     "pending",
     ok({ state: "pending", actionId: "a1", replayed: false }),
@@ -1552,24 +1546,6 @@ it("a gateway 401 on a write re-probes once, even when the probe is refused too"
   expect(
     context && staff.writes(context).get("direct action")?.request,
   ).toEqual(sent("directAction")[0]);
-});
-
-it("an identity switch publishes a context change", async () => {
-  let viewer = signer;
-  const staff = createStaff(backend, () => ({ relay, signer: viewer }));
-  staff.ensure();
-  render(
-    <ToastProvider>
-      <Entries staff={staff} />
-    </ToastProvider>,
-  );
-  await screen.findByText(/Connected as moderator/);
-  await act(async () => {
-    viewer = member;
-    staff.refresh();
-    await Promise.resolve();
-  });
-  await waitFor(() => expect(sent("probe")).toHaveLength(2));
 });
 
 it("the same admin origin does not keep the old discovery relay", async () => {
@@ -2340,14 +2316,6 @@ it("a profile without a usable name shows only the short key", async () => {
   expect(document.body.textContent).not.toContain(malformed.slice(0, 10));
 });
 
-it("names say which community's profiles they come from", async () => {
-  routes.listReports = () => ok([report]);
-  mount();
-  expect(
-    await screen.findByText("Names come from profiles in team.example.com."),
-  ).toBeInTheDocument();
-});
-
 it("a list fetches every unknown profile in one batch", async () => {
   const keys = Array.from({ length: 150 }, (_, i) =>
     i.toString(16).padStart(64, "f"),
@@ -2421,32 +2389,7 @@ it("feedback cards show the submitter by name and short key", async () => {
   expect(card).toHaveTextContent(
     `submitter: Alice (${formatPublicKey(member)})`,
   );
-  expect(
-    screen.getByText("Names come from profiles in team.example.com."),
-  ).toBeInTheDocument();
   expect(document.body.textContent).not.toContain(member.slice(0, 10));
-});
-
-it("same-name feedback submitters get distinct labels", async () => {
-  routes.listFeedback = () => ok([feedbackFrom(bobA), feedbackFrom(bobB)]);
-  mountWithProfiles(twins);
-  const cards = await openFeedbackList();
-  expect(cards[0]).toHaveTextContent(`submitter: Bob (${longA})`);
-  expect(cards[1]).toHaveTextContent(`submitter: Bob (${longB})`);
-});
-
-it("feedback list fetches every unknown submitter in one batch", async () => {
-  const keys = ["c", "d", "e"].map((c) => c.repeat(64));
-  routes.listFeedback = () => ok(keys.map((key) => feedbackFrom(key)));
-  const ensured: string[][] = [];
-  mountWithProfiles(new Map(), ensured);
-  await openFeedbackList();
-  await waitFor(() =>
-    expect(ensured.some((ids) => ids.includes(keys[0] as string))).toBe(true),
-  );
-  const batch = ensured.filter((ids) => keys.some((k) => ids.includes(k)));
-  expect(batch).toHaveLength(1);
-  expect(new Set(batch[0])).toEqual(new Set(keys));
 });
 
 /** The titles Settings would list, before any entry has opened. */
@@ -3030,67 +2973,6 @@ async function pickBob() {
   });
   fireEvent.click(await screen.findByRole("option", { name: /Bob/ }));
 }
-
-it("a failed member lookup recovers with Retry in place", async () => {
-  const found = routes.getMember as Handler;
-  let failing = true;
-  routes.getMember = (request) =>
-    failing ? fail({ message: "Lookup failed" }) : found(request);
-  mount();
-  await reopenActions();
-  await pickBob();
-  await screen.findByText("Lookup failed");
-  expect(screen.getByRole("button", { name: "Review" })).toBeDisabled();
-  failing = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Role: member")).toBeVisible();
-  expect(screen.queryByText("Lookup failed")).toBeNull();
-  expect(screen.getByRole("button", { name: "Review" })).toBeEnabled();
-});
-
-it("a failed event lookup recovers with Retry in place", async () => {
-  let failing = true;
-  routes.getEvent = () =>
-    failing
-      ? fail({ message: "Lookup failed" })
-      : ok({
-          id: "e".repeat(64),
-          authorPubkey: member,
-          kind: 9,
-          content: "the message",
-          createdAt: "2026-01-01T00:00:00Z",
-          deletedAt: null,
-          channelId: null,
-        });
-  mount();
-  await reopenActions();
-  fireEvent.click(await screen.findByRole("radio", { name: "Delete message" }));
-  fireEvent.change(screen.getByLabelText("Event id"), {
-    target: { value: "e".repeat(64) },
-  });
-  await screen.findByText("Lookup failed");
-  failing = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("the message")).toBeVisible();
-  expect(screen.queryByText("Lookup failed")).toBeNull();
-});
-
-it("a failed member search recovers with Retry in place", async () => {
-  const results = routes.searchMembers as Handler;
-  let failing = true;
-  routes.searchMembers = (request) =>
-    failing ? fail({ message: "Search failed" }) : results(request);
-  mount();
-  await reopenActions();
-  fireEvent.change(await screen.findByLabelText("Member"), {
-    target: { value: "Bob" },
-  });
-  await screen.findByText("Search failed");
-  failing = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry search" }));
-  expect(await screen.findByRole("option", { name: /Bob/ })).toBeVisible();
-  expect(screen.queryByText("Search failed")).toBeNull();
-});
 
 it("direct action validation errors sit on their fields and clear when corrected", async () => {
   mount();

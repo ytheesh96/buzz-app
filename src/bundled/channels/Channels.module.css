@@ -472,7 +472,9 @@
   flex: 0 0 var(--space-4);
   place-items: center;
   color: var(--text-subtle);
-  transition: transform 160ms ease-out;
+  transition:
+    transform 160ms ease-out,
+    var(--navigation-heading-hover-transition, opacity 0s);
   /* Decorative: a click lands on the summary itself, so WebKit's Tab starts
      from the heading rather than from the icon inside it. */
   pointer-events: none;

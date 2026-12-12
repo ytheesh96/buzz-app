@@ -120,6 +120,8 @@ function InboxPreviewCard({
 }) {
   const list = useChannelRoster(session.channels);
   const muted = useActivityMutes(session);
+  // This page shows activity from every conversation: hear it at once.
+  useEffect(() => session.foreground?.(), [session]);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,
     session.unread.inbox,

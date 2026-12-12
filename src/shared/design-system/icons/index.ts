@@ -359,6 +359,9 @@ import TablerTimerIcon from "@tabler/icons-react/dist/esm/icons/IconStopwatch.mj
 export const TimerIcon = defineIcon("tabler", TablerTimerIcon);
 import TablerClockIcon from "@tabler/icons-react/dist/esm/icons/IconClockHour4.mjs";
 export const ClockIcon = defineIcon("tabler", TablerClockIcon);
+
+import TablerClockUpIcon from "@tabler/icons-react/dist/esm/icons/IconClockUp.mjs";
+export const ClockUpIcon = defineIcon("tabler", TablerClockUpIcon);
 import TablerBulbIcon from "@tabler/icons-react/dist/esm/icons/IconBulb.mjs";
 export const BulbIcon = defineIcon("tabler", TablerBulbIcon);
 import TablerTerminalWindowIcon from "@tabler/icons-react/dist/esm/icons/IconTerminal2.mjs";
@@ -612,3 +615,6 @@ export const FoldIcon = defineIcon("tabler", TablerFoldIcon);
 
 import TablerCircleDottedIcon from "@tabler/icons-react/dist/esm/icons/IconCircleDotted.mjs";
 export const CircleDottedIcon = defineIcon("tabler", TablerCircleDottedIcon);
+
+import TablerSubtaskIcon from "@tabler/icons-react/dist/esm/icons/IconSubtask.mjs";
+export const SubtaskIcon = defineIcon("tabler", TablerSubtaskIcon);

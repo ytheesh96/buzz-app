@@ -304,6 +304,13 @@ function InboxList({
 }) {
   const previewId = useId();
   const list = useChannelRoster(session.channels);
+  // This page shows activity from every conversation: hear it at once.
+  useEffect(() => session.foreground?.(), [session]);
+  // Rows and filters look channels up by id on every render.
+  const channelById = useMemo(
+    () => new Map(list.channels.map((channel) => [channel.id, channel])),
+    [list.channels],
+  );
   const muted = useActivityMutes(session);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,
@@ -497,10 +504,7 @@ function InboxList({
         matchesActivity(
           item,
           activity,
-          list.channels.some(
-            (channel) =>
-              channel.id === item.channelId && channel.channelType === "dm",
-          ),
+          channelById.get(item.channelId)?.channelType === "dm",
         ),
     )
     .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
@@ -521,11 +525,13 @@ function InboxList({
   const selectedId =
     selected?.id ?? (selectedReaction ? selectedTarget?.reaction : undefined);
   // A room reclassified as a Huddle belongs to its Huddle composer, not Inbox.
-  const selectedRetired = list.channels.some(
-    (channel) =>
-      channel.id === selectedTarget?.channelId &&
-      (channel.archived || channel.huddle || channel.metadataPending),
-  );
+  const selectedChannel =
+    selectedTarget && channelById.get(selectedTarget.channelId);
+  const selectedRetired =
+    !!selectedChannel &&
+    (selectedChannel.archived ||
+      selectedChannel.huddle ||
+      selectedChannel.metadataPending);
   useEffect(() => {
     if (
       selectedTarget &&
@@ -577,10 +583,7 @@ function InboxList({
   const activityReactions = reactionFeed.items.filter(
     (item) =>
       !muted.has(item.channelId) ||
-      list.channels.some(
-        (channel) =>
-          channel.id === item.channelId && channel.channelType === "dm",
-      ),
+      channelById.get(item.channelId)?.channelType === "dm",
   );
   const candidateIds = [
     ...activityItems.slice(0, 50).map((item) => item.authorId),
@@ -685,18 +688,14 @@ function InboxList({
   const profileKey = withMentionedIds(
     [
       ...authorIds,
-      ...reactionItems.slice(0, 50).flatMap((item) =>
-        rowProfileIds(
-          {},
-          list.channels.find((entry) => entry.id === item.channelId),
+      ...reactionItems
+        .slice(0, 50)
+        .flatMap((item) => rowProfileIds({}, channelById.get(item.channelId))),
+      ...visible
+        .slice(0, 50)
+        .flatMap((item) =>
+          rowProfileIds(item, channelById.get(item.channelId)),
         ),
-      ),
-      ...visible.slice(0, 50).flatMap((item) =>
-        rowProfileIds(
-          item,
-          list.channels.find((entry) => entry.id === item.channelId),
-        ),
-      ),
     ],
     [
       ...reactionItems.slice(0, 50).map((item) => item.message),
@@ -1151,9 +1150,7 @@ function InboxList({
                         session={session}
                         profiles={profiles}
                         name={name}
-                        channel={list.channels.find(
-                          (channel) => channel.id === item.channelId,
-                        )}
+                        channel={channelById.get(item.channelId)}
                         selected={selectedId === item.id}
                         onClick={() => {
                           const target: PageTabTarget = {
@@ -1166,9 +1163,7 @@ function InboxList({
                                 }),
                                 thread: !!item.message.threadRootId,
                               },
-                              list.channels.find(
-                                (channel) => channel.id === item.channelId,
-                              ),
+                              channelById.get(item.channelId),
                             ),
                             messageId: item.message.id,
                           };
@@ -1197,9 +1192,7 @@ function InboxList({
                   );
                 }
                 const item = row.item;
-                const channel = list.channels.find(
-                  (candidate) => candidate.id === item.channelId,
-                );
+                const channel = channelById.get(item.channelId);
                 const identity = rowIdentity(item, channel, profiles, name);
                 const { sender, context } = identity;
                 const unread = hasUnread(item);
