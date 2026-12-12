@@ -1,31 +1,38 @@
-// Self-hosted Agents: the owner-only "Allow runtime schedulers" switch (#1) and today's blocked attempts (#2).
+// Self-hosted Agents: today's blocked runtime-scheduler attempts (#2). There is
+// no switch to allow them (owner decision 2026-12-12).
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import {
-  formatDenials,
-  schedulersOffered,
-  SCHEDULERS_WARNING,
-} from "./schedulers.js";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import * as schedulers from "./schedulers.js";
+import { formatDenials, RuntimeSchedulerRows } from "./schedulers.js";
+import { pluginSource } from "./test-helpers.mjs";
 
-test("the switch is offered to the owner for host agents only", () => {
-  assert.equal(schedulersOffered({ runner: "host" }, { role: "admin" }), true);
-  assert.equal(schedulersOffered({}, null), true, "host is the default runner");
-  assert.equal(
-    schedulersOffered({ runner: "docker" }, { role: "admin" }),
-    false,
-    "sandboxed agents always block",
-  );
-  assert.equal(
-    schedulersOffered({ runner: "host" }, { role: "guest" }),
-    false,
-    "guests never",
+test("no runtime scheduler switch is offered anywhere in the plugin", () => {
+  assert.equal("schedulersOffered" in schedulers, false);
+  assert.equal("SCHEDULERS_TITLE" in schedulers, false);
+  assert.doesNotMatch(
+    pluginSource("self-hosted-agents"),
+    /allowRuntimeSchedulers|Allow runtime schedulers/,
   );
 });
 
-test("the warning says what turning it on costs", () => {
-  assert.match(SCHEDULERS_WARNING, /Off by default/);
-  assert.match(SCHEDULERS_WARNING, /invisible in Buzz/);
-  assert.match(SCHEDULERS_WARNING, /restarts the agent/);
+test("the Settings row only names blocked attempts", () => {
+  const ui = {
+    PreferenceRow: ({ title, subtitle }) =>
+      React.createElement("p", null, `${title}: ${subtitle}`),
+  };
+  assert.equal(RuntimeSchedulerRows({ React, ui, denials: null }), null);
+  assert.equal(
+    renderToStaticMarkup(
+      React.createElement(RuntimeSchedulerRows, {
+        React,
+        ui,
+        denials: { tools: { schedule: { count: 2 } } },
+      }),
+    ),
+    "<p>Runtime schedulers: Blocked today: schedule ×2.</p>",
+  );
 });
 
 test("today's blocked attempts read as one line", () => {

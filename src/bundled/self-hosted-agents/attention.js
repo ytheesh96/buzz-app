@@ -4,11 +4,13 @@
 // provides the tab as `attentionTab`; this module gives it the
 // agent's record (`attention.view`), applies its edits (`attention.change`),
 // and adds the on/off switch (a self-hosted agent restarts to gain or lose its
-// tools) and a list of recent wakes on the server. Without that provider
+// tools), what the agent is waiting on (its own Claude timers, waiting.js) and
+// a list of recent wakes on the server. Without that provider
 // (Attention turned off) self-hosted agents show no Attention tab;
 // their watches and timers still run on the server.
 
 import { whileVisible } from "./visible.js";
+import { createWaiting } from "./waiting.js";
 
 export const relative = (at) => {
   if (!at) return "";
@@ -41,8 +43,9 @@ export function attentionTabFactory(ctx) {
   }
 }
 
-export function createAttention({ React, client, ctx, Icon }) {
+export function createAttention({ React, client, ctx, Icon, Btn }) {
   const h = React.createElement;
+  const { WaitingOn } = createWaiting({ React, client, ctx, Icon, Btn });
 
   function AttentionTab(props) {
     const factory = attentionTabFactory(ctx);
@@ -247,6 +250,7 @@ export function createAttention({ React, client, ctx, Icon }) {
           ),
         ),
       h(Tab, { agent: { key: agent.key } }),
+      h(WaitingOn, { pubkey }),
       view?.history.length > 0 &&
         page(
           h(

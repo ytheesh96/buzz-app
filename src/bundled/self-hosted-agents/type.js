@@ -39,25 +39,8 @@ import {
   recoveryChanged,
   useRecoveryStatus,
 } from "./recovery.js";
-import {
-  RuntimeSchedulerRows,
-  formatDenials,
-  schedulersOffered,
-} from "./schedulers.js";
+import { RuntimeSchedulerRows, formatDenials } from "./schedulers.js";
 import { createMcpSection } from "./mcp.js";
-
-/** What Settings sends for allowRuntimeSchedulers: nothing for guests; off whenever the agent can't use it. */
-const schedulersPatch = (draft, serverInfo) =>
-  serverInfo?.role === "guest"
-    ? {}
-    : {
-        allowRuntimeSchedulers:
-          schedulersOffered(draft, serverInfo) &&
-          draft.allowRuntimeSchedulers === true,
-      };
-const schedulersChanged = (draft, loaded) =>
-  (draft.allowRuntimeSchedulers === true) !==
-  (loaded.allowRuntimeSchedulers === true);
 
 export function createType({
   React,
@@ -128,14 +111,11 @@ export function createType({
   }
 
   /** One line naming the Advanced settings, for their collapsed row. */
-  function advancedSummary(draft, { serverInfo, denials }) {
-    const offered = schedulersOffered(draft, serverInfo);
+  function advancedSummary(draft, { denials }) {
     return [
       (draft.runner || "host") === "host"
         ? "Runs on host"
         : "Runs in a Docker sandbox",
-      offered &&
-        `Runtime schedulers ${draft.allowRuntimeSchedulers === true ? "allowed" : "blocked"}`,
       formatDenials(denials).replace(/\.$/, ""),
     ]
       .filter(Boolean)
@@ -510,7 +490,6 @@ export function createType({
             respondTo: s.respondTo || "owner-only",
             respondToAllowlist: parseAllowlistText(s.respondToAllowlist),
             quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
-            allowRuntimeSchedulers: s.allowRuntimeSchedulers === true,
             schedulerDenials: s.schedulerDenials ?? null,
             instructions: i.instructions,
             status: s.status,
@@ -655,8 +634,7 @@ export function createType({
         (draft.concurrency ?? DEFAULT_CONCURRENCY) !== loaded.concurrency ||
         (draft.runner || "host") !== (loaded.runner || "host") ||
         Boolean(access.respondTo) ||
-        recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery) ||
-        schedulersChanged(draft, loaded);
+        recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery);
       const qr = normalizeRecoveryDraft(draft.quotaRecovery, loaded.runtime);
       const savedRecovery = {
         ...qr,
@@ -672,7 +650,6 @@ export function createType({
             runner: draft.runner || "host",
             ...access,
             quotaRecovery: savedRecovery,
-            ...schedulersPatch(draft, serverInfo),
           });
           invalidateCatalog(pubkey);
           // Sandboxing drops a host Hermes profile on the server too.
@@ -682,9 +659,6 @@ export function createType({
               runner: draft.runner || "host",
               ...access,
               quotaRecovery: savedRecovery,
-              allowRuntimeSchedulers:
-                schedulersPatch(draft, serverInfo).allowRuntimeSchedulers ??
-                loaded.allowRuntimeSchedulers,
               ...((draft.runner || "host") !== "host" ? { profile: "" } : {}),
             },
             status,
@@ -824,7 +798,6 @@ export function createType({
                 ? {}
                 : {
                     subtitle: advancedSummary(draft, {
-                      serverInfo,
                       denials: loaded.schedulerDenials,
                     }),
                   }),
@@ -852,12 +825,7 @@ export function createType({
               h(RuntimeSchedulerRows, {
                 React,
                 ui,
-                draft,
-                disabled: !!busy,
-                serverInfo,
                 denials: loaded.schedulerDenials,
-                onChange: (allowRuntimeSchedulers) =>
-                  setDraft({ ...draft, allowRuntimeSchedulers }),
               }),
           ),
           h(ui.AgentSaveButton, {
