@@ -6,10 +6,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DotsThreeIcon, PlusIcon } from "../../shared/design-system/icons";
+import {
+  DotsThreeIcon,
+  PlusIcon,
+  XIcon,
+} from "../../shared/design-system/icons";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
@@ -30,6 +35,7 @@ import {
   envName,
   isServer,
   KEY,
+  MAX_TOOLS,
   type McpInherited,
   type McpList,
   type McpServer,
@@ -37,12 +43,14 @@ import {
   type McpTransport,
   mcpFailures,
   mcpStatus,
+  mcpToolNames,
   mcpValueNames,
   mcpValues,
   NAME,
   newSlot,
   saveMcp,
   subscribeMcpFailures,
+  TOOL,
 } from "../../features/agents/mcp-servers";
 import type { Agent, Agents, AgentType } from "../../features/agents/service";
 import styles from "./AgentEnvironment.module.css";
@@ -85,6 +93,9 @@ export type McpBackend = Readonly<{
   appliesNextSession?: boolean;
   /** Something to tell the owner about the list, shown above it. */
   notice?: string;
+  /** The names of a saved server's tools, for the Tools picker. Absent, or
+   * failing, the owner types names. */
+  toolNames?: (server: McpServer) => Promise<readonly string[]>;
 }>;
 
 /** An edited server's move from its old value slot to its new one. */
@@ -113,6 +124,8 @@ export function localMcpBackend(
     subscribeFailures: subscribeMcpFailures,
     valueNames: () => mcpValueNames(agent.pubkey),
     values: () => mcpValues(agent.pubkey),
+    // The tools its servers reported in a session on this device.
+    toolNames: async (server) => mcpToolNames(agent.pubkey)[server.name] ?? [],
     save: (next, values) =>
       saveMcp(
         agent.pubkey,
@@ -143,7 +156,30 @@ type Draft = {
   savedArgs?: readonly string[];
   keys: string;
   values: Record<string, string>;
+  /** Which tools the agent gets: every one, or the `tools` lines' only or
+   * all but. */
+  toolMode: ToolMode;
+  tools: string;
 };
+type ToolMode = "all" | "allow" | "deny";
+
+const TOOL_MODES: readonly { value: ToolMode; label: string }[] = [
+  { value: "all", label: "All tools" },
+  { value: "allow", label: "Only these tools" },
+  { value: "deny", label: "All but these tools" },
+];
+
+/** The server but its `tools`. */
+const withoutTools = ({ tools: _, ...rest }: McpServer) => rest;
+
+/** What a row says of its server's `tools`, or "" for every tool. */
+export function toolsSummary(s: McpServer) {
+  if (!s.tools) return "";
+  const names = s.tools.names.join(", ");
+  if (s.tools.mode === "allow")
+    return names ? `Tools: only ${names}` : "Tools: none";
+  return names ? `Tools: all but ${names}` : "";
+}
 
 // The environment variables section's tracks, with a column for the switch:
 // the name takes the room, Value fits the Saved pill, then on/off and ⋯.
@@ -266,6 +302,11 @@ export function AgentMcpServers({
     ].map((n) => n.toLowerCase()),
   );
   const serverOf = (d: Draft, slot: string, enabled: boolean): McpServer => {
+    // Kept as the owner left it: an edit never drops a server's tools.
+    const tools =
+      d.toolMode === "all"
+        ? {}
+        : { tools: { mode: d.toolMode, names: [...new Set(lines(d.tools))] } };
     if (d.transport !== "stdio")
       return {
         name: d.name.trim(),
@@ -274,6 +315,7 @@ export function AgentMcpServers({
         transport: "http",
         url: d.target.trim(),
         headers: lines(d.keys),
+        ...tools,
       };
     const words = splitCommand(d.target) ?? [];
     return {
@@ -289,6 +331,7 @@ export function AgentMcpServers({
           : lines(d.args)),
       ],
       env: lines(d.keys),
+      ...tools,
     };
   };
   const problem = (d: Draft) => {
@@ -306,6 +349,12 @@ export function AgentMcpServers({
     if (new Set(keys).size !== keys.length) return "A name is listed twice";
     if (d.transport === "stdio" && !splitCommand(d.target))
       return "Close the quote";
+    if (d.toolMode !== "all") {
+      const tools = lines(d.tools);
+      if (!tools.every((t) => TOOL.test(t)))
+        return "Use letters, numbers, ., :, /, -, _, * and ? in tool names";
+      if (tools.length > MAX_TOOLS) return `List at most ${MAX_TOOLS} tools`;
+    }
     if (!isServer(serverOf(d, "0".repeat(16), true)))
       return d.transport === "stdio"
         ? "Enter a command"
@@ -316,10 +365,12 @@ export function AgentMcpServers({
     const old = list.servers.find((s) => s.name === d.replacing);
     const keys = lines(d.keys);
     const typed = keys.filter((k) => d.values[k]);
+    // Which tools it offers is no part of where its values go: a change
+    // to them alone keeps the slot.
     const same =
       old &&
-      JSON.stringify(serverOf(d, old.slot, old.enabled)) ===
-        JSON.stringify(old);
+      JSON.stringify(withoutTools(serverOf(d, old.slot, old.enabled))) ===
+        JSON.stringify(withoutTools(old));
     // An edit that changes anything moves the server to a new slot, so the
     // published list never finds values meant for its old definition. Its
     // saved values follow it: read back and staged again, or, where they
@@ -384,6 +435,8 @@ export function AgentMcpServers({
           ...(s.transport === "stdio" ? { savedArgs: s.args } : {}),
           keys: keysOf(s).join("\n"),
           values: {},
+          toolMode: s.tools?.mode ?? "all",
+          tools: s.tools?.names.join("\n") ?? "",
         }
       : {
           name: "",
@@ -392,6 +445,8 @@ export function AgentMcpServers({
           args: "",
           keys: "",
           values: {},
+          toolMode: "all",
+          tools: "",
         };
   const old = draft && list.servers.find((s) => s.name === draft.replacing);
   const editor = (d: Draft) => (
@@ -485,6 +540,13 @@ export function AgentMcpServers({
           />
         );
       })}
+      <ToolsDisclosure
+        draft={d}
+        server={old}
+        backend={backend}
+        disabled={locked}
+        onChange={(next) => setDraft({ ...d, ...next })}
+      />
       {d.name && problem(d) && (
         <p className="m-0 text-caption text-subtle">{problem(d)}</p>
       )}
@@ -598,6 +660,14 @@ export function AgentMcpServers({
                     >
                       {targetOf(s)}
                     </span>
+                    {toolsSummary(s) && (
+                      <span
+                        className="truncate text-caption text-subtle"
+                        title={toolsSummary(s)}
+                      >
+                        {toolsSummary(s)}
+                      </span>
+                    )}
                     {s.enabled && failed[s.name] && (
                       <span className="text-caption text-danger">
                         Failed to start: {failed[s.name]}
@@ -733,5 +803,197 @@ export function AgentMcpServers({
         />
       )}
     </div>
+  );
+}
+
+/** Which of a server's tools the agent gets: every one, only those picked,
+ * or all but those. A saved server's known tools (`backend.toolNames`) are
+ * checkboxes; other names, and patterns with `*` and `?`, are added as
+ * chips. */
+function ToolsDisclosure({
+  draft: d,
+  server,
+  backend,
+  disabled,
+  onChange,
+}: Readonly<{
+  draft: Draft;
+  server: McpServer | undefined;
+  backend: McpBackend;
+  disabled: boolean;
+  onChange: (next: Pick<Draft, "toolMode" | "tools">) => void;
+}>) {
+  const [open, setOpen] = useState(d.toolMode !== "all");
+  const [found, setFound] = useState<readonly string[] | undefined>();
+  const [failed, setFailed] = useState<string | undefined>();
+  const [loading, setLoading] = useState(false);
+  const load = backend.toolNames;
+  // Listing can start the server (a host probes it), so only once asked.
+  const wanted = open && d.toolMode !== "all";
+  useEffect(() => {
+    if (!wanted || !server || !load) return;
+    let live = true;
+    setLoading(true);
+    setFailed(undefined);
+    setFound(undefined);
+    load(server).then(
+      (names) => {
+        if (!live) return;
+        setFound([...new Set(names)].sort());
+        setLoading(false);
+      },
+      (reason: unknown) => {
+        if (!live) return;
+        setFailed(message(reason));
+        setLoading(false);
+      },
+    );
+    return () => {
+      live = false;
+      setLoading(false);
+    };
+  }, [wanted, server, load]);
+  const picked = lines(d.tools);
+  const pick = (name: string, on: boolean) =>
+    onChange({
+      toolMode: d.toolMode,
+      tools: (on ? [...picked, name] : picked.filter((n) => n !== name)).join(
+        "\n",
+      ),
+    });
+  // Known tools are checkboxes; any other picked name, such as a wildcard,
+  // is a chip.
+  const known = found ?? [];
+  const patterns = picked.filter((n) => !known.includes(n));
+  const [typed, setTyped] = useState("");
+  const wanting = typed.trim();
+  const typedProblem = !wanting
+    ? undefined
+    : !TOOL.test(wanting)
+      ? "Use letters, numbers, ., :, /, -, _, * and ? in tool names"
+      : picked.length >= MAX_TOOLS && !picked.includes(wanting)
+        ? `List at most ${MAX_TOOLS} tools`
+        : undefined;
+  const add = () => {
+    if (!wanting || typedProblem) return;
+    if (!picked.includes(wanting)) pick(wanting, true);
+    setTyped("");
+  };
+  const summary =
+    d.toolMode === "all"
+      ? "All tools"
+      : `${d.toolMode === "allow" ? "Only" : "All but"} ${picked.length} ${
+          picked.length === 1 ? "tool" : "tools"
+        }`;
+  return (
+    <details
+      className="flex flex-col gap-2"
+      open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary className="cursor-default text-body-sm">
+        Tools <span className="text-caption text-subtle">{summary}</span>
+      </summary>
+      <div className="mt-2 flex flex-col gap-2">
+        <Select
+          label="Which tools"
+          value={d.toolMode}
+          disabled={disabled}
+          groups={[{ label: "Which tools", options: [...TOOL_MODES] }]}
+          onValueChange={(value) =>
+            onChange({ toolMode: value as ToolMode, tools: d.tools })
+          }
+        />
+        {d.toolMode !== "all" && (
+          <>
+            {loading ? (
+              <p role="status" className="m-0 text-caption text-subtle">
+                Listing its tools…
+              </p>
+            ) : known.length ? (
+              <fieldset
+                aria-label="Tools"
+                className="m-0 flex max-h-48 min-w-0 flex-col gap-1 overflow-y-auto border-0 p-0"
+              >
+                {known.map((name) => (
+                  <Checkbox
+                    key={name}
+                    size="sm"
+                    label={<span className="font-mono">{name}</span>}
+                    checked={picked.includes(name)}
+                    disabled={disabled}
+                    onCheckedChange={(on) => pick(name, on)}
+                  />
+                ))}
+              </fieldset>
+            ) : (
+              <p className="m-0 text-caption text-subtle">
+                {failed
+                  ? `Couldn't list its tools (${failed}). Add their names below.`
+                  : load
+                    ? "Its tools are listed here once the server has run. Until then, add their names."
+                    : "Add the tools' names."}
+              </p>
+            )}
+            {patterns.length > 0 && (
+              <ul
+                aria-label={known.length ? "Patterns" : "Tool names"}
+                className="m-0 flex list-none flex-wrap gap-1 p-0"
+              >
+                {patterns.map((name) => (
+                  <li key={name}>
+                    <Badge>
+                      <span className="font-mono">{name}</span>
+                      <button
+                        type="button"
+                        className="-me-1 ms-1 inline-flex cursor-default items-center border-0 bg-transparent p-0 text-subtle hover:text-primary disabled:opacity-50"
+                        aria-label={`Remove ${name}`}
+                        disabled={disabled}
+                        onClick={() => pick(name, false)}
+                      >
+                        <XIcon aria-hidden="true" className="size-3" />
+                      </button>
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={known.length ? "Add pattern" : "Add tool"}
+                controlSize="sm"
+                placeholder={
+                  known.length
+                    ? "Add a pattern, such as archive_*"
+                    : "Add a tool name or pattern, such as archive_*"
+                }
+                value={typed}
+                disabled={disabled}
+                autoCapitalize="off"
+                autoComplete="off"
+                spellCheck={false}
+                onValueChange={(value) => setTyped(value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  add();
+                }}
+              />
+              <Button
+                variant="subtle"
+                size="sm"
+                disabled={disabled || !wanting || Boolean(typedProblem)}
+                onClick={add}
+              >
+                Add
+              </Button>
+            </div>
+            {typedProblem && (
+              <p className="m-0 text-caption text-subtle">{typedProblem}</p>
+            )}
+          </>
+        )}
+      </div>
+    </details>
   );
 }
