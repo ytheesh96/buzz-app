@@ -838,7 +838,9 @@ it("an invite link opened with no identity reaches first run through the app's s
   expect(
     requests.filter((r) => r.community === relayB).map((r) => r.path),
   ).toEqual(["/", "/api/join-policy"]);
-  await user.click(screen.getByRole("button", { name: "Sign up with Builderlab" }));
+  await user.click(
+    screen.getByRole("button", { name: "Sign up with Builderlab" }),
+  );
   // The account's saved community opens the app, and the invite, with its
   // code, goes on to the join dialog as a typed invite link does.
   const dialog = await screen.findByRole("dialog", {

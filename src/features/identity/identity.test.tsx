@@ -6380,9 +6380,7 @@ it("a build with no Builderlab sign-in keeps an invite link on Enter your privat
   expect(
     await screen.findByRole("heading", { name: "Connect to your community" }),
   ).toBeVisible();
-  await user.click(
-    screen.getByRole("button", { name: "Use an existing key" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
   expect(
     await screen.findByRole("heading", { name: "Enter your private key" }),
   ).toBeVisible();
