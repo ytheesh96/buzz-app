@@ -3,7 +3,7 @@
 //! closed per event: anything not fully verified is dropped from the batch.
 use crate::identity::IdentityHost;
 use nostr::event::Event;
-use secp256k1::{schnorr::Signature, Secp256k1, XOnlyPublicKey};
+use secp256k1::{schnorr::Signature, XOnlyPublicKey};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -147,9 +147,7 @@ fn owner_attests(owner: &str, condition: &str, signature: &str, agent: &str) -> 
         return false;
     };
     let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:{condition}"));
-    Secp256k1::verification_only()
-        .verify_schnorr(&signature, &digest, &owner)
-        .is_ok()
+    secp256k1::schnorr::verify(&signature, &digest, &owner).is_ok()
 }
 
 /// Everything about the event except its encrypted content.
@@ -289,18 +287,13 @@ mod tests {
     const STRANGER: [u8; 32] = [5; 32];
 
     fn pair(secret: [u8; 32]) -> Keypair {
-        Keypair::from_secret_key(
-            &Secp256k1::signing_only(),
-            &secp256k1::SecretKey::from_byte_array(secret).unwrap(),
-        )
+        Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(secret).unwrap())
     }
     fn hex_of(secret: [u8; 32]) -> String {
         pair(secret).x_only_public_key().0.to_string()
     }
     fn schnorr(secret: [u8; 32], digest: &[u8]) -> String {
-        Secp256k1::signing_only()
-            .sign_schnorr_no_aux_rand(digest, &pair(secret))
-            .to_string()
+        secp256k1::schnorr::sign_no_aux_rand(digest, &pair(secret)).to_string()
     }
     fn auth_with_condition(
         signer: [u8; 32],
@@ -335,7 +328,7 @@ mod tests {
             serde_json::to_vec(&json!([0, pubkey, created, kind, tags, content])).unwrap(),
         );
         json!({
-            "id": format!("{hash:x}"), "pubkey": pubkey, "created_at": created,
+            "id": hex::encode(hash), "pubkey": pubkey, "created_at": created,
             "kind": kind, "tags": tags, "content": content, "sig": schnorr(secret, &hash)
         })
     }
