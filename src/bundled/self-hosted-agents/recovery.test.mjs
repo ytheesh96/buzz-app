@@ -644,19 +644,15 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   assert.match(r.text(), /Try primary now/);
   assert.match(r.text(), /Parallel conversations/);
   assert.match(r.text(), /Who can talk to this agent/);
-  assert.doesNotMatch(
-    r.text(),
-    /Sandbox runner|Allow runtime schedulers/,
-    "Advanced starts collapsed",
-  );
-  assert.match(
-    r.text(),
-    /Runs on host · Runtime schedulers blocked/,
-    "and names what it holds",
-  );
+  assert.doesNotMatch(r.text(), /Sandbox runner/, "Advanced starts collapsed");
+  assert.match(r.text(), /Runs on host/, "and names what it holds");
   await r.click("Show");
   assert.match(r.text(), /Sandbox runner/);
-  assert.match(r.text(), /Allow runtime schedulers/);
+  assert.doesNotMatch(
+    r.text(),
+    /runtime schedulers/i,
+    "no runtime scheduler switch (owner decision 2026-12-12)",
+  );
   assert.doesNotMatch(
     r.text(),
     /Isolation & access/,
@@ -683,7 +679,13 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     false,
     "unchanged access is not sent",
   );
-  for (const key of ["runtime", "model", "effort", "profile"])
+  for (const key of [
+    "runtime",
+    "model",
+    "effort",
+    "profile",
+    "allowRuntimeSchedulers",
+  ])
     assert.equal(key in saved, false, `Settings never sends ${key}`);
 });
 
