@@ -1062,6 +1062,7 @@ function InboxList({
       {canRead && (
         <MarkAllReadButton
           session={session}
+          layout="inline"
           items={activityUnread(inbox, muted)}
         />
       )}

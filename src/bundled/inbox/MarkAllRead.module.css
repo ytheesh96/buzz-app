@@ -1,8 +1,8 @@
-/* Laid out like the card's Unread only switch: control on top, caption below. */
+/* Laid out like the Unread switch beside it: see the stacked and inline
+   variants. */
 .markAll {
   display: flex;
   flex: 0 0 auto;
-  flex-direction: column;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1);
@@ -10,13 +10,26 @@
   border-radius: var(--radius-sm);
   background: none;
   color: var(--text-subtle);
+  font: inherit;
   cursor: pointer;
 }
 
-.markAll:hover:not(:disabled) {
+/* Card: icon on top, caption below, like Unread only. */
+.stacked {
+  flex-direction: column;
+}
+
+/* Page toolbar: icon and label on one line, like Unread. */
+.inline {
+  flex-direction: row;
+  white-space: nowrap;
+}
+
+.inline span {
   color: var(--text-standard);
 }
 
+.markAll:hover:not(:disabled),
 .markAll:hover:not(:disabled) span {
   color: var(--text-standard);
 }

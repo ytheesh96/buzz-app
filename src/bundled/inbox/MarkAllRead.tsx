@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
-import { ChecksIcon } from "../../shared/design-system/icons";
+import { EnvelopeOpenIcon } from "../../shared/design-system/icons";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { hasUnread } from "./InboxRow";
 import { activityConversation } from "./useActivityMutes";
@@ -50,12 +50,16 @@ export async function markActivityRead(
 }
 
 /** Activity's "Mark all as read": shown while something is unread and read
- * sync is available. */
+ * sync is available. It uses each row's Mark as read icon, laid out like the
+ * Unread switch beside it: stacked over a caption in the card, inline on the
+ * page's toolbar. */
 export function MarkAllReadButton({
   session,
   items,
+  layout = "stacked",
 }: {
   session: RelaySession;
+  layout?: "stacked" | "inline";
   /** The unread rows to read, as `activityUnread` returns them. */
   items: readonly InboxItem[];
 }) {
@@ -66,7 +70,7 @@ export function MarkAllReadButton({
   return (
     <button
       type="button"
-      className={styles.markAll}
+      className={`${styles.markAll} ${styles[layout]}`}
       disabled={pending}
       aria-busy={pending || undefined}
       onClick={() => {
@@ -77,8 +81,14 @@ export function MarkAllReadButton({
           .finally(() => setPending(false));
       }}
     >
-      <ChecksIcon size={16} aria-hidden="true" />
-      <span className="text-caption text-subtle">Mark all as read</span>
+      <EnvelopeOpenIcon size={16} aria-hidden="true" />
+      <span
+        className={
+          layout === "stacked" ? "text-caption text-subtle" : undefined
+        }
+      >
+        Mark all as read
+      </span>
     </button>
   );
 }
