@@ -47,6 +47,7 @@ import {
 import { withMentionedIds } from "../../features/messages/PreviewText";
 import { activityConversation, useActivityMutes } from "./useActivityMutes";
 import { inboxTarget } from "./route";
+import { MarkAllReadButton, readActivityRow } from "./MarkAllRead";
 import type { InboxItem } from "../../features/relay/inbox";
 import listRowStyles from "../../features/messages/MessageListRow.module.css";
 import styles from "./InboxPreview.module.css";
@@ -55,16 +56,6 @@ import styles from "./InboxPreview.module.css";
 const maxRows = 50;
 /** The card's own Unread only choice, separate from the Activity page filters. */
 const unreadOnlyKey = "inbox:preview-unread-only";
-
-/** The row's explicit read, as Activity's Mark as read saves it. */
-async function readRow(session: RelaySession, item: InboxItem) {
-  if (item.target.kind === "channel")
-    await session.unread.prepareChannelRead(item.channelId)();
-  else if (item.timeline)
-    await session.unread.markTimelineRead(item.channelId, item.messageIds);
-  // One intent across its steps: a newer Mark as unread stops the rest.
-  else await session.unread.markReadThrough(item.readThrough);
-}
 
 /** Recent activity, shown while the pointer rests on the sidebar's Activity row. */
 export function InboxPreview({
@@ -286,7 +277,7 @@ function InboxPreviewCard({
     const index = order.indexOf(item.id);
     setReading((current) => new Set(current).add(item.id));
     try {
-      await readRow(session, item);
+      await readActivityRow(session, item);
     } catch {
       notify("Couldn't mark as read", "error");
     } finally {
@@ -379,6 +370,11 @@ function InboxPreviewCard({
       unreadOnly={unreadOnly}
       onUnreadOnlyChange={setUnreadOnly}
       unreadOnlyRef={unreadOnlyControl}
+      action={
+        canRead && (
+          <MarkAllReadButton session={session} layout="icon" items={unread} />
+        )
+      }
     >
       {failure && (
         <div className={styles.notice} role="alert">
@@ -497,7 +493,7 @@ function InboxPreviewCard({
   );
 }
 
-/** The card's frame: title and Unread only above, Open Activity below. */
+/** The card's frame: title, Mark all as read and Unread only above, Open Activity below. */
 function Card({
   navigator,
   close,
@@ -505,6 +501,7 @@ function Card({
   unreadOnly,
   onUnreadOnlyChange,
   unreadOnlyRef,
+  action,
   children,
 }: PagePreviewProps & {
   navigator: Navigation;
@@ -512,6 +509,8 @@ function Card({
   unreadOnly?: boolean;
   onUnreadOnlyChange?: (value: boolean) => void;
   unreadOnlyRef?: RefObject<HTMLElement | null>;
+  /** Mark all as read, beside Unread only. */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const switchId = useId();
@@ -527,6 +526,7 @@ function Card({
             {summary ?? " "}
           </p>
         </div>
+        {action}
         <div className={styles.toggle}>
           <Switch
             ref={unreadOnlyRef}

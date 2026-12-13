@@ -20,6 +20,7 @@ import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
 import { InboxPreview } from "./InboxPreview";
 import { apply } from "./index";
+import { activityCount } from "../../features/relay/inbox";
 import { huddleDescription } from "../../features/huddle/lifecycle";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { writeView } from "../../shared/view-state";
@@ -706,6 +707,72 @@ it("keeps Unread only to the card and offers recent activity once caught up", as
   fireEvent.click(screen.getByRole("button", { name: "Show recent activity" }));
   await waitFor(() => expect(previewRows()).toHaveLength(3));
   expect(unreadOnly()).not.toBeChecked();
+});
+
+it("marks every Activity conversation read from the card, leaving ordinary channel backlog unread", async () => {
+  const h = fixture({ withDm: true, withSolo: true });
+  // Ordinary channel backlog: not Activity, so Mark all as read leaves it.
+  const backlog = message(h.alice, "room", "Plain channel chatter", 23);
+  h.addEvent(backlog);
+  act(() => h.emit([backlog]));
+  render(previewAt(h), { wrapper: ToastProvider });
+  await waitFor(() => expect(previewRows()).toHaveLength(4));
+  expect(screen.getByText(/^4 unread/)).toBeInTheDocument();
+  // The rows' Mark as read icon button, with the same tooltip and name.
+  const markAll = screen.getByRole("button", { name: "Mark all as read" });
+  expect(markAll).toHaveTextContent(/^$/);
+  expect(markAll.querySelector("svg")).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Tab" });
+  act(() => markAll.focus());
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Mark all as read",
+  );
+  fireEvent.click(markAll);
+  expect(await screen.findByText("Nothing unread")).toBeInTheDocument();
+  // Nothing left to read: the action goes until something is unread again.
+  expect(
+    screen.queryByRole("button", { name: "Mark all as read" }),
+  ).not.toBeInTheDocument();
+  expect(h.journal()?.state.frontiers.room).toBeUndefined();
+  expect(
+    h.session.unread
+      .inbox()
+      .items.some((item) => item.messageIds.includes(backlog.id)),
+  ).toBe(false);
+});
+
+it("says when the card's Mark all as read fails, keeps the failed row unread, and reads it on a second try", async () => {
+  const h = fixture({ withDm: true });
+  render(previewAt(h), { wrapper: ToastProvider });
+  await waitFor(() => expect(previewRows()).toHaveLength(3));
+  // One save fails; the other rows still read.
+  h.failSave();
+  const markAll = () =>
+    screen.getByRole("button", { name: "Mark all as read" });
+  fireEvent.click(markAll());
+  expect(
+    await screen.findByText("Couldn't mark everything as read"),
+  ).toBeInTheDocument();
+  await waitFor(() => expect(markAll()).toBeEnabled());
+  expect(screen.getByText(/^1 unread/)).toBeInTheDocument();
+  fireEvent.click(markAll());
+  expect(await screen.findByText("Nothing unread")).toBeInTheDocument();
+});
+
+it("marks everything Activity counts read from the page, whatever its filters show", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view, { wrapper: ToastProvider });
+  await screen.findByText("Please review this");
+  // Mentions shows one row; the action still clears the badge's three.
+  await chooseFilter("Mentions");
+  expect(activityCount(h.session.unread.inbox(), new Set())).toBe(3);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  await waitFor(() =>
+    expect(activityCount(h.session.unread.inbox(), new Set())).toBe(0),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Mark all as read" }),
+  ).not.toBeInTheDocument();
 });
 
 it("keeps keyboard focus in the card after its Mark as read, down to Unread only once the list empties", async () => {

@@ -28,6 +28,8 @@
 .headerCopy {
   display: flex;
   flex-direction: column;
+  /* Takes the free space, so Mark all as read sits beside Unread only. */
+  margin-inline-end: auto;
   min-width: 0;
 }
 
@@ -36,10 +38,9 @@
   margin: 0;
 }
 
+/* Shown in full: a long summary wraps rather than truncating. */
 .summary {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .toggle {
