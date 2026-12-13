@@ -149,7 +149,7 @@ test("the client service shares one list, and closing it stops loads", async (t)
   const { settle } = setup(t);
   const calls = [];
   const owner = createClientService({
-    call: async (method, params, options) => {
+    call: async (method, _params, options) => {
       calls.push({ method, options });
       return { agents: [] };
     },
