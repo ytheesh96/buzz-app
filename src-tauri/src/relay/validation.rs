@@ -1184,6 +1184,19 @@ mod tests {
                 &format!(":{}:", "a".repeat(64)),
                 vec![tag(&["h", CHAN]), tag(&["e", &a])],
             ),
+            // A tap-to-choose pick: the option's label, naming the option.
+            ev(
+                7,
+                NOW,
+                "Merge it and publish the release tonight",
+                vec![
+                    tag(&["e", &a]),
+                    tag(&["p", &b]),
+                    tag(&["h", CHAN]),
+                    tag(&["choice", "tonight"]),
+                    tag(&["client-id", CLIENT]),
+                ],
+            ),
             ev(
                 40003,
                 NOW,

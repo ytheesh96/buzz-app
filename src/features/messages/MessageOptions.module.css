@@ -35,7 +35,7 @@
   cursor: default;
 }
 .row > button[data-option-dimmed] {
-  opacity: 0.55;
+  opacity: 0.8;
 }
 @media (forced-colors: active) {
   .row > button[data-option-chosen] {
