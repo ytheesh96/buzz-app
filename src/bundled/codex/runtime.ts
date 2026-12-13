@@ -3,7 +3,6 @@ import { ownerInstructions } from "../../features/agent-harness/plugin-instructi
 import {
   ProjectSource,
   NO_PROJECT,
-  type Project,
 } from "../../features/agent-harness/project";
 import {
   COMMUNITY_SESSION,
@@ -24,16 +23,12 @@ import type { CodexHome } from "./launcher";
 import { nativeHookState } from "./hooks";
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
 import type { WorkOutcome } from "../../features/agents/local-activity";
-import type { AgentProtection } from "../../features/agent-protection/service";
 import { nativeProtectionBridge } from "../../features/agent-protection/native-bridge";
 import {
   mentionAuthority,
   workflowOf,
 } from "../../features/agents/owner-attestation";
-import {
-  type ConversationWake,
-  turnOf,
-} from "../../features/agent-harness/plugin-wake";
+import { turnOf } from "../../features/agent-harness/plugin-wake";
 import { compactAt } from "../../features/agents/compact-at";
 import { routeFor } from "../../features/agents/model-routes";
 import {
@@ -41,9 +36,8 @@ import {
   sectionsKey,
   sectionUpdates,
   startedSections,
-  type StartedSections,
 } from "../../features/agent-harness/sections/compose";
-import { type Facts, LAYOUT } from "../../features/agent-harness/sections";
+import { LAYOUT } from "../../features/agent-harness/sections";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
 import { hasOwnEnv } from "../agents/agent-env";
 import { type AgentReads, workflowMarked } from "../../features/agents/reads";
@@ -79,7 +73,6 @@ import type { EventData } from "../../features/relay/events";
 import { CREDENTIAL_ENV } from "../../features/host/service";
 import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
-import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
@@ -91,7 +84,6 @@ import {
   referencedFolders,
   referencedSkills,
 } from "../../features/agent-harness/referenced-folders";
-import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import {
   abortable as readUntilAborted,
   MemoryReads,
@@ -109,7 +101,6 @@ import {
   type AddedTool,
   addedKey,
   callSessionTool,
-  sessionHint,
   sessionTools,
   turnNote,
 } from "../../buzz-mcp/session-tools";
@@ -137,7 +128,6 @@ import {
   sessionPlace,
   turnContext,
   turnInput,
-  type Conversation,
 } from "./prompt";
 import {
   AppServer,
@@ -167,7 +157,6 @@ import {
   REMOTE_UNATTRIBUTED,
   threadConfig,
   unattributed,
-  type CodexGateway,
   type CodexRoute,
   type CodexRoutes,
   type ProviderConfig,
@@ -176,504 +165,67 @@ import {
   codexTools,
   EMPTY_LIST,
   type McpInherited,
-  type McpList,
-  mcpFailureNote,
   mcpToolNames,
   mcpValues,
   mcpPaused,
-  reportMcpFailures,
   startList,
-  untilMcpSettled,
   valuesOf,
 } from "../../features/agents/mcp-servers";
-
-const scopedKey = (scope: Config["scope"], channel: string, root?: string) =>
-  JSON.stringify([
-    scope === "community" ? COMMUNITY_SESSION : channel,
-    scope === "thread" && root ? root : "channel",
-  ]);
-
-type Request = {
-  current?: () => boolean;
-  /** Settles once Codex accepts or refuses this request's steer. */
-  steering?: Promise<void>;
-  unaddressed?: Pick<StandaloneTurn, "prompt" | "signal">;
-  /** The agent's community and owner, as `origin:viewer`. */
-  scope: string;
-  event?: EventData;
-  /** Publish/activity root; unlike toolRoot, retained in DMs. */
-  replyRoot?: string;
-  sourceRoot?: string;
-  agent: AgentHandle;
-  settings: Config;
-  conversation: Conversation;
-  /** Presentation scope, independent of the harness session and reply routing. */
-  activityScope: string;
-  /** A plugin's wake, for which `event` is its local anchor. */
-  wake?: ConversationWake;
-  wakeText?: Delivery["wakeText"];
-  /** Latest request's thread, independent of session scope; absent in DMs. */
-  toolRoot?: string;
-  /** The agent's team sections, if it is on a team. */
-  team: string;
-  session?: Delivery["session"];
-  sessionContext?: string;
-  invocationContext?: string;
-  /** The Solo chat's workspace Canvas section, if it has one. */
-  project?: string;
-  /** `project` for a turn that works where `worksElsewhere` says. */
-  projectAt?: (elsewhere: boolean) => string | undefined;
-  canvas?: Project;
-  solo?: boolean;
-  /** The model and effort the owner picked for this turn. */
-  model?: string;
-  effort?: string;
-  /** Chooses them as the turn this request starts begins
-   * (`Delivery.route`); one that steers asks nothing. */
-  route?: Delivery["route"];
-  /** The synced settings in `settings`. */
-  synced?: Delivery["synced"];
-  /** Called once a final send answers this request, or one steered after it
-   * (in its conversation, for a community session), a steering rejection is
-   * posted in its place, or the turn ends normally.
-   * `stopped` is that the owner's interrupt ended the turn. */
-  answered: (stopped?: boolean) => void;
-  /** A failed final delivery stays pending until this request gets a reply. */
-  finalDelivery?: Error | true;
-  step?: (tool: string, target?: string, origin?: "buzz") => void;
-  action?: Delivery["action"];
-  acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
-  accepted?: () => void;
-  superseded?: () => void;
-  /** Takes a title for a new Solo chat; see `Delivery.named`. */
-  named?: (title: string) => void;
-  failActivity(reason: string): void;
-  /** Given again after a reload stopped its turn partway. */
-  resumed?: true;
-  /** Notes plugins left for this turn, taken when its input is first built:
-   * one that fails or is cancelled before then leaves them for the next. */
-  notes?: readonly string[];
-  /** The membership's gateway route and this delivery's context, frozen at
-   * dispatch; used when Codex's own configuration routes to the gateway. */
-  gateway?: CodexGateway;
-  /** Why a wake ran without the gateway, for its Activity status. */
-  gatewayFallback?: Delivery["gatewayFallback"];
-};
-type TextRequest = Request & { event: EventData; adopted?: never };
-/** `at` is when the binding last took in a message or ended a turn; bindings
- * saved before it existed have none. `tools` is the `addedKey` of the
- * thread's tools, absent when plugins added none. `protection` is the
- * `stateKey` of the protection the thread ran under, absent when unprotected;
- * only a run under the same state resumes it. */
-type Saved = {
-  threadId: string;
-  workspace: string;
-  at?: number;
-  tools?: string;
-  /** A lost first-turn response must not be treated as an empty session. */
-  pending?: true;
-  protection?: string;
-  /** The base sections the thread started with, which it keeps: a turn is
-   * sent the ones that differ now. `shown` is the `key` of the sections its
-   * saved prompt last showed. A thread from before they were kept has none. */
-  sections?: StartedSections & { shown?: string };
-  /** The Buzz session of a thread that has run through the agent gateway;
-   * a later gateway turn of the thread continues it. A thread resumes in
-   * either mode: each resume sets, or drops, the Buzz headers. */
-  gateway?: GatewayBinding;
-};
-type Active = {
-  /** The server this turn runs on; steering must reach the same process. */
-  rpc: AppServer;
-  threadId?: string;
-  turnId?: string;
-  ready: Promise<void>;
-  released: Promise<void>;
-  nativeCompleted?: Promise<string>;
-  /** A native spoken turn keeps the room as its default tool destination. */
-  adoptedVoice?: true;
-  steeredVoice?: true;
-  restoringVoicePolicy?: Promise<void>;
-  voiceRetirement?: Promise<void>;
-  rejectedSpeech?: Promise<void>;
-  steering: Promise<void>;
-  reply: Request;
-  finished: boolean;
-  /** The owner stopped it, so its interruption is not reported. */
-  stopped?: boolean;
-  /** The one interrupt every Stop of this turn shares. */
-  stopping?: Promise<void>;
-  /** What the turn runs on, once resolved; a differing pick queues a turn. */
-  model?: string;
-  effort?: string;
-  workspace: string;
-  /** Whether it works elsewhere, which its Canvas states the rule from. */
-  elsewhere?: boolean;
-  signal: AbortSignal;
-  tools: AbortController;
-  /** Every request this turn has taken in, the first and each steered one. */
-  requests: Request[];
-  /** Latest acknowledged mention per Buzz thread; independent of session scope. */
-  activity: Map<string, Request>;
-  /** Steered input may not have been consumed by the running inference yet. */
-  actionAmbiguous?: boolean;
-  /** Gateway compatibility for steering under the turn's frozen headers. */
-  gateway?: string | undefined;
-};
-/** A watch or timer turn on an ephemeral thread of its own. Its tools have
- * no default destination and it answers no request. */
-type Once = {
-  threadId?: string;
-  turnId?: string;
-  finished: boolean;
-  signal: AbortSignal;
-  workspace: string;
-  agent: AgentHandle;
-  scope: string;
-  /** Settles once the turn has ended and let go of its thread. */
-  released: Promise<void>;
-};
-/** A queued turn that later messages join once it starts. */
-type Next = {
-  request: TextRequest;
-  began: Promise<Active | undefined>;
-  active?: Active;
-  steering: Promise<void>;
-  begin: (active?: Active) => void;
-};
-type Lane = {
-  tail: Promise<void>;
-  /** Turns waiting on `tail` to start. */
-  queued: Next[];
-  /** Messages behind a turn, each steered or queued in arrival order. */
-  steering: Promise<void>;
-  /** How many of them are still being placed. */
-  behind: number;
-  active?: Active;
-  voice?: {
-    loaded: Loaded;
-    signal: AbortSignal;
-    restore(): Promise<void>;
-    rejectedSpeechClosing?: Promise<void>;
-    /** Set by `end` to the seat's close: typed work queued before it takes
-     * no seat, and a new seat opens after it. */
-    ending?: Promise<void>;
-    /** Ends the seat, and tells its owner why. */
-    end(error: Error): void;
-  };
-  voiceOpening?: true;
-};
-type Entry = {
-  project: ProjectSource;
-  storageKey: string;
-  abort: AbortController;
-  /** Settles once the same agent's previous run has let go of its threads. */
-  after: Promise<void>;
-  lanes: Map<string, Lane>;
-  saved: Record<string, Saved>;
-  /** Standalone turns now running, for their tool calls to find. */
-  onces: Set<Once>;
-  /** Requests delivered and not yet taken into a turn, nor ended. */
-  waiting: Set<Request>;
-};
-
-/** The community request a send answers: the one its ID names, else the one
- * at its explicit destination, else a wake with no destination of its own.
- * An unknown ID needs an explicit destination. */
-function addressed(
-  args: Record<string, unknown>,
-  answering: readonly Request[],
-  strict: boolean,
-  place: Place,
-) {
-  const id =
-    typeof args.request === "string" ? args.request.trim().toLowerCase() : "";
-  const named = id && answering.find((pending) => pending.event?.id === id);
-  if (named) return named;
-  const channel =
-    typeof args.channel === "string" ? args.channel : place.channel;
-  if (typeof channel !== "string") {
-    if (id && strict)
-      throw new Error(
-        `Request ${id} is not part of this turn. Pass channel, and reply for a thread, to say where this goes.`,
-      );
-    return undefined;
-  }
-  const scope = place.thread ?? channel;
-  return (
-    answering.find(
-      (pending) =>
-        pending.conversation.channelId === channel &&
-        pending.activityScope === scope,
-    ) ??
-    answering.find((pending) => pending.unaddressed) ??
-    null
-  );
-}
-
-type Place = { channel?: string; thread?: string };
-
-/** Where a send's `reply` or `parent` posts: a reply to any message in a
- * thread is in the thread, and a subthread in its parent's channel, as the
- * tools post them. */
-async function placeOf(
-  agent: AgentHandle,
-  args: Record<string, unknown>,
-  answering: readonly Request[],
-): Promise<Place> {
-  const id = [args.reply, args.parent]
-    .find((id): id is string => typeof id === "string")
-    ?.trim()
-    .toLowerCase();
-  if (!id) return {};
-  // A reply to a request's own message, or in its thread, answers it there,
-  // a DM's at its top level included.
-  const known = answering.find(
-    ({ activityScope, event }) => activityScope === id || event?.id === id,
-  );
-  if (known)
-    return {
-      channel: known.conversation.channelId,
-      thread: known.activityScope,
-    };
-  const [event] = await agent.query([{ ids: [id], limit: 1 }]).catch(() => []);
-  if (!event) return { thread: id };
-  const channel = event.tags.find(([name]) => name === "h")?.[1];
-  return {
-    ...(channel ? { channel } : {}),
-    thread: threadReference(event)?.rootId ?? event.id,
-  };
-}
-
-/** The conversation's lane. A new community lane waits for every other lane. */
-function laneFor(entry: Entry, key: string, community: boolean) {
-  let lane = entry.lanes.get(key);
-  if (!lane) {
-    lane = {
-      tail: community
-        ? Promise.all([
-            entry.after,
-            ...[...entry.lanes.values()].map((other) => other.tail),
-          ]).then(() => {})
-        : entry.after,
-      queued: [],
-      steering: Promise.resolve(),
-      behind: 0,
-    };
-    entry.lanes.set(key, lane);
-  }
-  return lane;
-}
-
-type Loaded = Awaited<ReturnType<CodexRuntime["loadThread"]>>;
-type Server = {
-  protection?: AgentProtection;
-  /** On the shared server: the agents it was chosen for, each once, when it
-   * started their work. An agent stays on it until it retires or it exits. */
-  routed?: Set<AgentKey>;
-  rpc: AppServer;
-  opening: Promise<AppServer>;
-  /** Threads this process has loaded, and the agent, by key, each belongs to. */
-  threads: Map<string, AgentKey>;
-  /** Starts a turn of a thread. What it returns takes why the provider refused
-   * that turn's model input, if it said. */
-  explainer?(threadId: string): () => string | undefined;
-};
-type Startup = {
-  servers: Map<string, Readonly<{ status: string; error: string | null }>>;
-  /** The agent's own servers it started with, once its agent is known. */
-  expected?: readonly string[];
-  /** Reports the thread's failures, once its agent is known. */
-  report?: () => Readonly<Record<string, string>>;
-  waited?: boolean;
-};
-/** Each app-server's threads' MCP servers as they start, from the moment it
- * says, which can be before `thread/start` answers. */
-const startups = new WeakMap<AppServer, Map<string, Startup>>();
-/** Keeps each thread's MCP server startup, from app-server's own push
- * messages: asking it for status starts failed servers again. */
-function watchMcpStartup(rpc: AppServer) {
-  const startup = new Map<string, Startup>();
-  startups.set(rpc, startup);
-  rpc.onMessage(({ method, params }) => {
-    if (method !== "mcpServer/startupStatus/updated") return;
-    const { threadId, name, status, error } = (params ?? {}) as Record<
-      string,
-      unknown
-    >;
-    if (typeof threadId !== "string" || typeof name !== "string") return;
-    if (typeof status !== "string") return;
-    const thread: Startup = startup.get(threadId) ?? { servers: new Map() };
-    startup.set(threadId, thread);
-    thread.servers.set(name, {
-      status,
-      error: typeof error === "string" ? error : null,
-    });
-    thread.report?.();
-  });
-}
-/** Releases a thread, and what it knew of its servers: a resume starts
- * them again. */
-function releaseThread(rpc: AppServer, threadId: string) {
-  startups.get(rpc)?.delete(threadId);
-  // A status pushed while it unsubscribes would bring the entry back.
-  return rpc
-    .releaseThread(threadId)
-    .finally(() => startups.get(rpc)?.delete(threadId));
-}
-const failedOf = (thread: Startup) =>
-  Object.fromEntries(
-    [...thread.servers]
-      .filter(([, s]) => s.status === "failed")
-      .map(([name, s]) => [name, s.error ?? "unknown error"]),
-  );
-/** Has a thread report its agent's failed servers from now on. */
-function bindStartup(
-  rpc: AppServer,
-  threadId: string,
-  agent: string,
-  { list, values }: Readonly<{ list: McpList; values: Record<string, string> }>,
-) {
-  const known = startups.get(rpc);
-  const startup: Startup = known?.get(threadId) ?? { servers: new Map() };
-  known?.set(threadId, startup);
-  startup.expected = list.servers.map((s) => s.name);
-  startup.report = () =>
-    reportMcpFailures(agent, list, failedOf(startup), values);
-  startup.report();
-}
-/** A turn's context of the thread's failed servers. Its first turn waits,
- * briefly, for them to start, so the agent hears of one that failed. */
-async function mcpContext(
-  rpc: AppServer,
-  threadId: string,
-  signal: AbortSignal,
-) {
-  const startup = startups.get(rpc)?.get(threadId);
-  if (!startup) return {};
-  const expected = startup.expected ?? [];
-  if (expected.length && !startup.waited) {
-    await untilMcpSettled(
-      () =>
-        expected.some(
-          (name) =>
-            (startup.servers.get(name)?.status ?? "starting") === "starting",
-        ),
-      signal,
-    );
-    startup.waited = true;
-  }
-  const note = mcpFailureNote(startup.report?.() ?? {});
-  return note ? { "buzz.mcp": { kind: "application", value: note } } : {};
-}
-export type SessionView = { key: string; status: string; detail: string };
-/** A saved binding, newest first, for the owner's transcript list, with the
- * channel's name and kind when this community lists it. */
-export type SavedConversation = Partial<ChannelLabel> & {
-  key: string;
-  channelId: string;
-  community?: true;
-  root?: string;
-  threadId: string;
-  at?: number;
-};
-/** How long a stopped turn's shells are looked for, and how often. Codex hands
- * one over about 50ms after the turn ends. */
-const STOP_LINGER_MS = 1_000;
-// An acknowledged interrupt may never produce its completion notification.
-const INTERRUPTED_TURN_COMPLETION_MS = 30_000;
-const LINGER_POLL_MS = 100;
-/** The binding a run under `protection` may resume: threads never cross
- * protection state keys, protected or not. */
-const resumable = (
-  saved: Saved | undefined,
-  protection: Pick<AgentProtection, "stateKey"> | undefined,
-) => (saved?.protection === protection?.stateKey ? saved : undefined);
-/** What picks a thread's base sections: `home` is the agent's workspace when
- * the thread runs in a folder of the conversation's own. */
-const baseFacts = (
-  settings: Config,
-  home?: string,
-  place?: Facts["place"],
-): Facts => ({
-  scope: settings.scope,
-  ownFolder: home,
-  place,
-});
-const input = (text: string) => [{ type: "text", text, text_elements: [] }];
-/** Codex's own small model for titles, and its title rules. */
-const TITLE_MODEL = "gpt-5.6-luna";
-const TITLE_SCHEMA = {
-  type: "object",
-  properties: { title: { type: "string", minLength: 1, maxLength: 36 } },
-  required: ["title"],
-  additionalProperties: false,
-};
-const titlePrompt = (text: string) =>
-  `Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.\n\nUser prompt:\n${[...text].slice(0, 800).join("")}`;
-const message = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
-/** A failed turn's error as Codex reports it on `turn/completed`. */
-type TurnError = { message?: string; codexErrorInfo?: unknown };
-/** A Codex turn that ended failed, keeping Codex's error. */
-class TurnFailed extends Error {
-  constructor(readonly turnError: TurnError) {
-    super(turnError.message ?? "Codex turn failed");
-  }
-}
-/** Whether the provider refused the thread's request itself. Codex resends
- * the whole thread each turn, so the same history fails the same way and only
- * a fresh thread recovers. Codex 0.171.0 reports an HTTP 400 with an error
- * code it doesn't know as `InvalidRequest`, which `protocol/src/error.rs` maps
- * to `other`, not `badRequest`; until Codex maps it, the provider's
- * `invalid_request_error` in the message marks it. */
-export function shouldResetCodexThread(turnError: TurnError) {
-  const info = turnError.codexErrorInfo;
-  if (info === "badRequest") return true;
-  return (
-    info === "other" &&
-    (turnError.message ?? "").includes("invalid_request_error")
-  );
-}
-/** Puts back the notes a request took, for a turn that never took it in. */
-function restoreNotes(request: Request) {
-  if (!request.notes || !request.agent.restoreNotes) return;
-  request.agent.restoreNotes(
-    request.conversation.channelId,
-    request.notes,
-    request.conversation.root,
-  );
-  delete request.notes;
-}
-/** The note at the end of a request's turn input, if any. */
-function noteOf(request: Request) {
-  request.notes ??=
-    request.agent.notes?.(
-      request.conversation.channelId,
-      request.conversation.root,
-    ) ?? [];
-  const notes = [
-    request.sessionContext,
-    request.invocationContext,
-    request.resumed ? RESUMED_PROMPT : undefined,
-    ...request.notes,
-    turnNote(
-      request.agent,
-      request.conversation.channelId,
-      request.conversation.root,
-      request.settings.scope === "community",
-    ),
-  ].filter(Boolean);
-  return notes.length ? notes.join("\n\n") : undefined;
-}
-function textOf(event: EventData, name: string) {
-  let text = event.content.trim().replace(/^🤖\s+/, "");
-  if (text.startsWith(`@${name}`)) text = text.slice(name.length + 1).trim();
-  return text;
-}
-
-/** A turn's run returns once Codex has it, so this bounds only the hand-over. */
-export const HANDOVER_MS = 2 * 60_000;
+import type {
+  Entry,
+  Server,
+  SessionView,
+  SavedConversation,
+  Request,
+  Saved,
+  Active,
+  Loaded,
+  TextRequest,
+  Once,
+  Lane,
+  Next,
+} from "./runtime-types";
+import {
+  EMPTY,
+  scopedKey,
+  resumable,
+  continueSession,
+  message,
+  laneFor,
+  HANDOVER_MS,
+  gatewayMark,
+  input,
+  noteOf,
+  restoreNotes,
+  follow,
+  dynamicTools,
+  INTERRUPTED_TURN_COMPLETION_MS,
+  STOP_LINGER_MS,
+  addressed,
+  placeOf,
+  LINGER_POLL_MS,
+  TITLE_MODEL,
+  titlePrompt,
+  TITLE_SCHEMA,
+  baseFacts,
+  textOf,
+  TurnFailed,
+  shouldResetCodexThread,
+} from "./runtime-helpers";
+import {
+  releaseThread,
+  startups,
+  watchMcpStartup,
+  bindStartup,
+  mcpContext,
+} from "./runtime-mcp";
+import { codexStep } from "./runtime-steps";
+export type { SessionView } from "./runtime-types";
+export type { SavedConversation } from "./runtime-types";
+export { shouldResetCodexThread } from "./runtime-helpers";
+export { HANDOVER_MS } from "./runtime-helpers";
+export { codexStep } from "./runtime-steps";
+export { programs } from "./runtime-steps";
 
 /** Local agents share one app-server. Each remote session owns its server.
  * Each conversation carries its agent's workspace, instructions and tools.
@@ -5333,222 +4885,4 @@ export class CodexRuntime {
       }
     }
   }
-}
-/** A started or completed item, as the app-server reports it. */
-type Item = {
-  id?: string;
-  type: string;
-  text?: string;
-  phase?: string;
-  command?: string;
-  aggregatedOutput?: string;
-};
-/** Follows `turn`'s thread on `rpc`: notes its turn id, passes its items to
- * `onItem`, and settles `completed` with the turn's status. Rejects when the
- * turn fails, `signal` aborts or the connection closes. */
-function follow(
-  rpc: AppServer,
-  signal: AbortSignal | undefined,
-  turn: { threadId?: string; turnId?: string; finished: boolean },
-  onItem?: (method: string, item: Item, turnId?: string) => void,
-) {
-  let finish!: (status: string) => void;
-  let fail!: (error: Error) => void;
-  let sawCompletion = false;
-  const completed = new Promise<string>((resolve, reject) => {
-    finish = resolve;
-    fail = reject;
-  });
-  void completed.catch(() => undefined);
-  const abort = () => fail(signal?.reason);
-  signal?.addEventListener("abort", abort, { once: true });
-  const off = rpc.onMessage((wire) => {
-    const p = wire.params as
-      | {
-          threadId?: string;
-          turnId?: string;
-          message?: string;
-          turn?: { id: string; status: string; error?: TurnError };
-          item?: Item;
-        }
-      | undefined;
-    if (wire.method === "connection/closed") {
-      fail(new Error(p?.message ?? "Codex connection closed"));
-      return;
-    }
-    if (!p || !turn.threadId || p.threadId !== turn.threadId) return;
-    if (p.turn && turn.turnId && p.turn.id !== turn.turnId) return;
-    if (p.turnId && turn.turnId && p.turnId !== turn.turnId) return;
-    const terminalTurn = wire.method === "turn/completed" ? p.turn : undefined;
-    // Local failure can settle the caller before Codex settles the turn.
-    if (terminalTurn) sawCompletion = true;
-    if (turn.finished) return;
-    if (wire.method === "turn/started" && p.turn) turn.turnId = p.turn.id;
-    if (p.item && wire.method) onItem?.(wire.method, p.item, p.turnId);
-    if (terminalTurn) {
-      turn.finished = true;
-      if (terminalTurn.status === "failed")
-        fail(new TurnFailed(terminalTurn.error ?? {}));
-      else finish(terminalTurn.status);
-    }
-  });
-  return {
-    completed,
-    get sawCompletion() {
-      return sawCompletion;
-    },
-    stop() {
-      signal?.removeEventListener("abort", abort);
-      off();
-    },
-  };
-}
-/** The Buzz tools, with those plugins add, that a new thread gets. Codex
- * keeps a deferred tool from the model until its tool search finds it. Every
- * model in Codex's catalog has tool search (supports_search_tool); one
- * without it would not see deferred tools. */
-const dynamicTools = (added: readonly AddedTool[]) => [
-  {
-    type: "namespace",
-    name: "buzz",
-    description: sessionHint(added),
-    tools: sessionTools(added).map(({ load, ...tool }) => ({
-      type: "function",
-      ...tool,
-      ...(load === "search" ? { deferLoading: true } : {}),
-    })),
-  },
-];
-const EMPTY: readonly SessionView[] = Object.freeze([]);
-/** Community-scoped turns share a gateway route across conversations.
- * Their headers still identify the input that opened the turn. */
-const gatewayMark = (gateway: CodexGateway | undefined, community: boolean) =>
-  gateway &&
-  JSON.stringify(
-    community
-      ? [gateway.route.revision]
-      : [
-          gateway.route.revision,
-          gateway.turn.channel_id,
-          gateway.turn.thread_id,
-        ],
-  );
-/** The Buzz session that continues `saved` for `route`: a new one where there
- * is none, or it can't continue (unreadable, or minted for another owner,
- * agent or community), so attribution never stops a conversation. */
-function continueSession(
-  route: Readonly<{ identity: GatewayBinding["identity"] }>,
-  saved: unknown,
-): Readonly<{ binding: GatewayBinding; persist: boolean }> {
-  const bound = bindSession(route, saved, "resume");
-  if (bound.ok) return bound;
-  const fresh = bindSession(route, undefined, "new_generation");
-  if (!fresh.ok) throw new Error(fresh.message);
-  return fresh;
-}
-
-/** A started Codex item as a step, named in the shared step vocabulary.
- * Shapes follow codex app-server v2 `ThreadItem` / `CommandAction` (camelCase).
- * `origin` marks a call in the `buzz` tool namespace or to a `buzz` MCP
- * server. */
-export function codexStep(
-  item: Record<string, unknown> | undefined,
-): { tool: string; target?: string; origin?: "buzz" } | undefined {
-  const text = (value: unknown) =>
-    typeof value === "string" && value ? value : undefined;
-  const step = (tool: string, target?: unknown) => {
-    const on = text(target);
-    return on ? { tool, target: on } : { tool };
-  };
-  const file = (value: unknown) => text(value)?.split("/").at(-1);
-  switch (item?.type) {
-    case "commandExecution": {
-      const actions = Array.isArray(item.commandActions)
-        ? (item.commandActions as Record<string, unknown>[])
-        : [];
-      const action = actions[0];
-      if (action?.type === "read")
-        return step("Read", text(action.name) ?? file(action.path));
-      if (action?.type === "search") return step("Grep", action.query);
-      if (action?.type === "listFiles") return step("ListFiles", action.path);
-      return step(
-        "Shell",
-        programs(text(action?.command) ?? text(item.command)),
-      );
-    }
-    case "fileChange": {
-      const first = Array.isArray(item.changes)
-        ? (item.changes[0] as { path?: unknown } | undefined)
-        : undefined;
-      return step("Edit", file(first?.path));
-    }
-    case "mcpToolCall":
-    case "dynamicToolCall": {
-      if (!text(item.tool)) return undefined;
-      const from = item.type === "mcpToolCall" ? item.server : item.namespace;
-      return {
-        tool: String(item.tool),
-        ...(from === "buzz" ? { origin: "buzz" as const } : {}),
-      };
-    }
-    case "collabAgentToolCall":
-      return step("Agent", item.prompt);
-    case "webSearch":
-      return step("WebSearch", item.query);
-    case "imageView":
-      return step("ImageView", file(item.path));
-    case "plan":
-      return step("TodoWrite");
-    case "contextCompaction":
-      return step("Compacting");
-    case "reasoning":
-      return step("Thinking");
-    case "agentMessage":
-      return step("Writing reply");
-    default:
-      return undefined;
-  }
-}
-
-/** The programs a shell command runs ("mktemp, xargs"), without the login-shell
- * wrapper, arguments or quoted scripts. Raw commands stay in the transcript. */
-export function programs(command: string | undefined): string | undefined {
-  if (!command) return undefined;
-  const inner =
-    /^(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(["'])([\s\S]*)\1\s*$/.exec(
-      command.trim(),
-    )?.[2] ?? command;
-  const segments: string[] = [];
-  let current = "";
-  let quote: string | undefined;
-  for (const char of inner) {
-    if (quote) {
-      if (char === quote) quote = undefined;
-      current += char;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      current += char;
-    } else if (char === "|" || char === ";" || char === "&" || char === "\n") {
-      segments.push(current);
-      current = "";
-    } else current += char;
-  }
-  segments.push(current);
-  const names = new Set<string>();
-  for (const segment of segments) {
-    const word = segment
-      .trim()
-      .split(/\s+/)
-      .find((token) => token && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
-    const name = word
-      ?.replace(/^["']|["']$/g, "")
-      .split("/")
-      .at(-1);
-    if (name && /^[\w.+-]+$/.test(name)) names.add(name);
-  }
-  const list = [...names];
-  if (!list.length) return undefined;
-  return list.length > 3
-    ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more`
-    : list.join(", ");
 }
