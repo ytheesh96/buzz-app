@@ -420,7 +420,6 @@ async function attestRelays(
       machine: attestation.machine,
       machinePubkey: attestation.machinePubkey,
       url: attestation.url,
-      allowLoopbackTunnel: false,
       relayUrls: [relay],
     });
     if (ok) attested.push(relay);
@@ -866,7 +865,6 @@ export function createLocalBuzzHostController(
             machine,
             machinePubkey: context.machinePubkey,
             url: context.url,
-            allowLoopbackTunnel: false,
             relayUrls: [relay],
           });
           // Turned off or re-adopted meanwhile: this result is for a stale proof.

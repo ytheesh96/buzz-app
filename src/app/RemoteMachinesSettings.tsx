@@ -180,7 +180,7 @@ export function MachineEditorForm({
       void attestRemoteMachineDiscovery({
         machine: saved,
         machinePubkey: probe.machinePubkey,
-        ...(cleanUrl ? { url: cleanUrl, allowLoopbackTunnel: false } : {}),
+        ...(cleanUrl ? { url: cleanUrl } : {}),
       });
     }
     void refreshRemoteMachine(saved.id);

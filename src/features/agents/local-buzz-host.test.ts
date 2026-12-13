@@ -113,7 +113,6 @@ describe("adoptLocalBuzzHost", () => {
       expect.objectContaining({
         machinePubkey: MACHINE_PUBKEY,
         url: "ws://127.0.0.1:8467",
-        allowLoopbackTunnel: false,
         relayUrls: ["wss://relay.example.org"],
       }),
     );
