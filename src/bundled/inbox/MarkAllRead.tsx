@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 import { EnvelopeOpenIcon } from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { hasUnread } from "./InboxRow";
 import { activityConversation } from "./useActivityMutes";
@@ -50,16 +51,16 @@ export async function markActivityRead(
 }
 
 /** Activity's "Mark all as read": shown while something is unread and read
- * sync is available. It uses each row's Mark as read icon, laid out like the
- * Unread switch beside it: stacked over a caption in the card, inline on the
- * page's toolbar. */
+ * sync is available. It uses each row's Mark as read icon: in the card it is
+ * that same icon button, beside Unread only; on the page's toolbar it is the
+ * icon and label on one line, like the Unread switch. */
 export function MarkAllReadButton({
   session,
   items,
-  layout = "stacked",
+  layout,
 }: {
   session: RelaySession;
-  layout?: "stacked" | "inline";
+  layout: "icon" | "inline";
   /** The unread rows to read, as `activityUnread` returns them. */
   items: readonly InboxItem[];
 }) {
@@ -67,28 +68,35 @@ export function MarkAllReadButton({
   const [pending, setPending] = useState(false);
   if (!items.length || session.unread.sync().capability !== "frontier-sync")
     return null;
+  const run = () => {
+    if (pending) return;
+    setPending(true);
+    void markActivityRead(session, items)
+      .catch(() => notify("Couldn't mark everything as read", "error"))
+      .finally(() => setPending(false));
+  };
+  if (layout === "icon")
+    return (
+      <IconButton
+        size="sm"
+        variant="ghost"
+        loading={pending}
+        aria-label="Mark all as read"
+        title="Mark all as read"
+        onClick={run}
+        icon={<EnvelopeOpenIcon size={16} aria-hidden="true" />}
+      />
+    );
   return (
     <button
       type="button"
-      className={`${styles.markAll} ${styles[layout]}`}
+      className={styles.markAll}
       disabled={pending}
       aria-busy={pending || undefined}
-      onClick={() => {
-        if (pending) return;
-        setPending(true);
-        void markActivityRead(session, items)
-          .catch(() => notify("Couldn't mark everything as read", "error"))
-          .finally(() => setPending(false));
-      }}
+      onClick={run}
     >
       <EnvelopeOpenIcon size={16} aria-hidden="true" />
-      <span
-        className={
-          layout === "stacked" ? "text-caption text-subtle" : undefined
-        }
-      >
-        Mark all as read
-      </span>
+      <span>Mark all as read</span>
     </button>
   );
 }

@@ -370,7 +370,11 @@ function InboxPreviewCard({
       unreadOnly={unreadOnly}
       onUnreadOnlyChange={setUnreadOnly}
       unreadOnlyRef={unreadOnlyControl}
-      action={canRead && <MarkAllReadButton session={session} items={unread} />}
+      action={
+        canRead && (
+          <MarkAllReadButton session={session} layout="icon" items={unread} />
+        )
+      }
     >
       {failure && (
         <div className={styles.notice} role="alert">

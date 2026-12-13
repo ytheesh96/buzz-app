@@ -718,7 +718,16 @@ it("marks every Activity conversation read from the card, leaving ordinary chann
   render(previewAt(h), { wrapper: ToastProvider });
   await waitFor(() => expect(previewRows()).toHaveLength(4));
   expect(screen.getByText(/^4 unread/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  // The rows' Mark as read icon button, with the same tooltip and name.
+  const markAll = screen.getByRole("button", { name: "Mark all as read" });
+  expect(markAll).toHaveTextContent(/^$/);
+  expect(markAll.querySelector("svg")).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Tab" });
+  act(() => markAll.focus());
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Mark all as read",
+  );
+  fireEvent.click(markAll);
   expect(await screen.findByText("Nothing unread")).toBeInTheDocument();
   // Nothing left to read: the action goes until something is unread again.
   expect(

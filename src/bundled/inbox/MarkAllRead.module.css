@@ -1,5 +1,5 @@
-/* Laid out like the Unread switch beside it: see the stacked and inline
-   variants. */
+/* The page toolbar's Mark all as read: icon and label on one line, like the
+   Unread switch beside it. The card uses the row's Mark as read IconButton. */
 .markAll {
   display: flex;
   flex: 0 0 auto;
@@ -11,26 +11,15 @@
   background: none;
   color: var(--text-subtle);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-/* Card: icon on top, caption below, like Unread only. */
-.stacked {
-  flex-direction: column;
-}
-
-/* Page toolbar: icon and label on one line, like Unread. */
-.inline {
-  flex-direction: row;
-  white-space: nowrap;
-}
-
-.inline span {
+.markAll span {
   color: var(--text-standard);
 }
 
-.markAll:hover:not(:disabled),
-.markAll:hover:not(:disabled) span {
+.markAll:hover:not(:disabled) {
   color: var(--text-standard);
 }
 

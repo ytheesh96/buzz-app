@@ -38,10 +38,9 @@
   margin: 0;
 }
 
+/* Shown in full: a long summary wraps rather than truncating. */
 .summary {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .toggle {
