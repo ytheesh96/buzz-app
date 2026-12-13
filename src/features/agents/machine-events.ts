@@ -14,6 +14,7 @@ import {
   primaryWssUrl,
   type RemoteMachine,
   remoteMachinesSnapshot,
+  subscribeAgentHostMap,
   subscribeRemoteMachines,
 } from "./remote-machines";
 
@@ -54,9 +55,12 @@ export function reachableMachines(): readonly RemoteMachine[] {
 const pageHidden = () =>
   typeof document !== "undefined" && document.visibilityState === "hidden";
 
-/** Whether every machine in `machines` pushes changes right now. */
+/** Whether every machine in `machines` pushes changes right now (none: no). */
 export function machinesPush(machines: readonly RemoteMachine[]): boolean {
-  return machines.every((machine) => machinePushState(machine.id) === "live");
+  return (
+    machines.length > 0 &&
+    machines.every((machine) => machinePushState(machine.id) === "live")
+  );
 }
 
 /**
@@ -126,8 +130,12 @@ export function watchMachines({
     }, wait);
   }
 
+  // Follows the saved machines, their connections and which machine runs
+  // which agent; a reader that moves to another machine reads once there.
+  let synced = false;
   const sync = () => {
     const now = machines();
+    let added = false;
     for (const [id, entry] of [...subscribed]) {
       const machine = now.find((m) => m.id === id);
       if (machine && machineConnection(machine) === entry.connection) continue;
@@ -141,7 +149,10 @@ export function watchMachines({
         connection,
         stop: connection.subscribeEvents(onEvent),
       });
+      added = true;
     }
+    if (added && synced) soon();
+    synced = true;
   };
 
   const visibility = () => {
@@ -158,6 +169,7 @@ export function watchMachines({
 
   sync();
   const stopMachines = subscribeRemoteMachines(sync);
+  const stopAgentHosts = subscribeAgentHostMap(sync);
   if (typeof document !== "undefined")
     document.addEventListener("visibilitychange", visibility);
   schedulePoll();
@@ -167,6 +179,7 @@ export function watchMachines({
     clearTimeout(settle);
     clearTimeout(poll);
     stopMachines();
+    stopAgentHosts();
     if (typeof document !== "undefined")
       document.removeEventListener("visibilitychange", visibility);
     for (const entry of subscribed.values()) entry.stop();

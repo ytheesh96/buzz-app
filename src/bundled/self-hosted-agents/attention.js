@@ -129,8 +129,8 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
       if (listeners.size === 1) {
         void refresh();
         // Re-read when buzz-host says this agent's Attention changed (a
-        // 10 s poll on a buzz-host that doesn't push); redraw each minute
-        // so "3m ago" moves on between changes.
+        // poll at most once a minute on a buzz-host that doesn't push);
+        // redraw each minute so "3m ago" moves on between changes.
         const stopWatch = watchOrPoll(client, {
           topics: ["attention"],
           pubkey,

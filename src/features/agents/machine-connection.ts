@@ -319,6 +319,8 @@ export function connectMachine(
   const eventListeners = new Set<(event: MachineEvent) => void>();
   let push: MachinePushState = "off";
   let subscribedOn: MachineSocket | undefined;
+  /** The socket last asked to subscribe: asked again only by a retry. */
+  let attempted: MachineSocket | undefined;
   let heartbeatMs = DEFAULT_HEARTBEAT_MS;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -367,10 +369,10 @@ export function connectMachine(
     );
   };
 
-  const resubscribe = () => {
+  const resubscribe = (retry: boolean) => {
     if (!eventListeners.size || ended.signal.aborted) return;
     open().then(
-      (on) => void subscribeOn(on),
+      (on) => void subscribeOn(on, retry),
       () => pushLost(),
     );
   };
@@ -385,12 +387,12 @@ export function connectMachine(
     retry = setTimeout(() => {
       retry = undefined;
       if (!eventListeners.size || ended.signal.aborted) return;
-      if (!hidden()) return resubscribe();
+      if (!hidden()) return resubscribe(true);
       // A hidden window reconnects when it is shown again.
       const shown = () => {
         if (hidden()) return;
         stopRetrying();
-        resubscribe();
+        resubscribe(true);
       };
       document.addEventListener("visibilitychange", shown);
       stopWaitingToShow = () =>
@@ -411,9 +413,10 @@ export function connectMachine(
     scheduleResubscribe();
   };
 
-  const subscribeOn = async (on: MachineSocket) => {
+  const subscribeOn = async (on: MachineSocket, retry = false) => {
     if (subscribedOn === on || on.closed || !eventListeners.size) return;
-    if (ended.signal.aborted) return;
+    if (ended.signal.aborted || (attempted === on && !retry)) return;
+    attempted = on;
     subscribedOn = on;
     on.onEvent = (name, data) => {
       if (on !== subscribedOn || name !== "host.changed") return;
@@ -434,7 +437,14 @@ export function connectMachine(
         {},
         { timeoutMs: AUTH_TIMEOUT_MS },
       )) as { heartbeatMs?: unknown } | null;
-      if (on !== subscribedOn) return;
+      if (on !== subscribedOn) {
+        // Nobody wants it any more: don't leave the host sending to it.
+        if (!eventListeners.size && !on.closed)
+          void on
+            .call("events.unsubscribe", {}, { timeoutMs: QUIET_ANSWER_MS })
+            .catch(() => {});
+        return;
+      }
       heartbeatMs =
         typeof result?.heartbeatMs === "number" && result.heartbeatMs > 0
           ? result.heartbeatMs
@@ -445,8 +455,13 @@ export function connectMachine(
       dispatch({ type: "resync" });
     } catch (error) {
       if (on !== subscribedOn) return;
-      // buzz-host answered: it has no events.subscribe (or refused it).
-      if (error instanceof MachineRpcError) return setPush("unsupported");
+      // An older buzz-host: it has no events.subscribe. Any other answer
+      // (shutting down, say) is tried again like a dropped connection.
+      if (
+        error instanceof MachineRpcError &&
+        /unknown method/i.test(error.message)
+      )
+        return setPush("unsupported");
       pushLost();
     }
   };
@@ -579,7 +594,8 @@ export function connectMachine(
       eventListeners.add(listener);
       if (eventListeners.size === 1) {
         failures = 0;
-        resubscribe();
+        attempted = undefined;
+        resubscribe(false);
       }
       return () => {
         if (!eventListeners.delete(listener) || eventListeners.size) return;

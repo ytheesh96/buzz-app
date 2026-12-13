@@ -14,7 +14,13 @@ import {
   machinePushState,
 } from "./machine-connection";
 import { PUSH_FALLBACK_MS, watchMachines } from "./machine-events";
-import { addRemoteMachine, resetRemoteMachinesCache } from "./remote-machines";
+import {
+  addRemoteMachine,
+  machineForAgent,
+  remoteMachinesSnapshot,
+  resetRemoteMachinesCache,
+  setAgentMachine,
+} from "./remote-machines";
 
 type Message = { id: number; method: string; params?: unknown };
 
@@ -214,5 +220,57 @@ it("reads a change pushed while the window was hidden once it is shown", async (
   setVisibility("visible");
   await settle();
   expect(refresh).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+it("a refused subscription that isn't an older host's is tried again", async () => {
+  let refusals = 1;
+  Socket.answer = (method) =>
+    method === "events.subscribe" && refusals-- > 0
+      ? { error: "buzz-host is shutting down" }
+      : PUSHING(method);
+  const refresh = vi.fn();
+  const stop = watchMachines({ topics: ["agents"], refresh });
+  await settle(200);
+  expect(machinePushState("box")).toBe("down");
+  await settle(1_000);
+  await settle(200);
+  expect(machinePushState("box")).toBe("live");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+it("a watch for one agent follows it to the machine that runs it, and reads once there", async () => {
+  addRemoteMachine({
+    id: "other",
+    url: "wss://other.example.org",
+    token: "bha_y",
+  });
+  const machines = () => {
+    const machine =
+      machineForAgent(A) ??
+      remoteMachinesSnapshot().find((m) => m.id === "box");
+    return machine ? [machine] : [];
+  };
+  const refresh = vi.fn();
+  const stop = watchMachines({
+    machines,
+    topics: ["timers"],
+    pubkey: A,
+    refresh,
+  });
+  await settle(200);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(Socket.all.map((s) => s.url)).toEqual(["wss://box.example.org"]);
+
+  setAgentMachine(A, "other");
+  await settle(200);
+  const other = Socket.all.find(
+    (s) => s.url === "wss://other.example.org",
+  ) as Socket;
+  expect(other.count("events.subscribe")).toBe(1);
+  other.push("host.changed", { topic: "timers", pubkey: A });
+  await settle(200);
+  expect(refresh.mock.calls.length).toBeGreaterThanOrEqual(3);
   stop();
 });
