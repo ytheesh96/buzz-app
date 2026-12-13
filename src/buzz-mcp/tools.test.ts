@@ -2923,6 +2923,63 @@ it("lists its tools before it can call them", async () => {
   ).resolves.toMatchObject({ result: { isError: true } });
 });
 
+it("lists the Buzz tools by name, in order", () => {
+  // Agents see these names in this order; a rename breaks their calls.
+  expect(TOOLS.map((tool) => tool.name)).toEqual([
+    "buzz_help",
+    "agent_types",
+    "agent_create",
+    "agent_update",
+    "agent_read",
+    "team_read",
+    "team_update",
+    "send",
+    "reply_in_subthread",
+    "self_handoff",
+    "edit",
+    "delete",
+    "react",
+    "pin",
+    "read",
+    "search",
+    "channel_list",
+    "channel_get",
+    "workspace_list",
+    "workspace_conversations",
+    "conversation_workspace",
+    "channel_create",
+    "channel_move",
+    "workspace_create",
+    "workspace_rename",
+    "workspace_remove",
+    "workspace_order",
+    "channel_update",
+    "channel_join",
+    "channel_leave",
+    "channel_archive",
+    "channel_unarchive",
+    "channel_delete",
+    "member_list",
+    "member_add",
+    "member_remove",
+    "users",
+    "dm",
+    "mem_get",
+    "mem_set",
+    "mem_rm",
+    "notes_get",
+    "notes_set",
+    "notes_rm",
+    "canvas_get",
+    "canvas_set",
+    "canvas_history",
+    "canvas_restore",
+    "media_get",
+    "repo",
+    "tabs",
+  ]);
+});
+
 it("shows a media image to the agent, and gives any media's saved path", async () => {
   const { client } = fake();
   const png = btoa(String.fromCharCode(...PNG));
