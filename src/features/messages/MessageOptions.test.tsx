@@ -2,7 +2,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import type { OptionPick } from "../relay/message-choices";
-import { MessageOptions, type OptionAudience } from "./MessageOptions";
+import {
+  MessageOptions,
+  type OptionAudience,
+  pickHint,
+} from "./MessageOptions";
 
 const agent = "a".repeat(64);
 const viewer = "b".repeat(64);
@@ -77,7 +81,8 @@ it("lets the person an agent's message mentions tap an option", () => {
   expect(button("Hold").hasAttribute("data-option-chosen")).toBe(true);
   expect(button("Ship it").hasAttribute("data-option-dimmed")).toBe(true);
   expect(enabled("Ship it")).toBe(false);
-  expect(screen.getByText(/You chose/).textContent).toContain("Hold");
+  // No "You chose" line: the check on the pill is the whole record.
+  expect(screen.queryByText(/You chose/)).toBeNull();
 });
 
 it("addresses everyone in a DM or Solo chat without a mention", () => {
@@ -105,7 +110,7 @@ it("greys out the rest once the viewer picked, from any device", () => {
   fireEvent.click(button("Hold"));
   fireEvent.click(button("Ship it"));
   expect(choose).not.toHaveBeenCalled();
-  expect(screen.getByText(/You chose/).textContent).toMatch(/Ship it · /);
+  expect(screen.queryByText(/You chose/)).toBeNull();
 });
 
 it("counts only picks by people the message is for", () => {
@@ -118,6 +123,10 @@ it("counts only picks by people the message is for", () => {
 it("shows a read-only viewer what the addressed person picked", () => {
   show(row({ mentions: [other] }), [pick(other, "hold")]);
   expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
-  expect(screen.queryByText(/You chose/)).toBeNull();
-  expect(screen.getByText(/Chosen:/).textContent).toContain("Hold");
+  expect(screen.queryByText(/Chosen/)).toBeNull();
+});
+
+it("says in the chosen pill's hint who chose it", () => {
+  expect(pickHint(pick(viewer, "hold"), viewer)).toMatch(/^You chose this · /);
+  expect(pickHint(pick(other, "hold"), viewer)).toMatch(/^Chosen · /);
 });

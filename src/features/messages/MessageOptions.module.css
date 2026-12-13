@@ -42,8 +42,3 @@
   font-size: var(--text-caption);
   color: var(--text-secondary);
 }
-
-.chosenLabel {
-  color: var(--text-standard);
-  font-weight: var(--type-weight-medium);
-}

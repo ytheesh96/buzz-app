@@ -3,10 +3,7 @@ import type { ChannelMessage } from "../relay/contracts";
 import type { OptionPick } from "../relay/message-choices";
 import { Button } from "../../shared/design-system/ui/Button";
 import { CheckIcon } from "../../shared/design-system/icons";
-import {
-  formatFullTimestamp,
-  formatItemTimestamp,
-} from "../../shared/datetime";
+import { formatItemTimestamp } from "../../shared/datetime";
 import styles from "./MessageOptions.module.css";
 
 export type OptionAudience = Readonly<{
@@ -50,10 +47,16 @@ export function pickedOption(
     : picks.find((pick) => rule.addressed(pick.authorId) && offered(pick));
 }
 
+/** The chosen pill's hover hint: who chose it, and when. */
+export function pickHint(pick: OptionPick, viewer: string | undefined) {
+  const who = pick.authorId === viewer ? "You chose this" : "Chosen";
+  return `${who} · ${formatItemTimestamp(pick.createdAt / 1000, { withTime: true })}`;
+}
+
 /** An agent's tap-to-choose options, as pills in the footer of its message
  * bubble. A tap reacts to the message with the option's label; no reply is
- * posted. The pills then show the pick: a check on the chosen one, the rest
- * dimmed, and who chose it when. */
+ * posted. The pills then show the pick: a check on the chosen one (its
+ * tooltip says who chose it when) and the rest dimmed. */
 export function MessageOptions({
   row,
   audience,
@@ -111,9 +114,11 @@ export function MessageOptions({
               // does nothing.
               disabled={!isChosen && (!interactive || !!chosen)}
               title={
-                interactive || chosen
-                  ? undefined
-                  : "Only the people this message is for can choose"
+                isChosen && chosen
+                  ? pickHint(chosen, audience.viewer)
+                  : interactive || chosen
+                    ? undefined
+                    : "Only the people this message is for can choose"
               }
               onClick={() => {
                 if (!choose || !interactive || chosen) return;
@@ -143,19 +148,6 @@ export function MessageOptions({
           );
         })}
       </div>
-      {chosen && chosenOption && (
-        <p className={styles.chosen}>
-          {chosen.authorId === audience.viewer ? "You chose" : "Chosen:"}{" "}
-          <span className={styles.chosenLabel}>{chosenOption.label}</span>
-          {" · "}
-          <time
-            dateTime={new Date(chosen.createdAt).toISOString()}
-            title={formatFullTimestamp(chosen.createdAt / 1000)}
-          >
-            {formatItemTimestamp(chosen.createdAt / 1000, { withTime: true })}
-          </time>
-        </p>
-      )}
       {failed && (
         <p role="alert" className={styles.chosen}>
           Couldn’t send your choice. Try again.
