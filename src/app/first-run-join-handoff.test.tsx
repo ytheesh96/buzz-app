@@ -286,7 +286,9 @@ async function firstRunWithAddress(
     memberships: [{ id: relayA }],
     selected: relayA,
   });
-  expect(within(dialog).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(dialog).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   // The dialog is a visit over the restored one; its code stays in memory.
   const visit = current.navigation.snapshot().entry.target;
   expect(visit.join).toEqual({
@@ -401,7 +403,9 @@ it("Back closes a join opened over a page and Forward restores its address witho
   await waitFor(() =>
     expect(within(joining).getByText(relayB)).toBeInTheDocument(),
   );
-  expect(within(joining).queryByLabelText("Community URL")).toBeNull();
+  expect(
+    within(joining).queryByLabelText("Community address or invite link"),
+  ).toBeNull();
   expect(current.navigation.snapshot().entry.id).not.toBe(page.id);
   const sent = relayBRequests();
   expect(sent).toBeGreaterThan(2);
@@ -417,13 +421,17 @@ it("Back closes a join opened over a page and Forward restores its address witho
   const restored = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(2_000);
   });
   // Restoring shows the address and waits for Continue: nothing is sent.
   expect(relayBRequests()).toBe(sent);
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   await waitFor(() =>
     expect(current.navigation.snapshot().status).toBe("opened"),
   );
@@ -500,12 +508,17 @@ it("Join a community from the picker is a visit: Back closes it and Forward reop
   const dialog = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  expect(within(dialog).getByLabelText("Community URL")).toHaveValue("");
+  expect(
+    within(dialog).getByLabelText("Community address or invite link"),
+  ).toHaveValue("");
   expect(current.navigation.snapshot().entry.target).toEqual({
     ...page.target,
     join: { viewer: member.pubkey, visit: expect.any(String) },
   });
-  await user.type(within(dialog).getByLabelText("Community URL"), relayB);
+  await user.type(
+    within(dialog).getByLabelText("Community address or invite link"),
+    relayB,
+  );
   act(() => current.navigation.back());
   await waitFor(() => expect(joinDialog()).toBeNull());
   expect(current.navigation.snapshot().entry).toEqual(page);
@@ -514,7 +527,9 @@ it("Join a community from the picker is a visit: Back closes it and Forward reop
     name: "Join a community",
   });
   // The running app keeps what was typed; nothing is sent for it.
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   await user.click(within(restored).getByRole("button", { name: "Close" }));
   await waitFor(() => expect(joinDialog()).toBeNull());
   expect(current.navigation.snapshot().entry).toEqual(page);
@@ -586,7 +601,9 @@ it("a join address arriving as navigation shows only to its viewer and never con
   const restored = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   expect(relayBRequests()).toBe(sent);
 });
 
@@ -607,7 +624,9 @@ it("a join restored with the Settings beneath it opens above Settings", async ()
   const restored = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
   expect(
     screen.getByRole("dialog", { name: "Settings", hidden: true }),
@@ -847,7 +866,9 @@ it("an invite link opened with no identity reaches first run through the app's s
     name: "Join a community",
   });
   expect(firstRunCredential).toHaveBeenCalledTimes(1);
-  expect(within(dialog).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(dialog).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   expect(
     current.invites.state(
       current.navigation.snapshot().entry.target,
@@ -888,7 +909,9 @@ it("an invite's code stays with its dialog through Back and Forward in the runni
   const current = await onRestoredCommunity(user);
   const page = current.navigation.snapshot().entry;
   const dialog = await openCoded(current, code);
-  expect(within(dialog).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(dialog).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   act(() => current.navigation.back());
   await waitFor(() => expect(joinDialog()).toBeNull());
   expect(current.navigation.snapshot().entry).toEqual(page);
@@ -947,7 +970,9 @@ it("joining a community by its typed address retires an earlier opening for it",
   const dialog = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  const field = within(dialog).getByLabelText("Community URL");
+  const field = within(dialog).getByLabelText(
+    "Community address or invite link",
+  );
   expect(field).toHaveValue("");
   await user.type(field, relayB);
   await user.click(within(dialog).getByRole("button", { name: "Continue" }));
@@ -1046,17 +1071,21 @@ it("an invite whose address was edited restores without its code", async () => {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   const current = await onRestoredCommunity(user);
   const dialog = await openCoded(current, code);
-  const field = within(dialog).getByLabelText("Community URL");
+  const field = within(dialog).getByLabelText(
+    "Community address or invite link",
+  );
   // The same community, spelled another way: the code no longer applies.
   await user.clear(field);
   await user.type(field, "wss://relay-b.example");
   const restored = await backAndForward(current);
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(
-    "wss://relay-b.example",
-  );
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue("wss://relay-b.example");
   await user.click(within(restored).getByRole("button", { name: "Continue" }));
   await waitFor(() =>
-    expect(within(restored).queryByLabelText("Community URL")).toBeNull(),
+    expect(
+      within(restored).queryByLabelText("Community address or invite link"),
+    ).toBeNull(),
   );
   // The access step offers no code, and admission sends none.
   expect(within(restored).queryByLabelText("Invite code")).toBeNull();
@@ -1094,7 +1123,9 @@ it.each([
     const dialog = await screen.findByRole("dialog", {
       name: "Join a community",
     });
-    await user.click(within(dialog).getByLabelText("Community URL"));
+    await user.click(
+      within(dialog).getByLabelText("Community address or invite link"),
+    );
     await user.paste(`${relayB}/invite/${code}`);
     expect(await codeAtAccess(user, dialog)).toBe(code);
     const field = within(dialog).getByLabelText("Invite code");
@@ -1102,16 +1133,18 @@ it.each([
     if (edited) await user.type(field, edited);
     const restored = await backAndForward(current);
     // The link's code moved to Invite code; the address is the community's.
-    expect(within(restored).getByLabelText("Community URL")).toHaveValue(
-      relayB,
-    );
+    expect(
+      within(restored).getByLabelText("Community address or invite link"),
+    ).toHaveValue(relayB);
     if (edited) expect(await codeAtAccess(user, restored)).toBe(edited);
     else {
       await user.click(
         within(restored).getByRole("button", { name: "Continue" }),
       );
       await waitFor(() =>
-        expect(within(restored).queryByLabelText("Community URL")).toBeNull(),
+        expect(
+          within(restored).queryByLabelText("Community address or invite link"),
+        ).toBeNull(),
       );
       await user.click(
         within(restored).getByRole("button", { name: "Continue" }),
@@ -1144,7 +1177,9 @@ it("a profile edited before publishing is restored for the same community", asyn
   await user.type(name, "Grace");
   const restored = await backAndForward(current);
   // Restoring waits for Continue; the edited profile returns at its step.
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue(relayB);
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue(relayB);
   // Admission already happened, so Continue goes straight to the profile.
   await user.click(within(restored).getByRole("button", { name: "Continue" }));
   expect(
@@ -1161,13 +1196,17 @@ it("an emptied address keeps its dialog through re-renders, Back and Forward", a
   const dialog = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  await user.clear(within(dialog).getByLabelText("Community URL"));
+  await user.clear(
+    within(dialog).getByLabelText("Community address or invite link"),
+  );
   await act(async () => {
     await vi.advanceTimersByTimeAsync(2_000);
   });
   expect(joinDialog()).toBe(dialog);
   const restored = await backAndForward(current);
-  expect(within(restored).getByLabelText("Community URL")).toHaveValue("");
+  expect(
+    within(restored).getByLabelText("Community address or invite link"),
+  ).toHaveValue("");
 });
 
 it("finishing a join leaves an older opening edited to another community", async () => {
@@ -1180,7 +1219,9 @@ it("finishing a join leaves an older opening edited to another community", async
     name: "Join a community",
   });
   const olderVisit = current.navigation.snapshot().entry;
-  const field = within(older).getByLabelText("Community URL");
+  const field = within(older).getByLabelText(
+    "Community address or invite link",
+  );
   await user.clear(field);
   await user.type(field, "https://relay-c.example");
   act(() => current.invites.start(member.pubkey));
@@ -1191,7 +1232,10 @@ it("finishing a join leaves an older opening edited to another community", async
   const dialog = await screen.findByRole("dialog", {
     name: "Join a community",
   });
-  await user.type(within(dialog).getByLabelText("Community URL"), relayB);
+  await user.type(
+    within(dialog).getByLabelText("Community address or invite link"),
+    relayB,
+  );
   await user.click(within(dialog).getByRole("button", { name: "Continue" }));
   await user.click(
     await within(dialog).findByRole("button", { name: "Continue" }),
@@ -1216,7 +1260,7 @@ it("finishing a join leaves an older opening edited to another community", async
   expect(
     within(
       await screen.findByRole("dialog", { name: "Join a community" }),
-    ).getByLabelText("Community URL"),
+    ).getByLabelText("Community address or invite link"),
   ).toHaveValue("https://relay-c.example");
 });
 
@@ -1252,9 +1296,9 @@ it.each([
       name: "Join a community",
     });
     if (!submitted) {
-      expect(within(dialog).getByLabelText("Community URL")).toHaveValue(
-        blocked,
-      );
+      expect(
+        within(dialog).getByLabelText("Community address or invite link"),
+      ).toHaveValue(blocked);
       await user.click(
         within(dialog).getByRole("button", { name: "Continue" }),
       );

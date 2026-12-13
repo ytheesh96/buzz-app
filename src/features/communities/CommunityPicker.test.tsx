@@ -1278,7 +1278,7 @@ it("opens a deep-link invite on Personal space without claiming until the user c
       onSelect={t.onSelect}
     />,
   );
-  expect(screen.getByLabelText("Community URL")).toHaveValue(
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
     "https://invited.example",
   );
   expect(

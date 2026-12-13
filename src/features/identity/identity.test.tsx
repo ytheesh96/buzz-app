@@ -896,7 +896,9 @@ it("first launch prioritizes email and preserves community entry behind Join wit
   expect(
     screen.getByText("Your people, your agents, one place."),
   ).toBeVisible();
-  expect(screen.queryByRole("textbox", { name: "Community URL" })).toBeNull();
+  expect(
+    screen.queryByRole("textbox", { name: "Community address or invite link" }),
+  ).toBeNull();
   const options = screen.getByRole("button", {
     name: "Join with an invite link",
   });
@@ -913,7 +915,9 @@ it("first launch prioritizes email and preserves community entry behind Join wit
   expect(screen.queryByRole("button", { name: /Scan a QR code/ })).toBeNull();
   fireEvent.change(url, { target: { value: "community.example" } });
   fireEvent.click(screen.getByRole("button", { name: /^Back$/ }));
-  expect(screen.queryByRole("textbox", { name: "Community URL" })).toBeNull();
+  expect(
+    screen.queryByRole("textbox", { name: "Community address or invite link" }),
+  ).toBeNull();
   expect(
     screen.getByRole("button", { name: "Join with an invite link" }),
   ).toHaveFocus();

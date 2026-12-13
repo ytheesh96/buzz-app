@@ -185,8 +185,11 @@ async function open(
   };
 }
 async function start(user: ReturnType<typeof userEvent.setup>) {
-  await user.clear(screen.getByLabelText("Community URL"));
-  await user.type(screen.getByLabelText("Community URL"), community);
+  await user.clear(screen.getByLabelText("Community address or invite link"));
+  await user.type(
+    screen.getByLabelText("Community address or invite link"),
+    community,
+  );
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await user.type(await screen.findByLabelText("Invite code"), "v2.fixture");
   await user.click(screen.getByRole("checkbox", { name: /I agree/ }));
@@ -224,7 +227,9 @@ it("resumes after an uncertain claim, saves the profile, and restores only the s
   expect(saved).not.toMatch(/v2.fixture|fixture-receipt/);
   await first.stop();
   const second = await open();
-  expect(screen.getByLabelText("Community URL")).toHaveValue(community);
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
+    community,
+  );
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await user.type(
     await screen.findByLabelText("Display name"),
@@ -542,7 +547,7 @@ it("does not dispatch admission when its recovery record cannot be persisted", a
 it("restores a configured alias as a usable relay URL", async () => {
   journal().begin("primary");
   await open();
-  expect(screen.getByLabelText("Community URL")).toHaveValue(
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
     "https://primary.example",
   );
 });
@@ -576,7 +581,9 @@ it("names a relay it couldn't reach while resuming an interrupted join", async (
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   // The profile read retries on backoff timers within its 12 s budget.
   await act(() => vi.advanceTimersByTimeAsync(12_000));
-  expect(screen.getByLabelText("Community URL")).toHaveAccessibleDescription(
+  expect(
+    screen.getByLabelText("Community address or invite link"),
+  ).toHaveAccessibleDescription(
     "Couldn’t reach native-join.test. Check the address, or try again.",
   );
   expect(journal().get(community)).toBeDefined();
@@ -619,7 +626,9 @@ it("keeps a new invite bound to its relay despite another unfinished join", asyn
   requestedCommunity = other;
   const user = userEvent.setup();
   await open({ community: other, code: "v2.other" });
-  expect(screen.getByLabelText("Community URL")).toHaveValue(other);
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
+    other,
+  );
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByLabelText("Invite code")).toHaveValue("v2.other");
   await user.click(screen.getByRole("checkbox", { name: /I agree/ }));
@@ -642,7 +651,9 @@ it("recovers the invite's own unfinished join without claiming again", async () 
   admitted = true;
   const user = userEvent.setup();
   await open({ community, code: "v2.new" });
-  expect(screen.getByLabelText("Community URL")).toHaveValue(community);
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
+    community,
+  );
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByLabelText("Display name")).toHaveValue("Saved");
   expect(calls.some((call) => call.path === "/api/invites/claim")).toBe(false);
@@ -664,9 +675,14 @@ it("clears invite material when the prefilled relay is edited", async () => {
   const user = userEvent.setup();
   const other = "https://other-join.test";
   await open({ community, code: "v2.original" });
-  await user.clear(screen.getByLabelText("Community URL"));
-  await user.type(screen.getByLabelText("Community URL"), other);
-  expect(screen.getByLabelText("Community URL")).toHaveValue(other);
+  await user.clear(screen.getByLabelText("Community address or invite link"));
+  await user.type(
+    screen.getByLabelText("Community address or invite link"),
+    other,
+  );
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
+    other,
+  );
   requestedCommunity = other;
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByLabelText("Invite code")).toHaveValue("");
@@ -693,7 +709,7 @@ it("leaves a native lookup the relay never answers, then names a relay it couldn
     return answer?.(command, args);
   });
   const user = userEvent.setup();
-  const field = screen.getByLabelText("Community URL");
+  const field = screen.getByLabelText("Community address or invite link");
   await user.type(field, community);
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(discovered).toBe(1));
@@ -731,7 +747,9 @@ async function editedAfterFailedPublish(
   const forms: JoinForm[] = [];
   const first = await open(undefined, (form) => forms.push(form));
   // The journal's recovery prefills the address.
-  expect(screen.getByLabelText("Community URL")).toHaveValue(community);
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
+    community,
+  );
   await user.click(screen.getByRole("button", { name: "Continue" }));
   const name = await screen.findByLabelText("Display name");
   await user.clear(name);

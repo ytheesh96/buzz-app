@@ -98,7 +98,7 @@ export function parseFirstRunAccountSeed(
         const url = enteredRelayOrigin(host);
         return { host: new URL(url).host, url };
       }),
-      // The same spellings as the Community URL field, stored as kgoose lists them.
+      // The same spellings as the community address field, stored as kgoose lists them.
       ...(known === undefined
         ? {}
         : {

@@ -965,9 +965,9 @@ it("offers to join a code-less link's community, or opens it once joined", async
   const { current, ping } = bindCommunityLinks(null, async () =>
     queue.splice(0),
   );
-  expect(await screen.findByLabelText("Community URL")).toHaveValue(
-    "https://other.example",
-  );
+  expect(
+    await screen.findByLabelText("Community address or invite link"),
+  ).toHaveValue("https://other.example");
   await act(async () => {
     queue.push("buzz://connect?relay=wss%3A%2F%2Fcommunity.example");
     ping();
@@ -988,7 +988,9 @@ it("offers to join a code-less link's community, or opens it once joined", async
   // The latest link replaces the unjoined community's dialog.
   expect(current.navigation.snapshot().entry.target.join).toBeUndefined();
   await waitFor(() =>
-    expect(screen.queryByLabelText("Community URL")).not.toBeInTheDocument(),
+    expect(
+      screen.queryByLabelText("Community address or invite link"),
+    ).not.toBeInTheDocument(),
   );
 });
 
@@ -1014,9 +1016,9 @@ it("keeps a link read while a code-less link switches communities", async () => 
   await act(async () =>
     reads[1]?.(["buzz://add-community?relay=wss%3A%2F%2Fother.example"]),
   );
-  expect(await screen.findByLabelText("Community URL")).toHaveValue(
-    "https://other.example",
-  );
+  expect(
+    await screen.findByLabelText("Community address or invite link"),
+  ).toHaveValue("https://other.example");
 });
 
 it("lists active primary pages in the app dock", async () => {
