@@ -7,7 +7,17 @@ import {
 } from "./composer-default";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
-
+import {
+  soloModelPicksKey,
+  confirmedSoloModelPicks,
+  parseSoloModelPicks,
+  readSoloModelPicks,
+  dropSoloModelPicks,
+  rememberSoloModelPicks,
+  type SavedSoloModelPicks,
+  updateSoloModelPicks,
+} from "./solo-model-picks";
+import { subscribeModelPicks } from "./solo-model-picks-storage";
 import { useChatLinkSharing } from "./useChatLinkSharing";
 import {
   draftGif,
@@ -30,6 +40,7 @@ import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
 import { selectNewestMessage } from "./message-selection";
 import { useMessageDeletion } from "./MessageManagement";
+import { animate, useReducedMotion } from "motion/react";
 import {
   ToastNotice,
   useToastNotification,
@@ -50,10 +61,15 @@ import {
   mentionChannel,
   pastedMentionRecipient,
 } from "./mention-admission";
-
-import { composerChips, readComposerSnapshot } from "./composer-document";
+import { rememberMention } from "./mention-history";
+import {
+  composerChips,
+  readComposerSnapshot,
+  composerMarkdownContext,
+  markdownRanges,
+} from "./composer-document";
 import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
-import { messageEditText } from "./message-edit";
+import { editMentionText, messageEditText } from "./message-edit";
 import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
@@ -61,6 +77,7 @@ import { useFileDrop } from "./use-file-drop";
 import { Button } from "../../shared/design-system/ui/Button";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
@@ -110,6 +127,7 @@ import {
   unsupportedTypes,
   uploadedItem,
   useAttachmentDraft,
+  type AttachmentDraft,
 } from "./attachment-draft";
 import {
   sendInBackground,
@@ -135,6 +153,7 @@ import {
   useMemo,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { fullSession, type ComposerSession } from "./composer-session";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
@@ -160,17 +179,21 @@ import {
 } from "../../shared/view-state";
 import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
-import { usesLargeEmojiPresentation } from "./emoji-size";
+import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
   legacyFollowupDraft,
+  MAX_DRAFT_GIFS,
+  mentionBoundary,
   mentionDraft,
+  editorMention,
   hasHumanMentionSelection,
   hostComposerProvenance,
+  stageableGif,
   type MentionDraft,
   type MentionRecipient,
 } from "./mention-draft";
 import { useShowingDraft } from "./draft-places";
-
+import { normalizeName } from "../search/person-match";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
 import { ComposerTools } from "../conversation/ComposerTools";
 import { ComposerLinkDialog } from "./ComposerLinkDialog";
@@ -180,16 +203,31 @@ import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
 import { ComposerModels, type DraftPicks } from "./ComposerModels";
 import type { MentionPicks } from "../relay/messages";
-
+import type {
+  ConversationExtensions,
+  CompletionPending,
+  CompletionQuery,
+  CompletionResolution,
+  ComposerObservation,
+  ComposerResource,
+} from "../conversation/contracts";
 import { ComposerCompletions } from "../conversation/ComposerCompletions";
-import { WorkspaceCompletion } from "../conversation/workspace-completion";
-
+import {
+  chosenWorkspace,
+  WorkspaceCompletion,
+  type WorkspaceCompletionTarget,
+} from "../conversation/workspace-completion";
+import {
+  MENTION_RESOLVE_TIMEOUT_MS,
+  type HostCompletionEdit,
+} from "../conversation/completion";
 import { useCompletionEditor } from "../conversation/useCompletionEditor";
 import { ComposerAnnotators } from "../conversation/ComposerAnnotators";
 import { AnnotationMenu } from "./AnnotationMenu";
 import type { AnnotationMenuRequest } from "./composer-dom";
 import { formatMediaTime, mediaTimeReply } from "./media-timecode";
 import { RichComposerInput } from "./RichComposerInput";
+import type { MessageLinkOrigin } from "./MessageRow";
 import { composerMarkdown } from "./composer-markdown";
 import type {
   ComposerInputElement,
@@ -198,6 +236,7 @@ import type {
 } from "./composer-dom";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { channelText } from "../channels/channel-icon";
+import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
@@ -222,48 +261,245 @@ import {
   ScheduleUnconfirmed,
   type ScheduledSend,
 } from "../relay/scheduled-sends";
-import type {
-  MessageComposerProps,
-  OwnedComposerProps,
-} from "./MessageComposer.types";
-import {
-  pendingDraftSaves,
-  flushPendingDraft,
-  type DraftSaveResult,
-  registerDraftSave,
-} from "./composer-draft-saves";
-import {
-  noChannels,
-  untouchedDraft,
-  noSubscription,
-  type PendingRefusal,
-  wellFormedRecipient,
-  routedKey,
-  pendingRefusals,
-  sameAttachmentSelection,
-  conversationLink,
-  cannotOpen,
-  noAgents,
-} from "./composer-helpers";
-import {
-  recoveryFor,
-  type AcceptedDraft,
-  type RecoveredSend,
-  takeMissedRecovery,
-  errorForRecovery,
-  subscribeRecovery,
-  missedRecovery,
-  notifyRecovered,
-} from "./composer-send-recovery";
-import { useLatestCallbacks, useEqualList } from "./composer-hooks";
-import { RecipientAvatars } from "./RecipientAvatars";
-import { ComposerDockSlot } from "./ComposerDockSlot";
-import { ComposerContext } from "./ComposerContext";
-import { useComposerPicks } from "./use-composer-picks";
-import { useComposerFocus } from "./use-composer-focus";
-import { useComposerInsertion } from "./use-composer-insertion";
-export { flushPendingDraft } from "./composer-draft-saves";
-export type { MessageComposerProps } from "./MessageComposer.types";
+
+const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
+  status: "idle",
+  channels: [],
+};
+const noSubscription = () => () => {};
+const noAgents: readonly string[] = [];
+const cannotOpen = () => false;
+
+type DraftSaveResult = "saved" | "changed" | "failed";
+type FlushDraft = () => DraftSaveResult | undefined;
+const pendingDraftSaves = new Map<string, Set<FlushDraft>>();
+
+function registerDraftSave(key: string, flush: FlushDraft) {
+  let pending = pendingDraftSaves.get(key);
+  if (!pending) {
+    pending = new Set();
+    pendingDraftSaves.set(key, pending);
+  }
+  pending.add(flush);
+  return () => {
+    pending.delete(flush);
+    if (!pending.size) pendingDraftSaves.delete(key);
+  };
+}
+
+// Held draft keys whose composer had focus when the hold released.
+const typingThroughRelease = new Set<string>();
+
+/** Operations that retire or replace a saved draft must see pending edits. */
+export function flushPendingDraft(scope: string, key: string) {
+  for (const flush of pendingDraftSaves.get(`${scope}:${key}`) ?? []) {
+    const result = flush();
+    if (result === "changed" || result === "failed") return false;
+  }
+  return true;
+}
+
+type AcceptedDraft = {
+  next: MentionDraft;
+  revision: string | null | undefined;
+  retirementCursor: number | undefined;
+  retiredByOwner?: boolean;
+};
+// Failed post-acceptance cleanup survives composer remounts within this session.
+// This is recovery evidence only, not another persistent draft inventory.
+const acceptedDrafts = new WeakMap<
+  ComposerSession,
+  Map<string, AcceptedDraft>
+>();
+type RecoveredSend = {
+  draft: MentionDraft;
+  picks?: DraftPicks;
+  preparationError?: unknown;
+};
+const recoveryListeners = new WeakMap<
+  ComposerSession,
+  Map<string, Set<(recovered: RecoveredSend) => void>>
+>();
+// A recovery that no mounted composer consumed replays on remount. Only the
+// unpersisted parts need it: the pick snapshot and a preparation failure. The
+// saved draft and attachment store remain the owners of the recovered content.
+const missedRecovery = new WeakMap<
+  ComposerSession,
+  Map<string, RecoveredSend>
+>();
+function takeMissedRecovery(session: ComposerSession, key: string) {
+  const byKey = missedRecovery.get(session);
+  const recovered = byKey?.get(key);
+  byKey?.delete(key);
+  return recovered;
+}
+function notifyRecovered(
+  session: ComposerSession,
+  key: string,
+  recovered: RecoveredSend,
+) {
+  let byKey = missedRecovery.get(session);
+  if (!byKey) {
+    byKey = new Map();
+    missedRecovery.set(session, byKey);
+  }
+  byKey.set(key, recovered);
+  for (const listener of recoveryListeners.get(session)?.get(key) ?? [])
+    listener(recovered);
+}
+function errorForRecovery(reason: unknown) {
+  return reason instanceof Error
+    ? reason.message
+    : reason !== undefined
+      ? String(reason)
+      : undefined;
+}
+/** What `MentionRecipient` promises, checked where one arrives from a
+ * contribution: a 64-hex pubkey and a non-empty name. */
+function wellFormedRecipient(
+  recipient: unknown,
+): recipient is MentionRecipient {
+  if (typeof recipient !== "object" || recipient === null) return false;
+  const { pubkey, name } = recipient as { pubkey?: unknown; name?: unknown };
+  return (
+    typeof pubkey === "string" &&
+    /^[0-9a-f]{64}$/.test(pubkey) &&
+    typeof name === "string" &&
+    !!name.trim()
+  );
+}
+/** Why a pending mention returned to prose, as the send it held tells it. */
+const pendingRefusals = {
+  unresolved: "could not be confirmed as one person or agent",
+  unavailable: "could not be tagged here",
+  limit: "could not be tagged: a message can tag at most 32 recipients",
+  length: "could not be tagged: the message would be too long",
+} as const;
+type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
+function subscribeRecovery(
+  session: ComposerSession,
+  key: string,
+  listener: (recovered: RecoveredSend) => void,
+) {
+  let byKey = recoveryListeners.get(session);
+  if (!byKey) {
+    byKey = new Map();
+    recoveryListeners.set(session, byKey);
+  }
+  let listeners = byKey.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    byKey.set(key, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) byKey.delete(key);
+  };
+}
+function recoveryFor(session: ComposerSession) {
+  let recovery = acceptedDrafts.get(session);
+  if (!recovery) {
+    recovery = new Map();
+    acceptedDrafts.set(session, recovery);
+  }
+  return recovery;
+}
+
+export type MessageComposerProps = {
+  extensions?: ConversationExtensions | undefined;
+  scope: string;
+  session: ComposerSession | RelaySession;
+  channelId: string;
+  channelName: string;
+  forwardAudience?: string;
+  label?: string | undefined;
+  placeholder?: string | undefined;
+  soloConversation?: boolean | undefined;
+  ownSoloConversation?: boolean | undefined;
+  /** Seeds an empty draft, or an unaddressed submission that requires a recipient. */
+  defaultMention?: MentionRecipient | undefined;
+  /** Whether a retained tab shows this composer, apart from its read policy.
+   * A composer shown again may reseed its remembered agents (see seedMentions). */
+  shown?: boolean | undefined;
+  /** Sending needs at least one tagged recipient. */
+  requireMention?: boolean | undefined;
+  chatPresentation?: boolean | undefined;
+  trailingTool?: ReactNode;
+  /** Only while the chat is new: `#` then offers its workspaces first. */
+  workspace?: WorkspaceCompletionTarget | undefined;
+  inviteAgents?: boolean | undefined;
+  /** Narrows a submission's agents to those its owner accepts. */
+  agentFilter?: ((pubkey: string) => boolean) | undefined;
+  onSend?: (id: string) => void;
+  /** A plain slash command with no recipients or attachments may be consumed by
+   * its conversation owner. Return false to send it as an ordinary message. */
+  onCommand?:
+    | ((command: string, signal: AbortSignal) => boolean | Promise<boolean>)
+    | undefined;
+  /** Inbox may retire only after saving the replacement or confirming no draft remains. */
+  onDraftSaved?: (() => void) | undefined;
+  /** Before a focused form detaches, its host can hand focus to retained content. */
+  onFocusedRemoval?: (() => void) | undefined;
+  /** Threads supply their own retained rows; channels use the shared window. */
+  editMessages?: readonly ChannelMessage[] | undefined;
+  onOpenLink?:
+    | ((target: string, origin?: MessageLinkOrigin) => boolean)
+    | undefined;
+  canOpenLink?: ((target: string) => boolean) | undefined;
+  threadRootId?: string;
+  /** Physical source thread when threadRootId is a task anchor. */
+  sourceRootId?: string | undefined;
+  /** The viewer's latest message in this thread, once the thread has loaded.
+   * An empty thread composer starts with the agents it notified (see
+   * seedMentions); other composers read their own channel window. */
+  threadSeed?: Pick<ChannelMessage, "id" | "mentions"> | undefined;
+  replyParentId?: string | undefined;
+  /** Bind a timecoded reply to the selected gallery attachment. */
+  mediaTargetUrl?: string | undefined;
+  replyContext?: ReactNode;
+  mediaTimeSeconds?: number;
+  clearMediaTime?(): void;
+  /** Focus once on entry; an owner can cancel its target before a delayed mount. */
+  autoFocus?: boolean | RefObject<HTMLElement | null>;
+  focusRequest?: number;
+  hideMediaTimeIndicator?: boolean;
+  disabled?: boolean;
+  /** A new conversation owns persistence and delivery before a channel exists. */
+  submission?: {
+    draftKey: string;
+    initialDraft?: MentionDraft | string | undefined;
+    /** A durable operation overrides disposable view state during recovery. */
+    recoveredDraft?: MentionDraft | undefined;
+    locked: boolean;
+    disabled: boolean;
+    /** Files upload before the conversation exists; submit sends them. */
+    attachments?: boolean;
+    /** DMs can start with files alone; named Solo chats still require text. */
+    allowAttachmentOnly?: boolean;
+    /** New Solo chats keep their picks on the stable draft until creation. */
+    modelPicksKey?: string;
+    /** Told after each save whether the editor holds a draft it could not
+     * save, which view state then misses. */
+    unsaved?: ((held: boolean) => void) | undefined;
+    /** Hears each edit, whether or not saving it succeeded. */
+    onDraftChange?: ((draft: MentionDraft) => void) | undefined;
+    /** False when the host's own button submits: Enter still does. */
+    sendButton?: false;
+    /** Below the composer's own limit when the host's payload is smaller. */
+    maxLength?: number;
+    /** `addressed`: the toolbar's agents, when they are held apart from the text. */
+    submit: (
+      draft: MentionDraft,
+      attachments: AttachmentDraft,
+      addressed?: readonly MentionRecipient[],
+      picks?: MentionPicks,
+      draftPicks?: DraftPicks,
+      draftPicksRevision?: string | null,
+      explicitRecipientIds?: readonly string[],
+    ) => void;
+  };
+};
 
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
 export function MessageComposer(
@@ -368,6 +604,14 @@ function TargetComposer({
     </StillHeld>
   );
 }
+
+type OwnedComposerProps = MessageComposerProps & {
+  ownerProvenance: boolean;
+  /** The workspace's held slot, which only this editor may read. */
+  heldSlot?: string | undefined;
+  /** The workspace's `composerDefault`, when this is its main composer. */
+  workspaceDefault?: string | undefined;
+};
 function PersonalComposer(props: OwnedComposerProps) {
   const { session, channelId, submission, agentFilter } = props;
   const choices = useAgentChoices(session, true, true);
@@ -437,6 +681,38 @@ function PersonalComposer(props: OwnedComposerProps) {
     <DraftMentionRoster.Provider value={value}>
       <Composer {...props} />
     </DraftMentionRoster.Provider>
+  );
+}
+
+function routedKey(agents: readonly MentionRecipient[]) {
+  return agents.map((agent) => agent.pubkey).join(",");
+}
+
+/** No text, mention, chat card or GIF: nothing the user has put in yet. */
+function untouchedDraft(draft: MentionDraft) {
+  return (
+    !draft.text &&
+    !draft.recipients.length &&
+    !draft.chatCards?.length &&
+    !draft.gifs?.length &&
+    !draft.forward
+  );
+}
+
+/** The link that opens a conversation, or a thread in it. */
+function conversationLink(channelId: string, threadRootId?: string) {
+  return threadRootId
+    ? `buzz://message?${new URLSearchParams({ channel: channelId, id: threadRootId, thread: threadRootId })}`
+    : `buzz://channel/${encodeURIComponent(channelId)}`;
+}
+
+function sameAttachmentSelection(
+  left: readonly { id: string }[],
+  right: readonly { id: string }[],
+) {
+  return (
+    left.length === right.length &&
+    left.every((item, index) => item.id === right[index]?.id)
   );
 }
 
@@ -878,32 +1154,206 @@ function Composer({
     session.agentChoices.snapshot,
     session.agentChoices.snapshot,
   );
-  const {
-    picksSnapshot,
-    unsavedDraft,
-    unsavedPicks,
-    stickyPicks,
-    setPicks,
-    committedPicks,
-    reusePicks,
-    pendingPickRead,
-    picksRevision,
-    pickReadFailed,
-    pendingPickSaves,
-    awaitingPickCommit,
-    pickReadPending,
-    picks,
-    picksLoaded,
-    changePicks,
-    refreshPicks,
-    pickStorageFailed,
-  } = useComposerPicks({
-    scope,
-    channelId,
-    submission,
-    ownSoloConversation,
-    live,
+  // A Solo chat keeps its explicit model/effort picks across turns and mounts.
+  const stickyPicks = !!ownSoloConversation;
+  const stickyPicksKey =
+    submission?.modelPicksKey ?? soloModelPicksKey(channelId);
+  // A remount reuses the picks another composer confirmed, so Send needs no
+  // read. New chat keeps its loading gate: its settings, outside this
+  // composer, stay editable until it starts.
+  const reusePicks = stickyPicks && !submission;
+  const [mountedPicks] = useState(() =>
+    reusePicks ? confirmedSoloModelPicks(scope, stickyPicksKey) : undefined,
+  );
+  const [picksSnapshot, setPicksSnapshot] = useState<{
+    picks: DraftPicks;
+    revision: string | null | undefined;
+  }>(() =>
+    mountedPicks
+      ? {
+          picks: parseSoloModelPicks(mountedPicks.revision),
+          revision: mountedPicks.version,
+        }
+      : { picks: {}, revision: stickyPicks ? undefined : null },
+  );
+  const [pickReadFailed, setPickReadFailed] = useState(false);
+  const [picksLoaded, setPicksLoaded] = useState(
+    !stickyPicks || !!mountedPicks,
+  );
+  const [pickReadPending, setPickReadPending] = useState(
+    stickyPicks && !mountedPicks,
+  );
+  const committedPicks = useRef(picksSnapshot);
+  const awaitingPickCommit = useRef<typeof picksSnapshot | undefined>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    committedPicks.current = picksSnapshot;
+    if (awaitingPickCommit.current === picksSnapshot)
+      awaitingPickCommit.current = undefined;
+  }, [picksSnapshot]);
+  const { picks } = picksSnapshot;
+  const picksRevision = useRef(picksSnapshot.revision);
+  const latestPicks = useRef(picksSnapshot);
+  const setPicks = useCallback((next: DraftPicks, acknowledgeSave = false) => {
+    const snapshot = { picks: next, revision: picksRevision.current };
+    if (acknowledgeSave || awaitingPickCommit.current)
+      awaitingPickCommit.current = snapshot;
+    latestPicks.current = snapshot;
+    setPicksSnapshot(snapshot);
+  }, []);
+  const unsavedDraft = useRef(false);
+  const unsavedPicks = useRef(
+    new Map<
+      string,
+      { pick: DraftPicks[string] | undefined; pending: boolean }
+    >(),
+  );
+  const pendingPickSaves = useRef(0);
+  const [pickStorageFailed, setPickStorageFailed] = useState(false);
+  const pickReadRequest = useRef(0);
+  // A peer's change notification can arrive after its write commits, so a
+  // copy is unconfirmed until this mount reads. Send waits for the newest
+  // read in flight; from the first render, that is the mount's read, which
+  // its effect starts.
+  const [mountPickRead] = useState(() => {
+    let start: (read: Promise<void>) => void = () => {};
+    const read = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    return { read, start };
   });
+  const pendingPickRead = useRef<Promise<void> | undefined>(
+    stickyPicks ? mountPickRead.read : undefined,
+  );
+  const applyPicks = useCallback(
+    ({ revision, version }: SavedSoloModelPicks) => {
+      const unchanged =
+        latestPicks.current.revision === version && !unsavedPicks.current.size;
+      picksRevision.current = version;
+      if (!unchanged) {
+        const merged = { ...parseSoloModelPicks(revision) };
+        for (const [pubkey, { pick }] of unsavedPicks.current) {
+          if (pick) merged[pubkey] = pick;
+          else delete merged[pubkey];
+        }
+        setPicks(merged, true);
+      }
+      setPickReadFailed(false);
+      setPicksLoaded(true);
+      setPickReadPending(false);
+      setPickStorageFailed(
+        [...unsavedPicks.current.values()].some((intent) => !intent.pending),
+      );
+    },
+    [setPicks],
+  );
+  // `reuse`: start from confirmed picks and reread without holding Send. A
+  // change notification always holds Send until its reread.
+  const refreshPicks = useCallback(
+    (reuse = false) => {
+      const request = ++pickReadRequest.current;
+      const confirmed = reuse
+        ? confirmedSoloModelPicks(scope, stickyPicksKey)
+        : undefined;
+      const read = readSoloModelPicks(scope, stickyPicksKey);
+      const current = () => live.current && request === pickReadRequest.current;
+      if (confirmed) applyPicks(confirmed);
+      else {
+        picksRevision.current = undefined;
+        setPickReadPending(true);
+      }
+      const settled = (async () => {
+        try {
+          const saved = await read;
+          if (!current()) return;
+          applyPicks(saved);
+          rememberSoloModelPicks(scope, stickyPicksKey, saved);
+        } catch {
+          if (current()) {
+            dropSoloModelPicks(scope, stickyPicksKey);
+            picksRevision.current = undefined;
+            setPickReadFailed(true);
+            setPickReadPending(false);
+          }
+        }
+      })();
+      pendingPickRead.current = settled;
+      mountPickRead.start(settled);
+      void settled.then(() => {
+        if (pendingPickRead.current === settled)
+          pendingPickRead.current = undefined;
+      });
+      return settled;
+    },
+    [scope, stickyPicksKey, applyPicks, mountPickRead],
+  );
+  useEffect(() => {
+    if (!stickyPicks) return;
+    const stop = subscribeModelPicks(scope, () => void refreshPicks());
+    void refreshPicks(reusePicks);
+    return () => {
+      stop();
+      pickReadRequest.current++;
+    };
+  }, [scope, stickyPicks, reusePicks, refreshPicks]);
+  const changePicks = (
+    next: DraftPicks,
+    resetPubkeys: readonly string[] = [],
+  ) => {
+    const before = picks;
+    const changedKeys = new Set([...Object.keys(before), ...Object.keys(next)]);
+    for (const pubkey of [...changedKeys])
+      if (JSON.stringify(before[pubkey]) === JSON.stringify(next[pubkey]))
+        changedKeys.delete(pubkey);
+    for (const pubkey of resetPubkeys) changedKeys.add(pubkey);
+    if (!stickyPicks) {
+      setPicks(next);
+      return;
+    }
+    // Each queued action owns only its mutations, plus previously failed edits.
+    // Replaying another pending action here could undo a later cross-window edit.
+    const edits = new Map(
+      [...unsavedPicks.current].filter(([, intent]) => !intent.pending),
+    );
+    for (const pubkey of changedKeys) {
+      const intent = { pick: next[pubkey], pending: true };
+      unsavedPicks.current.set(pubkey, intent);
+      edits.set(pubkey, intent);
+    }
+    for (const intent of edits.values()) intent.pending = true;
+    setPicks(next);
+    submission?.unsaved?.(true);
+    pendingPickSaves.current++;
+    void updateSoloModelPicks(
+      scope,
+      stickyPicksKey,
+      new Map([...edits].map(([pubkey, { pick }]) => [pubkey, pick])),
+    )
+      .then(async () => {
+        for (const [pubkey, intent] of edits)
+          if (unsavedPicks.current.get(pubkey) === intent)
+            unsavedPicks.current.delete(pubkey);
+        // Reread after commit: a peer may already have committed another edit.
+        await refreshPicks();
+      })
+      .catch(() => {
+        for (const intent of edits.values()) intent.pending = false;
+      })
+      .finally(() => {
+        pendingPickSaves.current--;
+        if (live.current) {
+          setPickStorageFailed(
+            [...unsavedPicks.current.values()].some(
+              (intent) => !intent.pending,
+            ),
+          );
+          submission?.unsaved?.(
+            unsavedDraft.current || unsavedPicks.current.size > 0,
+          );
+        }
+      });
+  };
   // Solo, alone with agents: the toolbar holds who hears the message unless
   // its text opens with a tag, and keeps at least one agent unless a tag
   // addresses the draft.
@@ -973,15 +1423,120 @@ function Composer({
 
   const caret = useRef<number | undefined>(undefined);
   const input = useRef<ComposerInputElement>(null);
-  useComposerFocus({
-    input,
-    heldSlot,
-    autoFocus,
-    submission,
-    disabled,
-    replyHeld,
-  });
+  const typedThroughRelease = useRef(false);
+  // Typing continues across a release, which remounts this composer.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A hold and its release each mount their own composer.
+  useLayoutEffect(() => {
+    const key = !submission && heldSlot;
+    if (!key) return;
+    const editor = input.current;
+    // Focus that moved on while the target loaded stays where it went.
+    const resting =
+      !document.activeElement || document.activeElement === document.body;
+    const carried = typingThroughRelease.delete(key) && resting;
+    // Effect replay recreates the editor at its start; the focused editor
+    // keeps this release's caret after the draft.
+    const replayed =
+      typedThroughRelease.current && !!editor?.contains(document.activeElement);
+    if (editor && (carried || replayed)) {
+      typedThroughRelease.current = true;
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    }
+    if (replyHeld)
+      return () => {
+        if (input.current?.contains(document.activeElement))
+          typingThroughRelease.add(key);
+      };
+  }, []);
   const hasFocused = useRef(false);
+  const focusFromControl = useRef(
+    typeof autoFocus === "object" ? autoFocus : undefined,
+  );
+  const focusOnMount = useRef(
+    autoFocus && typeof document !== "undefined"
+      ? typeof autoFocus === "boolean"
+        ? document.activeElement
+        : autoFocus.current
+      : undefined,
+  );
+  useEffect(() => {
+    // A navigation/dialog owner may restore focus during this commit. Let that
+    // explicit handoff win over the conversation's default initial focus. A
+    // loading conversation defers it until its composer is first enabled.
+    // Focus moved while the composer waits also ends it, even if that control
+    // later unmounts: restoring an archived channel must not pull focus back.
+    const endOnFocusMove = () => {
+      const moved = (event: FocusEvent) => {
+        if (event.target !== focusOnMount.current)
+          focusOnMount.current = undefined;
+      };
+      document.addEventListener("focusin", moved, true);
+      return () => document.removeEventListener("focusin", moved, true);
+    };
+    if (disabled) {
+      // Disabling after the handoff ends it; re-enabling must not refocus.
+      if (focusOnMount.current === input.current)
+        focusOnMount.current = undefined;
+      if (!focusOnMount.current) return;
+      return endOnFocusMove();
+    }
+    if (!focusOnMount.current) return;
+    const focus = () => {
+      const handoff = focusFromControl.current;
+      if (handoff && !handoff.current) return;
+      const previous = focusOnMount.current;
+      // A responsive draft detail hides its opening row while the thread loads.
+      // That browser blur may leave body focused; a later focusin still cancels.
+      if (
+        !previous ||
+        (previous !== document.activeElement &&
+          (document.activeElement !== document.body ||
+            (previous.isConnected &&
+              (!focusFromControl.current ||
+                previous.getClientRects().length > 0))))
+      )
+        return;
+      const editor = input.current;
+      if (!editor || editor.closest("[inert]")) return;
+      // A conversation can finish loading behind an already-focused dialog,
+      // menu, or open popup trigger. Its default focus must not interrupt that
+      // explicit owner: moving focus away also dismisses non-modal menus. A
+      // hover preview is transient and owns no focus.
+      const owner = document.activeElement?.closest(
+        'dialog[open], [aria-modal="true"], [role="menu"], [data-popup-open]:not([data-popup-preview])',
+      );
+      if (owner && !owner.contains(editor)) return;
+      const end = editor.value.length;
+      // Let the visit's listener recognize its own successful focus handoff.
+      if (handoff) handoff.current = editor;
+      editor.focus();
+      if (document.activeElement !== editor) return;
+      editor.setSelectionRange(end, end);
+      // Effect replay recreates the editor; retain this successful focus handoff.
+      focusOnMount.current = editor;
+    };
+    const inertAncestor = input.current?.closest("[inert]");
+    if (inertAncestor) {
+      const stopWatching = endOnFocusMove();
+      const observer = new MutationObserver(() => {
+        if (!inertAncestor.hasAttribute("inert")) {
+          observer.disconnect();
+          stopWatching();
+          focus();
+        }
+      });
+      observer.observe(inertAncestor, {
+        attributes: true,
+        attributeFilter: ["inert"],
+      });
+      return () => {
+        observer.disconnect();
+        stopWatching();
+      };
+    }
+    focus();
+  }, [disabled]);
   const linkSharing = useChatLinkSharing(
     fullSession(session),
     channelId,
@@ -2168,38 +2723,547 @@ function Composer({
       }
     };
   }, [editScope]);
-  const {
-    replaceRecipients,
-    keepProseCaret,
-    insert,
-    resolvePendingMention,
-    insertToolText,
-    insertMention,
-    insertMentions,
-    replaceRecipientsIfEmpty,
-    insertResource,
-    replaceCompletion,
-    pendingMentions,
-  } = useComposerInsertion({
-    session,
-    channelId,
-    workspace,
-    permitted,
-    solo,
-    value,
-    valueRef,
-    admits,
-    input,
-    saveDraft,
-    setError,
-    editing,
-    replacingRef,
-    editingDisabled,
-    gifPreview,
-    outbox,
-    emojiCatalog,
-    completion,
-  });
+  // DOM props are committed before child layout effects; closures can still
+  // carry the preceding render's enabled state during that interval.
+  const editable = () =>
+    permitted.current &&
+    !editingDisabled &&
+    !!outbox?.supports(9) &&
+    !!input.current?.isConnected &&
+    !input.current.disabled &&
+    !input.current.readOnly;
+  /** Like `insertTerminated`, counting a typed terminator alone as inserted. */
+  function insert(...args: Parameters<typeof insertTerminated>) {
+    return !!insertTerminated(...args);
+  }
+  function insertTerminated(
+    text: string,
+    recipient?: MentionRecipient,
+    range?: CompletionQuery,
+    /** The typed key that ended the query: a closing emoji colon, or the key
+     * that follows a mention in place of its space. */
+    terminator?: string,
+    focus = true,
+  ) {
+    const field = input.current;
+    if (!editable() || !field || typeof text !== "string") return false;
+    // Edits replace prose; they do not change the original notification recipients.
+    if (editing.target && recipient) {
+      text = editMentionText(recipient, terminator);
+      recipient = undefined;
+      terminator = undefined;
+    }
+    if (recipient && !admits()(recipient.pubkey)) {
+      setError(
+        "This recipient is no longer available. Remove it or refresh choices.",
+      );
+      return false;
+    }
+    if (recipient && valueRef.current.recipients.length >= 32) {
+      setError("Choose at most 32 recipients");
+      return false;
+    }
+    completion.invalidate();
+    const selected = recipient && editorMention(recipient);
+    const inserted = field.insertText(text, selected, range, terminator, focus);
+    if (!inserted) {
+      setError("Message is too long to insert text");
+      return false;
+    }
+    if (recipient) rememberMention(session, channelId, recipient.pubkey);
+    setError(undefined);
+    return inserted;
+  }
+  /** Completed and picked emoji are followed by a space, so typing continues
+   * as a new word. A space or tab already at `at` is reused: the caret moves
+   * past it instead of doubling it. */
+  function insertEmoji(
+    text: string,
+    at: number,
+    range?: CompletionQuery,
+    terminator?: string,
+  ) {
+    const separated = /^[ \t]/.test(valueRef.current.text.slice(at));
+    const start = range?.start ?? input.current?.selectionStart ?? at;
+    const value =
+      /^:\d{1,64}:/.test(text) &&
+      /\d/.test(valueRef.current.text[start - 1] ?? "")
+        ? ` ${text}`
+        : text;
+    const inserted = insertTerminated(
+      separated ? value : `${value} `,
+      undefined,
+      range,
+      terminator,
+    );
+    if (!inserted) return false;
+    const field = input.current;
+    const end = field?.selectionEnd ?? 0;
+    // A typed colon can land without conversion at the length limit; the
+    // caret then stays after the literal colon.
+    if (separated && field?.value.slice(end - text.length, end) === text)
+      field.setSelectionRange(end + 1, end + 1);
+    return inserted;
+  }
+  function insertToolText(text: string) {
+    const end = input.current?.selectionEnd;
+    return (
+      attachGif(text) ??
+      (end !== undefined && isEmojiOnly(text, emojiCatalog.entries)
+        ? !!insertEmoji(text, end)
+        : insert(text))
+    );
+  }
+  /** A tool's lone GIF joins the attachment row, sent after the caption like
+   * the row's other media, rather than sitting in prose at the caret. An edit
+   * has no attachment row, so its GIF stays in the text. */
+  function attachGif(text: string) {
+    if (
+      !gifPreview ||
+      editing.target ||
+      replacingRef.current ||
+      !stageableGif(text) ||
+      !draftGif(text, session.media)
+    )
+      return;
+    if (!editable()) return false;
+    const current = valueRef.current.gifs ?? [];
+    if (!current.includes(text)) {
+      if (current.length >= MAX_DRAFT_GIFS) {
+        setError(`Attach at most ${MAX_DRAFT_GIFS} GIFs per message.`);
+        return false;
+      }
+      const next = { ...valueRef.current, gifs: [...current, text] };
+      if (composerMarkdown(next).length > 16000) {
+        setError("Message is too long to attach this GIF");
+        return false;
+      }
+      saveDraft(next);
+    }
+    setError(undefined);
+    input.current?.focus();
+    return true;
+  }
+  // A Space typed before the chooser could decide holds its name as a chip
+  // with no recipient; the provider's resolver settles it off-screen. The
+  // chip's id keys its resolver here, and the draft says which chips exist.
+  const pendingMentions = useRef(
+    new Map<
+      string,
+      {
+        resolve: CompletionPending["resolve"];
+        explicit?: true;
+        controller?: AbortController | undefined;
+        /** Settles with the typed name and why when the chip returned to prose. */
+        settled?: Promise<PendingRefusal | undefined> | undefined;
+      }
+    >(),
+  );
+  function settlePendingMention(
+    id: string,
+    recipient: MentionRecipient | null,
+    signal: AbortSignal,
+  ) {
+    const entry = pendingMentions.current.get(id);
+    if (!entry || signal.aborted) return;
+    // Exactly what Tab would have inserted: well formed (the resolution is a
+    // provider's answer), admitted now, within the cap.
+    const reason: PendingRefusal["reason"] | undefined = !wellFormedRecipient(
+      recipient,
+    )
+      ? "unresolved"
+      : !admits()(recipient.pubkey)
+        ? "unavailable"
+        : valueRef.current.recipients.length >= 32
+          ? "limit"
+          : undefined;
+    const accepted =
+      recipient && !reason
+        ? {
+            pubkey: recipient.pubkey,
+            name: recipient.name,
+            ...(entry.explicit ? { explicit: true as const } : {}),
+            ...(recipient.agent === true ? { agent: true as const } : {}),
+          }
+        : null;
+    const name = valueRef.current.pending?.find((chip) => chip.id === id)?.name;
+    // Held through an IME composition, the outcome is a promise: the chip is
+    // still pending until the replay, so the entry stays until it lands.
+    return Promise.resolve(
+      input.current?.settlePendingMention(id, accepted) ?? false,
+    ).then((applied) => settled(id, accepted, applied, name ?? "", reason));
+  }
+  function settled(
+    id: string,
+    accepted: MentionRecipient | null,
+    applied: boolean,
+    name: string,
+    reason: PendingRefusal["reason"] | undefined,
+  ): PendingRefusal | undefined {
+    const entry = pendingMentions.current.get(id);
+    if (!entry) return;
+    if (!applied) {
+      // The chip left the draft in the commit before the effect below could
+      // abort this resolution. Keep its resolver: redo restores the chip under
+      // the same id, and the effect starts it again.
+      entry.controller = undefined;
+      entry.settled = undefined;
+      return;
+    }
+    pendingMentions.current.delete(id);
+    if (
+      accepted &&
+      valueRef.current.recipients.some((p) => p.pubkey === accepted.pubkey)
+    ) {
+      rememberMention(session, channelId, accepted.pubkey);
+      return;
+    }
+    // Accepted but written as text: its current name overran the length limit.
+    return {
+      name,
+      reason:
+        reason ??
+        (valueRef.current.recipients.length >= 32 ? "limit" : "length"),
+    };
+  }
+  function resolvePendingMention(id: string) {
+    const entry = pendingMentions.current.get(id);
+    if (!entry) return;
+    if (!entry.controller) {
+      const controller = new AbortController();
+      entry.controller = controller;
+      entry.settled = resolveChip(
+        id,
+        (s) => bounded(entry.resolve, s),
+        controller.signal,
+      );
+    }
+    return entry.settled;
+  }
+  /** One resolution per chip, through the longer names it continues into:
+   * a chip whose name only longer known names kept from selecting extends
+   * over the words typed after it when they complete one, and that name is
+   * resolved under the same signal. Anything else returns it to prose, and
+   * the promise settles with the typed name it returned and why. */
+  async function resolveChip(
+    id: string,
+    resolve: CompletionPending["resolve"],
+    signal: AbortSignal,
+  ): Promise<PendingRefusal | undefined> {
+    const outcome = await resolve(signal).catch(() => null);
+    if (signal.aborted) return;
+    if (!outcome || !("continued" in outcome))
+      return settlePendingMention(id, outcome, signal);
+    const next = typedContinuation(id, outcome.continued);
+    const extended =
+      next &&
+      (await Promise.resolve(
+        input.current?.extendPendingMention(id, next.remainder) ?? false,
+      ));
+    if (signal.aborted) return;
+    if (next && extended)
+      return resolveChip(id, (s) => bounded(next.resolve, s), signal);
+    return settlePendingMention(id, null, signal);
+  }
+  /** `resolve` held to `MENTION_RESOLVE_TIMEOUT_MS`. The contract does not
+   * ask a provider to time itself, so the host bounds every link: the first
+   * resolution and each longer name a chip extends into. The bundled resolver
+   * races its first resolution against the same constant, redundant under
+   * this but harmless, and answers a chained resolve at once over the page it
+   * already read. Expiry is null, prose, as the resolver's own bound is.
+   * The provider gets its own signal, which follows the chip's and is also
+   * aborted at expiry, so work that outlives the bound is told to stop; and
+   * the chip's abort clears the timer, so a provider that ignores it leaves
+   * nothing running after Backspace or unmount. */
+  function bounded(
+    resolve: CompletionPending["resolve"],
+    signal: AbortSignal,
+  ): Promise<CompletionResolution> {
+    return new Promise((settle) => {
+      const own = new AbortController();
+      const timer = setTimeout(() => {
+        settle(null);
+        end();
+      }, MENTION_RESOLVE_TIMEOUT_MS);
+      const end = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", end);
+        own.abort();
+      };
+      signal.addEventListener("abort", end, { once: true });
+      resolve(own.signal)
+        .then(settle, () => settle(null))
+        .finally(end);
+    });
+  }
+  /** The longest of `continued` that the chip's name plus the words typed
+   * after it, up to a name boundary, spell: the name Space would have needed
+   * typed in full. None when the words complete no name or stop mid-word.
+   * The remainder ends on the name's last character: `normalizeName` trims,
+   * so `Example ` spells the same name as `Example`, and extending over the
+   * separator would join the chip to whatever is typed after it. */
+  function typedContinuation(
+    id: string,
+    continued: readonly CompletionPending[],
+  ) {
+    const chip = valueRef.current.pending?.find((item) => item.id === id);
+    if (!chip) return undefined;
+    const { text } = valueRef.current;
+    const names = new Map(continued.map((c) => [normalizeName(c.name), c]));
+    const longest = Math.max(...[...names.keys()].map((n) => n.length));
+    let found:
+      | { remainder: string; resolve: CompletionPending["resolve"] }
+      | undefined;
+    for (let end = chip.end + 1; end <= text.length; end++) {
+      const remainder = text.slice(chip.end, end);
+      const name = normalizeName(chip.name + remainder);
+      if (name.length > longest) break;
+      if (/\s$/u.test(remainder) || !mentionBoundary(text, end)) continue;
+      const next = names.get(name);
+      if (next) found = { remainder, resolve: next.resolve };
+    }
+    return found;
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Reconciles resolvers against the chips in the draft; the helpers read current refs.
+  useEffect(() => {
+    const alive = new Set(value.pending?.map((chip) => chip.id));
+    for (const [id, entry] of pendingMentions.current) {
+      if (alive.has(id)) resolvePendingMention(id);
+      else if (entry.controller) {
+        // Backspace, undo or Clear removed the chip. Redo brings it back under
+        // the same id, and this effect starts its resolution again.
+        entry.controller.abort();
+        entry.controller = undefined;
+        entry.settled = undefined;
+      }
+    }
+  }, [value.pending]);
+  useEffect(
+    () => () => {
+      for (const entry of pendingMentions.current.values())
+        entry.controller?.abort();
+    },
+    [],
+  );
+  function insertMention(recipient: MentionRecipient) {
+    if (!wellFormedRecipient(recipient)) return false;
+    if (!solo || editing.target)
+      return insert(`@${recipient.name} `, recipient);
+    return keepProseCaret((at) =>
+      insert(`@${recipient.name} `, recipient, at, undefined, false),
+    );
+  }
+  /** Solo chats address agents up front: a picked tag joins the leading tags,
+   * wherever the caret is. The insertion maps the caret, so the caret and its
+   * Undo both stay in the prose it was in. */
+  function keepProseCaret(add: (at: CompletionQuery) => boolean, focus = true) {
+    const before = valueRef.current;
+    let start = 0;
+    for (const tag of [...before.recipients].sort(
+      (a, b) => a.start - b.start,
+    )) {
+      if (tag.start !== start || !/[ \t]/.test(before.text[tag.end] ?? ""))
+        break;
+      start = tag.end;
+      while (/[ \t]/.test(before.text[start] ?? "")) start++;
+    }
+    const caret = input.current?.selectionStart ?? before.text.length;
+    if (!add({ start, end: start, query: "" })) return false;
+    // A caret among the leading tags has no prose to stay in.
+    if (caret < start)
+      input.current?.setSelectionRange(
+        valueRef.current.text.length,
+        valueRef.current.text.length,
+      );
+    if (focus) input.current?.focus();
+    return true;
+  }
+  function insertMentions(
+    recipients: readonly MentionRecipient[],
+    range?: CompletionQuery,
+  ) {
+    if (
+      !Array.isArray(recipients) ||
+      !recipients.length ||
+      recipients.some(
+        (person) =>
+          !person ||
+          typeof person.pubkey !== "string" ||
+          !/^[0-9a-f]{64}$/.test(person.pubkey) ||
+          typeof person.name !== "string" ||
+          !person.name.trim(),
+      )
+    )
+      return false;
+    const unique = [
+      ...new Map(
+        recipients.map((person) => [person.pubkey, editorMention(person)]),
+      ).values(),
+    ];
+    if (unique.length > 32) {
+      setError("Choose at most 32 recipients");
+      return false;
+    }
+    if (
+      !permitted.current ||
+      editingDisabled ||
+      !outbox?.supports(9) ||
+      !input.current?.isConnected ||
+      input.current.disabled ||
+      input.current.readOnly
+    )
+      return false;
+    // Message edits only add references, never new notification intent.
+    if (editing.target)
+      return insert(
+        unique.map((person) => editMentionText(person)).join(""),
+        undefined,
+        range,
+      );
+    const admitted = admits();
+    if (unique.some((person) => !admitted(person.pubkey))) {
+      setError(
+        "A team member is no longer available. Refresh choices before trying again.",
+      );
+      return false;
+    }
+    const text = unique.map((person) => `@${person.name} `).join("");
+    if (
+      !(solo && !range
+        ? keepProseCaret(
+            (at) =>
+              !!input.current?.insertText(text, unique, at, undefined, false),
+          )
+        : input.current.insertText(text, unique, range))
+    ) {
+      setError(
+        "The team would exceed the message length or 32-recipient limit. Nothing was added.",
+      );
+      return false;
+    }
+    completion.invalidate();
+    for (const person of unique)
+      rememberMention(session, channelId, person.pubkey);
+    setError(undefined);
+    return true;
+  }
+  function replaceRecipients(recipients: readonly MentionRecipient[]) {
+    if (
+      !Array.isArray(recipients) ||
+      recipients.some(
+        (person) =>
+          !person ||
+          typeof person.pubkey !== "string" ||
+          !/^[0-9a-f]{64}$/.test(person.pubkey) ||
+          typeof person.name !== "string" ||
+          !person.name.trim(),
+      ) ||
+      !permitted.current ||
+      editingDisabled ||
+      editing.target ||
+      !outbox?.supports(9) ||
+      !input.current?.isConnected ||
+      input.current.disabled ||
+      input.current.readOnly
+    )
+      return false;
+    const unique = [
+      ...new Map(recipients.map((person) => [person.pubkey, person])).values(),
+    ];
+    const admitted = admits();
+    if (unique.length > 32 || unique.some((person) => !admitted(person.pubkey)))
+      return false;
+    if (!input.current.replaceRecipients(unique.map(editorMention)))
+      return false;
+    completion.invalidate();
+    setError(undefined);
+    return true;
+  }
+  function replaceRecipientsIfEmpty(recipients: readonly MentionRecipient[]) {
+    const current = valueRef.current;
+    const prose = [...current.recipients]
+      .sort((a, b) => b.start - a.start)
+      .reduce(
+        (text, tag) => text.slice(0, tag.start) + text.slice(tag.end),
+        current.text,
+      );
+    return !prose.trim() && replaceRecipients(recipients);
+  }
+  function insertResource(resource: ComposerResource): true | string {
+    if (
+      !permitted.current ||
+      editingDisabled ||
+      !outbox?.supports(9) ||
+      !input.current?.isConnected
+    )
+      return "The message can't be edited right now";
+    completion.invalidate();
+    return input.current.insertResource(resource);
+  }
+  function replaceCompletion(
+    edit: HostCompletionEdit,
+    query: CompletionQuery,
+    observation: ComposerObservation,
+    key?: string,
+  ) {
+    if (
+      !completion.valid(observation) ||
+      valueRef.current.text !== observation.text
+    )
+      return false;
+    // A typed terminator (Space, closing punctuation after a name, the closing
+    // emoji colon) stays literal in code. Tab, Enter and a click are not typed.
+    const typed = key?.length === 1 ? key : undefined;
+    if (typed) {
+      const doc = readComposerSnapshot(valueRef.current.document);
+      const context = doc
+        ? composerMarkdownContext(doc)
+        : { text: observation.text, protected: [] };
+      if (
+        [...context.protected, ...markdownRanges(context.text).literal].some(
+          (r) => query.start < r.end && query.end > r.start,
+        )
+      )
+        return false;
+    }
+    const chosen = chosenWorkspace(edit);
+    if (chosen !== undefined) {
+      // The chat's workspace leaves no text behind; the control shows it.
+      if (!workspace || editing.target || !insert("", undefined, query))
+        return false;
+      workspace.choose(chosen);
+      return true;
+    }
+    if ("pending" in edit && edit.pending) {
+      // Edits replace prose and add no recipients, so a chip that may become
+      // one has no place there: the typed key stays literal.
+      const field = input.current;
+      if (editing.target || !editable() || !field) return false;
+      completion.invalidate();
+      const id = field.insertPendingMention(edit.pending.name, query, typed);
+      if (!id) return false;
+      pendingMentions.current.set(id, {
+        resolve: edit.pending.resolve,
+        ...(hasHumanMentionSelection() ? { explicit: true } : {}),
+      });
+      setError(undefined);
+      return true;
+    }
+    if ("mentions" in edit && edit.mentions)
+      return insertMentions(edit.mentions, query);
+    if ("mention" in edit && edit.mention)
+      return insert(`@${edit.mention.name} `, edit.mention, query, typed);
+    if ("token" in edit && edit.token) {
+      if (editing.target) return false;
+      completion.invalidate();
+      return input.current?.insertToken(edit.token, query) ?? false;
+    }
+    if (typeof edit.text !== "string") return false;
+    const terminator = key === ":" ? key : undefined;
+    return isEmojiOnly(edit.text, emojiCatalog.entries)
+      ? insertEmoji(edit.text, query.end, query, terminator)
+      : insertTerminated(`${edit.text} `, undefined, query, terminator);
+  }
   const currentAdmission = () =>
     live.current &&
     permitted.current &&
@@ -4902,5 +5966,181 @@ function Composer({
         />
       )}
     </SelectedMentionContext.Provider>
+  );
+}
+
+/** Stable functions that call the latest of `callbacks`, which must keep the same keys. */
+function useLatestCallbacks<
+  T extends { [K in keyof T]: (...args: never[]) => unknown },
+>(callbacks: T): T {
+  const latest = useRef(callbacks);
+  useLayoutEffect(() => {
+    latest.current = callbacks;
+  });
+  const [stable] = useState(
+    () =>
+      Object.fromEntries(
+        (Object.keys(callbacks) as (keyof T)[]).map((key) => [
+          key,
+          (...args: never[]) => latest.current[key](...args),
+        ]),
+      ) as T,
+  );
+  return stable;
+}
+
+/** The previous list while `list` holds the same entries, else `list`. */
+function useEqualList<T>(
+  list: readonly T[],
+  same: (a: T, b: T) => boolean,
+): readonly T[] {
+  const [kept, setKept] = useState(list);
+  if (
+    kept !== list &&
+    (kept.length !== list.length ||
+      kept.some((item, index) => !same(item, list[index] as T)))
+  ) {
+    setKept(list);
+    return list;
+  }
+  return kept;
+}
+
+/** Retain the last preview for collapse; context semantics clear immediately. */
+function ComposerContext({ children }: { children: ReactNode }) {
+  const open = !!children;
+  const [lastContext, setLastContext] = useState(children);
+  if (open && children !== lastContext) setLastContext(children);
+  return (
+    <div
+      className={styles.composerReplySlot}
+      data-open={open || undefined}
+      inert={!open}
+      aria-hidden={!open || undefined}
+    >
+      <div className={styles.composerReplyClip}>
+        <div className={styles.composerReplyContent}>
+          {open ? children : lastContext}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Presentation stays host-owned even when the optional mention tool is disabled. */
+function RecipientAvatars({
+  session,
+  recipients,
+  mentions,
+  disabled,
+  remove,
+}: {
+  session: ComposerSession | RelaySession;
+  recipients: readonly MentionRecipient[];
+  /** Which come from mentions in the text rather than the agents menu: all
+   * of them, or these keys. */
+  mentions: boolean | readonly string[];
+  disabled: boolean;
+  remove(pubkey: string): void;
+}) {
+  const reduceMotion = useReducedMotion();
+  const enter = useCallback(
+    (node: HTMLButtonElement | null) => {
+      if (
+        !node ||
+        document.documentElement.hasAttribute("data-keyboard-navigation") ||
+        reduceMotion
+      )
+        return;
+      const animation = animate(
+        node,
+        { transform: ["scale(0.9)", "scale(1)"] },
+        { type: "spring", duration: 0.24, bounce: 0.15 },
+      );
+      return () => animation.stop();
+    },
+    [reduceMotion],
+  );
+  const profiles = useSyncExternalStore(
+    session.profiles.subscribe,
+    session.profiles.snapshot,
+    session.profiles.snapshot,
+  );
+  const agentPubkeys = useKnownAgentPubkeys(session, profiles);
+  const unique = [
+    ...new Map(recipients.map((item) => [item.pubkey, item])).values(),
+  ];
+  const mentioned = (pubkey: string) =>
+    typeof mentions === "boolean" ? mentions : mentions.includes(pubkey);
+  return (
+    <section
+      className={styles.mentionRecipients}
+      aria-label={
+        unique.every((item) => mentioned(item.pubkey))
+          ? "Explicit mentions"
+          : "Sending to"
+      }
+    >
+      {unique.map((recipient) => {
+        const profile = profiles.get(recipient.pubkey);
+        const mention = mentioned(recipient.pubkey);
+        return (
+          <IconButton
+            key={recipient.pubkey}
+            type="button"
+            size="toolbar"
+            ref={enter}
+            data-mention-recipient=""
+            data-avatar-shape={
+              agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
+            }
+            title={`Remove ${mention ? "explicit mention of " : ""}${recipient.name} (${recipient.pubkey.slice(0, 8)})`}
+            aria-label={`Remove ${mention ? "mention" : "agent"} ${recipient.name} ${recipient.pubkey}`}
+            disabled={disabled}
+            onClick={() => remove(recipient.pubkey)}
+            icon={
+              <span
+                className={styles.mentionRecipientArtwork}
+                data-avatar-shape={
+                  agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
+                }
+                aria-hidden="true"
+              >
+                <Avatar
+                  alt=""
+                  fallback={recipient.name}
+                  src={avatarMedia(profile?.picture, session.media)}
+                  size="small"
+                  shape={
+                    agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
+                  }
+                />
+                <span className={styles.mentionRecipientRemove}>
+                  <XIcon size={16} />
+                </span>
+              </span>
+            }
+          />
+        );
+      })}
+    </section>
+  );
+}
+
+/** In a view, the composer sits in a dock that sheets opened from its rows
+ * are drawn inside, around it; elsewhere it stands alone. */
+function ComposerDockSlot({
+  dockRef,
+  children,
+}: {
+  dockRef: ((element: HTMLElement | null) => void) | undefined;
+  children: ReactNode;
+}) {
+  return dockRef ? (
+    <div ref={dockRef} className={styles.composerDock} data-composer-dock="">
+      {children}
+    </div>
+  ) : (
+    children
   );
 }
