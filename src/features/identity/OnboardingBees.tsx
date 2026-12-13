@@ -1,4 +1,9 @@
 import { useEffect, useRef } from "react";
+import {
+  frameWatch,
+  onboardingMotionPaused,
+  subscribeOnboardingMotion,
+} from "./onboarding-motion";
 import styles from "./IdentitySetup.module.css";
 
 const BEE_IDS = Array.from({ length: 50 }, (_, i) => `welcome-bee-${i}`);
@@ -120,7 +125,9 @@ export function OnboardingBees({ entering = false }: { entering?: boolean }) {
     let frame = 0,
       previous = 0,
       remainder = 0;
+    const watch = frameWatch();
     const tick = (now: number) => {
+      watch(previous, now);
       remainder += previous ? Math.min((now - previous) / 1000, 0.05) : 0;
       previous = now;
       while (remainder >= 1 / 60) {
@@ -134,7 +141,13 @@ export function OnboardingBees({ entering = false }: { entering?: boolean }) {
       cancelAnimationFrame(frame);
       previous = 0;
       remainder = 0;
-      if (width > 0 && height > 0 && !reduced.matches && !document.hidden)
+      if (
+        width > 0 &&
+        height > 0 &&
+        !reduced.matches &&
+        !document.hidden &&
+        !onboardingMotionPaused()
+      )
         frame = requestAnimationFrame(tick);
     };
     const resize = new ResizeObserver(() => {
@@ -165,9 +178,11 @@ export function OnboardingBees({ entering = false }: { entering?: boolean }) {
     document.addEventListener("visibilitychange", play);
     reduced.addEventListener("change", play);
     resize.observe(area);
+    const unsubscribe = subscribeOnboardingMotion(play);
     paint();
     play();
     return () => {
+      unsubscribe();
       cancelAnimationFrame(frame);
       resize.disconnect();
       parent.removeEventListener("pointermove", move);

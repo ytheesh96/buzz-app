@@ -85,8 +85,10 @@ it("opens Share access with the owner, the people added and General access", asy
     people: [bea],
     notice: "This agent runs on the host.",
   });
-  await user.click(screen.getByRole("button", { name: "Share access" }));
-  const dialog = await screen.findByRole("dialog", { name: "Share access" });
+  await user.click(screen.getByRole("button", { name: "Who can talk to it" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Who can talk to it",
+  });
   const list = await within(dialog).findByRole("list", {
     name: "People with access",
   });
@@ -107,8 +109,10 @@ it("opens Share access with the owner, the people added and General access", asy
 it("adds a person from search and removes another, then saves both", async () => {
   const user = userEvent.setup();
   const share = setup({ access: "people", people: [bea] });
-  await user.click(screen.getByRole("button", { name: "Share access" }));
-  const dialog = await screen.findByRole("dialog", { name: "Share access" });
+  await user.click(screen.getByRole("button", { name: "Who can talk to it" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Who can talk to it",
+  });
   await within(dialog).findByRole("list", { name: "People with access" });
   await user.type(within(dialog).getByRole("searchbox"), "ca");
   // People already added are not offered again.
@@ -132,8 +136,10 @@ it("keeps the dialog open with the error when saving fails", async () => {
   const user = userEvent.setup();
   const share = setup({ access: "anyone", people: [] });
   share.write.mockRejectedValueOnce(new Error("buzz-host refused"));
-  await user.click(screen.getByRole("button", { name: "Share access" }));
-  const dialog = await screen.findByRole("dialog", { name: "Share access" });
+  await user.click(screen.getByRole("button", { name: "Who can talk to it" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Who can talk to it",
+  });
   expect(
     await within(dialog).findByText("Anyone in the community"),
   ).toBeVisible();
@@ -145,5 +151,7 @@ it("keeps the dialog open with the error when saving fails", async () => {
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
     "buzz-host refused",
   );
-  expect(screen.getByRole("dialog", { name: "Share access" })).toBeVisible();
+  expect(
+    screen.getByRole("dialog", { name: "Who can talk to it" }),
+  ).toBeVisible();
 });

@@ -830,6 +830,7 @@ export function AgentCreateDialog({
     <PreferenceRow
       id={harnessId}
       title="Harness"
+      subtitle="The agent program it runs, such as Claude Code."
       trailing={
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <Select
@@ -1240,7 +1241,7 @@ export function AgentCreateDialog({
                   <PreferenceRow
                     icon={<CloudIcon size={20} aria-hidden="true" />}
                     title="No remote machine added"
-                    subtitle="Paste a pairing link or server address to run agents on another Linux or Mac computer."
+                    subtitle="Paste a pairing link or machine address to run agents on another Linux or Mac computer."
                     trailing={
                       <Button
                         type="button"

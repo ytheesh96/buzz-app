@@ -25,7 +25,7 @@ import {
   updateRemoteMachine,
 } from "./remote-machines";
 
-/** Whether "Host on this computer" is on. Off by default: Buzz installs and
+/** Whether "Run agents on this computer" is on. Off by default: Buzz installs and
  * starts nothing until the person turns it on. */
 export const LOCAL_BUZZ_HOST_ENABLED_KEY =
   "local.buzz-host.local-host.enabled.v1";
@@ -126,7 +126,7 @@ export type LocalBuzzHostPhase =
 
 export type LocalBuzzHostSnapshot = Readonly<{
   desktop: boolean;
-  /** "Host on this computer" is on (persisted). */
+  /** "Run agents on this computer" is on (persisted). */
   enabled: boolean;
   phase: LocalBuzzHostPhase;
   status: LocalHostStatus | null;
@@ -434,7 +434,7 @@ export type LocalBuzzHostController = Readonly<{
   refresh(): Promise<void>;
   /** On app start: starts or adopts the service only while it is turned on. */
   ensureRunningIfEnabled(): Promise<void>;
-  /** Turns "Host on this computer" on (install if needed, start, adopt) or
+  /** Turns "Run agents on this computer" on (install if needed, start, adopt) or
    * off (`buzz-host down` for a Buzz-managed install; a deploy.sh install is
    * left running). Waits for an operation already in progress. */
   setEnabled(
@@ -523,7 +523,9 @@ export function createLocalBuzzHostController(
     download: null,
     logs: freezeArray([]),
     error: null,
-    note: desktop ? null : "Local Buzz Host requires the Buzz desktop app.",
+    note: desktop
+      ? null
+      : "Running agents on this computer needs the Buzz desktop app.",
     tailscalePending: false,
   });
 
@@ -585,7 +587,7 @@ export function createLocalBuzzHostController(
       error: null,
       note: !status.supported
         ? (status.unsupportedReason ??
-          "Local Buzz Host is not supported on this platform.")
+          "Running agents on this computer isn't supported on this platform.")
         : status.installKind === "external"
           ? "Detected externally deployed buzz-host (deploy.sh). Managed outside Buzz."
           : state.note,
@@ -686,7 +688,7 @@ export function createLocalBuzzHostController(
                     error: null,
                     note:
                       status.unsupportedReason ??
-                      "Local Buzz Host is not supported on this platform.",
+                      "Running agents on this computer isn't supported on this platform.",
                   }
                 : {}),
             });
@@ -822,12 +824,14 @@ export function createLocalBuzzHostController(
 
   const getPairingLink = async () => {
     if (!desktop) {
-      throw new Error("Local Buzz Host requires the Buzz desktop app.");
+      throw new Error(
+        "Running agents on this computer needs the Buzz desktop app.",
+      );
     }
     return callPair();
   };
 
-  /** The adopted machine, while "Host on this computer" is on and Buzz still
+  /** The adopted machine, while "Run agents on this computer" is on and Buzz still
    * has it saved. */
   const attestableMachine = (context: AttestationContext | null) => {
     if (disposed || !state.enabled || !context) return undefined;
@@ -915,7 +919,7 @@ export function localBuzzHost(): LocalBuzzHostController {
   return shared;
 }
 
-/** Starts the service in the background if "Host on this computer" is on, and
+/** Starts the service in the background if "Run agents on this computer" is on, and
  * retries a pending discovery proof when relays or communities change. The
  * returned cleanup only unsubscribes: the OS service keeps running after Buzz
  * quits. */

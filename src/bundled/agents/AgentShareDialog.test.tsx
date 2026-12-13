@@ -333,9 +333,9 @@ it("publishes on Done when switched on, and removes what it published when switc
     { wrapper: ToastProvider },
   );
   expect(
-    await within(screen.getByRole("dialog", { name: "Share Ada" })).findByText(
-      LISTING_NOTE,
-    ),
+    await within(
+      screen.getByRole("dialog", { name: "Send a copy of Ada" }),
+    ).findByText(LISTING_NOTE),
   ).toBeInTheDocument();
   await user.click(await listing());
   // The switch only asks; nothing is published until Done.
@@ -625,7 +625,7 @@ it("shows the card and what it does before exporting it", async () => {
   );
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    await screen.findByRole("dialog", { name: "Share Ada" }),
+    await screen.findByRole("dialog", { name: "Send a copy of Ada" }),
   ).toBeInTheDocument();
   expect(exportButton()).toBeEnabled();
   // Escape leaves the preview for sharing rather than closing Share.
@@ -633,7 +633,7 @@ it("shows the card and what it does before exporting it", async () => {
   await screen.findByRole("dialog", { name: "Export Ada" });
   await user.keyboard("{Escape}");
   expect(
-    await screen.findByRole("dialog", { name: "Share Ada" }),
+    await screen.findByRole("dialog", { name: "Send a copy of Ada" }),
   ).toBeInTheDocument();
 });
 

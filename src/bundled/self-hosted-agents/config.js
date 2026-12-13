@@ -48,7 +48,7 @@ export const runtimeTitle = (id, serverInfo) =>
       ? id.slice("custom:".length)
       : id);
 export const RUNNERS = [
-  { id: "host", title: "Host" },
+  { id: "host", title: "Directly on the machine" },
   { id: "docker", title: "Docker sandbox" },
 ];
 export const RESPOND_TO_OPTIONS = [
@@ -95,7 +95,7 @@ export const sharedWithPeople = (respondTo) =>
   respondTo === "allowlist" || respondTo === "anyone";
 /** Shown wherever a host agent is shared: informational, it blocks nothing. */
 export const HOST_SHARED_NOTE =
-  "This agent runs on the host: people you share it with can run commands on this computer as you.";
+  "This agent runs directly on its machine: people you share it with can run commands on that machine as you.";
 /** For a new agent; an existing one keeps its saved setting. */
 export const DEFAULT_CONCURRENCY = 2;
 export const CONCURRENCY_VALUES = [1, 2, 4, 6, 8, 12, 16];

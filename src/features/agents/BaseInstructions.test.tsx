@@ -59,7 +59,8 @@ const chooseSectionAction = async (
   await user.click(await screen.findByRole("menuitem", { name: action }));
 };
 const saveButton = () => screen.getByRole("button", { name: "Save" });
-const notice = /^Older Codex conversations on this device may start over once/;
+const notice =
+  /^Older Codex conversations on this computer may start over once/;
 const sectionRow = (title: string) =>
   screen.getByRole("button", { name: title });
 const showAll = (count = SECTIONS.length) => sectionRow(`Show all (${count})`);

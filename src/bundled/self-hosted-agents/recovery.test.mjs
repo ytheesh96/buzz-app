@@ -646,7 +646,11 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   assert.match(r.text(), /Parallel conversations/);
   assert.match(r.text(), /Who can talk to this agent/);
   assert.doesNotMatch(r.text(), /Sandbox runner/, "Advanced starts collapsed");
-  assert.match(r.text(), /Runs on host/, "and names what it holds");
+  assert.match(
+    r.text(),
+    /Runs directly on the machine/,
+    "and names what it holds",
+  );
   await r.click("Show");
   assert.match(r.text(), /Sandbox runner/);
   assert.doesNotMatch(

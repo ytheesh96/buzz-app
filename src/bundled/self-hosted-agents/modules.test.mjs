@@ -277,7 +277,7 @@ test("ui helpers parse Hermes providers, group models, and build profile options
   assert.deepEqual(opts, [
     { value: "", label: "Default profile", description: "go:flash" },
     { value: "work", label: "work", description: "nous:opus" },
-    { value: "missing", label: "missing", description: "Not on the server" },
+    { value: "missing", label: "missing", description: "Not on this machine" },
   ]);
 });
 

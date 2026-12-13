@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import fragment from "./wordmark.frag?raw";
 import styles from "./IdentitySetup.module.css";
+import {
+  onboardingMotionPaused,
+  reportSlowGraphics,
+  softwareWebGL,
+  subscribeOnboardingMotion,
+} from "./onboarding-motion";
 
 /** Mobile's shader, scoped to the small logo; static artwork is the fallback. */
 export function OnboardingWordmark() {
@@ -9,11 +15,20 @@ export function OnboardingWordmark() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const gl = canvas.getContext("webgl", {
+    const options: WebGLContextAttributes = {
       alpha: true,
       premultipliedAlpha: true,
+    };
+    // Refused when WebGL would be much slower than native drawing, as in
+    // software: the wordmark still draws, but view transitions are skipped.
+    const fast = canvas.getContext("webgl", {
+      ...options,
+      failIfMajorPerformanceCaveat: true,
     });
+    const gl: WebGLRenderingContext | null =
+      fast ?? canvas.getContext("webgl", options);
     if (!gl) return;
+    if (!fast || softwareWebGL(gl)) reportSlowGraphics();
     const shaders: WebGLShader[] = [];
     const compile = (type: number, source: string) => {
       const shader = gl.createShader(type);
@@ -110,6 +125,7 @@ export function OnboardingWordmark() {
         !reduced.matches &&
         !forced.matches &&
         !document.hidden &&
+        !onboardingMotionPaused() &&
         !gl.isContextLost();
       setAnimated(active);
       if (active) frame = requestAnimationFrame(draw);
@@ -141,8 +157,10 @@ export function OnboardingWordmark() {
     forced.addEventListener("change", sync);
     document.addEventListener("visibilitychange", sync);
     canvas.addEventListener("webglcontextlost", sync);
+    const unsubscribe = subscribeOnboardingMotion(sync);
     return () => {
       disposed = true;
+      unsubscribe();
       image.onload = null;
       reduced.removeEventListener("change", sync);
       forced.removeEventListener("change", sync);

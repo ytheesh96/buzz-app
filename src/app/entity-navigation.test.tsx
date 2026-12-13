@@ -1063,19 +1063,22 @@ it("lists active primary pages in the app dock", async () => {
   // Every active primary page is a row in the Messages sidebar; there is no
   // app dock, so none of them is a tab.
   const pagesNav = () => screen.getByRole("navigation", { name: "Pages" });
+  // Agents, Bestie and Machines are rows in their own Agents card.
+  const agentNav = () =>
+    screen.getByRole("navigation", { name: "Agent pages" });
   await within(
     await screen.findByRole("navigation", { name: "Pages" }),
   ).findByRole("button", { name: "Activity" });
   expect(screen.queryByRole("tab")).toBeNull();
   expect(
-    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+    within(agentNav()).getByRole("button", { name: "Bestie" }),
   ).toBeInTheDocument();
 
   expect(
     within(pagesNav()).queryByRole("button", { name: "Repository" }),
   ).not.toBeInTheDocument();
   expect(
-    within(pagesNav()).getByRole("button", { name: "Agents" }),
+    within(agentNav()).getByRole("button", { name: "Agents" }),
   ).toBeInTheDocument();
 
   // The fixture page is active and searchable but never a sidebar row.
@@ -1121,11 +1124,11 @@ it("lists active primary pages in the app dock", async () => {
     ),
   ).toBeInTheDocument();
   expect(
-    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+    within(agentNav()).getByRole("button", { name: "Bestie" }),
   ).toBeInTheDocument();
 
   expect(
-    within(pagesNav()).queryByRole("button", { name: "Agents" }),
+    within(agentNav()).queryByRole("button", { name: "Agents" }),
   ).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
   const search = await screen.findByRole("dialog", { name: "Search Buzz" });
@@ -1147,7 +1150,7 @@ it("lists active primary pages in the app dock", async () => {
   // Disabling optional pages removes their entries without hiding Messages.
   for (const id of ["buzz.inbox", "buzz.bestie", "buzz.repos"])
     await act(() => current.plugins.change("disable", id));
-  // Without sidebar pages, the Plugins card keeps only its All plugins row.
+  // Without sidebar pages, the Home card keeps only its All plugins row.
   expect(
     within(pagesNav())
       .getAllByRole("button")

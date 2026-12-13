@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { Agents } from "../../features/agents/service";
 import { CreateChannelDialog } from "../../bundled/channels/CreateChannelDialog";
 import { revealCreatedChannel } from "../../features/channel-navigation/created-channel";
@@ -14,6 +14,7 @@ import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import { soloDraftInput } from "../../features/solo/SoloDraft";
 import { resumeSoloDraftTarget } from "../../features/channel-navigation/routes";
 import { soloNavigationFor } from "../../features/channel-navigation/solo-navigation";
+import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   MenuRoot,
@@ -41,9 +42,21 @@ type Props = {
 };
 
 const actions = {
-  chat: { label: "New chat", icon: ChatCircleIcon },
-  channel: { label: "New channel", icon: HashIcon },
-  dm: { label: "New DM", icon: UserCircleIcon },
+  chat: {
+    label: "New chat",
+    description: "Just you and your agents",
+    icon: ChatCircleIcon,
+  },
+  channel: {
+    label: "New channel",
+    description: "A shared space for your community",
+    icon: HashIcon,
+  },
+  dm: {
+    label: "New DM",
+    description: "A private message to a person or agent",
+    icon: UserCircleIcon,
+  },
 } as const;
 type Action = keyof typeof actions;
 
@@ -74,6 +87,7 @@ function ReadyNewMenu({
   const [channelGroup, setChannelGroup] = useState<string>();
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const caret = useRef<HTMLButtonElement>(null);
+  const ids = useId();
   const finalFocus = useRef<HTMLElement>(null);
   const [draftFocus, setDraftFocus] = useState<HTMLElement | null>(null);
   const current = () => relay.snapshot().session === session;
@@ -140,23 +154,30 @@ function ReadyNewMenu({
           }
         >
           {(["chat", "channel", "dm"] as const).map((kind) => {
-            const { label, icon: Icon } = actions[kind];
+            const { label, description, icon: Icon } = actions[kind];
             return (
               <MenuItem
                 key={kind}
                 disabled={disabled(kind)}
                 onClick={() => run(kind)}
+                aria-label={label}
+                aria-describedby={`${ids}-${kind}`}
               >
                 <MenuIcon>
                   <Icon size={16} />
                 </MenuIcon>
-                {label}
+                <ChoiceRow
+                  label={label}
+                  description={<span id={`${ids}-${kind}`}>{description}</span>}
+                />
               </MenuItem>
             );
           })}
           <MenuSeparator />
           <MenuItem
             disabled={!preferences.sectionCreationWritable}
+            aria-label="New workspace"
+            aria-describedby={`${ids}-workspace`}
             onClick={() => {
               if (!current()) return;
               finalFocus.current = caret.current;
@@ -166,7 +187,14 @@ function ReadyNewMenu({
             <MenuIcon>
               <FolderSimpleIcon size={16} />
             </MenuIcon>
-            New workspace
+            <ChoiceRow
+              label="New workspace"
+              description={
+                <span id={`${ids}-workspace`}>
+                  A folder to group chats and channels
+                </span>
+              }
+            />
           </MenuItem>
         </MenuPopup>
       </MenuRoot>

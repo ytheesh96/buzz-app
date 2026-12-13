@@ -558,8 +558,14 @@ it("lists global pages in the Messages sidebar and keeps the conversation mounte
     screen.getByRole("complementary", { name: "Sidebar" }),
   ).toContainElement(nav);
   const rows = within(nav).getAllByRole("button");
-  // Messages is the sidebar itself, so it has no row.
-  expect(rows.map((row) => row.textContent)).toEqual(["Reminders", "Bestie"]);
+  // Messages is the sidebar itself, so it has no row; Bestie is in the
+  // separate Agents group.
+  expect(rows.map((row) => row.textContent)).toEqual(["Reminders"]);
+  expect(
+    within(screen.getByRole("navigation", { name: "Agent pages" }))
+      .getAllByRole("button")
+      .map((row) => row.textContent),
+  ).toEqual(["Bestie"]);
   expect(screen.getByRole("main")).toContainElement(draft);
   expect(screen.getByRole("button", { name: "Search Buzz" })).toHaveTextContent(
     "Search",

@@ -601,7 +601,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
               h(
                 Note,
                 null,
-                `Connected to ${connected.host}${connected.label ? ` as ${connected.label}` : ""}. You can now create hosted agents in Agents → New agent.`,
+                `Connected to ${connected.host}${connected.label ? ` as ${connected.label}` : ""}. You can now create agents on this machine in Agents → New agent.`,
               ),
               h(
                 "div",
@@ -622,7 +622,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                 "p",
                 { style: { margin: 0, lineHeight: 1.5 } },
                 h("strong", null, senderName),
-                " invited you to host agents on ",
+                " invited you to run agents on the machine ",
                 h("code", null, active.invite.host),
                 ".",
               ),
@@ -778,10 +778,10 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         ? h(
             Note,
             null,
-            `Server: ${invite.host}${invite.label ? ` · For ${invite.label}` : ""}. Their Buzz app will prompt them to accept & connect.`,
+            `Machine: ${invite.host}${invite.label ? ` · For ${invite.label}` : ""}. Their Buzz app will prompt them to accept & connect.`,
           )
         : !channelKnown
-          ? h(Note, null, `Server: ${invite.host} — loading conversation…`)
+          ? h(Note, null, `Machine: ${invite.host} — loading conversation…`)
           : !isDm
             ? h(
                 Note,
@@ -802,7 +802,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                     null,
                     configuredNow
                       ? `Connected to ${invite.host}.`
-                      : `${senderName} invited you to host agents on ${invite.host}.`,
+                      : `${senderName} invited you to run agents on the machine ${invite.host}.`,
                   ),
                   okNote && h(Note, null, okNote),
                   error && h(Note, { tone: "error" }, error),

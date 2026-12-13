@@ -1,6 +1,7 @@
 import { useToastClearance } from "../../shared/design-system/ui/Toast";
 import { ActivityNavigationProvider } from "./ActivityNavigation";
 import { PageNavigation } from "./PageNavigation";
+import { isAgentPage, SidebarPages } from "./sidebar-pages";
 import {
   navigationOwner,
   listsInSidebar,
@@ -279,18 +280,38 @@ function AppShellContent({
       pluginPins,
       selected,
     );
+    const homePages = sidebarPages.filter((page) => !isAgentPage(page.key));
+    const agentPages = sidebarPages.filter((page) => isAgentPage(page.key));
     const content = sidebar
       ? sidebar(
           (sidebarPages.length > 0 || !!allPlugins) && (
-            <nav aria-label="Pages" className="shell-pages">
-              <PageNavigation
-                pages={sidebarPages}
-                selected={selected}
-                onSelect={onSelect}
-                previews
-              />
-              {allPlugins}
-            </nav>
+            <SidebarPages
+              home={
+                (homePages.length > 0 || !!allPlugins) && (
+                  <nav aria-label="Pages" className="shell-pages">
+                    <PageNavigation
+                      pages={homePages}
+                      selected={selected}
+                      onSelect={onSelect}
+                      previews
+                    />
+                    {allPlugins}
+                  </nav>
+                )
+              }
+              agents={
+                agentPages.length > 0 && (
+                  <nav aria-label="Agent pages" className="shell-pages">
+                    <PageNavigation
+                      pages={agentPages}
+                      selected={selected}
+                      onSelect={onSelect}
+                      previews
+                    />
+                  </nav>
+                )
+              }
+            />
           ),
           creationInNavigation ? <div ref={setCreationContainer} /> : null,
         )

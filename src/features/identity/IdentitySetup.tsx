@@ -20,6 +20,7 @@ import { RestoreIdentity } from "./RestoreIdentity";
 import styles from "./IdentitySetup.module.css";
 import { OnboardingWordmark } from "./OnboardingWordmark";
 import { OnboardingScreen } from "./OnboardingScreen";
+import { SecureStorageProblem } from "./SecureStorageProblem";
 
 /** Key import/create gate; the app's first launch now uses Welcome instead. */
 export function IdentitySetup({
@@ -151,12 +152,10 @@ export function IdentitySetup({
           {state.status === "loading" ? (
             <p role="status">Opening your saved identity…</p>
           ) : state.status === "error" ? (
-            <>
-              <p role="alert">{state.error}</p>
-              <Button onClick={() => void identity.retry()}>
-                Retry secure storage access
-              </Button>
-            </>
+            <SecureStorageProblem
+              error={state.error}
+              retry={() => void identity.retry()}
+            />
           ) : (
             <>
               {!importing && (

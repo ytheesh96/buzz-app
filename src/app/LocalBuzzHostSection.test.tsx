@@ -127,7 +127,9 @@ it("is off by default, shows download progress when turned on, then the running 
   });
 
   render(<LocalBuzzHostSection controller={controller} />);
-  const host = screen.getByRole("switch", { name: "Host on this computer" });
+  const host = screen.getByRole("switch", {
+    name: "Run agents on this computer",
+  });
   expect(host).not.toBeChecked();
   await waitFor(() => expect(status).toHaveBeenCalled());
   expect(up).not.toHaveBeenCalled();
@@ -202,7 +204,7 @@ it("shows a deploy.sh install read-only, reachable, with its source commit", asy
   expect(screen.getByText("Ready")).toBeInTheDocument();
   // A running deploy.sh host shows its state, not this profile's switch.
   expect(
-    screen.queryByRole("switch", { name: "Host on this computer" }),
+    screen.queryByRole("switch", { name: "Run agents on this computer" }),
   ).toBeNull();
   expect(screen.getByText("Running")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();

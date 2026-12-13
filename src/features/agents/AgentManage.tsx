@@ -131,8 +131,8 @@ export function AgentDelete({
           agent.place === "hosted"
             ? `Permanently deletes ${agent.name} and removes it from all channels. This can't be undone.`
             : several
-              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device. This can't be undone.`
-              : `Stops ${agent.name}, removes it from all channels, and deletes it from this device. This can't be undone.`
+              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this computer. This can't be undone.`
+              : `Stops ${agent.name}, removes it from all channels, and deletes it from this computer. This can't be undone.`
         }
         preventClose={busy}
         actions={
@@ -217,7 +217,7 @@ export function AgentDelete({
             )}
             {unreachable.length > 0 && (
               <p className="m-0 text-body-sm text-secondary">
-                Forget removes it from this device without updating that
+                Forget removes it from this computer without updating that
                 community, so it may still appear in channels there.
               </p>
             )}

@@ -166,8 +166,8 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
           : busy
             ? `Restarting ${name}…`
             : on
-              ? `Let ${name} watch for updates and check in on a schedule. Runs on your server, also while this computer is off.${work}`
-              : `Off: ${name} has no Attention tools, and its saved watches and timers wake nothing. Turning it on restarts ${name}.`,
+              ? `Let ${name} watch for updates and check in on a schedule. Runs on its machine, also while this computer is off.${work}`
+              : `Off: ${name} has no Attention tools, and its saved watches and scheduled check-ins do nothing. Turning it on restarts ${name}.`,
         trailing: h(
           "button",
           {
@@ -233,7 +233,7 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
         {
           "data-buzz-ui": "",
           className: "attention-page",
-          "aria-label": "Attention on your server",
+          "aria-label": "Attention on the agent's machine",
         },
         h("div", { className: "attention-content" }, children),
       );
@@ -264,7 +264,7 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
                 { className: "attention-disclosure-icon" },
                 h(Icon, { name: "clock" }),
               ),
-              "Recent wakes on your server",
+              "Recent check-ins",
               h(
                 "span",
                 { className: "attention-detail-preview" },
@@ -294,7 +294,7 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
                         className:
                           "attention-activity-summary text-body-sm text-secondary",
                       },
-                      `${wake.type === "timer" ? "Timer" : wake.type === "catch-up" ? `Catch-up (${wake.count} missed)` : "Watch"} ${String(wake.slug).replace(/^watch\//, "")} · ${wake.outcome ? (WAKE_OUTCOME[wake.outcome] ?? wake.outcome) : "running…"}${wake.text ? ` · ${wake.text}` : ""}`,
+                      `${wake.type === "timer" ? "Scheduled check-in" : wake.type === "catch-up" ? `Missed check-ins (${wake.count})` : "Watch"} ${String(wake.slug).replace(/^watch\//, "")} · ${wake.outcome ? (WAKE_OUTCOME[wake.outcome] ?? wake.outcome) : "running…"}${wake.text ? ` · ${wake.text}` : ""}`,
                     ),
                     h(
                       "span",

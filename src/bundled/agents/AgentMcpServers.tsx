@@ -137,7 +137,7 @@ export function localMcpBackend(
         },
         () => agents?.currentMcp?.(agent.key),
       ),
-    where: "this device",
+    where: "this computer",
   };
 }
 

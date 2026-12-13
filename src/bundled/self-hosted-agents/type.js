@@ -118,7 +118,7 @@ export function createType({
       hermes && `Profile ${effective.profile || "default"}`,
       RESPOND_TO_OPTIONS.find((o) => o.value === respondTo)?.label ?? respondTo,
       runner === "host"
-        ? "Runs on host"
+        ? "Runs directly on the machine"
         : (RUNNERS.find((r) => r.id === runner)?.title ?? runner),
       `${concurrency} parallel`,
     ]
@@ -130,7 +130,7 @@ export function createType({
   function advancedSummary(draft, { denials }) {
     return [
       (draft.runner || "host") === "host"
-        ? "Runs on host"
+        ? "Runs directly on the machine"
         : "Runs in a Docker sandbox",
       formatDenials(denials).replace(/\.$/, ""),
     ]
@@ -193,8 +193,8 @@ export function createType({
     const accessHint = [
       shareAccess &&
         (part === "all"
-          ? "Once it's created, add people with Share access on its profile."
-          : "Add or remove people with Share access on its profile."),
+          ? "Once it's created, add people with Who can talk to it on its profile."
+          : "Add or remove people with Who can talk to it on its profile."),
       sharedWithPeople(respondTo) &&
         (effective.runner || "host") === "host" &&
         HOST_SHARED_NOTE,
@@ -250,7 +250,7 @@ export function createType({
           value: effective.model,
           allowCustomModel: true,
           defaultLabel: "Harness default",
-          defaultDescription: "The model this harness uses on the server",
+          defaultDescription: "The model this harness uses on the machine",
           loading: models === undefined,
           disabled,
           ...(error ? { description: `Model list unavailable: ${error}` } : {}),
@@ -733,7 +733,7 @@ export function createType({
           }),
           h(ui.PreferenceRow, {
             title: "Logs",
-            subtitle: "The agent's recent service log on the server.",
+            subtitle: "The agent's recent service log on its machine.",
             trailing: h(
               ui.Button,
               {
@@ -972,7 +972,7 @@ export function createType({
     const url = machine ? primaryWssUrl(machine) : "";
     return /^wss:/.test(url)
       ? url.replace(/^wss:\/\//, "").replace(/[:/].*$/, "")
-      : machine?.name || "your server";
+      : machine?.name || "your machine";
   }
 
   // "Runs on <machine>" for the agent card: the machine the agent was created on
@@ -993,7 +993,7 @@ export function createType({
     id: "omarchy",
     title: "Self-hosted",
     description:
-      "Hosted on your own server with buzz-host; keeps answering while this computer is off.",
+      "Runs on one of your machines, so it keeps answering while this computer is off.",
     defaults: () => ({ config: { ...EMPTY } }),
     adopt: (carry, saved) => ({
       ...asConfig(saved),
@@ -1002,7 +1002,7 @@ export function createType({
     carry: (config) => ({ instructions: asConfig(config).instructions }),
     summary: (agent) => {
       const name = machineLabel(agent);
-      return name ? `Runs on ${name}` : "Runs on your server";
+      return name ? `Runs on ${name}` : "Runs on your machine";
     },
     Create,
     CreateConfiguration,

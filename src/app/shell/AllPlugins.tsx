@@ -10,6 +10,7 @@ import {
 } from "@dnd-kit/core";
 import {
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -41,6 +42,7 @@ import {
 import { SearchField } from "../../shared/design-system/ui/SearchField";
 import type { AllPluginsEntry, AllPluginsProps } from "./all-plugins";
 import styles from "./AllPlugins.module.css";
+import { BESTIE_PAGE, BestieNavigationContext } from "./bestie-context";
 
 export type { AllPluginsEntry, AllPluginsProps } from "./all-plugins";
 
@@ -175,11 +177,24 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 /** The Plugins card's last row. Resting on it, or pressing it, opens every
  * plugin you have on, so one that isn't pinned is a step away. */
 export function AllPlugins({
-  plugins,
+  plugins: listed,
   onOpen,
   onPinnedChange,
   onPinnedOrderChange,
 }: AllPluginsProps) {
+  // Bestie's row has the name its sidebar row shows.
+  const bestie = useContext(BestieNavigationContext);
+  const plugins = useMemo(
+    () =>
+      bestie
+        ? listed.map((plugin) =>
+            plugin.key === BESTIE_PAGE
+              ? { ...plugin, label: bestie.label }
+              : plugin,
+          )
+        : listed,
+    [listed, bestie],
+  );
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [dragging, setDragging] = useState<string>();

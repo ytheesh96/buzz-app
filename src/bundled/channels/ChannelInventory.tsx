@@ -15,6 +15,8 @@ import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
 import { useChatConversions } from "../../features/solo/conversion";
 import { canEditLifetime } from "../../features/solo/Lifetime";
 import { TeamSidebarSections, TeamSidebarSection } from "./TeamSidebarSource";
+import { SidebarSection } from "./SidebarSection";
+import { sidebarPageGroups } from "../../app/shell/sidebar-pages";
 import type { WorkspaceSidebarComposition } from "./sidebar-environment";
 import { revealCreatedChannel } from "../../features/channel-navigation/created-channel";
 import {
@@ -160,6 +162,8 @@ import {
   placeContributedSidebarCards,
   mergeSidebarOrder,
   recentAt,
+  SIDEBAR_AGENT_PAGES_CARD,
+  sidebarEmptyHint,
 } from "./sidebar-sections";
 import { activityTranscript } from "./working-agents";
 import { SidebarCard } from "../../features/channel-navigation/SidebarCard";
@@ -731,6 +735,7 @@ export function ChannelInventory({
       });
   }, []);
   const hasPages = !!pages;
+  const pageGroups = sidebarPageGroups(pages);
   const cards = useMemo(
     () =>
       sidebarSections(
@@ -2529,21 +2534,42 @@ export function ChannelInventory({
                 <TeamSidebarSection
                   render={() =>
                     section.key === SIDEBAR_PAGES_SECTION ? (
-                      <DroppableSidebarSection
-                        key={section.key}
-                        groupIndex={topLevelGroupIds.indexOf(section.key)}
-                        // A section drop target that accepts no rows.
-                        accepts={[]}
-                        reorderable={orderWritable}
-                        move={sectionMove(section.key)}
-                        sectionKey={section.key}
-                        title={section.title}
-                        hideMoreActions={!orderWritable}
-                        open={!sidebar.collapsed.includes(section.key)}
-                        onToggle={(open) => sidebar.toggle(section.key, open)}
-                      >
-                        {pages}
-                      </DroppableSidebarSection>
+                      <>
+                        <DroppableSidebarSection
+                          key={section.key}
+                          groupIndex={topLevelGroupIds.indexOf(section.key)}
+                          // A section drop target that accepts no rows.
+                          accepts={[]}
+                          reorderable={orderWritable}
+                          move={sectionMove(section.key)}
+                          sectionKey={section.key}
+                          title={section.title}
+                          hideMoreActions={!orderWritable}
+                          open={!sidebar.collapsed.includes(section.key)}
+                          onToggle={(open) => sidebar.toggle(section.key, open)}
+                        >
+                          {pageGroups ? pageGroups.home : pages}
+                        </DroppableSidebarSection>
+                        {/* Agents and Machines get their own card, which
+                            moves with Home and isn't a saved section. */}
+                        {pageGroups?.agents && (
+                          <SidebarSection
+                            sectionKey={SIDEBAR_AGENT_PAGES_CARD}
+                            title="Agents"
+                            hideMoreActions
+                            open={
+                              !sidebar.collapsed.includes(
+                                SIDEBAR_AGENT_PAGES_CARD,
+                              )
+                            }
+                            onToggle={(open) =>
+                              sidebar.toggle(SIDEBAR_AGENT_PAGES_CARD, open)
+                            }
+                          >
+                            {pageGroups.agents}
+                          </SidebarSection>
+                        )}
+                      </>
                     ) : (
                       <DroppableSidebarSection
                         key={section.key}
@@ -2942,6 +2968,15 @@ export function ChannelInventory({
                             ]}
                           </ChannelSidebarRows>
                         </SectionRowContextMenu>
+                        {!composedChatSections.has(section.key) &&
+                          !section.rows.length &&
+                          !section.hiddenRows.length &&
+                          !sectionDrafts(section.key).length &&
+                          sidebarEmptyHint(section.key) && (
+                            <p className={styles.sectionHint}>
+                              {sidebarEmptyHint(section.key)}
+                            </p>
+                          )}
                       </DroppableSidebarSection>
                     )
                   }

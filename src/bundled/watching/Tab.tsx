@@ -275,7 +275,9 @@ function createAttentionComponents(
           )}
           {!subscriptions.length && (
             <p className="text-body-sm text-subtle">
-              {"No watches yet, so nothing wakes this interest."}
+              {
+                "No watches or scheduled check-ins yet, so nothing wakes this Interest."
+              }
             </p>
           )}
           <ul className="attention-list" aria-label={`${label} watches`}>
@@ -337,7 +339,7 @@ function createAttentionComponents(
             <PreferenceRow
               title="Attention"
               {...(setting?.(agent) ?? {
-                subtitle: `Let ${agent.name} watch for updates and check in on a schedule. Runs while Buzz is open on this device.`,
+                subtitle: `Let ${agent.name} watch for updates and check in on a schedule. Runs while Buzz is open on this computer.`,
               })}
             />
           </section>
@@ -475,7 +477,7 @@ function createAttentionComponents(
             ) && (
               <p className="text-body-sm text-secondary">
                 {
-                  "This device can't run message filters, so every message in these channels wakes the agent."
+                  "This computer can't run message filters, so every message in these channels wakes the agent."
                 }
               </p>
             )}
@@ -500,7 +502,7 @@ function createAttentionComponents(
                   ? "Loading watches…"
                   : agent
                     ? "This agent belongs to another community. Switch to it to manage its watches."
-                    : "This agent isn't running on this device."}
+                    : "This agent isn't running on this computer."}
             </p>
           )}
         </div>

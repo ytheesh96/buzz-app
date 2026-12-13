@@ -250,7 +250,7 @@ export function AgentEnvironment({ agent, restartAgent, openSettings }: Props) {
               with the same name.
             </span>
           ) : (
-            "Variables every local agent on this device starts with."
+            "Variables every local agent on this computer starts with."
           )
         }
         actions={

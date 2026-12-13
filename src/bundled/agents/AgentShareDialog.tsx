@@ -497,7 +497,9 @@ export function AgentShareDialog({
     <Dialog
       open
       footerGap="compact"
-      title={previewing ? `Export ${agent.name}` : `Share ${agent.name}`}
+      title={
+        previewing ? `Export ${agent.name}` : `Send a copy of ${agent.name}`
+      }
       description={
         previewing
           ? `Anyone with this card can add ${agent.name}, instructions and settings included. Memories and chats stay with you.`

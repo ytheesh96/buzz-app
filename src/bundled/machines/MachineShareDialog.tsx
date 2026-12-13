@@ -381,7 +381,7 @@ export function MachineShareDialog({
   return (
     <Dialog
       open
-      title={`Share ${machine.name}`}
+      title={`Invite to ${machine.name}`}
       description="People you add run their own agents here, each in a sandbox with its own desktop. They never see your files or your agents."
       height="stable"
       bodyLayout="flex"

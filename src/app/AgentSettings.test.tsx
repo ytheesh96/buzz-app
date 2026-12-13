@@ -104,7 +104,7 @@ it("shows the base instructions, kept in the agents' storage", async () => {
   );
   await user.click(screen.getByRole("button", { name: /^Show all \(\d+\)$/ }));
   await user.click(screen.getByRole("button", { name: "Progress" }));
-  const warning = /Older Codex conversations on this device/;
+  const warning = /Older Codex conversations on this computer/;
   expect(screen.queryByText(warning)).not.toBeInTheDocument();
   act(() => {
     snapshot = {

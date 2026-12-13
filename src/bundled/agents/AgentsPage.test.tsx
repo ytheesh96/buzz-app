@@ -2780,7 +2780,7 @@ it("neither counts nor adds a member another account on this device has", async 
   );
   onImport();
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "Imported team Night Shift with Bea. Kept out: Cy, which another account on this device has.",
+    "Imported team Night Shift with Bea. Kept out: Cy, which another account on this computer has.",
   );
 });
 
@@ -7880,14 +7880,14 @@ it("opens Share access from an agent's card without selecting it", async () => {
     expect(
       within(screen.getByRole("gridcell", { name: "Ada" })).queryByRole(
         "button",
-        { name: "Share access" },
+        { name: "Who can talk to it" },
       ),
     ).not.toBeInTheDocument();
     await user.click(
-      within(card).getByRole("button", { name: "Share access" }),
+      within(card).getByRole("button", { name: "Who can talk to it" }),
     );
     expect(
-      await screen.findByRole("dialog", { name: /Share access/ }),
+      await screen.findByRole("dialog", { name: /Who can talk to it/ }),
     ).toBeVisible();
     expect(read).toHaveBeenCalledWith(bo, expect.any(AbortSignal));
     expect(card).toHaveAttribute("aria-selected", "false");
