@@ -934,7 +934,8 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       watch(listener) {
         const unsubscribe = subscribe(listener);
         if (watchers++ === 0)
-          offWatch = list().subscribe(update, { everyMs: 15000 });
+          // A listener of its own: the list keys subscribers by listener.
+          offWatch = list().subscribe((r) => update(r), { everyMs: 15000 });
         return () => {
           unsubscribe();
           if (--watchers === 0) {
