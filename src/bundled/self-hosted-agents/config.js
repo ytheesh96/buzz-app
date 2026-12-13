@@ -1,13 +1,52 @@
 // Shared constants for the Self-hosted Agents plugin.
 
+/** The built-in runtimes: what a host that doesn't list its own runtimes offers. */
 export const RUNTIMES = [
   { id: "claude", title: "Claude Code" },
   { id: "hermes", title: "Hermes" },
   { id: "antigravity", title: "Antigravity" },
 ];
-/** A runtime's name. An agent saved before hosts dropped Codex can still have it. */
-export const runtimeTitle = (id) =>
-  RUNTIMES.find((r) => r.id === id)?.title ?? (id === "codex" ? "Codex" : id);
+/** A custom runtime the owner registered on the host (`buzz-host runtimes add`): `custom:<name>`. */
+export const isCustomRuntime = (id) =>
+  typeof id === "string" && id.startsWith("custom:");
+/**
+ * The runtimes a machine offers, from its `hello`: built-ins and the owner's
+ * custom runtimes (`{id, title, custom: true, icon?}`; guests never get
+ * these). An older host lists only built-ins, or nothing: then RUNTIMES.
+ */
+export function runtimesFrom(serverInfo) {
+  const listed = Array.isArray(serverInfo?.runtimes)
+    ? serverInfo.runtimes
+        .filter(
+          (r) =>
+            r &&
+            typeof r.id === "string" &&
+            r.id &&
+            r.id !== "codex" &&
+            (!isCustomRuntime(r.id) || r.custom === true),
+        )
+        .map((r) => ({
+          id: r.id,
+          title:
+            typeof r.title === "string" && r.title
+              ? r.title
+              : (RUNTIMES.find((b) => b.id === r.id)?.title ?? r.id),
+          ...(r.custom === true ? { custom: true } : {}),
+          ...(r.available === false ? { available: false } : {}),
+        }))
+    : [];
+  return listed.length ? listed : RUNTIMES;
+}
+/** A runtime's name (a custom one's from the machine's list). An agent saved before hosts dropped Codex can still have it. */
+export const runtimeTitle = (id, serverInfo) =>
+  (serverInfo ? runtimesFrom(serverInfo) : RUNTIMES).find((r) => r.id === id)
+    ?.title ??
+  RUNTIMES.find((r) => r.id === id)?.title ??
+  (id === "codex"
+    ? "Codex"
+    : isCustomRuntime(id)
+      ? id.slice("custom:".length)
+      : id);
 export const RUNNERS = [
   { id: "host", title: "Host" },
   { id: "docker", title: "Docker sandbox" },
@@ -170,6 +209,12 @@ export function applyRespondToChange(draft, respondTo) {
 export function applyRunnerChange(draft, runner) {
   const next = { ...draft, runner };
   if (runner !== "host") next.profile = "";
+  // Custom runtimes run only on the host runner: a sandboxed agent goes back to Claude Code.
+  if (runner !== "host" && isCustomRuntime(next.runtime)) {
+    next.runtime = "claude";
+    next.model = "";
+    next.effort = "";
+  }
   return next;
 }
 

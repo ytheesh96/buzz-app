@@ -627,8 +627,9 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
       model: "",
       effort: "",
       profile: "",
+      customRuntimes: true,
     },
-    "Identity saves only harness/model/effort/profile",
+    "Identity saves only harness/model/effort/profile (and says it lists custom runtimes)",
   );
 
   // Settings: access, sessions, the full recovery card and its rows.
@@ -795,6 +796,7 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
     model: "",
     effort: "high",
     profile: "",
+    customRuntimes: true,
   });
 
   // A runtime change drops the level; Hermes here lists none, so the row goes away.

@@ -8,7 +8,8 @@ import {
   RESPOND_TO_OPTIONS,
   sharedWithPeople,
   RUNNERS,
-  RUNTIMES,
+  isCustomRuntime,
+  runtimesFrom,
   runtimeTitle,
   accessOptions,
   accessPatch,
@@ -65,20 +66,33 @@ export function createType({
   const one = (options) => [{ label: "", options }];
   const { McpServersSection } = createMcpSection({ React, client });
 
-  /** The runtimes to pick from, and `current` as long as it is one hosts no longer run. */
-  function runtimeOptionsFor(serverInfo, current) {
+  /**
+   * The runtimes to pick from: the machine's own list (built-ins and the
+   * owner's custom runtimes, which run only on the host runner), and
+   * `current` as long as it is one the machine no longer offers.
+   */
+  function runtimeOptionsFor(serverInfo, current, { sandboxed = false } = {}) {
     const allowed = new Set(
       serverInfo?.role === "guest"
         ? (serverInfo.limits?.allowedRuntimes ?? [])
         : [],
     );
-    const options = RUNTIMES.filter(
-      (r) => allowed.size === 0 || allowed.has(r.id),
-    ).map((r) => ({ value: r.id, label: r.title }));
+    const options = runtimesFrom(serverInfo)
+      .filter(
+        (r) =>
+          (allowed.size === 0 || allowed.has(r.id)) &&
+          !(sandboxed && isCustomRuntime(r.id)),
+      )
+      .map((r) => ({ value: r.id, label: r.title }));
     if (current === "codex")
       options.push({
         value: current,
         label: `${runtimeTitle(current)} (no longer supported)`,
+      });
+    else if (current && !options.some((o) => o.value === current))
+      options.push({
+        value: current,
+        label: `${runtimeTitle(current, serverInfo)} (not available on this machine)`,
       });
     return options;
   }
@@ -213,7 +227,9 @@ export function createType({
           variant: "preference",
           value: effective.runtime,
           disabled,
-          groups: one(runtimeOptionsFor(serverInfo, effective.runtime)),
+          groups: one(
+            runtimeOptionsFor(serverInfo, effective.runtime, { sandboxed }),
+          ),
           onValueChange: (runtime) =>
             onChange({
               ...effective,
@@ -674,7 +690,7 @@ export function createType({
           agent,
           machineId,
           where: machineLabel(agent) || host,
-          label: runtimeTitle(loaded.runtime),
+          label: runtimeTitle(loaded.runtime, serverInfo),
         }),
         h(
           ui.SettingsGroup,
@@ -864,6 +880,8 @@ export function createType({
               model: draft.model.trim(),
               effort: draft.effort || "",
               profile: hostRunner ? draft.profile : "",
+              // This app lists the machine's custom runtimes: buzz-host lets it move an agent off one.
+              customRuntimes: true,
             })
           ).status;
           // The server drops a backup runtime that is now the primary.
