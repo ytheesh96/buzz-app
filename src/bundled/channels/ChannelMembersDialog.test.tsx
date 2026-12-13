@@ -785,7 +785,7 @@ it("explains imported agents with the current community's badge and nested popov
   expect(
     await screen.findByRole("dialog", { name: "Agents scope" }),
   ).toHaveTextContent(
-    "These are your agents imported into this community on this device.",
+    "These are your agents imported into this community on this computer.",
   );
   await t.user.keyboard("{Escape}");
   await vi.waitFor(() =>
