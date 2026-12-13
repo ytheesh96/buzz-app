@@ -4,8 +4,11 @@
 //   Giraffe started Po on “Fix flaky tests” · running 4m
 //   Po finished “Fix flaky tests” · 15m 00s
 //
-// The start line follows the message that asked for the work (the task's
-// originEventId); the finish line sits at the moment the task ended. Names
+// The start line sits at the moment the task was created, and the finish
+// line at the moment it ended. The message that asked for the work (the
+// task's originEventId) is only a link target: a turn started by a reaction
+// or a timer keeps the last message's id, so anchoring there drew the line
+// above replies that came before the delegation. Names
 // and avatars are buttons that open that agent's profile (the orchestrating
 // agent's or the worker's); the task label opens the worker's Solo chat.
 //
@@ -105,8 +108,8 @@ export function originLink(task) {
 }
 
 /**
- * The timeline items for one chat's tasks: a start line for each (after its
- * originEventId when known, else at its creation time) and, once it has
+ * The timeline items for one chat's tasks: a start line for each at its
+ * creation time and, once it has
  * ended, a finish line at endedAt. An entry with `place: "worker"` is the
  * task that opened this chat (its worker's Solo chat): a "delegated from"
  * line at its creation time, at the top of the chat, and the same finish
@@ -131,16 +134,7 @@ export function delegationItems(entries, previous = new Map()) {
     const data = { task: t, agent };
     const items = worker
       ? [{ id: `${t.taskId}:from`, at, data: { ...data, line: "from" } }]
-      : [
-          {
-            id: `${t.taskId}:start`,
-            at,
-            ...(typeof t.originEventId === "string" && t.originEventId
-              ? { after: t.originEventId }
-              : {}),
-            data: { ...data, line: "start" },
-          },
-        ];
+      : [{ id: `${t.taskId}:start`, at, data: { ...data, line: "start" } }];
     const ended = Number(t.endedAt) || 0;
     if (!ORCH_LIVE_STATUSES.has(t.status) && ended)
       items.push({

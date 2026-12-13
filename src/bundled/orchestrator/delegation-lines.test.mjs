@@ -108,11 +108,11 @@ test("line words: running start, finish, and each way a task can end", () => {
   );
 });
 
-test("anchoring: start after the delegating message, finish at endedAt; older records fall back to creation time", () => {
+test("anchoring: start at creation time, never after the asking message; finish at endedAt", () => {
   const live = delegationItems([{ task: task(), agent: GIRAFFE }]);
   assert.deepEqual(
     live.get("t1").items.map(({ id, at, after }) => ({ id, at, after })),
-    [{ id: "t1:start", at: NOW - 241_000, after: ORIGIN }],
+    [{ id: "t1:start", at: NOW - 241_000, after: undefined }],
   );
   const ended = delegationItems(
     [{ task: task({ status: "failed", endedAt: NOW }), agent: GIRAFFE }],
@@ -121,17 +121,16 @@ test("anchoring: start after the delegating message, finish at endedAt; older re
   assert.deepEqual(
     ended.get("t1").items.map(({ id, at, after }) => ({ id, at, after })),
     [
-      { id: "t1:start", at: NOW - 241_000, after: ORIGIN },
+      { id: "t1:start", at: NOW - 241_000, after: undefined },
       { id: "t1:end", at: NOW, after: undefined },
     ],
   );
-  const old = delegationItems([
-    { task: task({ originEventId: undefined }), agent: GIRAFFE },
-  ]);
+  // A reaction-started turn keeps an older message as its origin; the line
+  // must still sit where the delegation happened, not under that message.
   assert.equal(
-    "after" in old.get("t1").items[0],
+    "after" in live.get("t1").items[0],
     false,
-    "no originEventId: placed by createdAt alone",
+    "placed by createdAt alone, even with an originEventId",
   );
 
   // Unchanged fields keep the same items, so the timeline doesn't redraw on every read.

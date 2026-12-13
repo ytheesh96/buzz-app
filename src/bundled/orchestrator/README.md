@@ -15,8 +15,8 @@ Self-hosted Agents is off, Orchestrator adds nothing.
 ## What it adds
 
 - **Delegation lines** in the chat where an agent delegated: "Giraffe
-  started Po on “Fix flaky tests” · running 4m" right after the message that
-  asked for it, and "Po finished “Fix flaky tests” · 15m 00s" (or failed,
+  started Po on “Fix flaky tests” · running 4m" at the moment it delegated,
+  and "Po finished “Fix flaky tests” · 15m 00s" (or failed,
   timed out, cancelled) when it ends. They read like "joined the chat" lines:
   each agent's name and avatar (the orchestrator's and the worker's) open its
   profile, and the task opens the worker's Solo chat. The worker's Solo
