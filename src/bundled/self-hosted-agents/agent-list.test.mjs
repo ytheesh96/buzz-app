@@ -1,0 +1,237 @@
+// One agent list for every plugin that reads it: one `list` per refresh no
+// matter how many subscribe, polling at the shortest interval asked for, and
+// resting while the window is hidden or nobody subscribes.
+import { test, vi } from "vitest";
+import assert from "node:assert/strict";
+import { agentListOf, createAgentList } from "./agent-list.js";
+import { createClientService } from "./service.js";
+import { createDelegationLines } from "../orchestrator/timeline.js";
+import { createDesktop } from "../viewport/desktop.js";
+import { createAgentRecordSync } from "./agent-records.js";
+
+function setup(t) {
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    createElement: () => ({}),
+  });
+  globalThis.document = doc;
+  t.onTestFinished(() => delete globalThis.document);
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date"],
+    now: 1_800_000_000_000,
+  });
+  t.onTestFinished(() => vi.useRealTimers());
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  return {
+    settle,
+    async hide() {
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+    },
+    async wait(ms, step = 1000) {
+      for (let at = 0; at < ms; at += step) {
+        vi.advanceTimersByTime(step);
+        await settle();
+      }
+    },
+  };
+}
+
+function counting(agents = []) {
+  const loads = { count: 0, fail: false };
+  const load = async () => {
+    loads.count++;
+    if (loads.fail) throw new Error("offline");
+    return { agents, errors: [] };
+  };
+  return { loads, load };
+}
+
+test("concurrent subscribers share one load, and each hears the list", async (t) => {
+  const { settle } = setup(t);
+  const { loads, load } = counting([{ pubkey: "a" }]);
+  const list = createAgentList({ load });
+  const heard = [];
+  list.subscribe((r) => heard.push(["one", r.agents.length]));
+  list.subscribe((r) => heard.push(["two", r.agents.length]));
+  await settle();
+  assert.equal(loads.count, 1);
+  assert.deepEqual(heard, [
+    ["one", 1],
+    ["two", 1],
+  ]);
+  // A late subscriber gets the fresh list without another load.
+  let late = null;
+  list.subscribe((r) => (late = r));
+  await settle();
+  assert.equal(loads.count, 1);
+  assert.equal(late, list.snapshot());
+});
+
+test("polls at the shortest interval asked for, rests while hidden, and stops with its last subscriber", async (t) => {
+  const { wait, hide } = setup(t);
+  const { loads, load } = counting();
+  const list = createAgentList({ load });
+  const offSlow = list.subscribe(() => {}, { everyMs: 30_000 });
+  const offFast = list.subscribe(() => {}, { everyMs: 15_000 });
+  await wait(60_000);
+  assert.equal(loads.count, 5, "one at once, then every 15 s");
+  offFast();
+  await wait(60_000);
+  assert.equal(loads.count, 7, "back to every 30 s");
+  await hide();
+  await wait(120_000);
+  assert.equal(loads.count, 7, "nothing while hidden");
+  offSlow();
+  assert.equal(loads.count, 7);
+});
+
+test("nobody polling: a subscriber reloads only a list older than a minute", async (t) => {
+  const { settle, wait } = setup(t);
+  const { loads, load } = counting();
+  const list = createAgentList({ load });
+  const off = list.subscribe(() => {});
+  await settle();
+  off();
+  await wait(30_000);
+  list.subscribe(() => {})();
+  await settle();
+  assert.equal(loads.count, 1);
+  await wait(31_000);
+  list.subscribe(() => {})();
+  await settle();
+  assert.equal(loads.count, 2);
+});
+
+test("read with maxAgeMs 0 waits for a load that starts after it", async (t) => {
+  const { settle } = setup(t);
+  let release;
+  let count = 0;
+  const list = createAgentList({
+    load: () => {
+      count++;
+      return count === 1
+        ? new Promise((r) => (release = () => r({ agents: [], errors: [] })))
+        : Promise.resolve({ agents: [{ pubkey: "new" }], errors: [] });
+    },
+  });
+  const first = list.read({ maxAgeMs: 30_000 });
+  const shared = list.read({ maxAgeMs: 30_000 });
+  const fresh = list.read({ maxAgeMs: 0 });
+  await settle();
+  assert.equal(count, 1);
+  release();
+  assert.equal(await first, await shared);
+  assert.equal((await fresh).agents[0].pubkey, "new");
+  await settle();
+  assert.equal(count, 2);
+});
+
+test("a failed load is retried in 10 s while someone subscribes", async (t) => {
+  const { wait, settle } = setup(t);
+  const { loads, load } = counting();
+  loads.fail = true;
+  const list = createAgentList({ load });
+  const off = list.subscribe(() => {});
+  await settle();
+  assert.equal(loads.count, 1);
+  await wait(10_000);
+  assert.equal(loads.count, 2);
+  off();
+  await wait(30_000);
+  assert.equal(loads.count, 2, "no retries once nobody subscribes");
+});
+
+test("the client service shares one list, and closing it stops loads", async (t) => {
+  const { settle } = setup(t);
+  const calls = [];
+  const owner = createClientService({
+    call: async (method, params, options) => {
+      calls.push({ method, options });
+      return { agents: [] };
+    },
+    close() {},
+  });
+  const svc = owner.service;
+  assert.equal(agentListOf(svc), svc.agents);
+  svc.agents.subscribe(() => {});
+  svc.agents.subscribe(() => {});
+  await settle();
+  assert.deepEqual(calls, [
+    { method: "list", options: { allMachines: true, timeoutMs: 30000 } },
+  ]);
+  owner.close();
+  await assert.rejects(svc.agents.read());
+});
+
+test("Orchestrator lines, Viewport previews and the record sync make one list call together", async (t) => {
+  const { settle } = setup(t);
+  const owner = "a".repeat(64);
+  const relayOrigin = "wss://relay.example";
+  const calls = [];
+  const raw = {
+    call: async (method) => {
+      calls.push(method);
+      if (method === "list")
+        return {
+          agents: [
+            { pubkey: "b".repeat(64), orchestrate: true, desktop: true },
+          ],
+          errors: [],
+        };
+      return { enabled: true, tasks: [] };
+    },
+    listMachines: () => [{ id: "m" }],
+    close() {},
+  };
+  const svc = createClientService(raw).service;
+  const lines = createDelegationLines({
+    React: { createElement: () => null },
+    client: svc,
+    openChat: () => false,
+    canOpenChat: () => false,
+    notice: () => null,
+  });
+  const React = { createElement: () => null };
+  const desktop = createDesktop({
+    React,
+    client: svc,
+    ctx: { effect() {} },
+    uiKit: { h: React.createElement, Note: () => null },
+    Btn: () => null,
+    Icon: () => null,
+  });
+  const sync = createAgentRecordSync({
+    client: { ...svc, agents: svc.agents },
+    relay: {
+      snapshot: () => ({
+        status: "ready",
+        origin: relayOrigin,
+        viewer: owner,
+        session: {
+          outbox: { supports: () => true },
+          read: async () => [],
+        },
+      }),
+    },
+    log: { info() {}, warn() {} },
+  });
+  const session = {
+    viewer: owner,
+    channels: { list: () => ({ channels: [{ id: "dm", members: [owner] }] }) },
+  };
+  const offLines = lines.source.subscribe(
+    { session, channelId: "dm" },
+    () => {},
+  );
+  const offDesktop = desktop.subscribeDesktopAgents(() => {});
+  await sync.run();
+  await settle();
+  assert.equal(calls.filter((m) => m === "list").length, 1);
+  offLines();
+  offDesktop();
+  sync.stop();
+});

@@ -17,12 +17,14 @@
 // elsewhere, e.g. another Buzz).
 
 import { whileVisible } from "./visible.js";
+import { agentListOf } from "./agent-list.js";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const KIND_AGENT = 30177;
 export const RECORD_INTERVAL_MS = 3 * 60_000;
 const SAVE_DELAY_MS = 2_000;
-const LIST_TIMEOUT_MS = 30_000;
+/** A shared agent list this recent is good enough for a routine pass. */
+const LIST_MAX_AGE_MS = 30_000;
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** buzz-host calls after which an agent's respondTo may have changed. */
 const RECORD_METHODS = new Set(["settings.set", "activate"]);
@@ -151,6 +153,7 @@ export function createAgentRecordSync({
   let stopInterval = null;
   let unsubscribe = () => {};
   let lastReady = "";
+  let saved = false;
 
   async function pass() {
     const snap = relay?.snapshot?.();
@@ -168,11 +171,10 @@ export function createAgentRecordSync({
     if (!outbox?.supports?.(KIND_AGENT) || typeof session.read !== "function")
       return;
     if (!client.listMachines?.().length) return;
-    const { agents = [] } = await client.call(
-      "list",
-      {},
-      { allMachines: true, timeoutMs: LIST_TIMEOUT_MS },
-    );
+    // Shares the list other plugins poll; after a save, waits for a new one.
+    const maxAgeMs = saved ? 0 : LIST_MAX_AGE_MS;
+    saved = false;
+    const { agents = [] } = await agentListOf(client).read({ maxAgeMs });
     const wanted = new Map();
     for (const agent of agents) {
       const pubkey = String(agent?.pubkey ?? "").toLowerCase();
@@ -259,7 +261,10 @@ export function createAgentRecordSync({
         ...target,
         async call(method, params, options) {
           const result = await target.call(method, params, options);
-          if (RECORD_METHODS.has(method)) request();
+          if (RECORD_METHODS.has(method)) {
+            saved = true;
+            request();
+          }
           return result;
         },
       };

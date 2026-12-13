@@ -48,6 +48,7 @@ export function apply(ctx) {
     client: {
       call: (...args) => client.call(...args),
       listMachines: () => client.listMachines(),
+      agents: { read: (options) => client.agents.read(options) },
     },
     relay,
   });

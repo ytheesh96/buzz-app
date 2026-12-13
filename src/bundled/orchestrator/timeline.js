@@ -19,6 +19,7 @@
 // the app's `conversation.registerTimelineItems` contribution, fed by
 // `orchestrator.tasks` reads while the chat is on screen.
 
+import { agentListOf } from "../self-hosted-agents/agent-list.js";
 import {
   onVisibility,
   pageVisible,
@@ -278,49 +279,35 @@ export function createDelegationLines({
   // Agents with Orchestrator on, across all machines: pubkey -> { name }.
   const orchAgents = (() => {
     let agents = new Map();
-    let checkedAt = 0;
-    let loading = null;
-    let stopPolling = null;
+    let off = null;
     const listeners = new Set();
-    const load = () => {
-      if (loading || Date.now() - checkedAt < AGENTS_MAX_AGE_MS) return;
-      loading = client
-        .call("list", {}, { timeoutMs: 20000, allMachines: true })
-        .then((r) => {
-          const next = new Map(
-            (r?.agents ?? [])
-              .filter(
-                (a) => a?.orchestrate === true && typeof a.pubkey === "string",
-              )
-              .map((a) => [a.pubkey.toLowerCase(), { name: a.name || "" }]),
-          );
-          checkedAt = Date.now();
-          const same =
-            next.size === agents.size &&
-            [...next].every(([p, a]) => agents.get(p)?.name === a.name);
-          if (!same) {
-            agents = next;
-            for (const l of [...listeners]) l();
-          }
-        })
-        .catch(() => {
-          checkedAt = Date.now() - AGENTS_MAX_AGE_MS + 10000; // retry in about 10 s
-        })
-        .finally(() => {
-          loading = null;
-        });
+    const update = (r) => {
+      const next = new Map(
+        (r?.agents ?? [])
+          .filter(
+            (a) => a?.orchestrate === true && typeof a.pubkey === "string",
+          )
+          .map((a) => [a.pubkey.toLowerCase(), { name: a.name || "" }]),
+      );
+      const same =
+        next.size === agents.size &&
+        [...next].every(([p, a]) => agents.get(p)?.name === a.name);
+      if (same) return;
+      agents = next;
+      for (const l of [...listeners]) l();
     };
     return {
       snapshot: () => agents,
       subscribe(listener) {
         listeners.add(listener);
-        load();
-        stopPolling ??= whileVisible(load, AGENTS_MAX_AGE_MS, timers);
+        off ??= agentListOf(client, { timers }).subscribe(update, {
+          everyMs: AGENTS_MAX_AGE_MS,
+        });
         return () => {
           listeners.delete(listener);
           if (listeners.size === 0) {
-            stopPolling?.();
-            stopPolling = null;
+            off?.();
+            off = null;
           }
         };
       },
