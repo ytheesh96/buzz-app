@@ -15,7 +15,10 @@ import type { RelayEvent } from "../../features/relay/events";
 import { matchesEvent } from "../../features/relay/projection";
 import type { RelayData } from "../../features/relay/service";
 import { createRelaySession } from "../../features/relay/session";
-import type { SidebarSectionDraft } from "../../features/relay/sidebar-preferences";
+import {
+  workspaceSectionOrder,
+  type SidebarSectionDraft,
+} from "../../features/relay/sidebar-preferences";
 import {
   keypair,
   metadata,
@@ -57,9 +60,11 @@ function community({
 } = {}) {
   const assignments: Record<string, string> = {};
   const templates: KitRecord[] = [];
+  const order: string[] = [];
   const groups = () => ({
     sections: sections.map((section, order) => ({ ...section, order })),
     assignments: { ...assignments },
+    sectionOrder: [...order],
   });
   const { session, dispose } = createRelaySession(
     {
@@ -86,6 +91,26 @@ function community({
         return groups();
       },
       writeSidebarStar: async () => [],
+      renameSidebarSection: async ({ sectionId, name }) => {
+        const at = sections.findIndex(({ id }) => id === sectionId);
+        sections[at] = { ...sections[at], id: sectionId, name: name ?? "" };
+        return groups();
+      },
+      // Removal first resets the section's sort.
+      writeSidebarSort: async () => ({}),
+      removeSidebarSection: async (sectionId) => {
+        sections.splice(
+          sections.findIndex(({ id }) => id === sectionId),
+          1,
+        );
+        for (const [channel, section] of Object.entries(assignments))
+          if (section === sectionId) delete assignments[channel];
+        return groups();
+      },
+      writeSidebarSectionOrder: async (keys) => {
+        order.splice(0, order.length, ...keys);
+        return groups();
+      },
       channelKit: {
         prepare: async (record) => JSON.stringify(record),
         decode: async (rows) =>
@@ -106,7 +131,7 @@ function community({
     { outboxStorage: { load: async () => [], save: async () => {} } },
   );
   disposals.push(dispose);
-  return { session, sections, assignments, templates };
+  return { session, sections, assignments, templates, order };
 }
 
 /** A request as `by`'s machine signs it, with `attestedBy`'s attestation. */
@@ -325,4 +350,116 @@ it("takes requests from the user's own machines, never one shared with them", as
   expect(new Set(call.mock.calls.map(([, , to]) => to.machineId))).toEqual(
     new Set(["own"]),
   );
+});
+
+/** Creates `name` as `by`, returning its ID and the request that proves it. */
+async function created(
+  session: ReturnType<typeof community>["session"],
+  name: string,
+  by = agent,
+) {
+  const proof = ask({ op: "create", name }, { by });
+  const answer = await answerAsk(proof, session, COMMUNITY);
+  if (!("workspace" in answer)) throw new Error("not created");
+  return { id: answer.workspace.id, proof };
+}
+
+it("renames and removes only a Workspace the agent created, keeping its chats", async () => {
+  const { session, sections, assignments } = community({
+    sections: [{ id: "mine", name: "Taxes" }],
+    events: [
+      metadata(relay, "chat", "Chat", undefined, [["private"]]),
+      roster(relay, "chat", [owner.pubkey, agent.pubkey]),
+    ],
+  });
+  const other = keypair();
+  const work = await created(session, "Work");
+  const theirs = await created(session, "Theirs", other);
+  const call = (body: object) => answerAsk(ask(body), session, COMMUNITY);
+
+  for (const [workspace, proof] of [
+    // The owner's own, with a proof for another.
+    ["mine", work.proof],
+    // Another agent's, with its creating request.
+    [theirs.id, theirs.proof],
+    [work.id, undefined],
+  ] as const) {
+    expect(await call({ op: "rename", workspace, name: "X", proof })).toEqual({
+      error: expect.any(String),
+    });
+    expect(await call({ op: "remove", workspace, proof })).toEqual({
+      error: expect.any(String),
+    });
+  }
+  expect(sections.map(({ name }) => name)).toEqual(["Taxes", "Work", "Theirs"]);
+
+  expect(
+    await call({
+      op: "rename",
+      workspace: work.id,
+      name: "Jobs",
+      proof: work.proof,
+    }),
+  ).toEqual({ status: "renamed", workspace: { id: work.id, name: "Jobs" } });
+  expect(sections.map(({ name }) => name)).toEqual(["Taxes", "Jobs", "Theirs"]);
+
+  await call({ op: "file", channel: "chat", workspace: work.id });
+  expect(assignments).toEqual({ chat: work.id });
+  const remove = { op: "remove", workspace: work.id, proof: work.proof };
+  expect(await call(remove)).toEqual({ status: "removed" });
+  // Asked again, after a lost answer.
+  expect(await call(remove)).toEqual({ status: "removed" });
+  expect(sections.map(({ name }) => name)).toEqual(["Taxes", "Theirs"]);
+  expect(assignments).toEqual({});
+});
+
+it("orders the agent's Workspaces among the others, leaving the sidebar's own sections", async () => {
+  const { session, order } = community({
+    sections: [{ id: "mine", name: "Taxes" }],
+  });
+  const a = await created(session, "A");
+  const b = await created(session, "B");
+  const call = (body: object) => answerAsk(ask(body), session, COMMUNITY);
+  await session.sidebarPreferences.refresh();
+  const before = workspaceSectionOrder(
+    session.sidebarPreferences.snapshot().data,
+  );
+  const workspaces = () => order.filter((key) => key.startsWith("group:"));
+
+  expect(
+    await call({ op: "order", workspaces: ["mine"], proofs: [a.proof] }),
+  ).toEqual({ error: expect.any(String) });
+  expect(order).toEqual([]);
+
+  // No names in the answer: the agent may ask where others can read.
+  expect(
+    await call({
+      op: "order",
+      workspaces: [b.id, a.id],
+      proofs: [a.proof, b.proof],
+    }),
+  ).toEqual({ status: "ordered" });
+  expect(workspaces()).toEqual([
+    `group:${b.id}`,
+    `group:${a.id}`,
+    "group:mine",
+  ]);
+  const groupsAt = (keys: readonly string[]) =>
+    keys.flatMap((key, index) => (key.startsWith("group:") ? [index] : []));
+  expect(groupsAt(order)).toEqual(groupsAt(before));
+  expect(order.filter((key) => !key.startsWith("group:"))).toEqual(
+    before.filter((key) => !key.startsWith("group:")),
+  );
+
+  await call({
+    op: "order",
+    workspaces: [b.id],
+    proofs: [b.proof],
+    at: "bottom",
+  });
+  expect(workspaces()).toEqual([
+    `group:${a.id}`,
+    "group:mine",
+    `group:${b.id}`,
+  ]);
 });
