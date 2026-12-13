@@ -34,6 +34,7 @@ import { SelectedMentionContext } from "../../features/messages/selected-mention
 import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
 import { mentionTerminator } from "../../features/messages/mention-draft";
 import { AgentsContext } from "../../features/agents/react";
+import { useAgentHostLocations } from "../../features/agents/agent-host-location";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
   PROFILE_CACHE_BASE,
@@ -93,6 +94,7 @@ export function MentionCompletion({
     JSON.stringify(["inline", scope, channelId, threadRootId, query.start]),
   );
   const { profiles, agents, channel, list, choices } = model;
+  const hostLocation = useAgentHostLocations();
   const teams = useTeamMentions(
     session,
     channelId,
@@ -256,7 +258,7 @@ export function MentionCompletion({
             // The other verified name sits beside the detail.
             ([
               otherName,
-              remoteMentionDetail(execution),
+              remoteMentionDetail(execution, hostLocation(recipient.pubkey)),
               model.managedBy.get(recipient.pubkey),
               memberKeys.has(recipient.pubkey)
                 ? undefined
@@ -477,6 +479,7 @@ export function MentionCompletion({
     selected,
     community,
     fixed,
+    hostLocation,
   ]);
   return null;
 }

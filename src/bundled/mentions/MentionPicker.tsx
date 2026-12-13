@@ -29,6 +29,7 @@ import {
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
+import { useAgentHostLocations } from "../../features/agents/agent-host-location";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import { withHumanMentionSelection } from "../../features/messages/mention-draft";
 import { withTeams } from "./mention-ranking";
@@ -105,6 +106,7 @@ export function MentionPicker({
     addressed,
     !audience,
   );
+  const hostLocation = useAgentHostLocations();
   const {
     profiles,
     agents,
@@ -529,7 +531,10 @@ export function MentionPicker({
                   execution,
                 } = row.choice;
                 const managedBy = model.managedBy.get(recipient.pubkey);
-                const remoteDetail = remoteMentionDetail(execution);
+                const remoteDetail = remoteMentionDetail(
+                  execution,
+                  hostLocation(recipient.pubkey),
+                );
                 // Each addressed agent's row shows a check; fill is only
                 // the keyboard and pointer highlight.
                 const addressed = !!audience?.recipients.some(

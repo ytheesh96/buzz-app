@@ -70,6 +70,12 @@ import {
 import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
 import { useMentionChoices } from "./use-mention-choices";
 import { withTeams } from "./mention-ranking";
+import {
+  addRemoteMachine,
+  removeRemoteMachine,
+  resetRemoteMachinesCache,
+  setAgentMachine,
+} from "../../features/agents/remote-machines";
 // jsdom lacks scrollIntoView; the search highlight keeps its row in view.
 beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -448,6 +454,21 @@ it.each(["completion", "picker"] as const)(
           }),
         ).toBeVisible();
       }
+      // A remote agent mapped to a linked machine shows that machine's name,
+      // as the message byline does.
+      act(() => {
+        addRemoteMachine({ id: "m1", name: "M1", url: "wss://m1.example" });
+        setAgentMachine(remote.pubkey, "m1");
+      });
+      if (surface === "completion")
+        await waitFor(() => expect(item(remote.pubkey)?.detail).toBe("M1"));
+      else
+        expect(
+          await screen.findByRole("button", {
+            name: rowName(remote.name, "M1"),
+          }),
+        ).toBeVisible();
+      act(() => removeRemoteMachine("m1"));
       act(() =>
         native.set({ hosted: [{ ...remote, runtime: "other/provider" }] }),
       );
@@ -466,6 +487,8 @@ it.each(["completion", "picker"] as const)(
         });
       }
     } finally {
+      localStorage.clear();
+      resetRemoteMachinesCache();
       view.unmount();
       lifetime.abort();
       test.library.dispose();

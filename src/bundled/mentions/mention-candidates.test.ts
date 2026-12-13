@@ -3,6 +3,7 @@ import {
   directoryChanges,
   mentionCandidates,
   outsideMentionDetail,
+  remoteMentionDetail,
 } from "./mention-candidates";
 import {
   mentionAdmission,
@@ -358,4 +359,14 @@ it("matches kind:0's own handle only when no verified profile overrides it", () 
   );
   expect(found.get(key(2))?.aliases).toContain("jdoe");
   expect(found.get(key(4))?.aliases).not.toContain("squat");
+});
+
+it("captions a remote agent with where it runs, Remote when unknown", () => {
+  expect(remoteMentionDetail("remote")).toBe("Remote");
+  expect(remoteMentionDetail("remote", { label: "This computer" })).toBe(
+    "This computer",
+  );
+  expect(remoteMentionDetail("remote", { label: "M1" })).toBe("M1");
+  expect(remoteMentionDetail("local", { label: "M1" })).toBeUndefined();
+  expect(remoteMentionDetail(undefined)).toBeUndefined();
 });
