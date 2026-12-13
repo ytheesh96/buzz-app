@@ -138,7 +138,7 @@ const options = {
   type: "array",
   maxItems: MAX_MESSAGE_OPTIONS,
   description:
-    "Up to 4 tap-to-choose buttons under the message for the person it addresses (a mention, or the DM or Solo chat's person). A tap posts the label as their reply, with a choice tag naming the option id.",
+    'Up to 4 tap-to-choose buttons inside the message for the person it addresses (a mention, or the DM or Solo chat\'s person). A tap posts no reply: it reacts to your message (kind 7) with the label as its content, a ["choice", <option id>] tag and a p tag naming you, and the message then shows the pick.',
   items: {
     type: "object",
     properties: {

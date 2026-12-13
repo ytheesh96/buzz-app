@@ -1,5 +1,4 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
-import { pickIndex } from "./MessageOptions";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { isThreadTitleLine } from "./thread-title-line";
@@ -451,7 +450,6 @@ function Timeline({
     (channel) => !!channel?.readOnly || !!channel?.archived,
   );
   const agentPubkeys = useKnownAgentPubkeys(queries, profiles);
-  const optionPicks = useMemo(() => pickIndex(window.rows), [window.rows]);
   const visibleRows = useMemo(
     () =>
       chatPresentation
@@ -2968,7 +2966,6 @@ function Timeline({
             ) => {
               return (
                 <MessageRow
-                  optionPicks={optionPicks.get(row.id)}
                   representedAgents={stableActivity.agents(
                     row.id,
                     presentation.representedAgents.get(row.id),

@@ -781,31 +781,22 @@ export function createMessages(
         ),
       );
     },
-    /** Picks `optionId` of `row`'s options: posts the option's label where
-     * `row` is, top level or in its thread, with a `choice` tag naming `row`.
-     * No `reply` e-tag names `row`: on a top-level message it would start a
-     * thread, so a DM pick stays in the DM as typed text would. */
+    /** Picks `optionId` of `row`'s options: a reaction to `row` whose
+     * content is the option's label, with a `choice` tag naming the option.
+     * It posts no message; `row` shows the pick, and the author is told by
+     * the reaction's `p` tag. */
     choose(row: ChannelMessage, optionId: string) {
       const option = row.options?.find(({ id }) => id === optionId);
       if (!option) throw new Error("That option is no longer offered.");
-      const out = writer(9, row.channelId);
-      // The author is asked, as a mention would ask them.
-      const mentions = row.authorId === viewer ? [] : [row.authorId];
-      const template = row.threadRootId
-        ? replyTemplate(
-            row.channelId,
-            row.threadRootId,
-            option.label,
-            mentions,
-            [],
-            row.replyParentId ?? row.threadRootId,
-            [],
-            {},
-          )
-        : messageTemplate(row.channelId, option.label, mentions, [], [], {});
-      return out.send({
-        ...template,
-        tags: [...template.tags, ...choiceTags(row.id, option.id)],
+      return writer(7, row.channelId).send({
+        kind: 7,
+        content: option.label,
+        tags: [
+          ["e", row.id],
+          ["p", row.authorId],
+          ["h", row.channelId],
+          ...choiceTags(option.id),
+        ],
       });
     },
     /** The unsigned reply `reply` would publish, for a scheduled send. */

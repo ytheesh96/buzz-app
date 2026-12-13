@@ -1,12 +1,13 @@
-/** Tap-to-choose options on a message, and the replies that pick one.
+/** Tap-to-choose options on a message, and the reactions that pick one.
  *
  * A message offers options with signed tags, in order:
  *   ["option", "<id>", "<label>"]
  *   ["option-style", "<id>", "primary" | "danger"]   (optional)
- * A pick is an ordinary kind 9 message whose text is the label, posted where
- * the message is (top level, or its thread), with
- *   ["choice", "<id>", "<message id>"]
- * Clients that don't know these tags show both messages as plain text. */
+ * A pick is a kind 7 reaction to that message whose content is the label:
+ *   ["e", "<message id>"], ["p", "<message author>"], ["h", "<channel>"],
+ *   ["choice", "<id>"]
+ * No reply message is posted. A client that doesn't know these tags shows
+ * the message as plain text and the pick as a reaction with the label. */
 
 /** At most this many options are offered; later ones are ignored. */
 export const MAX_MESSAGE_OPTIONS = 4;
@@ -18,7 +19,6 @@ export const OPTION_STYLE_TAG = "option-style";
 export const CHOICE_TAG = "choice";
 
 const OPTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
-const HEX64 = /^[0-9a-f]{64}$/;
 
 export type OptionStyle = "primary" | "danger";
 export type MessageOption = Readonly<{
@@ -26,11 +26,12 @@ export type MessageOption = Readonly<{
   label: string;
   style?: OptionStyle;
 }>;
-/** One pick of an option, read from the reply that made it. */
-export type MessageChoice = Readonly<{
-  /** The message whose option was picked. */
-  messageId: string;
+/** One pick of an option: a choice reaction to the message offering it. */
+export type OptionPick = Readonly<{
+  authorId: string;
   optionId: string;
+  /** Unix milliseconds. */
+  createdAt: number;
 }>;
 
 type Tags = readonly (readonly string[])[];
@@ -71,22 +72,10 @@ export function messageOptions(tags: Tags): readonly MessageOption[] {
   return Object.freeze(options);
 }
 
-/** The pick a message's tags make, if any: its `choice` tag's option, for
- * the message the tag names, or else the message its `reply` e-tag names. */
-export function messageChoice(tags: Tags): MessageChoice | undefined {
-  const tag = tags.find(([name]) => name === CHOICE_TAG);
-  if (!tag || !isOptionId(tag[1])) return undefined;
-  const named = tag[2]?.toLowerCase();
-  const messageId =
-    named && HEX64.test(named)
-      ? named
-      : tags
-          .find(
-            ([name, id, , marker]) =>
-              name === "e" && marker === "reply" && !!id && HEX64.test(id),
-          )?.[1]
-          ?.toLowerCase();
-  return messageId ? Object.freeze({ messageId, optionId: tag[1] }) : undefined;
+/** The option a reaction's tags pick, if it is a choice reaction. */
+export function reactionChoice(tags: Tags): string | undefined {
+  const id = tags.find(([name]) => name === CHOICE_TAG)?.[1];
+  return isOptionId(id) ? id : undefined;
 }
 
 /** The tags that offer `options`, for a sender. Throws on an invalid set, so
@@ -120,10 +109,42 @@ export function optionTags(
   return tags;
 }
 
-/** The tag that makes a message a pick of `optionId` on `messageId`. It is
- * the pick's only reference to that message: the app's signers accept only
- * the canonical thread `e` tags on a message, and a `reply` e-tag would put a
- * pick of a top-level message in a thread. */
-export const choiceTags = (messageId: string, optionId: string): string[][] => [
-  [CHOICE_TAG, optionId, messageId],
+/** The tag that makes a reaction a pick of `optionId`. The reaction's own
+ * `e` tag names the message, so both signers accept it as a reaction. */
+export const choiceTags = (optionId: string): string[][] => [
+  [CHOICE_TAG, optionId],
 ];
+
+type PickReaction = Readonly<{
+  id: string;
+  pubkey: string;
+  created_at: number;
+  tags: Tags;
+}>;
+
+/** The picks among a message's reactions of the `options` it offers,
+ * earliest first: each live choice reaction naming one of them. Who may pick
+ * is the renderer's call. */
+export function optionPicks<Reaction extends PickReaction>(
+  options: readonly MessageOption[],
+  reactions: readonly Reaction[],
+  deleted: (reaction: Reaction) => boolean,
+): (OptionPick & { eventId: string })[] {
+  if (!options.length) return [];
+  const picks: (OptionPick & { eventId: string })[] = [];
+  for (const reaction of reactions) {
+    const optionId = reactionChoice(reaction.tags);
+    if (!optionId || !options.some((option) => option.id === optionId))
+      continue;
+    if (deleted(reaction)) continue;
+    picks.push({
+      eventId: reaction.id,
+      authorId: reaction.pubkey,
+      optionId,
+      createdAt: reaction.created_at * 1000,
+    });
+  }
+  return picks.sort(
+    (a, b) => a.createdAt - b.createdAt || (a.eventId < b.eventId ? -1 : 1),
+  );
+}

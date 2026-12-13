@@ -7,7 +7,7 @@ import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleClaim } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
-import { messageChoice, messageOptions } from "./message-choices";
+import { messageOptions, optionPicks } from "./message-choices";
 import { emojiTags } from "./emoji";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
@@ -441,7 +441,11 @@ export function foldMessages(
       event.kind === 9 || event.kind === 40002
         ? messageOptions(event.tags)
         : [];
-    const choice = event.kind === 9 ? messageChoice(event.tags) : undefined;
+    const reacted = aux.filter((item) => item.kind === 7);
+    // Picks of the options this message offers show on its options, not as
+    // reaction chips; a client without options shows them as reactions.
+    const picks = optionPicks(options, reacted, deleted);
+    const picked = new Set(picks.map(({ eventId }) => eventId));
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
       ? []
@@ -529,7 +533,13 @@ export function foldMessages(
           : {}),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
         ...(options.length ? { options } : {}),
-        ...(choice ? { choice } : {}),
+        ...(picks.length
+          ? {
+              choices: freezeArray(
+                picks.map(({ eventId: _, ...pick }) => Object.freeze(pick)),
+              ),
+            }
+          : {}),
         ...(() => {
           const source = edits[0] ?? event;
           if (source.pubkey !== event.pubkey) return {};
@@ -598,7 +608,9 @@ export function foldMessages(
           edits[0]?.tags.some(([name]) => name === "emoji") ? edits[0] : event,
         ),
         reactions: groupReactions(
-          aux.filter((item) => item.kind === 7),
+          picked.size
+            ? reacted.filter((item) => !picked.has(item.id))
+            : reacted,
           deleted,
         ),
         replyCount: summary.replyCount + pending.length,

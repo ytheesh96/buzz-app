@@ -3,8 +3,8 @@ import { foldMessages } from "./fold";
 import { createMessages } from "./messages";
 import type { Outbox } from "./outbox";
 import type { ProfileQueries } from "./profile-directory";
-import { messageChoice, messageOptions, optionTags } from "./message-choices";
-import { keypair, message } from "./testing";
+import { messageOptions, optionTags, reactionChoice } from "./message-choices";
+import { keypair, message, signed } from "./testing";
 
 const relay = keypair(),
   agent = keypair(),
@@ -39,20 +39,15 @@ it("reads options in order: the first of each id, valid ones, at most four", () 
   ]);
 });
 
-it("reads a pick from its choice tag, or else from its reply e-tag", () => {
-  const target = "a".repeat(64);
-  expect(messageChoice([["choice", "ship", target]])).toEqual({
-    messageId: target,
-    optionId: "ship",
-  });
+it("reads a pick's option from its choice tag", () => {
   expect(
-    messageChoice([
-      ["e", target, "", "reply"],
-      ["choice", "hold"],
+    reactionChoice([
+      ["e", "a".repeat(64)],
+      ["choice", "ship"],
     ]),
-  ).toEqual({ messageId: target, optionId: "hold" });
-  expect(messageChoice([["choice", "hold"]])).toBeUndefined();
-  expect(messageChoice([["choice", "no way", target]])).toBeUndefined();
+  ).toBe("ship");
+  expect(reactionChoice([["choice", "no way"]])).toBeUndefined();
+  expect(reactionChoice([["e", "a".repeat(64)]])).toBeUndefined();
 });
 
 it("refuses an option set a client would not show", () => {
@@ -78,25 +73,83 @@ it("refuses an option set a client would not show", () => {
   );
 });
 
-it("folds an offer and its pick as ordinary text messages", () => {
+const choiceReaction = (
+  key: ReturnType<typeof keypair>,
+  target: string,
+  label: string,
+  optionId: string,
+  created_at: number,
+) =>
+  signed(key, {
+    kind: 7,
+    content: label,
+    created_at,
+    tags: [
+      ["e", target],
+      ["p", agent.pubkey],
+      ["h", channel],
+      ["choice", optionId],
+    ],
+  });
+
+it("folds choice reactions into the offer's picks, not its reaction chips", () => {
   const asked = message(agent, channel, "Ready to ship?", 1, offer);
-  const picked = message(person, channel, "Ship it", 2, [
-    ["choice", "ship", asked.id],
+  const rows = foldMessages(channel, relay.pubkey, [
+    asked,
+    choiceReaction(person, asked.id, "Hold", "hold", 3),
+    choiceReaction(agent, asked.id, "Ship it", "ship", 2),
+    // An ordinary reaction, and a pick of an option not offered, stay chips.
+    signed(person, {
+      kind: 7,
+      content: "👍",
+      created_at: 4,
+      tags: [
+        ["h", channel],
+        ["e", asked.id],
+        ["p", agent.pubkey],
+      ],
+    }),
+    choiceReaction(person, asked.id, "Later", "later", 5),
   ]);
-  const [offerRow, pickRow] = foldMessages(channel, relay.pubkey, [
+  expect(rows).toHaveLength(1);
+  const [row] = rows;
+  // The text is untouched, so a client that ignores the tags reads it.
+  expect(row?.content).toBe("Ready to ship?");
+  expect(row?.choices).toEqual([
+    { authorId: agent.pubkey, optionId: "ship", createdAt: 2_000 },
+    { authorId: person.pubkey, optionId: "hold", createdAt: 3_000 },
+  ]);
+  expect(row?.reactions.map(({ content }) => content)).toEqual(["👍", "Later"]);
+});
+
+it("shows choice reactions as chips on a message without options", () => {
+  const plain = message(agent, channel, "Hi", 1);
+  const [row] = foldMessages(channel, relay.pubkey, [
+    plain,
+    choiceReaction(person, plain.id, "Hold", "hold", 2),
+  ]);
+  expect(row?.choices).toBeUndefined();
+  expect(row?.reactions.map(({ content }) => content)).toEqual(["Hold"]);
+});
+
+it("drops a deleted pick", () => {
+  const asked = message(agent, channel, "Ready to ship?", 1, offer);
+  const picked = choiceReaction(person, asked.id, "Hold", "hold", 2);
+  const [row] = foldMessages(channel, relay.pubkey, [
     asked,
     picked,
+    signed(person, {
+      kind: 5,
+      content: "",
+      created_at: 3,
+      tags: [
+        ["e", picked.id],
+        ["h", channel],
+      ],
+    }),
   ]);
-  // The text is untouched, so a client that ignores the tags reads both.
-  expect(offerRow?.content).toBe("Ready to ship?");
-  expect(offerRow?.options?.map(({ label }) => label)).toEqual([
-    "Ship it",
-    "Hold",
-  ]);
-  // The pick stays at the top level.
-  expect(pickRow?.content).toBe("Ship it");
-  expect(pickRow?.threadRootId).toBeUndefined();
-  expect(pickRow?.choice).toEqual({ messageId: asked.id, optionId: "ship" });
+  expect(row?.choices).toBeUndefined();
+  expect(row?.reactions).toEqual([]);
 });
 
 function sender() {
@@ -123,27 +176,27 @@ function sender() {
   return { messages, sent: () => send.mock.calls.at(-1)?.[0] };
 }
 
-it("a tap posts the label at the top level, naming the message and option in its choice tag", () => {
+it("a tap reacts to the message with the label and the option's choice tag", () => {
   const asked = message(agent, channel, "Ready to ship?", 1, offer);
   const [row] = foldMessages(channel, relay.pubkey, [asked]);
   assert(row);
   const { messages, sent } = sender();
   messages.choose(row, "hold");
-  expect(sent()?.content).toBe("Hold");
-  expect(sent()?.tags).toEqual(
-    expect.arrayContaining([
-      ["h", channel],
+  // A reaction, not a reply: the signers accept exactly one bare e tag.
+  expect(sent()).toEqual({
+    kind: 7,
+    content: "Hold",
+    tags: [
+      ["e", asked.id],
       ["p", agent.pubkey],
-      ["choice", "hold", asked.id],
-    ]),
-  );
-  // No e-tag: the signers accept only canonical thread references, and a
-  // reply link would move the pick into a thread.
-  expect(sent()?.tags.filter(([name]) => name === "e")).toEqual([]);
+      ["h", channel],
+      ["choice", "hold"],
+    ],
+  });
   expect(() => messages.choose(row, "gone")).toThrow("no longer offered");
 });
 
-it("a tap on a thread message replies in that thread", () => {
+it("a tap on a thread message reacts to it, posting nothing in the thread", () => {
   const root = message(person, channel, "Plan?", 1);
   const asked = message(agent, channel, "Ready to ship?", 2, [
     ["e", root.id, "", "reply"],
@@ -156,7 +209,6 @@ it("a tap on a thread message replies in that thread", () => {
   const { messages, sent } = sender();
   messages.choose(row, "ship");
   expect(sent()?.tags.filter(([name]) => name === "e")).toEqual([
-    ["e", root.id, "", "reply"],
+    ["e", asked.id],
   ]);
-  expect(sent()?.tags).toContainEqual(["choice", "ship", asked.id]);
 });

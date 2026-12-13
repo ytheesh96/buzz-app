@@ -1,5 +1,4 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The thread region supports keyboard scrolling and Escape.
-import { pickIndex } from "./MessageOptions";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { hostComposerProvenance } from "./mention-draft";
 import { useComposerScope } from "./composer-overlay";
@@ -960,7 +959,6 @@ function ThreadMessages({
       snapshot.root ? [snapshot.root, ...snapshot.replies] : snapshot.replies,
     [snapshot.root, snapshot.replies],
   );
-  const optionPicks = useMemo(() => pickIndex(rows), [rows]);
   const agentChoices = useSyncExternalStore(
     session.agentChoices.subscribe,
     session.agentChoices.snapshot,
@@ -2525,7 +2523,6 @@ function ThreadMessages({
         const requestId = presentation.replyRequests.get(row.id);
         return (
           <MessageRow
-            optionPicks={optionPicks.get(row.id)}
             representedAgents={stableActivity.agents(
               row.id,
               presentation.representedAgents.get(row.id),
@@ -3095,7 +3092,6 @@ function ThreadMessages({
                 {snapshot.root && intro}
                 {snapshot.root ? (
                   <MessageRow
-                    optionPicks={optionPicks.get(snapshot.root.id)}
                     viewer={session.viewer}
                     extensions={extensions}
                     session={session}

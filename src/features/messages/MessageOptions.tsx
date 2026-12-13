@@ -1,36 +1,13 @@
 import { useState } from "react";
 import type { ChannelMessage } from "../relay/contracts";
+import type { OptionPick } from "../relay/message-choices";
 import { Button } from "../../shared/design-system/ui/Button";
 import { CheckIcon } from "../../shared/design-system/icons";
+import {
+  formatFullTimestamp,
+  formatItemTimestamp,
+} from "../../shared/datetime";
 import styles from "./MessageOptions.module.css";
-
-export type OptionPick = Readonly<{
-  authorId: string;
-  optionId: string;
-  createdAt: number;
-}>;
-
-/** The option picks among `rows`, by the message picked from, earliest first.
- * A pick and the message it answers are in the same conversation, so the rows
- * a list shows hold both; the list hands each row its own. */
-export function pickIndex(
-  rows: readonly ChannelMessage[],
-): ReadonlyMap<string, readonly OptionPick[]> {
-  const picks = new Map<string, OptionPick[]>();
-  for (const row of rows) {
-    if (!row.choice || row.delivery === "failed") continue;
-    const list = picks.get(row.choice.messageId) ?? [];
-    list.push({
-      authorId: row.authorId,
-      optionId: row.choice.optionId,
-      createdAt: row.createdAtMs ?? row.createdAt * 1000,
-    });
-    picks.set(row.choice.messageId, list);
-  }
-  for (const list of picks.values())
-    list.sort((a, b) => a.createdAt - b.createdAt);
-  return picks;
-}
 
 export type OptionAudience = Readonly<{
   /** The message's author is an agent. Only agents' options are shown. */
@@ -58,99 +35,105 @@ export function optionRule(row: ChannelMessage, audience: OptionAudience) {
   };
 }
 
-/** The option picked: the viewer's own first pick, from any device; for a
+/** The pick shown: the viewer's own first pick, from any device; for a
  * read-only viewer, the first pick by anyone the message addresses. */
 export function pickedOption(
   picks: readonly OptionPick[],
   row: ChannelMessage,
   rule: NonNullable<ReturnType<typeof optionRule>>,
   viewer: string | undefined,
-) {
+): OptionPick | undefined {
   const offered = (pick: OptionPick) =>
     !!row.options?.some((option) => option.id === pick.optionId);
-  return (
-    rule.interactive
-      ? picks.find((pick) => pick.authorId === viewer && offered(pick))
-      : picks.find((pick) => rule.addressed(pick.authorId) && offered(pick))
-  )?.optionId;
+  return rule.interactive
+    ? picks.find((pick) => pick.authorId === viewer && offered(pick))
+    : picks.find((pick) => rule.addressed(pick.authorId) && offered(pick));
 }
 
-/** An agent's tap-to-choose options under its message. A tap posts the
- * option's label as a reply; the options then show what was picked. */
+/** An agent's tap-to-choose options, as pills in the footer of its message
+ * bubble. A tap reacts to the message with the option's label; no reply is
+ * posted. The pills then show the pick: a check on the chosen one, the rest
+ * dimmed, and who chose it when. */
 export function MessageOptions({
   row,
-  picks,
   audience,
   choose,
 }: {
   row: ChannelMessage;
-  /** The picks of this row's options in its conversation, earliest first. */
-  picks?: readonly OptionPick[] | undefined;
   audience: OptionAudience;
   choose?: ((row: ChannelMessage, optionId: string) => unknown) | undefined;
 }) {
-  const [sending, setSending] = useState<string>();
+  const [sending, setSending] =
+    useState<Readonly<{ id: string; at: number }>>();
   const [failed, setFailed] = useState(false);
   const rule = optionRule(row, audience);
   if (!rule || !row.options) return null;
-  const picked = pickedOption(picks ?? [], row, rule, audience.viewer);
+  const picked = pickedOption(row.choices ?? [], row, rule, audience.viewer);
   const interactive = rule.interactive && !!choose;
-  // A tap shows as picked at once; the posted reply then keeps it so.
-  const chosen = picked ?? (interactive ? sending : undefined);
+  // A tap shows as picked at once; the published reaction then keeps it so.
+  const chosen =
+    picked ??
+    (interactive && sending
+      ? {
+          authorId: audience.viewer ?? "",
+          optionId: sending.id,
+          createdAt: sending.at,
+        }
+      : undefined);
+  const chosenOption = row.options.find(({ id }) => id === chosen?.optionId);
   return (
-    <div className={styles.options}>
+    <div className={styles.options} data-message-options>
       {/* biome-ignore lint/a11y/useSemanticElements: a group of buttons, not a form fieldset */}
       <div
         role="group"
-        aria-label={chosen ? "Options, one chosen" : "Options"}
+        aria-label={chosenOption ? "Options, one chosen" : "Options"}
         className={styles.row}
       >
         {row.options.map((option) => {
-          const isChosen = option.id === chosen;
+          const isChosen = option.id === chosen?.optionId;
           return (
             <Button
               key={option.id}
-              size="sm"
+              size="xs"
               variant={
                 chosen
-                  ? isChosen
-                    ? "outline"
-                    : "subtle-muted"
+                  ? "outline"
                   : option.style === "primary"
                     ? "prominent"
                     : option.style === "danger"
                       ? "destructive"
                       : "outline"
               }
+              data-option-chosen={isChosen || undefined}
+              data-option-dimmed={(!!chosen && !isChosen) || undefined}
               aria-pressed={chosen ? isChosen : undefined}
-              // The chosen option stays readable, not greyed; tapping it
-              // again does nothing.
+              // The chosen pill stays readable, not greyed; tapping it again
+              // does nothing.
               disabled={!isChosen && (!interactive || !!chosen)}
               title={
-                interactive || isChosen
+                interactive || chosen
                   ? undefined
                   : "Only the people this message is for can choose"
               }
               onClick={() => {
                 if (!choose || !interactive || chosen) return;
                 setFailed(false);
-                setSending(option.id);
-                try {
-                  const sent = choose(row, option.id);
-                  if (sent instanceof Promise)
-                    sent.catch(() => {
-                      setSending(undefined);
-                      setFailed(true);
-                    });
-                } catch {
+                setSending({ id: option.id, at: Date.now() });
+                const fail = () => {
                   setSending(undefined);
                   setFailed(true);
+                };
+                try {
+                  const sent = choose(row, option.id);
+                  if (sent instanceof Promise) sent.catch(fail);
+                } catch {
+                  fail();
                 }
               }}
             >
               {isChosen && (
                 <CheckIcon
-                  size={14}
+                  size={12}
                   aria-hidden="true"
                   className={styles.check}
                 />
@@ -160,10 +143,23 @@ export function MessageOptions({
           );
         })}
       </div>
+      {chosen && chosenOption && (
+        <p className={styles.chosen}>
+          {chosen.authorId === audience.viewer ? "You chose" : "Chosen:"}{" "}
+          <span className={styles.chosenLabel}>{chosenOption.label}</span>
+          {" · "}
+          <time
+            dateTime={new Date(chosen.createdAt).toISOString()}
+            title={formatFullTimestamp(chosen.createdAt / 1000)}
+          >
+            {formatItemTimestamp(chosen.createdAt / 1000, { withTime: true })}
+          </time>
+        </p>
+      )}
       {failed && (
-        <span role="alert" className="text-secondary">
+        <p role="alert" className={styles.chosen}>
           Couldn’t send your choice. Try again.
-        </span>
+        </p>
       )}
     </div>
   );

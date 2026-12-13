@@ -1,27 +1,61 @@
+/* The footer of an agent's message bubble: its options as compact pills on
+   the bubble's own background, then the pick. */
 .options {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  margin-top: var(--space-1h);
+  margin-top: var(--space-2);
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1h);
+  gap: var(--space-1);
 }
 
 /* Labels are at most 40 characters, but a narrow pane (a thread panel, a
    small window) can still be narrower than one: let a long label wrap
-   inside its button instead of running past the message's edge. */
+   inside its pill instead of running past the bubble's edge. */
 .row > button {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: start;
 }
+.row > button > span {
+  white-space: normal;
+}
+
+/* The pick: a check and the viewer's selected tint, as their own reaction
+   has; the other options step back. */
+.row > button[data-option-chosen] {
+  background: var(--affordance-reaction-self);
+  color: var(--text-reaction-self);
+  border-color: transparent;
+  cursor: default;
+}
+.row > button[data-option-dimmed] {
+  opacity: 0.55;
+}
+@media (forced-colors: active) {
+  .row > button[data-option-chosen] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
 
 .check {
   flex-shrink: 0;
   margin-inline-end: var(--space-half);
+}
+
+.chosen {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.chosenLabel {
+  color: var(--text-standard);
+  font-weight: var(--type-weight-medium);
 }

@@ -1,11 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
-import {
-  MessageOptions,
-  pickIndex,
-  type OptionAudience,
-} from "./MessageOptions";
+import type { OptionPick } from "../relay/message-choices";
+import { MessageOptions, type OptionAudience } from "./MessageOptions";
 
 const agent = "a".repeat(64);
 const viewer = "b".repeat(64);
@@ -29,17 +26,11 @@ const row = (fields: Partial<ChannelMessage>): ChannelMessage => ({
   ],
   ...fields,
 });
-const pick = (authorId: string, optionId: string): ChannelMessage => {
-  const { options: _, ...reply } = row({
-    id: "e".repeat(64),
-    authorId,
-    createdAt: 2,
-    content: optionId,
-    mentions: [agent],
-    choice: { messageId: offerId, optionId },
-  });
-  return reply;
-};
+const pick = (authorId: string, optionId: string): OptionPick => ({
+  authorId,
+  optionId,
+  createdAt: 2_000,
+});
 
 const audience: OptionAudience = {
   agentAuthor: true,
@@ -50,14 +41,13 @@ const audience: OptionAudience = {
 
 function show(
   offer: ChannelMessage,
-  rows: readonly ChannelMessage[] = [],
+  choices: readonly OptionPick[] = [],
   overrides: Partial<OptionAudience> = {},
 ) {
   const choose = vi.fn();
   const view = render(
     <MessageOptions
-      row={offer}
-      picks={pickIndex([offer, ...rows]).get(offer.id)}
+      row={choices.length ? { ...offer, choices } : offer}
       audience={{ ...audience, ...overrides }}
       choose={choose}
     />,
@@ -82,9 +72,12 @@ it("lets the person an agent's message mentions tap an option", () => {
     expect.objectContaining({ id: offerId }),
     "hold",
   );
-  // The tap shows as picked before its reply arrives.
+  // The tap shows as picked before its reaction arrives.
   expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Hold").hasAttribute("data-option-chosen")).toBe(true);
+  expect(button("Ship it").hasAttribute("data-option-dimmed")).toBe(true);
   expect(enabled("Ship it")).toBe(false);
+  expect(screen.getByText(/You chose/).textContent).toContain("Hold");
 });
 
 it("addresses everyone in a DM or Solo chat without a mention", () => {
@@ -112,6 +105,7 @@ it("greys out the rest once the viewer picked, from any device", () => {
   fireEvent.click(button("Hold"));
   fireEvent.click(button("Ship it"));
   expect(choose).not.toHaveBeenCalled();
+  expect(screen.getByText(/You chose/).textContent).toMatch(/Ship it · /);
 });
 
 it("counts only picks by people the message is for", () => {
@@ -124,4 +118,6 @@ it("counts only picks by people the message is for", () => {
 it("shows a read-only viewer what the addressed person picked", () => {
   show(row({ mentions: [other] }), [pick(other, "hold")]);
   expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText(/You chose/)).toBeNull();
+  expect(screen.getByText(/Chosen:/).textContent).toContain("Hold");
 });

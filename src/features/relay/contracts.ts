@@ -1,4 +1,4 @@
-import type { MessageChoice, MessageOption } from "./message-choices";
+import type { MessageOption, OptionPick } from "./message-choices";
 import type { ForwardSnapshot } from "./forwarded-message";
 import type { VerifiedProfile } from "./verified-profile";
 import type { ReadFilter } from "./events";
@@ -185,8 +185,9 @@ export type ChannelMessage = Readonly<{
   /** Signed `option` tags: tap-to-choose options the author offers, in order.
    * Untrusted display data; who may pick is the renderer's call. */
   options?: readonly MessageOption[];
-  /** Signed `choice` tag: this message picks an option of another message. */
-  choice?: MessageChoice;
+  /** Choice reactions picking one of `options`, earliest first. They are not
+   * in `reactions`. Who may pick is the renderer's call. */
+  choices?: readonly OptionPick[];
   /** The single signed `message-data` tag of the event supplying the current
    * body: structured display data. Untrusted; a renderer checks its signer.
    * Absent when that event is an edit signed by a key other than the original
