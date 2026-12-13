@@ -629,7 +629,7 @@ export function createType({
           : h(
               "p",
               { role: "status", className: "m-0 text-body-sm text-secondary" },
-              "Loading from buzz-host…",
+              "Loading from the agent’s machine…",
             ),
         runtimeSide && settingsContent,
       );
@@ -637,10 +637,16 @@ export function createType({
       event.preventDefault();
       if (dirty && !busy) void save();
     };
-    const saved = (patch, status) => {
+    // The machine restarts an agent that is mid-turn once the turn ends
+    // ("when-idle"), so a save never cuts a reply short.
+    const saved = (patch, status, restart) => {
       setLoaded({ ...loaded, ...patch, status });
       recovery.refresh();
-      setNotice("Saved. The agent restarted with the new settings.");
+      setNotice(
+        restart === "when-idle"
+          ? "Saved. It applies when the current turn ends."
+          : "Saved. The agent restarted with the new settings.",
+      );
     };
     if (runtimeSide) {
       const host = machinePlace(
@@ -662,7 +668,7 @@ export function createType({
       };
       const save = () =>
         act("save", async () => {
-          const { status } = await client.call("settings.set", {
+          const { status, restart } = await client.call("settings.set", {
             pubkey,
             concurrency: draft.concurrency ?? DEFAULT_CONCURRENCY,
             runner: draft.runner || "host",
@@ -680,6 +686,7 @@ export function createType({
               ...((draft.runner || "host") !== "host" ? { profile: "" } : {}),
             },
             status,
+            restart,
           );
         });
       return h(
@@ -698,8 +705,8 @@ export function createType({
           ui.SettingsGroup,
           null,
           h(ui.PreferenceRow, {
-            title: "Server",
-            subtitle: `buzz-host on ${host}`,
+            title: "Machine",
+            subtitle: host,
             trailing: h(
               "span",
               { className: "text-body-sm text-secondary" },
@@ -866,26 +873,29 @@ export function createType({
     const hostRunner = (loaded.runner || "host") === "host";
     const save = () =>
       act("save", async () => {
+        // Either call may answer that the restart waits for the turn to end.
+        let restart;
         if (instructionsChanged)
-          await client.call("instructions.set", {
-            pubkey,
-            instructions: draft.instructions,
-            base: loaded.instructions,
-          });
+          ({ restart } =
+            (await client.call("instructions.set", {
+              pubkey,
+              instructions: draft.instructions,
+              base: loaded.instructions,
+            })) ?? {});
         let status = loaded.status;
         let quotaRecovery = loaded.quotaRecovery;
         if (runtimeChanged) {
-          status = (
-            await client.call("settings.set", {
-              pubkey,
-              runtime: draft.runtime,
-              model: draft.model.trim(),
-              effort: draft.effort || "",
-              profile: hostRunner ? draft.profile : "",
-              // This app lists the machine's custom runtimes: buzz-host lets it move an agent off one.
-              customRuntimes: true,
-            })
-          ).status;
+          const answer = await client.call("settings.set", {
+            pubkey,
+            runtime: draft.runtime,
+            model: draft.model.trim(),
+            effort: draft.effort || "",
+            profile: hostRunner ? draft.profile : "",
+            // This app lists the machine's custom runtimes: buzz-host lets it move an agent off one.
+            customRuntimes: true,
+          });
+          status = answer.status;
+          if (answer.restart === "when-idle") restart = answer.restart;
           // The server drops a backup runtime that is now the primary.
           quotaRecovery = normalizeRecoveryDraft(
             loaded.quotaRecovery,
@@ -903,6 +913,7 @@ export function createType({
             quotaRecovery,
           },
           status,
+          restart,
         );
       });
     return h(
@@ -932,7 +943,7 @@ export function createType({
         value: draft.instructions,
         disabled: !!busy,
         description:
-          "Saving restarts the agent; a turn in progress is cut short.",
+          "Saving restarts the agent. If it’s replying, the change applies when the current turn ends.",
         onChange: (instructions) => setDraft({ ...draft, instructions }),
       }),
       h(ui.AgentSaveButton, {

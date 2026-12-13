@@ -433,6 +433,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
     const [stopping, setStopping] = React.useState(false);
     const [stopError, setStopError] = React.useState("");
     const [stoppingDesktop, setStoppingDesktop] = React.useState(false);
+    const [confirmStop, setConfirmStop] = React.useState(false);
     const relay = relaySnapshot();
     const session = relay?.session;
     const scope = relay?.scope ?? session?.scope;
@@ -570,11 +571,37 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
           size: "sm",
           variant: "ghost",
           disabled: stoppingDesktop || working,
-          onClick: () => void stopDesktop(),
+          // It loses the agent's open apps, so it asks first.
+          onClick: () =>
+            ui.AlertDialog ? setConfirmStop(true) : void stopDesktop(),
           "aria-label": "Stop the desktop",
         },
         stoppingDesktop ? "Stopping desktop…" : "Stop desktop",
       ),
+      ui.AlertDialog &&
+        h(ui.AlertDialog, {
+          open: confirmStop,
+          onOpenChange: setConfirmStop,
+          title: `Stop ${name}’s desktop?`,
+          description:
+            "Closes its apps and browser, and anything open in them. It starts again the next time it’s used.",
+          actions: h(
+            React.Fragment,
+            null,
+            h(Btn, { onClick: () => setConfirmStop(false) }, "Cancel"),
+            h(
+              Btn,
+              {
+                variant: "destructive",
+                onClick: () => {
+                  setConfirmStop(false);
+                  void stopDesktop();
+                },
+              },
+              "Stop desktop",
+            ),
+          ),
+        }),
     );
 
     const stage = h(

@@ -240,7 +240,8 @@ function ClaudeSignIn({
         }}
       >
         {missing
-          ? "Install integration"
+          ? // In the Model row: says what is missing is Claude, not a model.
+            "Set up Claude"
           : outdated
             ? "Update Claude"
             : signedOut

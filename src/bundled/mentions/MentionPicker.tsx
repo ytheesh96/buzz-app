@@ -53,6 +53,8 @@ import styles from "./Mentions.module.css";
 import type { ComposerToolProps } from "../../features/conversation/contracts";
 import { avatarMedia } from "../../shared/avatar-source";
 
+const AGENTS_PAGE_LINK = "buzz://plugin?id=buzz.agents&page=agents";
+
 /** Select identities from the shared relay roster, never from display-name matching. */
 export function MentionPicker({
   session,
@@ -63,6 +65,7 @@ export function MentionPicker({
   select,
   selectTeam,
   focusDraft,
+  openTarget,
 }: {
   session: ComposerSession;
   scope: string;
@@ -74,6 +77,8 @@ export function MentionPicker({
   selectTeam?: ComposerToolProps["insertMentions"];
   /** Return typing to the draft when the agent menu closes. */
   focusDraft?: ComposerToolProps["focus"];
+  /** Opens a Buzz link, such as the Agents page, from an empty agent menu. */
+  openTarget?: ComposerToolProps["open"] | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -289,6 +294,14 @@ export function MentionPicker({
   // Underline with the same rule that ranks mentions.
   const matched = (label: string) =>
     search.trim() ? matchPerson(label, search)?.positions : undefined;
+  // The agent menu with nobody to pick and nothing typed: say why, and where
+  // agents come from.
+  const noAgents =
+    !!audience &&
+    !search.trim() &&
+    !!members &&
+    !candidates.length &&
+    !teams.choices.length;
   const teamRow = (team: (typeof teams.choices)[number]) => (
     <NavigationItem
       key={team.id}
@@ -403,7 +416,7 @@ export function MentionPicker({
           initialFocus={searchInput}
           style={{
             width: 380,
-            height: "min(360px, var(--available-height))",
+            height: noAgents ? "auto" : "min(360px, var(--available-height))",
             overflow: "hidden",
             display: "flex",
           }}
@@ -646,8 +659,35 @@ export function MentionPicker({
                   item
                 );
               })}
-              {members && !candidates.length && !teams.choices.length && (
-                <p>No matching channel members.</p>
+              {noAgents ? (
+                <div className="grid justify-items-start gap-2 p-3">
+                  <p className="m-0">You don’t have any agents yet.</p>
+                  <p className="m-0 text-body-sm text-secondary">
+                    Create one on the Agents page, then pick it here.
+                  </p>
+                  {openTarget && (
+                    <Button
+                      size="sm"
+                      variant="prominent"
+                      type="button"
+                      onClick={() => {
+                        if (openTarget(AGENTS_PAGE_LINK)) setOpen(false);
+                      }}
+                    >
+                      Open Agents
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                members &&
+                !candidates.length &&
+                !teams.choices.length && (
+                  <p>
+                    {audience
+                      ? "No matching agents."
+                      : "No matching channel members."}
+                  </p>
+                )
               )}
               {audience?.named && (
                 <p className="text-caption text-subtle">

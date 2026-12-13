@@ -5,6 +5,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 import { Field } from "./Field";
@@ -94,6 +95,11 @@ export function Select({
     value === "" && !items.some((option) => option.value === "") ? null : value;
   const choices = JSON.stringify(items.map((item) => item.value));
   const committedChoices = useRef(choices);
+  // The value's native title: its valueTitle, or a cut-off label in full.
+  // Never while the menu is open: a native hint can't be hidden on demand,
+  // so it would cover the menu's first options.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [truncated, setTruncated] = useState(false);
   useLayoutEffect(() => {
     committedChoices.current = choices;
   }, [choices]);
@@ -111,6 +117,7 @@ export function Select({
         readOnly={readOnly}
         value={selectedValue}
         items={items}
+        onOpenChange={setMenuOpen}
         onValueChange={(next, details) => {
           // Base UI's item-removal callback can still see the old selection
           // while registering a new list. Keep a valid controlled replacement.
@@ -187,15 +194,26 @@ export function Select({
                       {leading}
                     </span>
                   )}
-                  <span className="buzz-select-value-text">
+                  <span
+                    className="buzz-select-value-text"
+                    onPointerEnter={(event) => {
+                      const shown = event.currentTarget.firstElementChild;
+                      setTruncated(
+                        !!shown && shown.scrollWidth > shown.clientWidth,
+                      );
+                    }}
+                  >
                     <BaseSelect.Value
                       className={
                         variant === "compact" ? "buzz-select-value" : undefined
                       }
                       title={
-                        variant === "compact"
+                        variant === "compact" && !menuOpen
                           ? (valueTitle ??
-                            items.find((item) => item.value === value)?.label)
+                            (truncated
+                              ? items.find((item) => item.value === value)
+                                  ?.label
+                              : undefined))
                           : undefined
                       }
                       placeholder={

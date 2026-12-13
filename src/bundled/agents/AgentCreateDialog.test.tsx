@@ -1139,15 +1139,18 @@ it("uses displayed configuration readiness without interpreting or editing raw c
 it("groups remote and local harnesses", async () => {
   const { dialog, user } = setup([remoteEcho, notes]);
   const harness = within(dialog).getByRole("combobox", { name: "Harness" });
-  expect(harness).toHaveTextContent(/^Builderlab$/);
+  // Starts on this computer's harness, never on a remote account to sign in to.
+  expect(harness).toHaveTextContent(/^Notes$/);
   await user.click(harness);
   const remoteGroup = await screen.findByRole("group", { name: "Remote" });
   const localGroup = screen.getByRole("group", { name: "Local" });
   expect(
-    within(remoteGroup).getByRole("option", { name: "Builderlab" }),
+    within(localGroup).getByRole("option", { name: "Notes" }),
   ).toBeInTheDocument();
-  await user.click(within(localGroup).getByRole("option", { name: "Notes" }));
-  expect(harness).toHaveTextContent(/^Notes$/);
+  await user.click(
+    within(remoteGroup).getByRole("option", { name: "Builderlab" }),
+  );
+  expect(harness).toHaveTextContent(/^Builderlab$/);
 });
 
 it("asks for a source's pick, then introduces and creates with it as an upload", async () => {

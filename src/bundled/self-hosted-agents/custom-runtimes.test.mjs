@@ -146,7 +146,7 @@ function client(answers, snapSession = { role: "admin" }) {
   };
 }
 
-async function renderIdentity({ hello, runtime }) {
+async function renderIdentity({ hello, runtime, restart }) {
   const { createType } = await import("./type.js");
   const r = await renderer();
   const h = r.React.createElement;
@@ -193,7 +193,7 @@ async function renderIdentity({ hello, runtime }) {
     "hermes.profiles": { profiles: [] },
     "settings.set": (params) => {
       saves.push(params);
-      return { status: "active" };
+      return { status: "active", ...(restart && { restart }) };
     },
   });
   const { SettingsTab } = createType({
@@ -228,6 +228,22 @@ async function renderIdentity({ hello, runtime }) {
   };
   return { r, options, saves, submit };
 }
+
+test("rendered: a save made mid-turn says it applies when the turn ends", async () => {
+  const { r, saves, submit } = await renderIdentity({
+    hello: OWNER_HELLO,
+    runtime: "custom:opencode",
+    restart: "when-idle",
+  });
+  await r.select("Harness", "claude");
+  await submit();
+  assert.equal(saves.at(-1)?.runtime, "claude");
+  const status = r.container.querySelector('[role="status"]');
+  assert.equal(
+    status?.textContent,
+    "Saved. It applies when the current turn ends.",
+  );
+});
 
 test("rendered: the Harness dropdown lists the machine's custom runtimes and keeps an agent on one", async () => {
   const { r, options, saves, submit } = await renderIdentity({

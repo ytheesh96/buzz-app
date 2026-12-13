@@ -512,20 +512,41 @@ export function useFloatingActionBar(
             : Math.max(left, author.right + gap)
           : left;
       const placedLeft = Math.max(start, Math.min(cleared, end - width));
+      // A mirrored row's name sits at the same edge as its bar, so the bar
+      // rises above the name instead, when the pane has room.
+      // The whole byline (name and time) is the band to clear: the bar's
+      // slot lives in it.
+      const header = slot.parentElement;
+      const byline =
+        header && header !== row && row.contains(header)
+          ? header.getBoundingClientRect()
+          : author;
+      const liftedOverName =
+        !compact &&
+        row.hasAttribute("data-viewer-message") &&
+        !!byline?.height &&
+        byline.left < placedLeft + width &&
+        byline.right > placedLeft &&
+        byline.top < top &&
+        byline.bottom > paintedTop &&
+        byline.top - height >= (viewport?.top ?? 0);
+      const shownTop =
+        liftedOverName && byline ? byline.top - height : paintedTop;
+      const shownBottom = shownTop + height;
       // The bar paints in the top layer, so an overlapping bar would take
       // clicks meant for the pin beside the timestamp.
       const coversPin =
         pin?.width &&
         pin.left < placedLeft + width &&
         pin.right > placedLeft &&
-        pin.top < top &&
-        pin.bottom > paintedTop;
+        pin.top < shownBottom &&
+        pin.bottom > shownTop;
       const pinAbove = coversPin && pin.top - height >= (viewport?.top ?? 0);
       const barTop = coversPin
         ? pinAbove
           ? pin.top - height
           : pin.bottom
-        : paintedTop;
+        : shownTop;
       if (viewport && barTop >= viewport.bottom) {
         hide();
         return;
@@ -555,13 +576,15 @@ export function useFloatingActionBar(
         content: whole,
         toolbar,
         clearance:
-          cleared === left && !coversPin
+          cleared === left && !coversPin && !liftedOverName
             ? null
             : new DOMRect(
                 clearanceLeft,
                 barTop,
                 Math.max(whole.right, toolbar.right) - clearanceLeft,
-                coversPin ? Math.max(height, whole.top - barTop) : height,
+                coversPin || liftedOverName
+                  ? Math.max(height, whole.top - barTop)
+                  : height,
               ),
       };
       bar.style.top = `${barTop + height}px`;
