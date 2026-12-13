@@ -24,6 +24,7 @@ import {
 import { Switch } from "../../shared/design-system/ui/Switch";
 import { AttentionSonar } from "../watching/AttentionSonar";
 import { useProfiles } from "./AgentShareAccess";
+import { pluginUi } from "../../features/plugin-ui/service";
 // The Attention tab's layout classes (cards, table rows, disclosures), so a
 // plugin's agent tab can read as the Attention tab does.
 import "../watching/AttentionPage.css";
@@ -83,6 +84,9 @@ export function pluginAgentUi(relay: Context["relay"]) {
   }
   return {
     Switch,
+    // Buzz's confirm dialog, as plugins get it, for one-click actions that
+    // stop work (Orchestrator's Stop all).
+    AlertDialog: pluginUi.AlertDialog,
     EmptyState,
     ProfileAvatar,
     AttentionSonar,

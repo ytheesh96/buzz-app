@@ -355,10 +355,24 @@ export function AgentCreateDialog({
   // this computer can run one; until that is known, the choice waits.
   const recommendable =
     !update && !request && recommendedCandidates().length > 0;
+  // A new agent starts where it runs without a sign-in: a harness on this
+  // computer, else the person's machine. A remote account (such as
+  // Builderlab) is never the default. Automatic is for local harnesses too.
+  const localStart = types.find((item) => !item.remote);
+  const [startingMachineId] = useState(() =>
+    !update &&
+    !request &&
+    !localStart &&
+    types.some((item) => item.key === SELF_HOSTED_TYPE_KEY)
+      ? (activeMachineIdSnapshot() ?? "")
+      : "",
+  );
   const [typeKey, setTypeKey] = useState(
     (update ? (update.request.type ?? update.agent.type) : request?.type) ??
-      // Automatic is for local harnesses; it starts on one.
-      (recommendable ? types.find((item) => !item.remote) : types[0])?.key ??
+      (startingMachineId
+        ? types.find((item) => item.key === SELF_HOSTED_TYPE_KEY)
+        : localStart
+      )?.key ??
       types[0]?.key ??
       "",
   );
@@ -396,7 +410,15 @@ export function AgentCreateDialog({
       ? item.adopt({ instructions: proposed.instructions }, config)
       : config;
   };
-  const [config, setConfig] = useState(() => seed(type));
+  const [config, setConfig] = useState(() => {
+    const seeded = seed(type);
+    return startingMachineId && type?.key === SELF_HOSTED_TYPE_KEY
+      ? {
+          ...(seeded && typeof seeded === "object" ? seeded : {}),
+          machineId: startingMachineId,
+        }
+      : seeded;
+  });
   const proposedSettings =
     update && type?.key === (update.request.type ?? update.request.agentType)
       ? update.request.settings
@@ -551,6 +573,26 @@ export function AgentCreateDialog({
     admission.state === "open" &&
     (!Configuration || configurationReady || picked);
   const close = () => setOpen(false);
+  // Automatic has nothing to create with until, and unless, a pick is found.
+  const waiting = automatic && !type?.remote && !pick;
+  // Said beside a disabled Create button, so it is never a silent dead end.
+  const createBlocked =
+    update || reviewingSettings || pending || avatarBusy || !type
+      ? ""
+      : nothingSetUp
+        ? "Set up a harness first"
+        : admission.state === "held" ||
+            (admission.state === "open" &&
+              Configuration &&
+              !configurationReady &&
+              !picked)
+          ? type.remote && !isSelfHostedSelected
+            ? "Sign in, or pick another harness"
+            : "Finish the setup above"
+          : !waiting && admission.state === "open" && !name.trim()
+            ? "Add a name"
+            : "";
+  const createBlockedId = useId();
   const chooseModel = (
     item: RegisteredAgentType,
     next: unknown,
@@ -673,8 +715,6 @@ export function AgentCreateDialog({
       );
     }
   };
-  // Automatic has nothing to create with until, and unless, a pick is found.
-  const waiting = automatic && !type?.remote && !pick;
   const create = async (introduced = false, settings?: { config: unknown }) => {
     if (!type || pending || waiting || (!settings && !canCreate)) return;
     if (avatarBusy) {
@@ -918,6 +958,14 @@ export function AgentCreateDialog({
         return dirty || pending;
       }}
       preventClose={pending || avatarBusy}
+      leadingActions={
+        !showRemoteIntro &&
+        createBlocked && (
+          <p id={createBlockedId} className="m-0 text-body-sm text-secondary">
+            {createBlocked}
+          </p>
+        )
+      }
       actions={
         showRemoteIntro ? (
           <>
@@ -949,6 +997,7 @@ export function AgentCreateDialog({
               loading={pending}
               // Still focusable, so its reason can be read.
               focusableWhenDisabled={nothingSetUp}
+              aria-describedby={createBlocked ? createBlockedId : undefined}
               disabled={
                 avatarBusy ||
                 pending ||

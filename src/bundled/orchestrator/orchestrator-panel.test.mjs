@@ -583,3 +583,79 @@ test("rendered: polls while live and not when idle or for non-self-hosted agents
     "unmount clears the pending read",
   );
 });
+
+test("rendered: Stop all asks first, and stops nothing until confirmed", async () => {
+  const r = await renderer();
+  const h = r.React.createElement;
+  let status = "running";
+  const client = stubClient({
+    "orchestrator.tasks": () => ({
+      enabled: true,
+      tasks: [
+        {
+          taskId: "t1",
+          label: "Fix flaky tests",
+          status,
+          createdAt: Date.now() - 5_000,
+          startedAt: Date.now() - 4_000,
+        },
+      ],
+    }),
+    "orchestrator.cancel": () => {
+      status = "cancelled";
+      return { ok: true };
+    },
+  });
+  const agentUi = {
+    Button: ({ children, variant: _variant, size: _size, ...props }) =>
+      h("button", { type: "button", ...props }, children),
+    AlertDialog: ({ open, title, description, actions }) =>
+      open
+        ? h("div", { role: "alertdialog" }, title, " ", description, actions)
+        : null,
+  };
+  const { OrchestratorTab } = createOrchestrator({
+    React: r.React,
+    client,
+    uiKit: ui(r.React),
+    agentUi: () => agentUi,
+  });
+  await r.render(
+    h(OrchestratorTab, {
+      agent: AGENT,
+      open: () => false,
+      canOpen: () => false,
+    }),
+  );
+  const cancels = () =>
+    client.calls.filter((c) => c.method === "orchestrator.cancel").length;
+
+  const dialog = () => r.container.querySelector('[role="alertdialog"]');
+  // Inside the dialog only: the row has its own Cancel.
+  const press = async (text) => {
+    const button = [...dialog().querySelectorAll("button")].find(
+      (b) => b.textContent === text,
+    );
+    await r.React.act(async () =>
+      button.dispatchEvent(
+        new button.ownerDocument.defaultView.MouseEvent("click", {
+          bubbles: true,
+        }),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+
+  await r.click("Stop all 1 running or queued workers");
+  assert.match(dialog()?.textContent ?? "", /Stop 1 worker\?/);
+  assert.equal(cancels(), 0, "nothing stops before the confirmation");
+
+  await press("Cancel");
+  assert.equal(dialog(), null);
+  assert.equal(cancels(), 0);
+
+  await r.click("Stop all 1 running or queued workers");
+  await press("Stop all");
+  assert.equal(cancels(), 1);
+  assert.equal(dialog(), null);
+});

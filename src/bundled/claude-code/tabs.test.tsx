@@ -3073,7 +3073,7 @@ it("separates identity fields from runtime settings without changing the stored 
 it.each([
   {
     available: false,
-    action: "Install integration",
+    action: "Set up Claude",
     title: "Claude integration",
   },
 ])(
@@ -3094,8 +3094,11 @@ it.each([
       return original(id, options);
     });
     fireEvent.click(signIn);
+    // The dialog's own button keeps the installer's name.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: action })).toBeEnabled(),
+      expect(
+        screen.getByRole("button", { name: "Install integration" }),
+      ).toBeEnabled(),
     );
     const dialog = await screen.findByRole("dialog", { name: title });
     fireEvent.click(

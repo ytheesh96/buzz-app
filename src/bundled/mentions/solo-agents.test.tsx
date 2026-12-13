@@ -888,6 +888,59 @@ it("the pill menu highlights a row only while the pointer is on it", async () =>
   test.library.dispose();
 });
 
+it("the agent menu with no agents says so and opens the Agents page", async () => {
+  const test = setup(false),
+    user = userEvent.setup(),
+    open = vi.fn(() => true);
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [],
+  }));
+  // A new Solo chat: only you, and nobody else to pick.
+  const list = {
+    status: "ready",
+    channels: [{ id: "parent", name: "", channelType: "solo", members: [] }],
+  };
+  const session = {
+    ...test.session,
+    channels: { ...test.session.channels, list: () => list },
+    agentLibrary: library.queries,
+    agentChoices: createAgentChoices({
+      scope: "test",
+      library: library.queries,
+      signal: new AbortController().signal,
+    }),
+  } as unknown as RelaySession;
+  const view = render(
+    <MentionPicker
+      scope="scope"
+      session={session}
+      channelId="parent"
+      disabled={false}
+      inviteAgents
+      audience={{
+        recipients: [],
+        named: false,
+        only: vi.fn(),
+        toggle: vi.fn(),
+      }}
+      select={() => true}
+      openTarget={open}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Choose agent" }));
+  expect(
+    await screen.findByText("You don’t have any agents yet."),
+  ).toBeVisible();
+  expect(screen.queryByText("No matching channel members.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Open Agents" }));
+  expect(open).toHaveBeenCalledWith("buzz://plugin?id=buzz.agents&page=agents");
+  await waitFor(() => expect(screen.queryByRole("searchbox")).toBeNull());
+  view.unmount();
+  library.dispose();
+  test.library.dispose();
+});
+
 it("an audience pill says so when the message's own mentions decide", async () => {
   const test = setup(false),
     user = userEvent.setup();

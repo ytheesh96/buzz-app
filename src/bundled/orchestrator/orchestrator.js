@@ -696,6 +696,7 @@ export function createOrchestrator({
     const [busy, setBusy] = React.useState("");
     const [error, setError] = React.useState("");
     const [showAll, setShowAll] = React.useState(false);
+    const [confirmStop, setConfirmStop] = React.useState(false);
     const [now, setNow] = React.useState(() => Date.now());
     const calls = React.useMemo(
       () => orchestratorCalls(client, pubkey),
@@ -967,10 +968,45 @@ export function createOrchestrator({
                     size: "sm",
                     disabled: working,
                     "aria-label": `Stop all ${liveCount} running or queued workers`,
-                    onClick: () => void stopAll(),
+                    // It ends every worker at once, so it asks first.
+                    onClick: () =>
+                      ui?.AlertDialog ? setConfirmStop(true) : void stopAll(),
                   },
                   busy === "stop" ? "Stopping…" : "Stop all",
                 )
+              : null,
+            ui?.AlertDialog
+              ? h(ui.AlertDialog, {
+                  open: confirmStop && liveCount > 0,
+                  onOpenChange: setConfirmStop,
+                  title:
+                    liveCount === 1
+                      ? "Stop 1 worker?"
+                      : `Stop ${liveCount} workers?`,
+                  description:
+                    "Running workers stop where they are and queued tasks are cancelled. You can retry each task afterwards.",
+                  actions: h(
+                    React.Fragment,
+                    null,
+                    h(
+                      Btn,
+                      { ui, onClick: () => setConfirmStop(false) },
+                      "Cancel",
+                    ),
+                    h(
+                      Btn,
+                      {
+                        ui,
+                        variant: "destructive",
+                        onClick: () => {
+                          setConfirmStop(false);
+                          void stopAll();
+                        },
+                      },
+                      "Stop all",
+                    ),
+                  ),
+                })
               : null,
           )
         : null;

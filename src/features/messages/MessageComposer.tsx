@@ -113,6 +113,7 @@ import {
   LockIcon,
   PaperclipIcon,
   PencilSimpleIcon,
+  WarningCircleIcon,
   XIcon,
 } from "../../shared/design-system/icons/index";
 import { channelIcon } from "../channels/channel-icon";
@@ -1723,6 +1724,8 @@ function Composer({
     return result;
   }
   const [error, setError] = useState<string>();
+  // A send that failed and came back to the draft: its error offers Try again.
+  const [failedSend, setFailedSend] = useState<string>();
   const [pasteTooLong, setPasteTooLong] = useState(false);
   const [attachmentError, setAttachmentError] =
     useState<Readonly<{ title: string; description: string }>>();
@@ -2437,7 +2440,11 @@ function Composer({
     wasEditing.current = editingDraft;
     if (!editingDraft && deferredRecovery.current) {
       takeMissedRecovery(session, recoveryKey);
-      setError(errorForRecovery(deferredRecovery.current.preparationError));
+      const failure = errorForRecovery(
+        deferredRecovery.current.preparationError,
+      );
+      setError(failure);
+      setFailedSend(failure);
       deferredRecovery.current = undefined;
     }
     return stop;
@@ -2448,7 +2455,9 @@ function Composer({
     reconcileDraft(recovered.draft, recovered.picks);
     if (!hidden) {
       takeMissedRecovery(session, recoveryKey);
-      setError(errorForRecovery(recovered.preparationError));
+      const failure = errorForRecovery(recovered.preparationError);
+      setError(failure);
+      setFailedSend(failure);
     }
   });
   useEffect(() => {
@@ -4734,8 +4743,12 @@ function Composer({
         restoreBeforeEdit();
       } else finishDraft(pending);
     } catch (reason) {
-      if (live.current && !attempt.signal.aborted)
-        setError(reason instanceof Error ? reason.message : String(reason));
+      if (live.current && !attempt.signal.aborted) {
+        const failure =
+          reason instanceof Error ? reason.message : String(reason);
+        setError(failure);
+        setFailedSend(failure);
+      }
     } finally {
       if (!handedOff) releaseAdded();
       admission.current = false;
@@ -5804,7 +5817,16 @@ function Composer({
             </p>
           )}
           {pasteTooLong && (
-            <p id={`${inputId}-paste-error`} role="alert">
+            <p
+              id={`${inputId}-paste-error`}
+              role="alert"
+              className="buzz-composer-error flex items-start gap-1"
+            >
+              <WarningCircleIcon
+                size={16}
+                aria-hidden="true"
+                className="shrink-0"
+              />
               This paste would make your message too long.{" "}
               {canAttach && !editing.target
                 ? "Shorten it or attach the text as a file."
@@ -5812,7 +5834,26 @@ function Composer({
             </p>
           )}
           {(error || editing.error) && (
-            <p role="alert">{error ?? editing.error}</p>
+            <div className="buzz-composer-error flex flex-wrap items-center gap-x-2 gap-y-1">
+              <p role="alert" className="m-0 flex items-start gap-1">
+                <WarningCircleIcon
+                  size={16}
+                  aria-hidden="true"
+                  className="shrink-0"
+                />
+                <span>{error ?? editing.error}</span>
+              </p>
+              {error && error === failedSend && !editing.target && (
+                <Button
+                  size="sm"
+                  variant="subtle"
+                  type="button"
+                  onClick={() => void send(true)}
+                >
+                  Try again
+                </Button>
+              )}
+            </div>
           )}
           {stickyPicks && (pickReadPending || pickReadFailed) && (
             <div className={pickReadFailed ? undefined : "sr-only"}>

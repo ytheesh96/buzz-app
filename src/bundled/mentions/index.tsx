@@ -47,6 +47,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       inviteAgents,
       audience,
       focus,
+      open,
     }) => (
       <MentionPicker
         session={session}
@@ -58,6 +59,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         select={insertMention}
         selectTeam={insertMentions}
         focusDraft={focus}
+        openTarget={open}
       />
     ),
   });

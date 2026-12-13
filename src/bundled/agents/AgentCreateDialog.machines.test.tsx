@@ -275,3 +275,41 @@ it("hides Run on and leaves the active machine alone without the Remote Agents p
   expect(within(dialog).queryByText("Mac Mini")).not.toBeInTheDocument();
   expect(activeMachineIdSnapshot()).toBe(before);
 });
+
+it("starts on the person's machine, not a remote account, when this computer has no harness", () => {
+  const machine = addRemoteMachine({
+    name: "Omarchy",
+    url: "wss://omarchy.example.org:8447",
+    platform: "linux",
+  });
+  const remoteAccount: RegisteredAgentType = {
+    ...localHarness,
+    key: "hosted/builderlab",
+    id: "builderlab",
+    title: "Builderlab",
+    remote: {
+      provision: vi.fn(),
+      activate: vi.fn(),
+      profile: vi.fn(),
+      instructions: { get: vi.fn(), set: vi.fn() },
+      remove: vi.fn(),
+    },
+  };
+  const agents = {
+    ...noAvatarSources,
+    previewRetype: () => undefined,
+  } as unknown as Agents;
+  render(
+    <AgentCreateDialog
+      agents={agents}
+      types={[remoteAccount, makeSelfHostedType([])]}
+      onClose={() => {}}
+      onCreated={() => {}}
+      onCreate={vi.fn()}
+    />,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Create agent" });
+  expect(within(dialog).getByTestId("self-hosted-config")).toHaveTextContent(
+    `machine:${machine.id}`,
+  );
+});

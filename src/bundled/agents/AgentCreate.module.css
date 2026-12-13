@@ -62,6 +62,16 @@
   aspect-ratio: 1;
   justify-self: center;
 }
+/* Short windows keep Name and the setup rows in view: the artwork shrinks to
+   a tile and the dock moves up under it. */
+@media (max-height: 860px) {
+  .avatarBrowser {
+    gap: var(--space-3);
+  }
+  .avatarSelected {
+    max-width: 6rem;
+  }
+}
 .avatarSelected > * {
   position: absolute;
   inset: 0;

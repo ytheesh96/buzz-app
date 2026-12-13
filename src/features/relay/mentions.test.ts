@@ -644,7 +644,7 @@ it("mentions a just-added member despite an older replica roster", async () => {
 it("typed names create no recipient tags; unconfirmed or forged membership cannot grant mention permission", async () => {
   const h = setup();
   expect(() => h.session.messages.send("c", "@Honey", [honey.pubkey])).toThrow(
-    /membership/,
+    /who is in this channel/,
   );
   await h.members(undefined, 1700000000, namesake);
   expect(() => h.session.messages.send("c", "@Honey", [honey.pubkey])).toThrow(
@@ -911,7 +911,7 @@ it("queues a plain one-to-one DM message to an agent while the live stream recon
   ).toMatchObject({
     delivery: "failed",
     // The fresh roster no longer lists them, so they are not the DM partner.
-    error: expect.stringMatching(/channel membership/),
+    error: expect.stringMatching(/who is in this channel/),
   });
 });
 
@@ -971,7 +971,7 @@ it("still requires a connected live stream to mention anyone else while it recon
   await h.members([viewer.pubkey, honey.pubkey, namesake.pubkey]);
   h.live().state({ status: "retrying", routes: [] });
   expect(() => h.session.messages.send("c", "@Honey", [honey.pubkey])).toThrow(
-    /Refresh channel membership/,
+    /Buzz is reconnecting/,
   );
   // A plain message with no mention queues as before.
   h.session.messages.send("c", "hello");

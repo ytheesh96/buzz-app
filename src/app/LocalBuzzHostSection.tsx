@@ -16,6 +16,7 @@ import {
   MonitorIcon,
 } from "../shared/design-system/icons";
 import { Accordion } from "../shared/design-system/ui/Accordion";
+import { AlertDialog } from "../shared/design-system/ui/AlertDialog";
 import { Badge } from "../shared/design-system/ui/Badge";
 import { Button } from "../shared/design-system/ui/Button";
 import { Field } from "../shared/design-system/ui/Field";
@@ -123,6 +124,9 @@ export function LocalBuzzHostSection({
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [pairPending, setPairPending] = useState(false);
+  // Turning hosting on installs a background service; turning it off stops
+  // the agents here. Both say so first.
+  const [asking, setAsking] = useState<"on" | "off" | null>(null);
 
   // Passive: reads the state, never installs or starts anything.
   useEffect(() => {
@@ -288,8 +292,39 @@ export function LocalBuzzHostSection({
       : []),
   ];
 
+  const confirmHosting = (next: boolean) => {
+    setAsking(null);
+    void controller.setEnabled(next);
+  };
+
   return (
     <section className="grid gap-3">
+      {asking && (
+        <AlertDialog
+          title={
+            asking === "on"
+              ? "Run agents on this computer?"
+              : "Stop running agents on this computer?"
+          }
+          description={
+            asking === "on"
+              ? "Buzz downloads the agent service and runs it in the background. Agents you put on this computer keep running after Buzz closes."
+              : "Agents on this computer stop, including any reply in progress, until you turn this on again. Their settings are kept."
+          }
+          onClose={() => setAsking(null)}
+          actions={
+            <>
+              <Button onClick={() => setAsking(null)}>Cancel</Button>
+              <Button
+                variant={asking === "on" ? "primary" : "destructive"}
+                onClick={() => confirmHosting(asking === "on")}
+              >
+                {asking === "on" ? "Turn on" : "Turn off"}
+              </Button>
+            </>
+          }
+        />
+      )}
       <InlineHeader title={title} subtitle={subtitle || undefined} />
       <SettingsGroup>
         {external ? (
@@ -318,7 +353,11 @@ export function LocalBuzzHostSection({
             description={hostSubtitle(snapshot)}
             checked={enabled}
             disabled={busy || unsupported}
-            onCheckedChange={(next) => void controller.setEnabled(next)}
+            onCheckedChange={(next) => {
+              if (next ? !status || status.installKind === "none" : running)
+                setAsking(next ? "on" : "off");
+              else void controller.setEnabled(next);
+            }}
           />
         )}
         <SettingsGroupExpand open={showDetails}>

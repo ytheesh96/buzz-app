@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -131,6 +137,13 @@ it("is off by default, shows download progress when turned on, then the running 
   expect(screen.queryByText("Reachable from your other devices")).toBeNull();
 
   await user.click(host);
+  // Installing a background service asks first.
+  expect(up).not.toHaveBeenCalled();
+  await user.click(
+    within(
+      screen.getByRole("alertdialog", { name: "Run agents on this computer?" }),
+    ).getByRole("button", { name: "Turn on" }),
+  );
   expect(
     await screen.findByText("Downloading buzz-host · 50% (25.0 MB of 50.0 MB)"),
   ).toBeInTheDocument();
