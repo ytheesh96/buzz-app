@@ -5,6 +5,8 @@
 // grant a plugin more than its owner reviewed, and a new plugin still needs
 // the owner to load it in Settings.
 import guide from "../../../docs/plugin-authoring-guide.md?raw";
+// Local patch: the fork's plugin API additions, after upstream's guide.
+import forkGuide from "../../../docs/plugin-authoring-fork.md?raw";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import type { PluginManager } from "../../plugins/manager";
 import type { PluginState } from "../../plugins/runtime";
@@ -144,7 +146,7 @@ export function registerPluginDevelopmentTools(host: PluginDevelopmentHost) {
       additionalProperties: false,
     },
     async call() {
-      return guide.trim();
+      return `${guide.trim()}\n\n${forkGuide.trim()}`;
     },
   });
 

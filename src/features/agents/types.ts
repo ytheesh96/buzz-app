@@ -1,3 +1,12 @@
+import type {
+  ForkAgentCreateProps,
+  ForkAgentProviderFields,
+  ForkAgentsFields,
+  ForkAgentTypeFields,
+  ForkModelFields,
+  ForkModelsFields,
+  ForkRemoteAgentTypeFields,
+} from "./fork-types";
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
@@ -253,9 +262,6 @@ export type AgentViewProps<Config = unknown> = {
 export type AgentCreateProps<Config = unknown> = {
   /** Existing agent when editing saved config or rendering a library card. */
   agent?: Agent<Config>;
-  /** Local patch: the reviewed change when the owner reviews an agent's
-   * proposed edit, so a hosted type shows what it will and won't change. */
-  proposal?: AgentUpdateRequest;
   openSettings?: () => void;
   /** Model fields may use the compact card treatment in the library. */
   modelAppearance?: "glass-ghost" | "inverted";
@@ -269,28 +275,7 @@ export type AgentCreateProps<Config = unknown> = {
    * The creation dialog honors it for CreateConfiguration. */
   onChange(config: Config, options?: { suggested?: boolean }): void;
   disabled: boolean;
-};
-/** Whom an agent answers: only its owner and `people`, or anyone in the
- * community. An empty `people` under "people" means only the owner. */
-export type AgentShareAccessState = Readonly<{
-  access: "people" | "anyone";
-  people: readonly string[];
-  /** One line the dialog shows under the list, such as a risk to know. */
-  notice?: string;
-}>;
-export type AgentShareAccess<Config = unknown> = Readonly<{
-  read(
-    agent: Agent<Config>,
-    signal: AbortSignal,
-  ): Promise<AgentShareAccessState>;
-  /** Rejects with a message the dialog shows; resolves once saved. */
-  write(
-    agent: Agent<Config>,
-    next: Pick<AgentShareAccessState, "access" | "people">,
-  ): Promise<void>;
-  /** Shown beside Save when a change would interrupt the agent. */
-  saveNote?: string;
-}>;
+} & ForkAgentCreateProps;
 export type AgentTab<Config = unknown> = Readonly<{
   id: string;
   title: string;
@@ -324,31 +309,6 @@ export type AgentAddedTab = Readonly<{
   subscribe?: (listener: () => void) => () => void;
 }>;
 export type RegisteredAgentAddedTab = Contribution<AgentAddedTab>;
-/** A row a plugin adds to the actions menu of agent cards on the Agents page
- * (the "..." button and right-click), for every agent or those `appliesTo`
- * accepts. */
-export type AgentCardAction = Readonly<{
-  id: string;
-  label: string;
-  /** Drawn before the label. */
-  icon?: ComponentType;
-  /** Whether the row shows for this agent; absent, it shows for each. */
-  appliesTo?: (agent: Agent) => boolean;
-  /** Runs when the row is chosen. A rejection shows on the card. */
-  run(agent: Agent): void | Promise<void>;
-  /** Calls `listener` when `appliesTo` may answer differently. */
-  subscribe?: (listener: () => void) => () => void;
-}>;
-export type RegisteredAgentCardAction = Contribution<AgentCardAction>;
-/** A small mark a plugin draws on agent cards, such as a status dot. The
- * component decides from `agent` whether to draw anything; it renders nothing
- * to stay out of the way. Keep it small: the card gives it a line beside the
- * name. */
-export type AgentCardStatus = Readonly<{
-  id: string;
-  component: ComponentType<{ agent: Agent }>;
-}>;
-export type RegisteredAgentCardStatus = Contribution<AgentCardStatus>;
 /** A tab a plugin adds to the agent avatar picker, after its own tabs. The
  * source paints the strip under the picker's preview and picks a seed with
  * `choose`. The host calls `image` once for that pick, shows the result,
@@ -1028,45 +988,17 @@ export type Model = Readonly<{
   efforts: readonly Effort[];
   /** The effort a run on it uses without a pick, when known. */
   effort?: string;
-  /** Pickers list models with the same group in a submenu named by it, as a
-   * hosted runtime with many providers names each model "<group> · <model>". */
-  group?: string;
-}>;
-/** A runtime (or runtime profile) choice for a hosted agent's composer picker. */
-export type RuntimeOption = Readonly<{
-  id: string;
-  label: string;
-  /** Optional section heading for related runtime profiles (e.g. "Hermes"). */
-  group?: string;
-}>;
+}> &
+  ForkModelFields;
 /** The models an owner can pick from, and the id of the one used without a pick. */
 export type Models = Readonly<{
   current: string;
   models: readonly Model[];
-  /** Optional runtime/profile choices for hosted agents that switch runtimes per chat. */
-  currentRuntime?: string;
-  /** The runtime whose `models` and `current` are currently loaded. */
-  modelsRuntime?: string;
-  runtimes?: readonly RuntimeOption[];
   /** Send displayed defaults as per-turn picks even when untouched. Opt in only
    * when explicit defaults preserve this provider's running-turn semantics. */
   sendDefaults?: boolean;
-  /** Picks for this conversation are saved as its own setting with the
-   * type's `savePick`, not for the next run only. */
-  savesPicks?: boolean;
-  /** The conversation's saved picks, apart from the defaults in `current`. */
-  saved?: Readonly<{ model?: string; effort?: string }>;
-  /** A saved model or effort the conversation's runtime doesn't offer (one
-   * saved on another runtime). Never shown as current; any pick replaces it,
-   * and Reset clears it. */
-  stale?: Readonly<{ model?: string; effort?: string }>;
-}>;
-/** A runtime, model and effort pick for one agent's run or conversation. */
-export type ConversationPick = Readonly<{
-  runtime?: string;
-  model?: string;
-  effort?: string;
-}>;
+}> &
+  ForkModelsFields;
 export type AgentProviderSnapshot = Readonly<{
   readiness: "checking" | "ready" | "attention";
   /** Action copy; null keeps Harness defaults status-only, undefined uses setup copy. */
@@ -1087,10 +1019,8 @@ export type AgentProvider = Readonly<{
   DialogBody: ComponentType<{ onClose(): void }>;
   /** Compact device default picker; persistence remains provider-owned. */
   DefaultControl?: ComponentType<{ onConfigure(): void }>;
-  /** The provider has its own page, so Harness defaults shows no row for it.
-   * Its dialog still opens where a setup step needs it (Create agent's Set up). */
-  hideInDefaults?: boolean;
-}>;
+}> &
+  ForkAgentProviderFields;
 /** The artifact types an agent's config channel binding has made synced. */
 export type ConfigBinding = Readonly<{
   settings?: Readonly<{ mode: Mode; subject: Subject }>;
@@ -1262,11 +1192,6 @@ export type AgentType<Config = unknown> = {
   Behavior?: ComponentType<{ active: boolean }>;
   /** The type's settings tabs, in order. */
   tabs?: readonly AgentTab<Config>[];
-  /** Who in the community may talk to one of the owner's running agents.
-   * With it, the agent's profile offers Share, a Share access dialog the
-   * host draws; the type only reads and writes the choice. Not the
-   * Marketplace share, which publishes a definition for others to copy. */
-  shareAccess?: AgentShareAccess<Config>;
   /** Each agent's sessions, for views across agents. */
   sessions?: AgentSessions;
   /** Models and effort levels the owner can pick for the next run while
@@ -1277,15 +1202,6 @@ export type AgentType<Config = unknown> = {
     place?: SessionPlace,
     runtime?: string,
   ): Models | Promise<Models>;
-  /** Saves a composer pick as the conversation's own setting, so every later
-   * run there uses it, whoever starts it, and `models` for that place lists it
-   * in `saved`. Only the fields given change; null resets the conversation's
-   * model and effort. Offered where `models` answers `savesPicks`. */
-  savePick?(
-    agent: Agent<Config>,
-    place: SessionPlace,
-    pick: ConversationPick | null,
-  ): Promise<void>;
   /** Offers immediate controls for the agent's session scope: under `channel`
    * a channel's top-level message joins the channel's one session, and under
    * `thread` it starts a thread of its own, with no session to act on. A DM or
@@ -1418,15 +1334,10 @@ export type AgentType<Config = unknown> = {
     harness: string;
     mode?: "forwarding" | "attribution";
   }>;
-  /** Makes the type hosted: its provider runs each agent, so it has no `run`
-   * or `timeoutMs`, and its agents have no attention here: a provider may
-   * hold their Interests and timers itself (`remote.attention`). A hosted
-   * type may offer
-   * `models`, whose picks reach its provider as the message's model and
-   * effort tags, and `sessionControls`, which act through its provider
-   * rather than this app's runners. */
+  /** Makes the type hosted: its provider runs each agent, so it has no `run`,
+   * `models` or `timeoutMs`, and its agents have no attention. */
   remote?: RemoteAgentType;
-};
+} & ForkAgentTypeFields<Config>;
 /** A hosted type's provider: it holds each agent's key and runs it. The app
  * calls these in order to create one (`provision`, then `activate`) and owns
  * the owner's agent list; every step is asked again after a failure, so each
@@ -1500,55 +1411,12 @@ export type RemoteAgentType = Readonly<{
       }>,
     ): Promise<void>;
   }>;
-  /** Reads and changes the Interests, watches and timers its provider holds
-   * and runs for the agent, in this app's Attention shape, so a plugin can
-   * add a check-in as it would to a local agent. `get` also says whether its
-   * provider runs them now. `set` applies `attention` (slug to value, `null`
-   * deletes) whole or not at all, and rejects it if any object in `expected`
-   * (by slug, as last read; `null` when it was absent) changed since, or
-   * what the provider refuses, such as a limit. A timer with a
-   * `channel` wakes the agent in that conversation. Without it, a hosted
-   * agent's attention can only be edited in the provider's own settings. */
-  attention?: Readonly<{
-    get(
-      input: Readonly<{
-        pubkey: string;
-        community: string;
-        signal: AbortSignal;
-      }>,
-    ): Promise<HostedAttentionRecord>;
-    set(
-      input: Readonly<{
-        pubkey: string;
-        community: string;
-        attention: Readonly<Record<string, AttentionValue | null>>;
-        expected: Readonly<Record<string, AttentionObject | null>>;
-        signal: AbortSignal;
-      }>,
-    ): Promise<void>;
-  }>;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
   ): Promise<void>;
-}>;
-/** A hosted agent's attention as its provider holds it: its objects by slug,
- * and whether its provider runs them now. */
-export type HostedAttentionRecord = Readonly<{
-  attention: Readonly<Record<string, AttentionObject>>;
-  enabled: boolean;
-}>;
-/** A hosted agent's attention, read and changed through its provider. */
-export type HostedAttention = Readonly<{
-  get(signal?: AbortSignal): Promise<HostedAttentionRecord>;
-  /** Applies `attention` only while each slug in `expected` is still as
-   * read (`null`: still absent); otherwise it rejects and changes nothing. */
-  set(
-    attention: Readonly<Record<string, AttentionValue | null>>,
-    expected: Readonly<Record<string, AttentionObject | null>>,
-    signal?: AbortSignal,
-  ): Promise<void>;
-}>;
+}> &
+  ForkRemoteAgentTypeFields;
 /** A hosted agent's instructions, read and replaced through its provider. */
 export type HostedInstructions = Readonly<{
   get(signal?: AbortSignal): Promise<string>;
@@ -1861,15 +1729,6 @@ export type Agents = {
   registerTab(tab: AgentAddedTab): void;
   /** The tabs active plugins add now. */
   addedTabs(): readonly RegisteredAgentAddedTab[];
-  /** Adds a row to agent cards' actions menu while the plugin is on. */
-  registerAction(action: AgentCardAction): void;
-  /** The card actions active plugins add now. */
-  addedActions(): readonly RegisteredAgentCardAction[];
-  /** Adds a small mark, such as a status dot, to agent cards while the plugin
-   * is on. */
-  registerCardStatus(status: AgentCardStatus): void;
-  /** The card marks active plugins add now. */
-  cardStatuses(): readonly RegisteredAgentCardStatus[];
   /** Adds a tab to the agent avatar picker while the plugin is on. */
   registerAvatarSource(source: AgentAvatarSource): void;
   /** Active avatar sources, in contribution key order. */
@@ -2225,19 +2084,8 @@ export type Agents = {
    * the agent is hosted here and its provider offers them. Each call stops
    * with the agent's community connection. */
   hostedInstructions(agent: AgentKey): HostedInstructions | undefined;
-  /** A hosted agent's attention, through its provider; undefined unless the
-   * agent is hosted here and its provider offers it. Each call stops with
-   * the agent's community connection. */
-  hostedAttention(agent: AgentKey): HostedAttention | undefined;
   /** Session controls are available only in the copy holding this agent. */
   sessionState(agent: AgentKey, place: SessionPlace): SessionState;
-  /** Saves a composer pick as the conversation's setting where the agent's
-   * type offers `savePick`; false where it doesn't. */
-  savePick?(
-    agent: AgentKey,
-    place: SessionPlace,
-    pick: ConversationPick | null,
-  ): Promise<boolean>;
   session(
     agent: AgentKey,
     place: SessionPlace,
@@ -2366,7 +2214,7 @@ export type Agents = {
   /** Where the agent's config lives here, for its status line; undefined
    * for a hosted agent, or while its first copy is being made or checked. */
   agentSync(agent: AgentKey): SyncState | undefined;
-};
+} & ForkAgentsFields;
 export type ConfigHistory = Readonly<{
   read: SnapshotRead;
   sides: readonly Readonly<{
@@ -2396,3 +2244,5 @@ export type AgentCommunities = Pick<
   Communities,
   "snapshot" | "subscribe" | "open"
 >;
+// Local patch: fork-only agent types live in ./fork-types.
+export type * from "./fork-types";
