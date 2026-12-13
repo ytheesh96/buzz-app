@@ -1,0 +1,83 @@
+import { useState } from "react";
+import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
+import type { RelaySession } from "../../features/relay/session";
+import { ChecksIcon } from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { hasUnread } from "./InboxRow";
+import { activityConversation } from "./useActivityMutes";
+
+/** The conversations the Activity badge counts as unread. */
+export function activityUnread(
+  inbox: InboxSnapshot,
+  muted: ReadonlySet<string>,
+): InboxItem[] {
+  return inbox.items
+    .map((item) => activityConversation(item, muted))
+    .filter((item): item is InboxItem => !!item && hasUnread(item));
+}
+
+/** One row's explicit read, as Activity's Mark as read saves it. Each save
+ * captures its cut when called, so start every row's read in the same turn. */
+export async function readActivityRow(
+  session: RelaySession,
+  item: InboxItem,
+): Promise<void> {
+  if (item.target.kind === "channel")
+    await session.unread.prepareChannelRead(item.channelId)();
+  else if (item.timeline)
+    await session.unread.markTimelineRead(item.channelId, item.messageIds);
+  // One intent across its steps: a newer Mark as unread stops the rest.
+  else await session.unread.markReadThrough(item.readThrough);
+}
+
+/**
+ * Reads exactly these Activity rows, and nothing else in their channels' read
+ * state beyond what each row's own Mark as read reads. Every row's cut is
+ * taken at the click; saves to one channel queue behind each other, and the
+ * read-state record they change is published once, debounced. One failing row
+ * does not stop the rest; the first failure is rethrown after all settle.
+ */
+export async function markActivityRead(
+  session: RelaySession,
+  items: readonly InboxItem[],
+): Promise<void> {
+  const results = await Promise.allSettled(
+    items.map((item) => readActivityRow(session, item)),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+/** Activity's "Mark all as read": shown while something is unread and read
+ * sync is available. */
+export function MarkAllReadButton({
+  session,
+  items,
+}: {
+  session: RelaySession;
+  /** The unread rows to read, as `activityUnread` returns them. */
+  items: readonly InboxItem[];
+}) {
+  const notify = useToastNotification();
+  const [pending, setPending] = useState(false);
+  if (!items.length || session.unread.sync().capability !== "frontier-sync")
+    return null;
+  return (
+    <IconButton
+      size="sm"
+      variant="ghost"
+      loading={pending}
+      aria-label="Mark all as read"
+      title="Mark all as read"
+      icon={<ChecksIcon size={16} aria-hidden="true" />}
+      onClick={() => {
+        if (pending) return;
+        setPending(true);
+        void markActivityRead(session, items)
+          .catch(() => notify("Couldn't mark everything as read", "error"))
+          .finally(() => setPending(false));
+      }}
+    />
+  );
+}

@@ -22,6 +22,7 @@ import type { NavigationScope } from "../../features/navigation/targets";
 import type { PageNavigation } from "../../features/navigation/service";
 import { reactionRows } from "./reaction-rows";
 import { routeOf } from "./route";
+import { activityUnread, MarkAllReadButton } from "./MarkAllRead";
 import {
   hasUnread,
   InboxRowButton,
@@ -1058,6 +1059,12 @@ function InboxList({
           </div>
         }
       />
+      {canRead && (
+        <MarkAllReadButton
+          session={session}
+          items={activityUnread(inbox, muted)}
+        />
+      )}
     </header>
   );
   return (
