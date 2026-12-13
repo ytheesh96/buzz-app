@@ -16,6 +16,14 @@
 # already passed on. Dispatches on other branches build without publishing.
 # A release is a GitHub Release with all platform artifacts, their .sig files,
 # and a single latest.json pointing directly to the GitHub Release asset URLs.
+#
+# macOS catch-up: GitHub's hosted macOS pool often assigns no runner, so a
+# per-merge release may publish Linux-only (Linux is never held back for
+# macOS). Every night (and on dispatch with arch=macos-catch-up) this workflow
+# checks the latest release: if its latest.json lacks darwin-aarch64, it builds
+# macOS for that release's commit and version and adds the macOS assets and
+# the darwin entry to that same release. No new version, no Linux rebuild. If
+# macOS again gets no runner, nothing is published and the next night retries.
 name: buzz-release
 
 on:
@@ -34,6 +42,13 @@ on:
           - x86_64
           - aarch64
           - macos-aarch64
+          - macos-catch-up
+      release:
+        description: "macos-catch-up only: release tag to check (default: the latest release; only the latest release is ever updated)"
+        required: false
+  # Nightly macOS catch-up, 07:00 UTC (night in US Eastern).
+  schedule:
+    - cron: "0 7 * * *"
   # buzz-pr-check runs on every push to `patched` (it skips README and docs
   # changes, so those don't release either).
   workflow_run:
@@ -47,9 +62,10 @@ permissions:
 
 # One group per branch for both triggers, so rapid merges make one release:
 # buzz-pr-check cancels its superseded runs, and a newer release run cancels an
-# older one still building.
+# older one still building. macOS catch-up runs use their own group, so they
+# never cancel (or get cancelled by) a per-merge release.
 concurrency:
-  group: buzz-release-${{ github.event_name == 'workflow_run' && format('refs/heads/{0}', github.event.workflow_run.head_branch) || github.ref }}
+  group: buzz-release-${{ (github.event_name == 'schedule' || inputs.arch == 'macos-catch-up') && 'mac-catch-up-' || '' }}${{ github.event_name == 'workflow_run' && format('refs/heads/{0}', github.event.workflow_run.head_branch) || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -60,22 +76,73 @@ jobs:
   version:
     # Only a passing check of a push to `patched` in this repository releases.
     if: >-
-      github.event_name == 'workflow_dispatch' || (
+      github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == 'patched' &&
         github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     outputs:
+      # release: the normal per-merge/dispatched release. mac-catch-up: add
+      # macOS to the latest release if it lacks it.
+      mode: ${{ steps.mode.outputs.mode }}
       tag: ${{ steps.v.outputs.tag }}
-      version: ${{ steps.v.outputs.version }}
+      version: ${{ steps.v.outputs.version || steps.catch-up.outputs.version }}
+      sha: ${{ steps.v.outputs.sha || steps.catch-up.outputs.sha }}
+      build_mac: ${{ steps.v.outputs.build_mac || steps.catch-up.outputs.build_mac }}
     steps:
+      - id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$ARCH" = macos-catch-up ]; then
+            echo "mode=mac-catch-up" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Decide whether the latest release needs macOS
+        id: catch-up
+        if: steps.mode.outputs.mode == 'mac-catch-up'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          echo "build_mac=false" >> "$GITHUB_OUTPUT"
+          tag="${RELEASE:-$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}"
+          dir="$RUNNER_TEMP/catch-up"
+          mkdir -p "$dir"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p latest.json -D "$dir"
+          if jq -e '.platforms["darwin-aarch64"]' "$dir/latest.json" >/dev/null; then
+            echo "::notice::Release $tag already has darwin-aarch64; no macOS catch-up build needed."
+            exit 0
+          fi
+          sha="$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Release $tag targets '$sha', not a commit SHA; not building macOS for it."
+            exit 1
+          fi
+          passed="$(gh run list -R "$GITHUB_REPOSITORY" --workflow buzz-pr-check.yml \
+            --commit "$sha" --status success --limit 1 --json databaseId --jq length)"
+          if [ "${passed:-0}" -lt 1 ]; then
+            echo "::error::buzz-pr-check has not passed on ${sha::7} (release $tag); not building macOS for it."
+            exit 1
+          fi
+          echo "::notice::Release $tag (${sha::7}) lacks darwin-aarch64; building macOS for it."
+          {
+            echo "build_mac=true"
+            echo "version=$tag"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: steps.mode.outputs.mode == 'release'
         with:
           ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
       - name: Require passing checks for a manual release
         if: >-
+          steps.mode.outputs.mode == 'release' &&
           github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/patched' && (inputs.arch == '' || inputs.arch == 'all')
         env:
@@ -89,8 +156,10 @@ jobs:
             exit 1
           fi
       - id: v
+        if: steps.mode.outputs.mode == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ inputs.arch }}
         run: |
           set -euo pipefail
           tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')"
@@ -106,12 +175,19 @@ jobs:
             fi
             version="$base+$(( ${last:-0} + 1 ))"
           fi
+          case "$ARCH" in
+            '' | all | macos-aarch64) build_mac=true ;;
+            *) build_mac=false ;;
+          esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_mac=$build_mac" >> "$GITHUB_OUTPUT"
           echo "Building $tag as $version"
 
   build:
     needs: version
+    if: needs.version.outputs.mode == 'release'
     strategy:
       fail-fast: false
       matrix:
@@ -278,7 +354,7 @@ jobs:
 
   build-macos:
     needs: version
-    if: inputs.arch == '' || inputs.arch == 'all' || inputs.arch == 'macos-aarch64'
+    if: needs.version.outputs.build_mac == 'true'
     runs-on: macos-latest
     timeout-minutes: 180
     defaults:
@@ -297,7 +373,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.SOURCE_SHA }}
+          ref: ${{ needs.version.outputs.sha }}
 
       - name: Compute dependency cache keys
         id: src
@@ -431,7 +507,7 @@ jobs:
     # build-macos didn't succeed, the release and latest.json omit darwin, and
     # macOS clients simply pick up the next release that has it.
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.version.outputs.mode == 'release' &&
       (github.event_name == 'workflow_run' || github.ref == 'refs/heads/patched') &&
       (inputs.arch == '' || inputs.arch == 'all') &&
       needs.version.result == 'success' && needs.build.result == 'success'
@@ -489,3 +565,52 @@ jobs:
           if $has_mac; then
             curl -fsIL --retry 5 --retry-delay 3 -o /dev/null "$base_url/Buzz_aarch64.dmg"
           fi
+
+  # Nightly catch-up: add the macOS build to the release it was built for, as
+  # long as that release is still the latest one (the updater only reads the
+  # latest release's latest.json). If a newer release appeared meanwhile, skip;
+  # the next nightly run checks that one.
+  publish-mac-catch-up:
+    needs: [version, build-macos]
+    if: >-
+      needs.version.outputs.mode == 'mac-catch-up' &&
+      (github.event_name == 'schedule' || github.ref == 'refs/heads/patched')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: buzz-macos-aarch64
+          path: dist
+      - name: Add macOS to the release and verify URLs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          latest="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [ "$latest" != "$VERSION" ]; then
+            echo "::notice::$latest superseded $VERSION while macOS built; not adding macOS to $VERSION. The next nightly run checks $latest."
+            exit 0
+          fi
+          test -s Buzz_aarch64.app.tar.gz && test -s Buzz_aarch64.app.tar.gz.sig && test -s Buzz_aarch64.dmg
+          gh release download "$VERSION" -R "$GITHUB_REPOSITORY" -p latest.json -D .
+          tag_url="${VERSION//+/%2B}"
+          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag_url}"
+          jq --arg base "$base_url" --rawfile m Buzz_aarch64.app.tar.gz.sig \
+            '.platforms["darwin-aarch64"] = {signature: $m, url: "\($base)/Buzz_aarch64.app.tar.gz"}' \
+            latest.json > latest.json.tmp
+          mv latest.json.tmp latest.json
+          # Assets first, manifest last: latest.json never points at a missing file.
+          gh release upload "$VERSION" -R "$GITHUB_REPOSITORY" --clobber \
+            Buzz_aarch64.app.tar.gz Buzz_aarch64.app.tar.gz.sig Buzz_aarch64.dmg
+          gh release upload "$VERSION" -R "$GITHUB_REPOSITORY" --clobber latest.json
+          notes="$(gh release view "$VERSION" -R "$GITHUB_REPOSITORY" --json body --jq .body)"
+          gh release edit "$VERSION" -R "$GITHUB_REPOSITORY" \
+            --notes "${notes} macOS Apple Silicon ad-hoc signed DMG + updater tarball added by the nightly macOS catch-up build."
+          manifest_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+          curl -fsSL --retry 5 --retry-delay 3 "$manifest_url" |
+            jq -e --arg v "$VERSION" '.version == $v and .platforms["darwin-aarch64"] != null' >/dev/null
+          for u in "$base_url/Buzz_aarch64.app.tar.gz" "$base_url/Buzz_aarch64.dmg"; do
+            curl -fsIL --retry 5 --retry-delay 3 -o /dev/null "$u"
+          done
