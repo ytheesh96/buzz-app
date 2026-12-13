@@ -245,3 +245,67 @@ test("Orchestrator lines, Viewport previews and the record sync make one list ca
   offDesktop();
   sync.stop();
 });
+
+test("with server push it reads on each pushed agent change instead of polling, and stops with its last subscriber", async (t) => {
+  const { settle, wait } = setup(t);
+  const { loads, load } = counting([{ pubkey: "a" }]);
+  const watches = [];
+  const watch = (options) => {
+    const entry = { ...options, stopped: false };
+    watches.push(entry);
+    return () => {
+      entry.stopped = true;
+    };
+  };
+  const list = createAgentList({ load, watch });
+  const off = list.subscribe(() => {}, { everyMs: 15_000 });
+  await settle();
+  assert.equal(loads.count, 1);
+  assert.equal(watches.length, 1);
+  assert.deepEqual(watches[0].topics, ["agents"]);
+  assert.equal(
+    watches[0].fallbackMs,
+    15_000,
+    "the watch decides how slowly to poll a host that doesn't push",
+  );
+
+  // No timer of its own: a minute passes with no loads.
+  await wait(60_000, 5_000);
+  assert.equal(loads.count, 1);
+  // A pushed change reads a fresh list.
+  watches[0].refresh();
+  await settle();
+  assert.equal(loads.count, 2);
+
+  off();
+  assert.equal(watches[0].stopped, true);
+});
+
+test("the client service passes server push through to companion plugins, and ends it when closed", () => {
+  const stops = [];
+  const client = {
+    call: async () => ({ agents: [] }),
+    watch: () => {
+      const stop = () => stops.push("stopped");
+      return stop;
+    },
+    pushes: () => true,
+    close() {},
+  };
+  const owner = createClientService(client);
+  const stop = owner.service.watch({ topics: ["agents"], refresh() {} });
+  owner.service.watch({ topics: ["timers"], refresh() {} });
+  assert.equal(owner.service.pushes({}), true);
+  stop();
+  assert.deepEqual(stops, ["stopped"]);
+  owner.close();
+  assert.deepEqual(
+    stops,
+    ["stopped", "stopped"],
+    "closing the service ends the watches still running",
+  );
+  assert.equal(owner.service.pushes({}), false);
+  // After close, a watch does nothing.
+  owner.service.watch({ topics: ["agents"], refresh() {} })();
+  assert.equal(stops.length, 2);
+});

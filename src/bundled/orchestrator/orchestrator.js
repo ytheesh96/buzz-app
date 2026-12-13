@@ -14,6 +14,8 @@
 import {
   onVisibility,
   pageVisible,
+  pushes,
+  watchOrPoll,
   whileVisible,
 } from "../self-hosted-agents/visible.js";
 
@@ -178,6 +180,8 @@ export function createTaskPoller({
   onError,
   intervalMs = POLL_LIVE_MS,
   isVisible = pageVisible,
+  // True while buzz-host pushes task changes: refresh() comes from those, not a timer.
+  isPushed = () => false,
   timers = {
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (id) => clearTimeout(id),
@@ -194,7 +198,7 @@ export function createTaskPoller({
   };
   const schedule = () => {
     clear();
-    if (stopped || live.size === 0 || !isVisible()) return;
+    if (stopped || live.size === 0 || !isVisible() || isPushed()) return;
     timer = timers.setTimeout(() => {
       timer = null;
       void refresh();
@@ -714,16 +718,25 @@ export function createOrchestrator({
           setNow(Date.now());
         },
         onError: (e) => setError(String(e?.message ?? e)),
+        isPushed: () => pushes(client, { pubkey }),
       });
       poller.current = p;
       void p.refresh();
       const stopWatching = onVisibility(() => p.visibilityChanged());
+      // Task changes buzz-host pushes; without push, the poller's live poll.
+      const stopPush = watchOrPoll(client, {
+        topics: ["orchestrator"],
+        pubkey,
+        refresh: () => void p.refresh(),
+        everyMs: Number.POSITIVE_INFINITY,
+      });
       return () => {
+        stopPush();
         stopWatching();
         p.stop();
         if (poller.current === p) poller.current = null;
       };
-    }, [calls, eligible]);
+    }, [calls, eligible, pubkey]);
     const refresh = React.useCallback(() => poller.current?.refresh(), []);
 
     const tasks = info?.tasks ?? [];

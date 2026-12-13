@@ -2,7 +2,7 @@
 // as buzz-host's `timers.list` reports them, under its Attention tab. The owner
 // sees what will wake the agent and can cancel a timer (`timers.cancel`).
 
-import { whileVisible } from "./visible.js";
+import { watchOrPoll, whileVisible } from "./visible.js";
 
 const DAYS = [
   "Sunday",
@@ -297,8 +297,19 @@ export function createWaiting({ React, client, ctx, Icon, Btn }) {
     }, [pubkey]);
     React.useEffect(() => {
       void refresh();
-      return whileVisible(refresh, 10000);
-    }, [refresh]);
+      return watchOrPoll(client, {
+        topics: ["timers"],
+        pubkey,
+        refresh,
+        everyMs: 10000,
+      });
+    }, [refresh, pubkey]);
+    // "in 3m" moves on between changes.
+    const [, setClock] = React.useState(0);
+    React.useEffect(
+      () => whileVisible(() => setClock((n) => n + 1), 60_000),
+      [],
+    );
     const cancel = async (timer) => {
       const r = await client.call(
         "timers.cancel",

@@ -23,6 +23,8 @@ import { agentListOf } from "../self-hosted-agents/agent-list.js";
 import {
   onVisibility,
   pageVisible,
+  pushes,
+  watchOrPoll,
   whileVisible,
 } from "../self-hosted-agents/visible.js";
 import {
@@ -32,9 +34,12 @@ import {
   workerChannelOf,
 } from "./orchestrator.js";
 
-/** Re-read a chat's tasks this often while one is live, and while none is. */
+/** Re-read a chat's tasks this often while one is live, while looking up the
+ * task that opened it, and while neither: only from a buzz-host that doesn't
+ * push task changes (one that does re-reads on each change instead). */
 export const LINES_POLL_LIVE_MS = 4000;
 export const LINES_POLL_IDLE_MS = 15000;
+export const LINES_POLL_QUIET_MS = 60000;
 const AGENTS_MAX_AGE_MS = 30000;
 /** How long a chat on screen keeps asking whether a delegated task opened it. */
 export const WORKER_LOOKUP_MS = 60000;
@@ -390,10 +395,14 @@ export function createDelegationLines({
     };
     const schedule = (live) => {
       clear();
-      if (stopped || !pageVisible()) return;
+      if (stopped || !pageVisible() || pushes(client)) return;
       timer = timers.setTimeout(
         poll,
-        live ? LINES_POLL_LIVE_MS : LINES_POLL_IDLE_MS,
+        live
+          ? LINES_POLL_LIVE_MS
+          : lookingUp()
+            ? LINES_POLL_IDLE_MS
+            : LINES_POLL_QUIET_MS,
       );
     };
     async function poll() {
@@ -479,6 +488,13 @@ export function createDelegationLines({
       if (!pageVisible()) clear();
       else if (controller === null) void poll();
     });
+    // Task changes on any machine (this chat's orchestrators, or the one
+    // whose worker chat this is) re-read at once.
+    const stopPush = watchOrPoll(client, {
+      topics: ["orchestrator"],
+      refresh: () => void poll(),
+      everyMs: Number.POSITIVE_INFINITY,
+    });
     refreshAgents();
 
     return {
@@ -487,6 +503,7 @@ export function createDelegationLines({
       stop() {
         stopped = true;
         offAgents();
+        stopPush();
         stopWatching();
         clear();
         controller?.abort();

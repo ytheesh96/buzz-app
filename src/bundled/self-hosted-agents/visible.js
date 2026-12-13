@@ -39,3 +39,31 @@ export function whileVisible(task, ms, timers = globalThis) {
     timer = null;
   };
 }
+
+/**
+ * buzz-host's server push where the client has it (`client.watch`): calls
+ * `refresh` when one of `topics` changes, and polls a machine that doesn't
+ * push at most once a minute (`everyMs` or slower; Infinity for never). A
+ * client without it (an older Buzz build's, or a test's) polls every
+ * `everyMs` as before. Returns a stop function.
+ */
+export function watchOrPoll(
+  client,
+  { topics, pubkey, machineId, refresh, everyMs },
+  timers = globalThis,
+) {
+  if (typeof client?.watch === "function")
+    return client.watch({
+      topics,
+      pubkey,
+      machineId,
+      refresh,
+      fallbackMs: everyMs,
+    });
+  if (!Number.isFinite(everyMs)) return () => {};
+  return whileVisible(refresh, everyMs, timers);
+}
+
+/** Whether the machines `client` reads push changes now (no polling needed). */
+export const pushes = (client, options) =>
+  typeof client?.pushes === "function" && client.pushes(options) === true;

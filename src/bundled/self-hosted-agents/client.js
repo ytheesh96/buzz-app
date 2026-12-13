@@ -12,6 +12,11 @@ import {
   subscribeMachineConnections,
 } from "../../features/agents/machine-connection";
 import {
+  machinesPush,
+  reachableMachines,
+  watchMachines,
+} from "../../features/agents/machine-events";
+import {
   activeMachineIdSnapshot,
   machineForAgent,
   mergeAgentMachines,
@@ -29,6 +34,16 @@ const activeMachine = () => machineById(activeMachineIdSnapshot());
 
 const sessionOf = (machine) =>
   (machine && machineConnectionState(machine.id)?.session) ?? null;
+
+/** The machine that runs `pubkey`, or `machineId`'s, or every machine Buzz can reach. */
+function machinesFor(pubkey, machineId) {
+  if (!pubkey && !machineId) return reachableMachines();
+  const machine =
+    machineById(machineId) ??
+    (pubkey ? machineForAgent(pubkey) : undefined) ??
+    activeMachine();
+  return machine ? [machine] : [];
+}
 
 export function createClient() {
   const listeners = new Set();
@@ -181,6 +196,20 @@ export function createClient() {
         : [];
     },
     listMachines: () => remoteMachinesSnapshot(),
+    /**
+     * Server push: calls `refresh` when buzz-host says one of `topics`
+     * changed (for `pubkey`, when given), and polls every `fallbackMs` (at
+     * least a minute, window shown) only while a machine doesn't push. Reads
+     * the machine that runs `pubkey`, or `machineId`'s, or every machine.
+     * Returns a stop function.
+     */
+    watch({ topics, pubkey, machineId, refresh, fallbackMs }) {
+      const machines = () => machinesFor(pubkey, machineId);
+      return watchMachines({ machines, topics, pubkey, refresh, fallbackMs });
+    },
+    /** Whether those machines (as for `watch`) push changes now. */
+    pushes: ({ pubkey, machineId } = {}) =>
+      machinesPush(machinesFor(pubkey, machineId)),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

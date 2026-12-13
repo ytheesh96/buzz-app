@@ -9,7 +9,7 @@ import {
   runtimeTitle,
   runtimesFrom,
 } from "./config.js";
-import { whileVisible } from "./visible.js";
+import { pushes, watchOrPoll, whileVisible } from "./visible.js";
 import { modelChoices, profileOptions, useModels, useProfiles } from "./ui.js";
 
 export { EMPTY_RECOVERY, normalizeRecoveryDraft };
@@ -169,7 +169,11 @@ const looksTheSame = (drawn, status) =>
   JSON.stringify(summarizeRecoveryStatus(status, drawn.shownAt)) ===
     JSON.stringify(summarizeRecoveryStatus(status));
 
-/** `recovery.status` for an agent: loaded once; refreshed every 15s only while something is held, queued or failed over. */
+/**
+ * `recovery.status` for an agent: loaded once, and again whenever buzz-host
+ * pushes a change. While something is held, queued or failed over, its times
+ * are redrawn every 15s (re-read then, on a buzz-host that doesn't push).
+ */
 export function useRecoveryStatus(React, client, pubkey, enabled = true) {
   const [state, setState] = React.useState({ status: undefined, error: "" });
   const read = React.useRef(() => {});
@@ -199,11 +203,27 @@ export function useRecoveryStatus(React, client, pubkey, enabled = true) {
       read.current = () => {};
     };
   }, [client, pubkey, enabled]);
+  React.useEffect(() => {
+    if (!enabled || !pubkey) return undefined;
+    return watchOrPoll(client, {
+      topics: ["recovery"],
+      pubkey,
+      refresh: () => read.current(),
+      everyMs: Number.POSITIVE_INFINITY,
+    });
+  }, [client, pubkey, enabled]);
   const active = summarizeRecoveryStatus(state.status).active;
   React.useEffect(() => {
     if (!enabled || !active) return undefined;
-    return whileVisible(() => read.current(), POLL_MS);
-  }, [enabled, active]);
+    return whileVisible(() => {
+      if (!pushes(client, { pubkey })) return read.current();
+      setState((prev) =>
+        !prev.status || looksTheSame(prev, prev.status)
+          ? prev
+          : { ...prev, shownAt: Date.now() },
+      );
+    }, POLL_MS);
+  }, [client, pubkey, enabled, active]);
   return {
     ...state,
     refresh: () => read.current(),
