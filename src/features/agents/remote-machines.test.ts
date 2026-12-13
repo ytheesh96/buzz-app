@@ -47,6 +47,13 @@ import {
   upsertDiscoveredMachine,
 } from "./remote-machines";
 
+function b64url(value: unknown): string {
+  return btoa(JSON.stringify(value))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
 class FakeWebSocket {
   static handler: (
     ws: FakeWebSocket,
@@ -314,7 +321,10 @@ describe("remote-machines", () => {
     expect(updated.name).toBe("My Custom Studio");
     expect(updated.token).toBe("bha_secret");
     expect(updated.platform).toBe("darwin");
-    expect(updated.routes).toHaveLength(2);
+    // A status alone never adds a route to a card that holds a token.
+    expect(updated.routes).toEqual([
+      { type: "wss", url: "wss://studio.example.org/_buzz-host" },
+    ]);
   });
 
   it("maps agents to machines and cleans up mappings when a machine is removed", () => {
@@ -331,6 +341,112 @@ describe("remote-machines", () => {
 
     removeRemoteMachine(box.id);
     expect(agentHostMapSnapshot()).toEqual({});
+  });
+
+  it("keeps an agent on the machine that lists it unless an admin machine claims it from a guest one", () => {
+    const mine = addRemoteMachine({
+      id: "mine",
+      url: "wss://mine.example.org",
+      token: "bha_admin",
+      role: "admin",
+    });
+    const other = addRemoteMachine({
+      id: "other",
+      url: "wss://other.example.org",
+      token: "bha_admin2",
+      role: "admin",
+    });
+    const friend = addRemoteMachine({
+      id: "friend",
+      url: "wss://friend.example.org",
+      token: "bha_guest",
+      role: "guest",
+    });
+
+    mergeAgentMachines(mine.id, ["aa11", "bb22"]);
+    // A guest machine listing my agents doesn't take them.
+    mergeAgentMachines(friend.id, ["aa11", "ff00"]);
+    // Neither does another admin machine while mine still lists them.
+    mergeAgentMachines(other.id, ["bb22"]);
+    mergeAgentMachines(mine.id, ["aa11", "bb22"]);
+    expect(agentHostMapSnapshot()).toEqual({
+      aa11: "mine",
+      bb22: "mine",
+      ff00: "friend",
+    });
+
+    // An admin machine takes an agent a guest machine lists.
+    mergeAgentMachines(other.id, ["bb22", "ff00"]);
+    expect(agentHostMapSnapshot()).toMatchObject({ ff00: "other" });
+
+    // Once my machine stops listing an agent, another machine can have it.
+    mergeAgentMachines(mine.id, ["aa11"]);
+    mergeAgentMachines(other.id, ["bb22", "ff00"]);
+    expect(agentHostMapSnapshot()).toEqual({
+      aa11: "mine",
+      bb22: "other",
+      ff00: "other",
+    });
+  });
+
+  it("changes a tokened card's routes only for a status signed by the machine's own key", async () => {
+    const machineKey = "b".repeat(64);
+    const agentKey = "c".repeat(64);
+    const hostUuid = "host-uuid-key";
+    const ownAddr = b64url({ id: "own", addrs: ["a"] });
+    addRemoteMachine({
+      id: "box",
+      name: "Box",
+      url: "wss://box.example.org/_buzz-host",
+      token: "bha_admin",
+      routes: [
+        { type: "iroh", nodeId: "own", endpointAddr: ownAddr },
+        { type: "wss", url: "wss://box.example.org/_buzz-host" },
+      ],
+    });
+    const forged = [
+      {
+        type: "iroh" as const,
+        nodeId: "evil",
+        endpointAddr: b64url({ id: "evil", addrs: ["b"] }),
+      },
+      { type: "wss" as const, url: "wss://box.example.org/_buzz-host" },
+    ];
+
+    FakeWebSocket.handler = (ws, msg) => {
+      if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });
+      if (msg.method === "hello")
+        ws.reply(msg.id, {
+          machineId: hostUuid,
+          machinePubkey: machineKey,
+          role: "admin",
+        });
+      if (msg.method === "list")
+        ws.reply(msg.id, { agents: [{ pubkey: agentKey }] });
+    };
+    await refreshRemoteMachine("box");
+
+    // An agent key (even one the machine lists) can't move the token.
+    const fromAgent = mergeDiscoveredMachine({
+      machineId: hostUuid,
+      name: "box",
+      routes: forged,
+      signer: agentKey,
+    });
+    expect(fromAgent?.routes[0]).toEqual({
+      type: "iroh",
+      nodeId: "own",
+      endpointAddr: ownAddr,
+    });
+
+    // The key the machine's own hello reported can.
+    const fromMachine = mergeDiscoveredMachine({
+      machineId: hostUuid,
+      name: "box",
+      routes: forged,
+      signer: machineKey,
+    });
+    expect(fromMachine?.routes[0]).toEqual(forged[0]);
   });
 
   it("probes a buzz-host endpoint with auth + hello + list and updates machine metadata", async () => {
@@ -488,7 +604,9 @@ describe("remote-machines", () => {
       publicGuestUrl: "wss://guest.example.org/_buzz-host",
       lastSeen: 1_700_000_000_000,
     });
-    expect(merged?.routes).toHaveLength(2);
+    expect(merged?.routes).toEqual([
+      { type: "wss", url: "wss://box.example.org/_buzz-host" },
+    ]);
     expect(agentHostMapSnapshot()).toEqual({ aa11: manual.id });
 
     // Brand-new iroh-only discovered machine uses machineId as id and source: "discovered".
@@ -1017,13 +1135,15 @@ describe("remote-machines", () => {
       token: "bha_saved_on_discovered",
     });
 
-    // Later heartbeats update the card that can use Iroh (it has a token).
+    // Later heartbeats update the card that can use Iroh (it has a token),
+    // with fresh addresses for the Iroh endpoint it already uses.
+    const freshAddr = b64url({ id: "srv", addrs: ["relay"] });
     const next = mergeDiscoveredMachine({
       machineId: hostUuid,
       name: "server",
       publicGuestUrl: "wss://server.example.org/_buzz-host",
       routes: [
-        { type: "iroh", nodeId: "node-srv", endpointAddr: "eyJpZCI6Im5ldyJ9" },
+        { type: "iroh", nodeId: "node-srv", endpointAddr: freshAddr },
         { type: "wss", url: "wss://server.example.org/_buzz-host" },
       ],
       agents: [{ pubkey: "bb22" }],
@@ -1033,7 +1153,7 @@ describe("remote-machines", () => {
     expect(next?.routes[0]).toEqual({
       type: "iroh",
       nodeId: "node-srv",
-      endpointAddr: "eyJpZCI6Im5ldyJ9",
+      endpointAddr: freshAddr,
     });
     expect(agentHostMapSnapshot()).toEqual({ bb22: hostUuid });
     expect(remoteMachinesSnapshot()).toHaveLength(2);

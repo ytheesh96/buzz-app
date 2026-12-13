@@ -14,6 +14,8 @@ import {
 
 export const REMOTE_MACHINES_KEY = "local.buzz-host.machines.v1";
 export const REMOTE_AGENT_HOSTS_KEY = "local.buzz-host.agent-hosts.v1";
+/** machineId → the Nostr keys allowed to publish that machine's status. */
+export const MACHINE_SIGNERS_KEY = "local.buzz-host.machine-signers.v1";
 export const ACTIVE_MACHINE_KEY = "local.buzz-host.active-machine.v1";
 export const LEGACY_URL_KEY = "local.buzz-host.url";
 export const LEGACY_TOKEN_KEY = "local.buzz-host.token";
@@ -588,6 +590,172 @@ function writeAgentHostsToStorage(map: Readonly<Record<string, string>>) {
   dispatchLocalEvent(REMOTE_AGENT_HOSTS_CHANGED);
 }
 
+type MachineSigners = Readonly<{
+  /** The host's own discovery key, from an admin `hello`. */
+  machinePubkey?: string;
+  /** Other keys allowed to publish its status: the first key seen for it,
+   * and the agents an allowed status or the host itself listed. */
+  keys: readonly string[];
+}>;
+
+const MAX_SIGNER_KEYS = 256;
+const HEX_PUBKEY = /^[0-9a-f]{64}$/;
+
+function cleanPubkeys(keys: readonly unknown[]): string[] {
+  const out = new Set<string>();
+  for (const key of keys) {
+    if (typeof key !== "string") continue;
+    const clean = key.trim().toLowerCase();
+    if (HEX_PUBKEY.test(clean)) out.add(clean);
+  }
+  return [...out].slice(0, MAX_SIGNER_KEYS);
+}
+
+function readMachineSigners(): Readonly<Record<string, MachineSigners>> {
+  const store = storage();
+  if (!store) return {};
+  try {
+    const parsed = JSON.parse(store.getItem(MACHINE_SIGNERS_KEY) ?? "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {};
+    const out: Record<string, MachineSigners> = {};
+    for (const [machineId, raw] of Object.entries(parsed)) {
+      if (!raw || typeof raw !== "object") continue;
+      const entry = raw as Record<string, unknown>;
+      const [machinePubkey] =
+        typeof entry.machinePubkey === "string"
+          ? cleanPubkeys([entry.machinePubkey])
+          : [];
+      const keys = cleanPubkeys(Array.isArray(entry.keys) ? entry.keys : []);
+      if (!machinePubkey && keys.length === 0) continue;
+      out[machineId] = { ...(machinePubkey ? { machinePubkey } : {}), keys };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeMachineSigners(machineId: string, entry: MachineSigners): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.setItem(
+      MACHINE_SIGNERS_KEY,
+      JSON.stringify({ ...readMachineSigners(), [machineId]: entry }),
+    );
+  } catch {
+    // Without storage the binding lasts only as long as this check.
+  }
+}
+
+/** True once some key is bound to `machineId`. */
+export function machineHasBoundSigners(machineId: string): boolean {
+  return machineId.trim() in readMachineSigners();
+}
+
+/** True when `signer` may publish the status of `machineId`: nothing is bound
+ * to it yet, or `signer` is one of the keys bound to it. */
+export function machineStatusSignerAllowed(
+  machineId: string,
+  signer: string,
+): boolean {
+  const entry = readMachineSigners()[machineId.trim()];
+  if (!entry) return true;
+  const clean = signer.trim().toLowerCase();
+  return entry.machinePubkey === clean || entry.keys.includes(clean);
+}
+
+/**
+ * Accept a status of `machineId` signed by `signer`, binding the machine to
+ * that key the first time one is seen. Returns false for a key that isn't
+ * bound to it. The agents an accepted status lists may publish it later too,
+ * since a host without an attested machine key publishes with an agent key.
+ */
+export function acceptMachineStatusSigner(
+  machineId: string,
+  signer: string,
+  listedAgents: readonly string[] = [],
+): boolean {
+  const cleanId = machineId.trim();
+  const [cleanSigner] = cleanPubkeys([signer]);
+  if (!cleanId || !cleanSigner) return false;
+  const entry = readMachineSigners()[cleanId];
+  if (!entry) {
+    writeMachineSigners(cleanId, {
+      keys: cleanPubkeys([cleanSigner, ...listedAgents]),
+    });
+    return true;
+  }
+  if (!machineStatusSignerAllowed(cleanId, cleanSigner)) return false;
+  const keys = cleanPubkeys([...entry.keys, ...listedAgents]);
+  if (keys.length !== entry.keys.length)
+    writeMachineSigners(cleanId, { ...entry, keys });
+  return true;
+}
+
+/** Bind `machineId` to the discovery key its own admin `hello` reported, and
+ * to the agents it listed. Replaces any binding learned from statuses. */
+function bindMachineKey(
+  machineId: string,
+  machinePubkey: string,
+  agents: readonly string[],
+): void {
+  const [key] = cleanPubkeys([machinePubkey]);
+  if (!key) return;
+  writeMachineSigners(machineId, {
+    machinePubkey: key,
+    keys: cleanPubkeys(agents),
+  });
+}
+
+/** True when `signer` is the discovery key `machineId`'s own `hello` reported. */
+function isMachineKey(machineId: string, signer: string | undefined): boolean {
+  if (!signer) return false;
+  const key = readMachineSigners()[machineId]?.machinePubkey;
+  return Boolean(key) && key === signer.trim().toLowerCase();
+}
+
+/** The Iroh endpoint id inside an advertised `endpointAddr` (base64url JSON). */
+function irohEndpointId(endpointAddr: string | undefined): string | undefined {
+  if (!endpointAddr) return undefined;
+  try {
+    const b64 = endpointAddr.trim().replace(/-/g, "+").replace(/_/g, "/");
+    const parsed = JSON.parse(atob(b64 + "===".slice((b64.length + 3) % 4)));
+    return parsed && typeof parsed.id === "string" && parsed.id
+      ? parsed.id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The routes a card holding a token keeps after a status from a key other than
+ * the machine's own: its own routes, with only fresh addresses for an Iroh
+ * endpoint it already uses. Iroh authenticates the endpoint id, so new
+ * addresses for the same id can't send the token anywhere else.
+ */
+function refreshIrohAddresses(
+  existing: readonly RemoteMachineRoute[],
+  incoming: readonly RemoteMachineRoute[],
+): readonly RemoteMachineRoute[] {
+  return existing.map((route) => {
+    if (route.type !== "iroh") return route;
+    const id = irohEndpointId(route.endpointAddr);
+    if (!id) return route;
+    const fresh = incoming.find(
+      (next) =>
+        next.type === "iroh" &&
+        next.endpointAddr &&
+        irohEndpointId(next.endpointAddr) === id,
+    );
+    return fresh?.type === "iroh" && fresh.endpointAddr
+      ? Object.freeze({ ...route, endpointAddr: fresh.endpointAddr })
+      : route;
+  });
+}
+
 export function remoteMachinesSnapshot(): readonly RemoteMachine[] {
   return readMachinesFromStorage();
 }
@@ -779,6 +947,10 @@ export type DiscoveredMachineInput = Readonly<{
   publicGuestUrl?: string | null;
   agents?: readonly Readonly<{ pubkey: string; name?: string }>[];
   lastSeen?: number;
+  /** The key that signed the status. Only the machine's own discovery key,
+   * as its admin `hello` reported it, may change the routes of a card that
+   * holds a token. */
+  signer?: string;
 }>;
 
 function canonicalWssUrl(url: string): string {
@@ -890,8 +1062,18 @@ function consolidateDiscoveredDuplicates(
       continue;
     }
     duplicateIds.add(dup.id);
-    const mergedRoutes =
-      kept.source === "manual"
+    // A discovered card's routes came from statuses, which never change the
+    // routes of a card that holds a token.
+    const keptToken = kept.token || dup.token;
+    const mergedRoutes = keptToken
+      ? kept.token
+        ? {
+            url: kept.url,
+            routes: refreshIrohAddresses(kept.routes, dup.routes),
+          }
+        : // Adopting the duplicate's token: keep the routes it was used with.
+          { url: primaryWssUrl(dup) || kept.url, routes: dup.routes }
+      : kept.source === "manual"
         ? mergeManualRoutes(primaryWssUrl(kept), [
             ...dup.routes.filter((r) => r.type !== "wss"),
             ...kept.routes,
@@ -1038,11 +1220,17 @@ export function mergeDiscoveredMachine(
   const machines = readMachinesFromStorage();
   const matchesBySource = (source: RemoteMachineSource) => {
     const subset = machines.filter((m) => m.source === source);
+    // An address match never moves a card that knows its machine onto
+    // another machineId.
+    const sameMachine = (m: RemoteMachine) =>
+      (knownMachineId(m) ?? machineId) === machineId;
     const tiers = [
       (m: RemoteMachine) =>
         m.id === machineId || knownMachineId(m) === machineId,
-      (m: RemoteMachine) => machineHasCanonicalUrl(m, incomingCanonical),
-      (m: RemoteMachine) => machineHasCanonicalUrl(m, incomingGuestCanonical),
+      (m: RemoteMachine) =>
+        sameMachine(m) && machineHasCanonicalUrl(m, incomingCanonical),
+      (m: RemoteMachine) =>
+        sameMachine(m) && machineHasCanonicalUrl(m, incomingGuestCanonical),
     ];
     return tiers.flatMap((matches) => subset.filter(matches));
   };
@@ -1087,7 +1275,10 @@ export function mergeDiscoveredMachine(
 
   let nextRoutes = existing.routes;
   let nextUrl = existing.url;
-  if (incomingRoutes.length > 0) {
+  if (existing.token && !isMachineKey(machineId, input.signer)) {
+    // A status alone never points a card's token at another endpoint.
+    nextRoutes = refreshIrohAddresses(existing.routes, incomingRoutes);
+  } else if (incomingRoutes.length > 0) {
     if (existing.source === "manual") {
       const mergedManual = mergeManualRoutes(
         primaryWssUrl(existing),
@@ -1214,6 +1405,22 @@ export function setAgentMachine(pubkey: string, machineId: string): void {
   writeAgentHostsToStorage({ ...current, [cleanPubkey]: cleanId });
 }
 
+/** How much a machine's claim to an agent counts: the owner's own (admin)
+ * machines first, then ones whose role isn't known yet, then guest machines. */
+function agentClaimRank(machine: RemoteMachine | undefined): number {
+  if (!machine) return -1;
+  if (machine.role === "admin") return 2;
+  if (machine.role === "guest") return 0;
+  return 1;
+}
+
+/**
+ * Record the agents a machine lists. A machine drops the agents it no longer
+ * lists, but it can't take an agent from another saved machine that still
+ * lists it, unless this one ranks higher (see `agentClaimRank`): an admin
+ * machine takes it from a guest one. Otherwise any machine, a guest one included, could route
+ * another machine's agent to itself by listing its pubkey.
+ */
 export function mergeAgentMachines(
   machineId: string,
   pubkeys: readonly string[],
@@ -1221,6 +1428,9 @@ export function mergeAgentMachines(
   const cleanId = machineId.trim();
   if (!cleanId) return;
   const current = readAgentHostsFromStorage();
+  const machines = readMachinesFromStorage();
+  const byId = new Map(machines.map((m) => [m.id, m] as const));
+  const claimantRank = agentClaimRank(byId.get(cleanId));
   const next: Record<string, string> = {};
   const owned = new Set(
     pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
@@ -1229,7 +1439,17 @@ export function mergeAgentMachines(
     if (existingId === cleanId && !owned.has(pubkey)) continue;
     next[pubkey] = existingId;
   }
-  for (const pubkey of owned) next[pubkey] = cleanId;
+  for (const pubkey of owned) {
+    const holderId = next[pubkey];
+    const holder = holderId ? byId.get(holderId) : undefined;
+    if (
+      holder &&
+      holderId !== cleanId &&
+      agentClaimRank(holder) >= claimantRank
+    )
+      continue;
+    next[pubkey] = cleanId;
+  }
   const prevKeys = Object.keys(current);
   const nextKeys = Object.keys(next);
   if (
@@ -1616,6 +1836,13 @@ function recordProbe(
     lastSeen: now,
   });
   if (!updated) return;
+  if (result.machineId && result.machinePubkey) {
+    bindMachineKey(
+      result.machineId,
+      result.machinePubkey,
+      result.agents.map((a) => a.pubkey),
+    );
+  }
   if (result.machineId) {
     consolidateDiscoveredDuplicates(id, result.machineId);
   }
