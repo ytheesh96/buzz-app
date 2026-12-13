@@ -40,7 +40,6 @@ import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
 import { selectNewestMessage } from "./message-selection";
 import { useMessageDeletion } from "./MessageManagement";
-import { animate, useReducedMotion } from "motion/react";
 import {
   ToastNotice,
   useToastNotification,
@@ -77,7 +76,6 @@ import { useFileDrop } from "./use-file-drop";
 import { Button } from "../../shared/design-system/ui/Button";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
@@ -127,7 +125,6 @@ import {
   unsupportedTypes,
   uploadedItem,
   useAttachmentDraft,
-  type AttachmentDraft,
 } from "./attachment-draft";
 import {
   sendInBackground,
@@ -153,7 +150,6 @@ import {
   useMemo,
   useSyncExternalStore,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { fullSession, type ComposerSession } from "./composer-session";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
@@ -204,7 +200,6 @@ import { AgentsContext, useSessionState } from "../agents/react";
 import { ComposerModels, type DraftPicks } from "./ComposerModels";
 import type { MentionPicks } from "../relay/messages";
 import type {
-  ConversationExtensions,
   CompletionPending,
   CompletionQuery,
   CompletionResolution,
@@ -215,7 +210,6 @@ import { ComposerCompletions } from "../conversation/ComposerCompletions";
 import {
   chosenWorkspace,
   WorkspaceCompletion,
-  type WorkspaceCompletionTarget,
 } from "../conversation/workspace-completion";
 import {
   MENTION_RESOLVE_TIMEOUT_MS,
@@ -227,7 +221,6 @@ import { AnnotationMenu } from "./AnnotationMenu";
 import type { AnnotationMenuRequest } from "./composer-dom";
 import { formatMediaTime, mediaTimeReply } from "./media-timecode";
 import { RichComposerInput } from "./RichComposerInput";
-import type { MessageLinkOrigin } from "./MessageRow";
 import { composerMarkdown } from "./composer-markdown";
 import type {
   ComposerInputElement,
@@ -236,7 +229,6 @@ import type {
 } from "./composer-dom";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { channelText } from "../channels/channel-icon";
-import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
@@ -261,245 +253,46 @@ import {
   ScheduleUnconfirmed,
   type ScheduledSend,
 } from "../relay/scheduled-sends";
-
-const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
-  status: "idle",
-  channels: [],
-};
-const noSubscription = () => () => {};
-const noAgents: readonly string[] = [];
-const cannotOpen = () => false;
-
-type DraftSaveResult = "saved" | "changed" | "failed";
-type FlushDraft = () => DraftSaveResult | undefined;
-const pendingDraftSaves = new Map<string, Set<FlushDraft>>();
-
-function registerDraftSave(key: string, flush: FlushDraft) {
-  let pending = pendingDraftSaves.get(key);
-  if (!pending) {
-    pending = new Set();
-    pendingDraftSaves.set(key, pending);
-  }
-  pending.add(flush);
-  return () => {
-    pending.delete(flush);
-    if (!pending.size) pendingDraftSaves.delete(key);
-  };
-}
-
-// Held draft keys whose composer had focus when the hold released.
-const typingThroughRelease = new Set<string>();
-
-/** Operations that retire or replace a saved draft must see pending edits. */
-export function flushPendingDraft(scope: string, key: string) {
-  for (const flush of pendingDraftSaves.get(`${scope}:${key}`) ?? []) {
-    const result = flush();
-    if (result === "changed" || result === "failed") return false;
-  }
-  return true;
-}
-
-type AcceptedDraft = {
-  next: MentionDraft;
-  revision: string | null | undefined;
-  retirementCursor: number | undefined;
-  retiredByOwner?: boolean;
-};
-// Failed post-acceptance cleanup survives composer remounts within this session.
-// This is recovery evidence only, not another persistent draft inventory.
-const acceptedDrafts = new WeakMap<
-  ComposerSession,
-  Map<string, AcceptedDraft>
->();
-type RecoveredSend = {
-  draft: MentionDraft;
-  picks?: DraftPicks;
-  preparationError?: unknown;
-};
-const recoveryListeners = new WeakMap<
-  ComposerSession,
-  Map<string, Set<(recovered: RecoveredSend) => void>>
->();
-// A recovery that no mounted composer consumed replays on remount. Only the
-// unpersisted parts need it: the pick snapshot and a preparation failure. The
-// saved draft and attachment store remain the owners of the recovered content.
-const missedRecovery = new WeakMap<
-  ComposerSession,
-  Map<string, RecoveredSend>
->();
-function takeMissedRecovery(session: ComposerSession, key: string) {
-  const byKey = missedRecovery.get(session);
-  const recovered = byKey?.get(key);
-  byKey?.delete(key);
-  return recovered;
-}
-function notifyRecovered(
-  session: ComposerSession,
-  key: string,
-  recovered: RecoveredSend,
-) {
-  let byKey = missedRecovery.get(session);
-  if (!byKey) {
-    byKey = new Map();
-    missedRecovery.set(session, byKey);
-  }
-  byKey.set(key, recovered);
-  for (const listener of recoveryListeners.get(session)?.get(key) ?? [])
-    listener(recovered);
-}
-function errorForRecovery(reason: unknown) {
-  return reason instanceof Error
-    ? reason.message
-    : reason !== undefined
-      ? String(reason)
-      : undefined;
-}
-/** What `MentionRecipient` promises, checked where one arrives from a
- * contribution: a 64-hex pubkey and a non-empty name. */
-function wellFormedRecipient(
-  recipient: unknown,
-): recipient is MentionRecipient {
-  if (typeof recipient !== "object" || recipient === null) return false;
-  const { pubkey, name } = recipient as { pubkey?: unknown; name?: unknown };
-  return (
-    typeof pubkey === "string" &&
-    /^[0-9a-f]{64}$/.test(pubkey) &&
-    typeof name === "string" &&
-    !!name.trim()
-  );
-}
-/** Why a pending mention returned to prose, as the send it held tells it. */
-const pendingRefusals = {
-  unresolved: "could not be confirmed as one person or agent",
-  unavailable: "could not be tagged here",
-  limit: "could not be tagged: a message can tag at most 32 recipients",
-  length: "could not be tagged: the message would be too long",
-} as const;
-type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
-function subscribeRecovery(
-  session: ComposerSession,
-  key: string,
-  listener: (recovered: RecoveredSend) => void,
-) {
-  let byKey = recoveryListeners.get(session);
-  if (!byKey) {
-    byKey = new Map();
-    recoveryListeners.set(session, byKey);
-  }
-  let listeners = byKey.get(key);
-  if (!listeners) {
-    listeners = new Set();
-    byKey.set(key, listeners);
-  }
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size) byKey.delete(key);
-  };
-}
-function recoveryFor(session: ComposerSession) {
-  let recovery = acceptedDrafts.get(session);
-  if (!recovery) {
-    recovery = new Map();
-    acceptedDrafts.set(session, recovery);
-  }
-  return recovery;
-}
-
-export type MessageComposerProps = {
-  extensions?: ConversationExtensions | undefined;
-  scope: string;
-  session: ComposerSession | RelaySession;
-  channelId: string;
-  channelName: string;
-  forwardAudience?: string;
-  label?: string | undefined;
-  placeholder?: string | undefined;
-  soloConversation?: boolean | undefined;
-  ownSoloConversation?: boolean | undefined;
-  /** Seeds an empty draft, or an unaddressed submission that requires a recipient. */
-  defaultMention?: MentionRecipient | undefined;
-  /** Whether a retained tab shows this composer, apart from its read policy.
-   * A composer shown again may reseed its remembered agents (see seedMentions). */
-  shown?: boolean | undefined;
-  /** Sending needs at least one tagged recipient. */
-  requireMention?: boolean | undefined;
-  chatPresentation?: boolean | undefined;
-  trailingTool?: ReactNode;
-  /** Only while the chat is new: `#` then offers its workspaces first. */
-  workspace?: WorkspaceCompletionTarget | undefined;
-  inviteAgents?: boolean | undefined;
-  /** Narrows a submission's agents to those its owner accepts. */
-  agentFilter?: ((pubkey: string) => boolean) | undefined;
-  onSend?: (id: string) => void;
-  /** A plain slash command with no recipients or attachments may be consumed by
-   * its conversation owner. Return false to send it as an ordinary message. */
-  onCommand?:
-    | ((command: string, signal: AbortSignal) => boolean | Promise<boolean>)
-    | undefined;
-  /** Inbox may retire only after saving the replacement or confirming no draft remains. */
-  onDraftSaved?: (() => void) | undefined;
-  /** Before a focused form detaches, its host can hand focus to retained content. */
-  onFocusedRemoval?: (() => void) | undefined;
-  /** Threads supply their own retained rows; channels use the shared window. */
-  editMessages?: readonly ChannelMessage[] | undefined;
-  onOpenLink?:
-    | ((target: string, origin?: MessageLinkOrigin) => boolean)
-    | undefined;
-  canOpenLink?: ((target: string) => boolean) | undefined;
-  threadRootId?: string;
-  /** Physical source thread when threadRootId is a task anchor. */
-  sourceRootId?: string | undefined;
-  /** The viewer's latest message in this thread, once the thread has loaded.
-   * An empty thread composer starts with the agents it notified (see
-   * seedMentions); other composers read their own channel window. */
-  threadSeed?: Pick<ChannelMessage, "id" | "mentions"> | undefined;
-  replyParentId?: string | undefined;
-  /** Bind a timecoded reply to the selected gallery attachment. */
-  mediaTargetUrl?: string | undefined;
-  replyContext?: ReactNode;
-  mediaTimeSeconds?: number;
-  clearMediaTime?(): void;
-  /** Focus once on entry; an owner can cancel its target before a delayed mount. */
-  autoFocus?: boolean | RefObject<HTMLElement | null>;
-  focusRequest?: number;
-  hideMediaTimeIndicator?: boolean;
-  disabled?: boolean;
-  /** A new conversation owns persistence and delivery before a channel exists. */
-  submission?: {
-    draftKey: string;
-    initialDraft?: MentionDraft | string | undefined;
-    /** A durable operation overrides disposable view state during recovery. */
-    recoveredDraft?: MentionDraft | undefined;
-    locked: boolean;
-    disabled: boolean;
-    /** Files upload before the conversation exists; submit sends them. */
-    attachments?: boolean;
-    /** DMs can start with files alone; named Solo chats still require text. */
-    allowAttachmentOnly?: boolean;
-    /** New Solo chats keep their picks on the stable draft until creation. */
-    modelPicksKey?: string;
-    /** Told after each save whether the editor holds a draft it could not
-     * save, which view state then misses. */
-    unsaved?: ((held: boolean) => void) | undefined;
-    /** Hears each edit, whether or not saving it succeeded. */
-    onDraftChange?: ((draft: MentionDraft) => void) | undefined;
-    /** False when the host's own button submits: Enter still does. */
-    sendButton?: false;
-    /** Below the composer's own limit when the host's payload is smaller. */
-    maxLength?: number;
-    /** `addressed`: the toolbar's agents, when they are held apart from the text. */
-    submit: (
-      draft: MentionDraft,
-      attachments: AttachmentDraft,
-      addressed?: readonly MentionRecipient[],
-      picks?: MentionPicks,
-      draftPicks?: DraftPicks,
-      draftPicksRevision?: string | null,
-      explicitRecipientIds?: readonly string[],
-    ) => void;
-  };
-};
+import type {
+  MessageComposerProps,
+  OwnedComposerProps,
+} from "./MessageComposer.types";
+import {
+  pendingDraftSaves,
+  flushPendingDraft,
+  typingThroughRelease,
+  type DraftSaveResult,
+  registerDraftSave,
+} from "./composer-draft-saves";
+import {
+  noChannels,
+  untouchedDraft,
+  noSubscription,
+  type PendingRefusal,
+  wellFormedRecipient,
+  routedKey,
+  pendingRefusals,
+  sameAttachmentSelection,
+  conversationLink,
+  cannotOpen,
+  noAgents,
+} from "./composer-helpers";
+import {
+  recoveryFor,
+  type AcceptedDraft,
+  type RecoveredSend,
+  takeMissedRecovery,
+  errorForRecovery,
+  subscribeRecovery,
+  missedRecovery,
+  notifyRecovered,
+} from "./composer-send-recovery";
+import { useLatestCallbacks, useEqualList } from "./composer-hooks";
+import { RecipientAvatars } from "./RecipientAvatars";
+import { ComposerDockSlot } from "./ComposerDockSlot";
+import { ComposerContext } from "./ComposerContext";
+export { flushPendingDraft } from "./composer-draft-saves";
+export type { MessageComposerProps } from "./MessageComposer.types";
 
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
 export function MessageComposer(
@@ -604,14 +397,6 @@ function TargetComposer({
     </StillHeld>
   );
 }
-
-type OwnedComposerProps = MessageComposerProps & {
-  ownerProvenance: boolean;
-  /** The workspace's held slot, which only this editor may read. */
-  heldSlot?: string | undefined;
-  /** The workspace's `composerDefault`, when this is its main composer. */
-  workspaceDefault?: string | undefined;
-};
 function PersonalComposer(props: OwnedComposerProps) {
   const { session, channelId, submission, agentFilter } = props;
   const choices = useAgentChoices(session, true, true);
@@ -681,38 +466,6 @@ function PersonalComposer(props: OwnedComposerProps) {
     <DraftMentionRoster.Provider value={value}>
       <Composer {...props} />
     </DraftMentionRoster.Provider>
-  );
-}
-
-function routedKey(agents: readonly MentionRecipient[]) {
-  return agents.map((agent) => agent.pubkey).join(",");
-}
-
-/** No text, mention, chat card or GIF: nothing the user has put in yet. */
-function untouchedDraft(draft: MentionDraft) {
-  return (
-    !draft.text &&
-    !draft.recipients.length &&
-    !draft.chatCards?.length &&
-    !draft.gifs?.length &&
-    !draft.forward
-  );
-}
-
-/** The link that opens a conversation, or a thread in it. */
-function conversationLink(channelId: string, threadRootId?: string) {
-  return threadRootId
-    ? `buzz://message?${new URLSearchParams({ channel: channelId, id: threadRootId, thread: threadRootId })}`
-    : `buzz://channel/${encodeURIComponent(channelId)}`;
-}
-
-function sameAttachmentSelection(
-  left: readonly { id: string }[],
-  right: readonly { id: string }[],
-) {
-  return (
-    left.length === right.length &&
-    left.every((item, index) => item.id === right[index]?.id)
   );
 }
 
@@ -5966,181 +5719,5 @@ function Composer({
         />
       )}
     </SelectedMentionContext.Provider>
-  );
-}
-
-/** Stable functions that call the latest of `callbacks`, which must keep the same keys. */
-function useLatestCallbacks<
-  T extends { [K in keyof T]: (...args: never[]) => unknown },
->(callbacks: T): T {
-  const latest = useRef(callbacks);
-  useLayoutEffect(() => {
-    latest.current = callbacks;
-  });
-  const [stable] = useState(
-    () =>
-      Object.fromEntries(
-        (Object.keys(callbacks) as (keyof T)[]).map((key) => [
-          key,
-          (...args: never[]) => latest.current[key](...args),
-        ]),
-      ) as T,
-  );
-  return stable;
-}
-
-/** The previous list while `list` holds the same entries, else `list`. */
-function useEqualList<T>(
-  list: readonly T[],
-  same: (a: T, b: T) => boolean,
-): readonly T[] {
-  const [kept, setKept] = useState(list);
-  if (
-    kept !== list &&
-    (kept.length !== list.length ||
-      kept.some((item, index) => !same(item, list[index] as T)))
-  ) {
-    setKept(list);
-    return list;
-  }
-  return kept;
-}
-
-/** Retain the last preview for collapse; context semantics clear immediately. */
-function ComposerContext({ children }: { children: ReactNode }) {
-  const open = !!children;
-  const [lastContext, setLastContext] = useState(children);
-  if (open && children !== lastContext) setLastContext(children);
-  return (
-    <div
-      className={styles.composerReplySlot}
-      data-open={open || undefined}
-      inert={!open}
-      aria-hidden={!open || undefined}
-    >
-      <div className={styles.composerReplyClip}>
-        <div className={styles.composerReplyContent}>
-          {open ? children : lastContext}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** Presentation stays host-owned even when the optional mention tool is disabled. */
-function RecipientAvatars({
-  session,
-  recipients,
-  mentions,
-  disabled,
-  remove,
-}: {
-  session: ComposerSession | RelaySession;
-  recipients: readonly MentionRecipient[];
-  /** Which come from mentions in the text rather than the agents menu: all
-   * of them, or these keys. */
-  mentions: boolean | readonly string[];
-  disabled: boolean;
-  remove(pubkey: string): void;
-}) {
-  const reduceMotion = useReducedMotion();
-  const enter = useCallback(
-    (node: HTMLButtonElement | null) => {
-      if (
-        !node ||
-        document.documentElement.hasAttribute("data-keyboard-navigation") ||
-        reduceMotion
-      )
-        return;
-      const animation = animate(
-        node,
-        { transform: ["scale(0.9)", "scale(1)"] },
-        { type: "spring", duration: 0.24, bounce: 0.15 },
-      );
-      return () => animation.stop();
-    },
-    [reduceMotion],
-  );
-  const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
-    session.profiles.snapshot,
-    session.profiles.snapshot,
-  );
-  const agentPubkeys = useKnownAgentPubkeys(session, profiles);
-  const unique = [
-    ...new Map(recipients.map((item) => [item.pubkey, item])).values(),
-  ];
-  const mentioned = (pubkey: string) =>
-    typeof mentions === "boolean" ? mentions : mentions.includes(pubkey);
-  return (
-    <section
-      className={styles.mentionRecipients}
-      aria-label={
-        unique.every((item) => mentioned(item.pubkey))
-          ? "Explicit mentions"
-          : "Sending to"
-      }
-    >
-      {unique.map((recipient) => {
-        const profile = profiles.get(recipient.pubkey);
-        const mention = mentioned(recipient.pubkey);
-        return (
-          <IconButton
-            key={recipient.pubkey}
-            type="button"
-            size="toolbar"
-            ref={enter}
-            data-mention-recipient=""
-            data-avatar-shape={
-              agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
-            }
-            title={`Remove ${mention ? "explicit mention of " : ""}${recipient.name} (${recipient.pubkey.slice(0, 8)})`}
-            aria-label={`Remove ${mention ? "mention" : "agent"} ${recipient.name} ${recipient.pubkey}`}
-            disabled={disabled}
-            onClick={() => remove(recipient.pubkey)}
-            icon={
-              <span
-                className={styles.mentionRecipientArtwork}
-                data-avatar-shape={
-                  agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
-                }
-                aria-hidden="true"
-              >
-                <Avatar
-                  alt=""
-                  fallback={recipient.name}
-                  src={avatarMedia(profile?.picture, session.media)}
-                  size="small"
-                  shape={
-                    agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
-                  }
-                />
-                <span className={styles.mentionRecipientRemove}>
-                  <XIcon size={16} />
-                </span>
-              </span>
-            }
-          />
-        );
-      })}
-    </section>
-  );
-}
-
-/** In a view, the composer sits in a dock that sheets opened from its rows
- * are drawn inside, around it; elsewhere it stands alone. */
-function ComposerDockSlot({
-  dockRef,
-  children,
-}: {
-  dockRef: ((element: HTMLElement | null) => void) | undefined;
-  children: ReactNode;
-}) {
-  return dockRef ? (
-    <div ref={dockRef} className={styles.composerDock} data-composer-dock="">
-      {children}
-    </div>
-  ) : (
-    children
   );
 }
