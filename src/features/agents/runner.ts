@@ -5,12 +5,7 @@
 // desktop app and a standalone host run agents with the same code.
 
 import { interestPaused } from "./attention";
-import {
-  hasInvocationIntent,
-  type AgentSessionAssociation,
-  type AgentSessionSource,
-} from "./session-admission";
-import { onAutomatic } from "./recommended";
+import { hasInvocationIntent } from "./session-admission";
 import { bytesToHex } from "nostr-tools/utils";
 import type {
   Agent,
@@ -19,7 +14,6 @@ import type {
   AgentType,
   AgentHandle,
   RegisteredAgentType,
-  SessionPlace,
   Trigger,
   TurnPlace,
   Agents,
@@ -32,10 +26,9 @@ import {
   rootInChannel,
   seconds,
   type Revision,
-  type RunnerHandleHost,
 } from "./runner-handle";
 export type { Revision };
-import type { RoutedPick, TurnPick } from "./model-routes";
+import type { TurnPick } from "./model-routes";
 import type {
   LocalAgentActivity,
   StepOrigin,
@@ -43,7 +36,6 @@ import type {
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
 import type { MentionPlacement } from "./mention-placement";
-import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
 import {
   hasEventProof,
@@ -60,11 +52,8 @@ import {
   wakeAnchor,
   wakeLands,
 } from "../agent-harness/plugin-wake";
-import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
-import { EFFORT_TAG, MODEL_TAG } from "../relay/messages";
 import type { LiveBatch } from "../relay/incoming";
-import { CHANNEL_KINDS, LIVE_REPLAY_LIMIT } from "../relay/live";
-import type { RelaySession } from "../relay/session";
+import { LIVE_REPLAY_LIMIT } from "../relay/live";
 import {
   addressedTo,
   CHAT_KINDS,
@@ -88,18 +77,14 @@ import {
 import {
   classify,
   notRun,
-  type ClassifierContext,
   type ClassifierOutcome,
   type ClassifierInput,
 } from "./classifier";
-import type { Decisions } from "../decisions/service";
-import { readErrorKind } from "../relay/errors";
 import type { EventWatch } from "./attention";
-import type { AgentsNative, Membership } from "./native";
+import type { Membership } from "./native";
 import type { AgentKey } from "./membership";
-import { setAttention, type AgentRecord, type TimerProgress } from "./store";
-import type { Start } from "./agent-start";
-import { type Pulses, pulseTyping } from "./typing";
+import { setAttention, type TimerProgress } from "./store";
+import { pulseTyping } from "./typing";
 import {
   admitted,
   CATCH_UP_PAGES,
@@ -134,680 +119,77 @@ import {
   unattributedNotice,
 } from "./gateway/route";
 import { turnContextFor } from "./gateway/turn";
-
-/** Jobs waiting in each lane: mentions, and watch work (catch-up included),
- * so watches can never fill the room mentions need, as in Janet. */
-const QUEUE_LIMIT = 32;
-/** The longest run deadline an agent type may ask for. */
-export const TIMEOUT_LIMIT_MS = 30 * 60_000;
-/** Janet's lanes for attention work: an Interest's turns run one at a time,
- * in order, and at most this many Interests run at once, beside mentions. */
-const INTEREST_LANES = 8;
-/** Attention jobs one Interest can have waiting, of the QUEUE_LIMIT, as in
- * Janet, so one busy Interest cannot fill the queue. */
-const INTEREST_LIMIT = 8;
-/** The spec asks for at least the agent's 2,048 most recent events. */
-const SEEN_LIMIT = 2_048;
-/** Watched events each agent keeps while their channel's roster is only the one
- * saved on disk, until the relay confirms it. */
-const HELD_LIMIT = 256;
-/** Delivered mentions remembered per agent. */
-const DELIVERED_LIMIT = 2000;
-/** The id wake_list gives a timer occurrence, which its turn keeps. */
-const timerWakeId = (slug: string, due: number) =>
-  `${slug.replace(/^watch\//, "timer/")}@${due}`;
-const remember = (ids: Set<string>, id: string) => {
-  ids.add(id);
-  if (ids.size > DELIVERED_LIMIT)
-    ids.delete(ids.values().next().value as string);
-};
-type TurnNote = { text: string; startup?: symbol };
-type StartupContext = { taken?: symbol };
-
-/** `handle` for one turn whose own `notes` come first, whatever
- * conversation its harness asks for, and come back to it, not to that
- * conversation, when the harness puts them back. */
-function withNotes(
-  handle: AgentHandle,
-  notes: readonly string[],
-  startup?: {
-    state: StartupContext;
-    read(
-      channel: string,
-      replyRoot?: string,
-      restored?: string,
-    ): string | undefined;
-  },
-) {
-  // A plugin's note cannot pose as the turn's event or steer section.
-  let pending: TurnNote[] = notes.map((text) => ({ text: unframed(text) }));
-  const taken: TurnNote[] = [];
-  let restoredContext: string | undefined;
-  const take = (channelId: string, root?: string, replyRoot?: string) => {
-    const own = pending;
-    pending = [];
-    if (startup && !startup.state.taken) {
-      const context = startup.read(channelId, replyRoot, restoredContext);
-      if (context) {
-        const token = Symbol();
-        startup.state.taken = token;
-        own.push({
-          text: restoredContext ?? unframed(context),
-          startup: token,
-        });
-        restoredContext = undefined;
-      }
-    }
-    taken.push(...own);
-    return [
-      ...own.map(({ text }) => text),
-      ...(handle.notes?.(channelId, root) ?? []),
-    ];
-  };
-  return Object.freeze({
-    ...handle,
-    notes: (channelId: string, root?: string) => take(channelId, root),
-    [actualTurnNotes]: take,
-    restoreNotes: (
-      channelId: string,
-      back: readonly string[],
-      root?: string,
-    ) => {
-      const others: string[] = [];
-      const own: TurnNote[] = [];
-      for (const text of back) {
-        const at = taken.findIndex((note) => note.text === text);
-        const note = taken[at];
-        if (!note) others.push(text);
-        else {
-          taken.splice(at, 1);
-          if (!note.startup) own.push(note);
-          // Only returning this take can make the request eligible again.
-          else if (startup?.state.taken === note.startup) {
-            delete startup.state.taken;
-            restoredContext = note.text;
-          }
-        }
-      }
-      pending = [...own, ...pending];
-      handle.restoreNotes?.(channelId, others, root);
-    },
-  });
-}
-/** Replayed events each agent keeps until it has room for them. A replay sends
- * minutes of traffic at once, which the queue and rate limit would otherwise
- * drop; past this, one is left unseen, so a later replay or catch-up can still
- * deliver it. */
-const BACKLOG_LIMIT = 512;
-/** Channels whose recent ids each agent keeps for replay dedup, the most
- * recently active first. */
-const SEEN_CHANNELS = 128;
-/** Runs per agent per minute in each lane; bounds two agents that answer
- * each other. */
-const RATE_LIMIT = 60;
-const RATE_WINDOW_MS = 60_000;
-/** Seconds a mention stays worth answering once missed: catch-up and replay
- * pass over older ones rather than answer stale asks. */
-const MISSED_MENTION_MAX_AGE = 60 * 60;
-/** How long catch-up waits for room in a full queue before it looks again. */
-const CATCH_UP_WAIT_MS = 1_000;
-/** Missed events one catch-up turn holds at most, and their most JSON
- * characters. The size is the bound that matters: 64 Ki characters is about
- * 16k–32k tokens of chat, well inside a model's context with the system
- * prompt. A lone larger event still goes; its turn shortens its text. */
-const CATCH_UP_BATCH = 64;
-const CATCH_UP_BATCH_CHARS = 64 * 1024;
-/** Live events each watch keeps while it catches up, as Janet stages them. */
-const WAITING_LIMIT = 512;
-const WAITING_BYTES = 4 * 1024 * 1024;
-/** How long a failed catch-up waits before it is tried again. */
-const CATCH_UP_RETRY_MS = 30_000;
-/** Failure waits grow to four minutes, plus up to 25% jitter: five minutes. */
-const CATCH_UP_RETRY_BASE_MAX_MS = 240_000;
-/** How often a stream live does not cover is read again, and how many
- * seconds that read stays behind now, for events the relay stores late. */
-const CATCH_UP_POLL_MS = 30_000;
-const CATCH_UP_POLL_LAG = 10;
-
-/** Classifier calls in flight per agent. */
-const CLASSIFY_LIMIT = 32;
-
-const bounded = (set: Set<string>, id: string, limit = SEEN_LIMIT) => {
-  set.add(id);
-  if (set.size > limit) set.delete(set.values().next().value as string);
-};
-
-/** The model and effort the triggering message asks of this agent. Only the
- * owner picks them, so nobody else in a channel can run the agent at their
- * level, and only ones the type lists: effort from the model the run uses. */
-async function pickFor(
-  trigger: Trigger,
-  agent: Agent,
-  type: RegisteredAgentType,
-): Promise<{ model?: string; effort?: string }> {
-  if (
-    (trigger.type !== "mention" && trigger.type !== "watch") ||
-    trigger.event.pubkey !== agent.owner
-  )
-    return {};
-  // An agent on Automatic runs on the recommendation; a pick for it, as one
-  // saved before it switched, is ignored.
-  if (onAutomatic(agent.config, type.id)) return {};
-  const asked = (name: string) =>
-    trigger.event.tags.find(
-      (tag) => tag[0] === name && tag[1] === agent.pubkey,
-    )?.[2];
-  const model = asked(MODEL_TAG);
-  const effort = asked(EFFORT_TAG);
-  if (!model && !effort) return {};
-  try {
-    const offered = await type.models?.(agent);
-    const picked = offered?.models.find((item) => item.id === model);
-    const runs =
-      picked ?? offered?.models.find((item) => item.id === offered.current);
-    return {
-      ...(picked ? { model: picked.id } : {}),
-      ...(effort && runs?.efforts.some((level) => level.id === effort)
-        ? { effort }
-        : {}),
-    };
-  } catch (error) {
-    console.warn(`Agent type ${type.key} could not list its models`, error);
-    return {};
-  }
-}
-
-type WakeOutcome = Awaited<ReturnType<Agents["wake"]>>;
-export type MentionDelivery =
-  | Readonly<{ status: "delivered" }>
-  | Readonly<{
-      status: "dropped";
-      reason: "unavailable" | "not-owner" | "tagged" | "delivered" | "busy";
-    }>;
-type WakeDropReason = Extract<WakeOutcome, { status: "dropped" }>["reason"];
-type Job = {
-  work?: ReturnType<LocalAgentActivity["begin"]>;
-  trigger: Trigger;
-  channelId?: string;
-  /** Shared across in-memory retries. A resumed request has no startup context. */
-  startupContext?: StartupContext | null | undefined;
-  /** This request already has native placement. */
-  nativePlacement?: true;
-  /** Private text a plugin added to a mention it delivered
-   * (`Agents.deliverMention`), for that turn. */
-  note?: string;
-  /** A resumed mention's place and notes, as its first turn was given
-   * them; the placer is not asked again. */
-  placed?: InterruptedMention;
-  /** For a watch or timer: the object and attention epoch it was matched or
-   * found due under. It runs only while both are still current, so a watch or
-   * timer edited, disabled, rearmed, replaced or turned off and on again since
-   * then does not run it. `revision` is the relay head it was found under,
-   * when its attention is on the relay: a runtime removal applies only to it. */
-  matched?: {
-    object: AttentionObject;
-    epoch: number;
-    revision?: string | undefined;
-  };
-  sourceCurrent?: () => boolean;
-  /** The id wake_list gave it; its copies keep it, from queue to turn. */
-  wake?: string;
-  guardedWake?: {
-    current(): boolean;
-    accepted(): void;
-    drop(reason?: WakeDropReason): void;
-  };
-};
-type WatchTrigger = Extract<Trigger, { type: "watch" }>;
-type CatchUpTrigger = Extract<Trigger, { type: "catch-up" }>;
-type SourceTrigger = Extract<Trigger, { type: "source" }>;
-/** Mentions and watch work queue and are rate limited apart; a plugin's wake
- * goes with mentions. */
-type Lane = "mention" | "watch";
-const addressed = (trigger: Trigger) =>
-  trigger.type === "mention" ||
-  trigger.type === "plugin" ||
-  trigger.type === "attention";
-const laneOf = (trigger: Trigger): Lane =>
-  addressed(trigger) ? "mention" : "watch";
-/** The Interest whose lane runs the attention job, or undefined for a mention. */
-const interestOf = (trigger: Trigger) =>
-  addressed(trigger)
-    ? undefined
-    : (trigger.type === "timer" ? trigger.timer : trigger.watch).interest_id;
-/** Conversation delivery is independent of what produced the wake. */
-function conversationWake(
-  trigger: Trigger,
-  text: string,
-): ConversationWake | undefined {
-  if (trigger.type === "plugin" || trigger.type === "attention") return trigger;
-  const target =
-    trigger.type === "timer"
-      ? trigger.timer
-      : !addressed(trigger)
-        ? trigger.watch
-        : undefined;
-  if (!target?.channel) return;
-  return {
-    type: "attention",
-    channel: target.channel,
-    ...(target.root ? { root: target.root } : { topLevel: true }),
-    text,
-    id: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
-    at: Date.now(),
-  };
-}
-/** The key of the catch-up stream that `trigger`'s event is in. */
-const streamOf = (
-  key: AgentKey,
-  { watch, slug, event }: Pick<WatchTrigger, "watch" | "slug" | "event">,
-) =>
-  streamKey(key, slug, watch.channels === "all" ? undefined : channelOf(event));
-/** Classifier calls a trigger's job makes before it queues. */
-const classifications = (trigger: Trigger) =>
-  trigger.type === "watch" && trigger.watch.classifier
-    ? 1
-    : trigger.type === "catch-up" && trigger.watch.classifier
-      ? trigger.events.length
-      : 0;
-const sizeOf = (event: RelayEvent) => JSON.stringify(event).length;
-type CompiledWatch = Omit<WatchTrigger, "type" | "event">;
-type PendingEvent = {
-  event: RelayEvent;
-  channelId?: string;
-  done?: ReadonlySet<string>;
-  /** Whether it arrived as it would have with no watch keeping channels live
-   * (`unattended`), kept from arrival so a channel closed while it waits does
-   * not change what it wakes. */
-  addressable: boolean;
-  /** Replayed history: it wakes no watch whose stream starts after it. */
-  replay?: true;
-};
-type Heard = { triggers: Trigger[]; held?: true; discarded?: string[] };
-/** What wake_list says of a watch or timer job, or undefined for others. */
-const summary = (
-  trigger: Trigger,
-): Omit<WakeSummary, "id" | "state"> | undefined => {
-  if (addressed(trigger)) return undefined;
-  const { slug, interest_id } =
-    trigger.type === "timer"
-      ? { slug: trigger.slug, interest_id: trigger.timer.interest_id }
-      : { slug: trigger.slug, interest_id: trigger.watch.interest_id };
-  const watch = slug.replace(/^watch\//, "");
-  switch (trigger.type) {
-    case "watch":
-      return { watch, interest_id, kind: "event", events: [trigger.event.id] };
-    case "catch-up":
-      return {
-        watch,
-        interest_id,
-        kind: "catch-up",
-        events: trigger.events.map(({ event }) => event.id),
-      };
-    case "source":
-      return { watch, interest_id, kind: "source" };
-    default:
-      return { watch, interest_id, kind: "timer" };
-  }
-};
-
-/** One agent's runtime in one of its communities, for as long as it is a
- * member there. Edits do not replace it: each job reads the agent as it is
- * when the job starts, and the watches are recompiled only when its attention
- * changes. */
-type Runner = {
-  /** Its membership's key. */
-  readonly key: AgentKey;
-  /** The agent there, as custody signs and reads in that community. */
-  readonly member: Membership;
-  /** The partition its community's activity is kept under. */
-  readonly scope: string;
-  /** The registration whose `run` it calls; a new one aborts the in-flight run. */
-  type: RegisteredAgentType | undefined;
-  protectionRevision: number;
-  /** Its type or protection changed since its community was last ready, so
-   * a reload in place no longer holds its custody. */
-  changed?: true;
-  controller: AbortController;
-  /** Events waiting to run in each lane, mentions first; due timers are found
-   * when a run starts instead. */
-  readonly queues: Record<Lane, Job[]>;
-  running: boolean;
-  /** Each lane's runs in the current minute. */
-  readonly rates: Record<Lane, { windowStart: number; admitted: number }>;
-  /** Watches catching up now, whose live events wait in `waiting` until they
-   * have, so the older events come first. */
-  catching: ReadonlySet<string>;
-  readonly waiting: Map<string, { jobs: Job[]; bytes: number }>;
-  /** Failed history streams keep their deadlines across reconnects. */
-  readonly readRetries: Map<
-    string,
-    { object: AttentionObject; delay: number; failure: WatchReadFailure }
-  >;
-  /** Watch jobs released from `waiting`, oldest first, going into the queue
-   * as it has room. */
-  readonly later: Job[];
-  /** Events seen. */
-  readonly seen: Set<string>;
-  /** Events seen in each channel, as many as a reconnect replays of it, so
-   * other channels' traffic cannot push out one a replay sends again. Only the
-   * `SEEN_CHANNELS` most recently active channels are kept. */
-  readonly seenIn: Map<string, Set<string>>;
-  /** Mentions it was given, with their times, kept while a read can find
-   * them again, and seen as long. Any traffic pushes ids out of the seen
-   * sets, which only hold a count, and one pass can read a mention another
-   * gave. */
-  readonly mentioned: Map<string, number>;
-  /** Owner messages plugins delivered as mentions (`deliverMention`), so
-   * each reaches the agent once, and never also as a watch. */
-  readonly delivered: Set<string>;
-  /** Replayed events waiting, oldest first, until the agent has room for the
-   * jobs each makes. */
-  readonly backlog: PendingEvent[];
-  /** A missed event catch-up is still giving out, with delivered and rejected
-   * matches retained while its other watches wait. */
-  fanning?: { id: string; done: ReadonlySet<string> };
-  /** Turns still counted as working, which a change of type waits out. */
-  working: number;
-  /** Its typing pulses, one per conversation it is working in. */
-  readonly typing: Pulses;
-  /** A provider/config transition owns the idle runner and pauses its queue. */
-  transitioning: boolean;
-  /** Watched events whose channel roster is not confirmed yet, by id: they are
-   * matched again once it is (see `RunnerHost.member`). */
-  readonly held: Map<string, PendingEvent>;
-  /** Notes plugins left for its next turn, grouped by channel and targeted root. */
-  readonly notes: Map<
-    string,
-    readonly { text: string; root: string | undefined }[]
-  >;
-  /** Whether native may hold the agent for this copy; true at first, since
-   * native outlives a page reload. */
-  mayHold: boolean;
-  activityClaimed?: boolean;
-  /** Advances each time attention is seen off, which voids queued watch work. */
-  epoch: number;
-  /** Whether a claim has been answered, so `mayHold` is known rather than
-   * assumed. */
-  asked?: boolean;
-  /** Classified watch events not yet queued or dropped, against
-   * CLASSIFY_LIMIT. */
-  classifying: number;
-  /** Classified jobs not yet queued or dropped, by the Interest they go to.
-   * Each holds the queue, rate and Interest room it will take when it
-   * passes, so work admitted later cannot drop it. */
-  readonly classifyingIn: Map<string, number>;
-  /** Lanes running a job now: "mention", or an attention job's Interest. */
-  readonly busy: Set<string>;
-  /** The job each attention lane in `busy` runs, and when it started. */
-  readonly active: Map<string, { job: Job; at: number }>;
-  /** Jobs waiting on their classifier, counted in `classifyingIn`: whether
-   * its result can still queue, and how to give back the queue and Interest
-   * room it holds when it is cancelled. */
-  readonly classifyingJobs: Map<Job, { live(): boolean; release(): void }>;
-  /** The last classified event's release: results queue in arrival order. */
-  classified: Promise<void>;
-  compiled?: {
-    attention: Agent["attention"];
-    watches: readonly CompiledWatch[];
-  };
-};
-
-/** The session's live connection: `since` is when it last connected, and is
- * absent while it is down; `epoch` counts its connects; `start` is when its
- * listener started, from which live events, replay included, are heard. */
-export type Connection = {
-  epoch: number;
-  start: number;
-  since?: number | undefined;
-};
-/** An agent's community while it is live: one object for as long as its
- * session lasts. */
-export type LiveCommunity = {
-  readonly session: Pick<RelaySession, "readRemote" | "live" | "attendPending">;
-  /** Aborts when the session is replaced, so no work outlives it. */
-  readonly controller: AbortController;
-  readonly connection: Connection;
-};
-/** One agent's catch-up, for the community and connect it started under, and
- * for its watches, the attention; any of them changing starts another. The
- * mention pass has no attention: an edit does not change what it reads. */
-type Pass = {
-  attention?: Agent["attention"];
-  community: LiveCommunity;
-  epoch: number;
-  controller: AbortController;
-  done?: boolean;
-  /** When it was done, so a stream live does not cover is read again. */
-  doneAt?: number;
-  failedAt?: number;
-};
-
-/** Since when live events have covered `stream`, or undefined when they do
- * not: it names one channel, whose route is live, and live hears all of its
- * kinds. A tick moves only such a stream's checkpoint, once it was read up to
- * then; any other is read again, or an event live never heard could be
- * passed over. */
-const coveredSince = (stream: Stream, live: ReadonlyMap<string, number>) =>
-  stream.channel !== undefined &&
-  stream.kinds.every((kind) => CHANNEL_KINDS.includes(kind))
-    ? live.get(stream.channel)
-    : undefined;
-
-/** How much of its last window each stream reads again: one live does not
- * cover could still get an event the relay stores late. */
-const overlapOf = (live: ReadonlyMap<string, number>) => (stream: Stream) =>
-  coveredSince(stream, live) === undefined ? POLL_OVERLAP : 0;
-
-/** Never publish the relay's response text or error cause to plugins. */
-function watchReadErrorSummary(error: unknown): string {
-  switch (readErrorKind(error)) {
-    case "denied":
-      return "Channel history access was denied";
-    case "invalid-response":
-      return "The relay returned invalid channel history";
-    case "cancelled":
-      return "The channel history read was interrupted";
-    default:
-      return "Channel history could not be read";
-  }
-}
-
-/** The key of an agent's mention or watch catch-up pass. */
-/** Catch-up lanes, each its own pass: neither mentions nor private mentions
- * wait behind the other's backlog, nor behind watch work. */
-const PASSES = ["mentions", "private", "watches"] as const;
-type PassLane = (typeof PASSES)[number];
-const passOf = (stream: Stream): PassLane =>
-  stream.private ? "private" : stream.mentions ? "mentions" : "watches";
-const passKey = (agent: AgentKey, lane: PassLane) => `${agent}:${lane}`;
-const message = (error: unknown) =>
-  String(error instanceof Error ? error.message : error);
-
-/** An agent's membership in a community, which has a runner of its own. */
-export type RunnerMember = Readonly<{
-  key: AgentKey;
-  pubkey: string;
-  relay: string;
-  type: string;
-  protectionRevision?: number | undefined;
-  /** The partition its community's activity is kept under. */
-  scope: string;
-}>;
-
-/** What the runner needs of its host. Each agent it names is a membership,
- * by its key. */
-export type RunnerHost = RunnerHandleHost & {
-  /** Session controls refresh when this copy gains or loses native custody. */
-  ownershipChanged?(): void;
-  /** A failed watch read set or cleared its retry status. */
-  watchReadFailuresChanged(): void;
-  transitionChanged?(): void;
-  /** The agent, while its community is live to run it in. */
-  ready(key: AgentKey): Agent | undefined;
-  /** Whether the agent's community is reloading in place: it starts nothing
-   * new until ready, but keeps custody and its turn meanwhile. */
-  reloading?(key: AgentKey): boolean;
-  /** The membership's saved Attention, even while it is disconnected. */
-  savedAttention(key: AgentKey): Agent["attention"];
-  /** Whether the agent's own read of DMs its owner cannot read is due: false
-   * while it backs off, undefined when it has none here. */
-  privateMentionsDue?(agent: Agent): boolean | undefined;
-  /** Reads the agent's mentions as itself, failing while any DM they are in
-   * is only partly known. */
-  readPrivateMentions?(
-    agent: Agent,
-    filter: ReadFilter,
-    signal: AbortSignal,
-  ): Promise<readonly RelayEvent[]>;
-  /** Reads as the agent itself what the owner's session cannot, resolving
-   * the channels of what it returns, or undefined when the agent has no read
-   * of its own here. */
-  readAsAgent?(
-    agent: Agent,
-    filter: ReadFilter,
-    signal: AbortSignal,
-  ): Promise<readonly RelayEvent[]> | undefined;
-  /** Whether the event is in a DM only the agent, not its owner, can read. */
-  ownerHidden?(agent: Agent, event: RelayEvent): boolean;
-  /** A profile the agent's community has already read, with no new read. */
-  profile?(agent: Agent, pubkey: string): RelayEvent | undefined;
-  /** Whether the event's channel is a DM between the agent and one other. */
-  dm(agent: Agent, event: RelayEvent): boolean;
-  /** Whether the event came as it would have with no watch keeping channels
-   * live or looking them up; one heard `live`, or read by catch-up. */
-  unattended(agent: Agent, event: RelayEvent, live: boolean): boolean;
-  /** Whether the channel is flat, with no threads: a DM of any size or a
-   * Solo chat. */
-  flat(agent: Agent, channelId: string): boolean;
-  /** Its community, while live. */
-  community(agent: Agent): LiveCommunity | undefined;
-  /** Arms saved composer follow-ups behind these exact interrupted requests. */
-  resumeFollowUps?(agent: Agent, turns: Readonly<Record<string, string>>): void;
-  abandonFollowUps?(
-    agent: Agent,
-    turns: Readonly<Record<string, string>>,
-  ): void;
-  /** Every saved record, whose watches' catch-up progress is kept. */
-  records(): readonly AgentRecord[];
-  /** Catch-up progress, as saved. */
-  checkpoints: {
-    read(): Readonly<Record<string, Checkpoint>>;
-    /** Throws when storage refuses it. */
-    write(checkpoints: Readonly<Record<string, Checkpoint>>): void;
-  };
-  /** Mention turns working when the page went away, as saved. */
-  interrupted: {
-    read(): Interrupted;
-    /** Saves the agent's turns. Rejects when storage refuses it. */
-    write(key: AgentKey, turns: InterruptedTurns): Promise<void>;
-    /** This copy began or stopped holding an agent with saved turns. */
-    changed(): void;
-  };
-  /** The partition its community's activity is kept under, while live. */
-  scope(agent: Agent): string | undefined;
-  /** Whether plugins have finished starting. */
-  pluginsSettled(): boolean;
-  /** The relay head of `slug` in its attention set, when its attention is on
-   * the relay. */
-  revision?(key: AgentKey, slug: string): string | undefined;
-  /** Whether a change other than timer progress is waiting or saving. Its
-   * timers wait for it, since it may rearm, restart or remove one. */
-  changing(key: AgentKey): boolean;
-  /** Its timers' run state, with progress still being saved. */
-  timers(key: AgentKey): Readonly<Record<string, TimerState>>;
-  /** Saves a timer pass's progress. Its timers see it at once, and it stays
-   * in memory even if the save fails, so a timer does not run again at once. */
-  progress(key: AgentKey, progress: TimerProgress): void;
-  /** The team sections of its prompt; empty without a team. */
-  team(key: AgentKey): string;
-  /** When the agent runs on a model route for this turn, given the owner's
-   * `pick` for it: what chooses the model and effort of a turn it starts. */
-  route?(
-    agent: Agent,
-    type: RegisteredAgentType,
-    trigger: Trigger,
-    place: SessionPlace | undefined,
-    pick: Readonly<{ model?: string; effort?: string }>,
-    signal: AbortSignal,
-  ): Promise<((signal: AbortSignal) => Promise<RoutedPick>) | undefined>;
-  /** What its next run starts with, from this device's storage only. */
-  start(agent: Agent): Start<unknown> | Promise<Start<unknown>>;
-  prepareSession?(
-    agent: Agent,
-    type: RegisteredAgentType,
-    trigger: Trigger,
-    placement: Readonly<{
-      source: AgentSessionSource;
-      conversation: AgentSessionSource;
-    }>,
-    signal: AbortSignal,
-  ): Promise<
-    | Readonly<{
-        session: AgentSessionAssociation;
-        context?: string;
-        acknowledged(): void;
-      }>
-    | undefined
-  >;
-  /** Where a plugin places this top-level mention's reply; see
-   * `Agents.registerMentionPlacement`. */
-  placeMention?(
-    agent: Agent,
-    channel: string,
-    event: RelayEvent,
-    signal: AbortSignal,
-  ): Promise<import("./mention-placement").PlacedMention>;
-  mentionContext?(
-    agent: Agent,
-    channel: string,
-    event: RelayEvent,
-  ): string | undefined;
-  routeConversation?(
-    agent: Agent,
-    type: RegisteredAgentType,
-    trigger: Extract<Trigger, { type: "mention" | "plugin" | "attention" }>,
-    placement: Readonly<{
-      source: AgentSessionSource;
-      conversation: AgentSessionSource;
-    }>,
-    signal: AbortSignal,
-    nativePlacement?: true,
-    pinNativePlacement?: () => Promise<void> | undefined,
-  ): ReturnType<NonNullable<import("./types").Delivery["routeConversation"]>>;
-  /** The decisions service that runs classifiers, where there is one. */
-  decisions(): Decisions | undefined;
-  /** The event's surroundings for the classifier. */
-  context(agent: Agent, event: RelayEvent): Promise<ClassifierContext>;
-  /** A person's name as the agent's community shows it. */
-  displayName(agent: Agent, pubkey: string): string | null;
-  /** Signs, reads and claims as each agent; absent where agents cannot run. */
-  custody:
-    | (NonNullable<RunnerHandleHost["custody"]> &
-        Pick<AgentsNative, "claim" | "release">)
-    | undefined;
-  /** This device's view of each agent's work. */
-  activity: LocalAgentActivity;
-  /** Whether a mention in `channel` continues the agent's owner's Solo chat,
-   * so its turn answers, and shows typing, at channel top level. */
-  soloChat(
-    agent: Agent,
-    channel: string,
-    signal: AbortSignal,
-  ): Promise<boolean>;
-  /** Whether the channel's turns are at its top level (a Solo chat), when
-   * its community knows the channel's kind now; undefined when it doesn't. */
-  flatChannel?(agent: Agent, channel: string): boolean | undefined;
-  woke?(
-    key: AgentKey,
-    object: AttentionObject,
-    events?: readonly RelayEvent[],
-  ): void;
-  /** A run of the agent ended, with everything it handed to `workingUntil`. */
-  finished(key: AgentKey): void;
-  /** A harness's title for the conversation a mention started; may name a Solo chat. */
-  named(agent: Agent, event: RelayEvent, title: string): void;
-};
+import type {
+  Job,
+  Runner,
+  Pass,
+  LiveCommunity,
+  Connection,
+  RunnerHost,
+  RunnerMember,
+  MentionDelivery,
+  WakeOutcome,
+  WakeDropReason,
+  CompiledWatch,
+  Lane,
+  WatchTrigger,
+  CatchUpTrigger,
+  SourceTrigger,
+  Heard,
+} from "./runner-types";
+import {
+  remember,
+  type PassLane,
+  passKey,
+  PASSES,
+  streamOf,
+  bounded,
+  interestOf,
+  classifications,
+  passOf,
+  coveredSince,
+  overlapOf,
+  watchReadErrorSummary,
+  sizeOf,
+  statusKnown,
+  addressed,
+  timerWakeId,
+  summary,
+  laneOf,
+  conversationWake,
+  pickFor,
+  withNotes,
+  standalone,
+  message,
+} from "./runner-helpers";
+import {
+  BACKLOG_LIMIT,
+  SEEN_CHANNELS,
+  INTEREST_LIMIT,
+  RATE_WINDOW_MS,
+  QUEUE_LIMIT,
+  RATE_LIMIT,
+  CLASSIFY_LIMIT,
+  MISSED_MENTION_MAX_AGE,
+  HELD_LIMIT,
+  CATCH_UP_RETRY_MS,
+  CATCH_UP_POLL_MS,
+  CATCH_UP_POLL_LAG,
+  CATCH_UP_RETRY_BASE_MAX_MS,
+  CATCH_UP_BATCH,
+  CATCH_UP_WAIT_MS,
+  CATCH_UP_BATCH_CHARS,
+  WAITING_LIMIT,
+  WAITING_BYTES,
+  INTEREST_LANES,
+  TIMEOUT_LIMIT_MS,
+} from "./runner-limits";
+export { TIMEOUT_LIMIT_MS } from "./runner-limits";
+export type { MentionDelivery } from "./runner-types";
+export type { Connection } from "./runner-types";
+export type { LiveCommunity } from "./runner-types";
+export type { RunnerMember } from "./runner-types";
+export type { RunnerHost } from "./runner-types";
 
 export class AgentRunners {
   /** Whether each event catch-up read may address its agent, as `unattended`
@@ -4828,40 +4210,4 @@ export class AgentRunners {
   private require() {
     return requireCustody(this.host);
   }
-}
-
-/** Runs a standalone turn with a signal that also aborts
- * STANDALONE_DEADLINE_MS after it starts, so the deadline covers the
- * harness's readiness wait as well as the turn. */
-async function standalone<T>(
-  lifetime: AbortSignal,
-  turn: (signal: AbortSignal) => Promise<T>,
-) {
-  const deadline = new AbortController();
-  const timer = setTimeout(
-    () =>
-      deadline.abort(
-        new Error(
-          `The turn ran past its ${STANDALONE_DEADLINE_MS / 1000}s deadline and was stopped`,
-        ),
-      ),
-    STANDALONE_DEADLINE_MS,
-  );
-  try {
-    return await turn(AbortSignal.any([lifetime, deadline.signal]));
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** Resolves once the selected provider's status is not `checking`. */
-function statusKnown(decisions: Decisions): Promise<void> {
-  if (decisions.status() !== "checking") return Promise.resolve();
-  return new Promise((resolve) => {
-    const stop = decisions.subscribe(() => {
-      if (decisions.status() === "checking") return;
-      stop();
-      resolve();
-    });
-  });
 }
