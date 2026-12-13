@@ -9,7 +9,7 @@
 // (Attention turned off) self-hosted agents show no Attention tab;
 // their watches and timers still run on the server.
 
-import { whileVisible } from "./visible.js";
+import { watchOrPoll, whileVisible } from "./visible.js";
 import { createWaiting } from "./waiting.js";
 
 export const relative = (at) => {
@@ -128,7 +128,20 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
       listeners.add(listener);
       if (listeners.size === 1) {
         void refresh();
-        stopPolling = whileVisible(refresh, 10000);
+        // Re-read when buzz-host says this agent's Attention changed (a
+        // 10 s poll on a buzz-host that doesn't push); redraw each minute
+        // so "3m ago" moves on between changes.
+        const stopWatch = watchOrPoll(client, {
+          topics: ["attention"],
+          pubkey,
+          refresh,
+          everyMs: 10000,
+        });
+        const stopClock = whileVisible(changedSince, 60_000);
+        stopPolling = () => {
+          stopWatch();
+          stopClock();
+        };
       }
       return () => {
         listeners.delete(listener);

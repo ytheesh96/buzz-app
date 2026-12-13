@@ -20,6 +20,12 @@ const CLOSED = "Connection to buzz-host closed";
 /** A refused or unanswered connection: nothing to sign in to. */
 export const NOT_ANSWERING_MESSAGE =
   "Nothing answered at this address. Is buzz-host running there?";
+/** A subscribed socket that sends nothing (not even its heartbeat) for this
+ * many heartbeats is dead. */
+const MISSED_HEARTBEATS = 2.5;
+const DEFAULT_HEARTBEAT_MS = 30_000;
+/** Waits before connecting again after a subscribed socket closed. */
+const RESUBSCRIBE_BACKOFF_MS = [1_000, 5_000, 15_000, 30_000, 60_000];
 
 export const NO_ROUTE_MESSAGE =
   "No reachable WebSocket route configured for this machine yet.";
@@ -42,6 +48,25 @@ export type MachineConnectionState = Readonly<{
   session: MachineSession | null;
 }>;
 
+/**
+ * Server push (buzz-host `events.subscribe`): `change` says what changed, for
+ * the subscriber to read again; `resync` asks for a full read (a new
+ * subscription: first connect or a reconnect, when changes may have been
+ * missed).
+ */
+export type MachineEvent =
+  | Readonly<{ type: "change"; topic: string; pubkey?: string }>
+  | Readonly<{ type: "resync" }>;
+
+/** Whether this machine pushes changes: `live` means its subscribers can stop
+ * polling; `unsupported` is an older buzz-host. */
+export type MachinePushState =
+  | "off"
+  | "subscribing"
+  | "live"
+  | "unsupported"
+  | "down";
+
 export type MachineCallOptions = Readonly<{
   signal?: AbortSignal | undefined;
   timeoutMs?: number | undefined;
@@ -58,6 +83,10 @@ export type MachineConnection = Readonly<{
    * if that one is reachable again. */
   openBestRoute(): Promise<void>;
   snapshot(): MachineConnectionState;
+  /** Server push: `listener` hears each event while subscribed. The first
+   * subscriber opens the connection and keeps it open. */
+  subscribeEvents(listener: (event: MachineEvent) => void): () => void;
+  pushState(): MachinePushState;
   close(): void;
 }>;
 
@@ -99,6 +128,8 @@ type MachineSocket = {
   /** What `auth` answered, for a machine with a token. */
   auth: Record<string, unknown> | undefined;
   onClosed: (() => void) | undefined;
+  /** A frame with no id: buzz-host's server push. */
+  onEvent: ((name: string, data: unknown) => void) | undefined;
   call(
     method: string,
     params: Record<string, unknown>,
@@ -146,6 +177,7 @@ function dial(
       heardAt: Date.now(),
       auth: undefined,
       onClosed: undefined,
+      onEvent: undefined,
       call(method, params, { signal: caller, timeoutMs = CALL_TIMEOUT_MS }) {
         if (caller?.aborted) return Promise.reject(abortError());
         if (socket.closed) return Promise.reject(new Error(CLOSED));
@@ -197,10 +229,20 @@ function dial(
 
     ws.onmessage = (event) => {
       socket.heardAt = Date.now();
-      let message: { id?: unknown; result?: unknown; error?: unknown };
+      let message: {
+        id?: unknown;
+        result?: unknown;
+        error?: unknown;
+        event?: unknown;
+        data?: unknown;
+      };
       try {
         message = JSON.parse(String(event.data));
       } catch {
+        return;
+      }
+      if (typeof message?.event === "string" && message.id === undefined) {
+        socket.onEvent?.(message.event, message.data);
         return;
       }
       const entry =
@@ -268,6 +310,147 @@ export function connectMachine(
 
   const live = () => (socket?.closed === false ? socket : undefined);
 
+  // ----- Server push -----
+  // The first subscriber subscribes the socket in use, and every socket that
+  // takes over later; each new subscription starts with a `resync`, so changes
+  // missed while disconnected are read again. A subscribed socket that goes
+  // quiet for longer than its heartbeat allows is closed, and a closed one is
+  // replaced (with backoff, and only while the window is shown).
+  const eventListeners = new Set<(event: MachineEvent) => void>();
+  let push: MachinePushState = "off";
+  let subscribedOn: MachineSocket | undefined;
+  let heartbeatMs = DEFAULT_HEARTBEAT_MS;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let stopWaitingToShow: (() => void) | undefined;
+  let failures = 0;
+
+  const setPush = (next: MachinePushState) => {
+    if (push === next) return;
+    push = next;
+    onState?.();
+  };
+
+  const dispatch = (event: MachineEvent) => {
+    for (const listener of [...eventListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // One subscriber's failure is not the others'.
+      }
+    }
+  };
+
+  const hidden = () =>
+    typeof document !== "undefined" && document.visibilityState === "hidden";
+
+  const stopRetrying = () => {
+    clearTimeout(retry);
+    retry = undefined;
+    stopWaitingToShow?.();
+    stopWaitingToShow = undefined;
+  };
+
+  const armWatchdog = () => {
+    clearTimeout(watchdog);
+    watchdog = undefined;
+    const on = subscribedOn;
+    if (!on || push !== "live") return;
+    const limit = heartbeatMs * MISSED_HEARTBEATS;
+    watchdog = setTimeout(
+      () => {
+        if (on !== subscribedOn) return;
+        if (Date.now() - on.heardAt >= limit) on.close();
+        else armWatchdog();
+      },
+      Math.max(1_000, on.heardAt + limit - Date.now()),
+    );
+  };
+
+  const resubscribe = () => {
+    if (!eventListeners.size || ended.signal.aborted) return;
+    open().then(
+      (on) => void subscribeOn(on),
+      () => pushLost(),
+    );
+  };
+
+  const scheduleResubscribe = () => {
+    if (retry || stopWaitingToShow) return;
+    const wait =
+      RESUBSCRIBE_BACKOFF_MS[
+        Math.min(failures, RESUBSCRIBE_BACKOFF_MS.length - 1)
+      ] ?? DEFAULT_HEARTBEAT_MS;
+    failures += 1;
+    retry = setTimeout(() => {
+      retry = undefined;
+      if (!eventListeners.size || ended.signal.aborted) return;
+      if (!hidden()) return resubscribe();
+      // A hidden window reconnects when it is shown again.
+      const shown = () => {
+        if (hidden()) return;
+        stopRetrying();
+        resubscribe();
+      };
+      document.addEventListener("visibilitychange", shown);
+      stopWaitingToShow = () =>
+        document.removeEventListener("visibilitychange", shown);
+    }, wait);
+  };
+
+  /** The subscribed socket closed or failed. */
+  const pushLost = () => {
+    clearTimeout(watchdog);
+    watchdog = undefined;
+    subscribedOn = undefined;
+    if (!eventListeners.size || ended.signal.aborted) return setPush("off");
+    // An older buzz-host: subscribing again waits for the next connection
+    // something else opens (its subscribers poll meanwhile).
+    if (push === "unsupported") return;
+    setPush("down");
+    scheduleResubscribe();
+  };
+
+  const subscribeOn = async (on: MachineSocket) => {
+    if (subscribedOn === on || on.closed || !eventListeners.size) return;
+    if (ended.signal.aborted) return;
+    subscribedOn = on;
+    on.onEvent = (name, data) => {
+      if (on !== subscribedOn || name !== "host.changed") return;
+      const change = data as { topic?: unknown; pubkey?: unknown } | null;
+      if (typeof change?.topic !== "string") return;
+      dispatch({
+        type: "change",
+        topic: change.topic,
+        ...(typeof change.pubkey === "string"
+          ? { pubkey: change.pubkey.toLowerCase() }
+          : {}),
+      });
+    };
+    setPush("subscribing");
+    try {
+      const result = (await on.call(
+        "events.subscribe",
+        {},
+        { timeoutMs: AUTH_TIMEOUT_MS },
+      )) as { heartbeatMs?: unknown } | null;
+      if (on !== subscribedOn) return;
+      heartbeatMs =
+        typeof result?.heartbeatMs === "number" && result.heartbeatMs > 0
+          ? result.heartbeatMs
+          : DEFAULT_HEARTBEAT_MS;
+      failures = 0;
+      setPush("live");
+      armWatchdog();
+      dispatch({ type: "resync" });
+    } catch (error) {
+      if (on !== subscribedOn) return;
+      // buzz-host answered: it has no events.subscribe (or refused it).
+      if (error instanceof MachineRpcError) return setPush("unsupported");
+      pushLost();
+    }
+  };
+
   const adopt = (
     next: MachineSocket,
     route: { url: string; routeType: MachineRouteType },
@@ -275,6 +458,7 @@ export function connectMachine(
     const previous = live();
     socket = next;
     next.onClosed = () => {
+      if (subscribedOn === next) pushLost();
       if (socket !== next) return;
       socket = undefined;
       set({ status: "idle" });
@@ -298,6 +482,7 @@ export function connectMachine(
     });
     // Requests already on the old route finish there.
     previous?.closeWhenIdle();
+    if (eventListeners.size) void subscribeOn(next);
     return next;
   };
 
@@ -390,8 +575,34 @@ export function connectMachine(
       }
     },
     snapshot: () => state,
+    subscribeEvents(listener) {
+      eventListeners.add(listener);
+      if (eventListeners.size === 1) {
+        failures = 0;
+        resubscribe();
+      }
+      return () => {
+        if (!eventListeners.delete(listener) || eventListeners.size) return;
+        const on = subscribedOn;
+        const wasLive = push === "live";
+        subscribedOn = undefined;
+        clearTimeout(watchdog);
+        watchdog = undefined;
+        stopRetrying();
+        setPush("off");
+        if (on && wasLive && !on.closed)
+          void on
+            .call("events.unsubscribe", {}, { timeoutMs: QUIET_ANSWER_MS })
+            .catch(() => {});
+      };
+    },
+    pushState: () => push,
     close() {
       ended.abort();
+      clearTimeout(watchdog);
+      stopRetrying();
+      eventListeners.clear();
+      subscribedOn = undefined;
       socket?.close();
       socket = undefined;
     },
@@ -429,6 +640,11 @@ export function machineConnection(machine: MachineTarget): MachineConnection {
   });
   shared.set(id, { key, connection });
   return connection;
+}
+
+/** Whether the machine's shared connection pushes changes now. */
+export function machinePushState(machineId: string): MachinePushState {
+  return shared.get(machineId)?.connection.pushState() ?? "off";
 }
 
 export function machineConnectionState(

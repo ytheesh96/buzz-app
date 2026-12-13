@@ -716,3 +716,55 @@ test("rendered worker chat: the agent opens its profile, the task and chat name 
     .dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   assert.deepEqual(parents, ["dm"]);
 });
+
+test("source: with server push, a chat on screen reads on each pushed task change and runs no poll", async () => {
+  const timers = fakeTimers();
+  const state = { tasks: [task()] };
+  const client = stubClient(state);
+  const watches = [];
+  client.watch = (options) => {
+    watches.push(options);
+    return () => watches.splice(watches.indexOf(options), 1);
+  };
+  client.pushes = () => true;
+  const lines = createDelegationLines({
+    React: { createElement: () => null },
+    client,
+    openChat: () => false,
+    canOpenChat: () => false,
+    notice: () => null,
+    timers,
+  });
+  const session = sessionWith([
+    { id: "dm", members: [HEX("a"), GIRAFFE.pubkey] },
+  ]);
+  const dm = { session, channelId: "dm" };
+  const off = lines.source.subscribe(dm, () => {});
+  await settle();
+  assert.deepEqual(
+    lines.source.items(dm).map((i) => i.id),
+    ["t1:start"],
+  );
+  assert.deepEqual(
+    timers.polls(),
+    [],
+    "a live task polls nothing when its host pushes",
+  );
+  assert.ok(watches.some((w) => w.topics.includes("orchestrator")));
+
+  // The task ends on the host: the pushed change reads the finish line.
+  state.tasks = [task({ status: "completed", endedAt: NOW })];
+  for (const w of watches.filter((w) => w.topics.includes("orchestrator")))
+    w.refresh();
+  await settle();
+  assert.deepEqual(
+    lines.source.items(dm).map((i) => i.id),
+    ["t1:start", "t1:end"],
+  );
+  off();
+  assert.equal(
+    watches.filter((w) => w.topics.includes("orchestrator")).length,
+    0,
+    "the watch ends with the chat",
+  );
+});

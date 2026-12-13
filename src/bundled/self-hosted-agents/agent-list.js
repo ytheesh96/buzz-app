@@ -1,8 +1,9 @@
 // One list of every agent on every saved machine, shared by the plugins that
 // read it (Orchestrator's delegation lines, Viewport's desktop previews and
 // this plugin's agent-record sync), so they don't each call `list` on every
-// machine. It polls only while someone subscribes with `everyMs`, and only
-// while the window is visible.
+// machine. While someone subscribes with `everyMs` it reads again whenever
+// buzz-host pushes an agent change, and polls (only while the window is
+// visible; at most once a minute with server push) a machine that doesn't.
 
 import { onVisibility, pageVisible, whileVisible } from "./visible.js";
 
@@ -22,6 +23,8 @@ export function createAgentList({
   timers = globalThis,
   clock = () => Date.now(),
   retryMs = RETRY_MS,
+  // Server push (the client's `watch`): `watch({topics, refresh, fallbackMs})` → stop.
+  watch,
 }) {
   let result = null;
   let loadedAt = -Infinity;
@@ -107,14 +110,23 @@ export function createAgentList({
     stopPolling?.();
     stopPolling = null;
     pollingEvery = every;
-    if (Number.isFinite(every))
-      // A tick skips the load only when another reader loaded in its
-      // second half, so a poll never lands on a list exactly `every` old.
-      stopPolling = whileVisible(
-        () => quiet(read({ maxAgeMs: every / 2 })),
-        every,
-        timers,
-      );
+    if (!Number.isFinite(every)) return;
+    if (watch) {
+      // Pushed: a change (or a resync after reconnecting) reads at once.
+      stopPolling = watch({
+        topics: ["agents"],
+        refresh: () => quiet(read({ maxAgeMs: 0 })),
+        fallbackMs: every,
+      });
+      return;
+    }
+    // A tick skips the load only when another reader loaded in its
+    // second half, so a poll never lands on a list exactly `every` old.
+    stopPolling = whileVisible(
+      () => quiet(read({ maxAgeMs: every / 2 })),
+      every,
+      timers,
+    );
   }
 
   return {
@@ -163,6 +175,7 @@ export function createAgentList({
 /** A list that loads through `client.call("list", …, { allMachines })`. */
 export function agentListFromClient(client, options = {}) {
   return createAgentList({
+    ...(typeof client.watch === "function" ? { watch: client.watch } : {}),
     ...options,
     load: () =>
       client.call(

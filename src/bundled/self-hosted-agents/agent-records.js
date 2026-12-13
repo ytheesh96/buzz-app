@@ -152,6 +152,7 @@ export function createAgentRecordSync({
   let timer = null;
   let stopInterval = null;
   let unsubscribe = () => {};
+  let stopPush = () => {};
   let lastReady = "";
   let saved = false;
 
@@ -285,11 +286,22 @@ export function createAgentRecordSync({
       unsubscribe = relay?.subscribe?.(onRelay) ?? (() => {});
       onRelay();
       stopInterval = whileVisible(() => void run(), intervalMs);
+      // An agent changed on a machine (from anywhere): a pass on a fresh list.
+      stopPush =
+        client.watch?.({
+          topics: ["agents"],
+          refresh: () => {
+            saved = true;
+            request(SAVE_DELAY_MS);
+          },
+          fallbackMs: Number.POSITIVE_INFINITY,
+        }) ?? (() => {});
     },
     stop() {
       stopped = true;
       clearTimeout(timer);
       stopInterval?.();
+      stopPush();
       unsubscribe();
     },
   };

@@ -28,6 +28,8 @@ export const CLIENT_FACADE_METHODS = Object.freeze([
   "subscribe",
   "tryMachine",
   "reconnect",
+  "watch",
+  "pushes",
 ]);
 
 function disabledError() {
@@ -45,7 +47,24 @@ export function createClientService(client) {
     if (closed) return Promise.reject(disabledError());
     return client.call(method, params, options);
   };
-  const list = agentListFromClient({ call });
+  /** Server push watches still running, stopped with the service. */
+  const watches = new Set();
+  const watch = (options) => {
+    if (closed || typeof client.watch !== "function") return () => {};
+    const stop = client.watch(options);
+    const end = () => {
+      if (!watches.delete(end)) return;
+      stop();
+    };
+    watches.add(end);
+    return end;
+  };
+  const pushes = (options) =>
+    !closed && typeof client.pushes === "function" && client.pushes(options);
+  const list = agentListFromClient({
+    call,
+    ...(typeof client.watch === "function" ? { watch, pushes } : {}),
+  });
   const service = Object.freeze({
     agents: Object.freeze({
       read: (options) => list.read(options),
@@ -71,6 +90,8 @@ export function createClientService(client) {
       if (closed) return Promise.reject(disabledError());
       return client.reconnect(machineId);
     },
+    watch,
+    pushes,
   });
   return {
     service,
@@ -80,6 +101,7 @@ export function createClientService(client) {
     close() {
       if (closed) return;
       closed = true;
+      for (const end of [...watches]) end();
       list.close();
       client.close();
     },
