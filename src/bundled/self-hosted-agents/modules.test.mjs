@@ -920,7 +920,7 @@ function findElement(node, match) {
   return undefined;
 }
 
-test("desktop popup: the side pane posts into the turn's own scope, or the owner's DM", (t) => {
+test("desktop popup: the side pane posts into the turn's own scope, or the owner's DM", async (t) => {
   const pk = "a".repeat(64);
   const viewer = "b".repeat(64);
   const stub = {
@@ -953,9 +953,15 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
       }),
     },
   };
+  const calls = [];
   const desktop = createDesktop({
     React,
-    client: { call: async () => ({}) },
+    client: {
+      call: async (method, params) => {
+        calls.push([method, params]);
+        return {};
+      },
+    },
     ctx: {
       effect: () => {},
       conversation: { ui: { Chat, ReviewViewer } },
@@ -988,12 +994,29 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
     [chat.type, chat.props.channelId, chat.props.threadRootId],
     [Chat, "chan", "root"],
   );
-  assert.ok(
-    findElement(
-      shown.props.actions,
-      (n) => n.props?.["aria-label"] === "Stop the agent's turn",
-    ),
+  const stopTurn = findElement(
+    shown.props.actions,
+    (n) => n.props?.["aria-label"] === "Stop the agent's turn",
   );
+  assert.ok(stopTurn);
+  // Named for what it stops: a bare "Stop" beside "Take over" read as
+  // stopping the desktop.
+  assert.deepEqual(stopTurn.props.children, ["Stop turn"]);
+  await stopTurn.props.onClick();
+  assert.deepEqual(calls.at(-1), [
+    "interrupt",
+    { pubkey: pk, channelId: "chan", threadRootId: "root" },
+  ]);
+  const stopDesktop = findElement(
+    shown.props.actions,
+    (n) => n.props?.["aria-label"] === "Stop the desktop",
+  );
+  assert.deepEqual(stopDesktop.props.children, ["Stop desktop"]);
+  await stopDesktop.props.onClick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls.at(-1), ["desktop.stop", { pubkey: pk }]);
+  // Stopping the desktop closes its popup.
+  assert.equal(desktop.DesktopPopupHost(), null);
 
   // From a Solo chat's top-level turn: the pane posts at the top level.
   desktop.openDesktop(pk, { turn: { channelId: "solo", threadRootId: "" } });
@@ -1001,9 +1024,16 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
   assert.equal(paneContent(shown.props.aside).props.channelId, "solo");
   assert.equal(paneContent(shown.props.aside).props.threadRootId, undefined);
 
-  // From the Desktop tab: no turn, so the owner's one-to-one DM and no Stop.
+  // From the Desktop tab: no turn, so the owner's one-to-one DM and no
+  // Stop turn, but Stop desktop.
   desktop.openDesktop(pk);
   shown = render();
+  assert.ok(
+    findElement(
+      shown.props.actions,
+      (n) => n.props?.["aria-label"] === "Stop the desktop",
+    ),
+  );
   assert.equal(paneContent(shown.props.aside).props.channelId, "dm");
   assert.equal(paneContent(shown.props.aside).props.threadRootId, undefined);
   assert.equal(

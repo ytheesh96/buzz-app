@@ -416,6 +416,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
     const [paneOpen, setPaneOpen] = React.useState(true);
     const [stopping, setStopping] = React.useState(false);
     const [stopError, setStopError] = React.useState("");
+    const [stoppingDesktop, setStoppingDesktop] = React.useState(false);
     const relay = relaySnapshot();
     const session = relay?.session;
     const scope = relay?.scope ?? session?.scope;
@@ -459,6 +460,22 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
         setStopError(String(e.message ?? e));
       } finally {
         setStopping(false);
+      }
+    };
+
+    // Stops the desktop itself (Xfce, its browser and apps), not the turn; it
+    // starts again the next time the agent uses it.
+    const stopDesktop = async () => {
+      setStoppingDesktop(true);
+      setStopError("");
+      try {
+        viewer.disconnect();
+        await client.call("desktop.stop", { pubkey }, { timeoutMs: 30000 });
+        close?.();
+      } catch (e) {
+        setStopError(String(e.message ?? e));
+      } finally {
+        setStoppingDesktop(false);
       }
     };
 
@@ -517,6 +534,8 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
               },
               view.busy === "take" ? "Taking over…" : "Take over",
             )),
+      // Two different stops, each named for what it stops: a bare "Stop" here
+      // read as stopping the desktop, but only ended the agent's turn.
       turn &&
         h(
           Btn,
@@ -527,8 +546,19 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
             onClick: stop,
             "aria-label": "Stop the agent's turn",
           },
-          stopping ? "Stopping…" : "Stop",
+          stopping ? "Stopping…" : "Stop turn",
         ),
+      h(
+        Btn,
+        {
+          size: "sm",
+          variant: "ghost",
+          disabled: stoppingDesktop || working,
+          onClick: () => void stopDesktop(),
+          "aria-label": "Stop the desktop",
+        },
+        stoppingDesktop ? "Stopping desktop…" : "Stop desktop",
+      ),
     );
 
     const stage = h(
@@ -1199,7 +1229,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
                 onClick: stop,
                 "aria-label": "Stop the agent's turn",
               },
-              stopping ? "Stopping…" : "Stop",
+              stopping ? "Stopping…" : "Stop turn",
             ),
         ),
         error && h(Note, { tone: "error" }, error),
