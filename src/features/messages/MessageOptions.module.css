@@ -11,6 +11,17 @@
   gap: var(--space-1h);
 }
 
+/* Labels are at most 40 characters, but a narrow pane (a thread panel, a
+   small window) can still be narrower than one: let a long label wrap
+   inside its button instead of running past the message's edge. */
+.row > button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
 .check {
+  flex-shrink: 0;
   margin-inline-end: var(--space-half);
 }
