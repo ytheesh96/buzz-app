@@ -790,6 +790,8 @@ export function MachinesPage({
             ? { pairing: dialog.pairing }
             : {})}
           onClose={() => setDialog(undefined)}
+          // Hosting here was turned on instead: show its progress.
+          onUseThisComputer={() => select(centerId)}
         />
       )}
       {dialog?.kind === "remove" && (

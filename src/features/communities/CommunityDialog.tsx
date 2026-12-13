@@ -11,7 +11,12 @@ import { communityRequest, inspectProfile, type CommunityInfo } from "./api";
 import type { Communities, PersonalProfile } from "./service";
 import { canSaveProfile, ProfileFields, profilesEqual } from "./ProfileFields";
 import { communityDestination } from "./destination";
-import { parsePastedInvite, pastedInviteError } from "./invite-link";
+import { communityInputError, parsePastedInvite } from "./invite-link";
+import {
+  COMMUNITY_FIELD_EXAMPLE,
+  COMMUNITY_FIELD_LABEL,
+  JOIN_COMMUNITY_TITLE,
+} from "../identity/CommunityUrlField";
 import type { JoinForm } from "./invite-intent";
 import { nativeIdentityEnabled } from "../identity/service";
 import { isTransientFailure, readErrorKind } from "../relay/errors";
@@ -292,10 +297,7 @@ export function CommunityDialog({
     if (step === "destination") {
       await work(async (signal) => {
         const entered = parsePastedInvite(url);
-        if (!entered)
-          throw new Error(
-            pastedInviteError(url, "Enter a community address or invite link."),
-          );
+        if (!entered) throw new Error(communityInputError(url));
         const next = communityDestination(entered.community);
         // A pasted invite link carries its code the way an opened invite does.
         // This submission uses it directly; the state serves later retries.
@@ -552,7 +554,7 @@ export function CommunityDialog({
             ? "Your profile"
             : connectionFrom
               ? "Edit connection"
-              : "Join a community"
+              : JOIN_COMMUNITY_TITLE
       }
     >
       <form
@@ -579,12 +581,12 @@ export function CommunityDialog({
             ) : (
               step === "destination" && (
                 <Field
-                  label="Community URL"
+                  label={COMMUNITY_FIELD_LABEL}
                   error={(!explained && error) || undefined}
                   description={
                     connectionFrom
                       ? undefined
-                      : "Paste your community link. Continue shares your Buzz identity with the community so you can preview it before joining."
+                      : `${COMMUNITY_FIELD_EXAMPLE} Continue shares your Buzz identity with the community so you can preview it before joining.`
                   }
                 >
                   <Input
@@ -594,7 +596,7 @@ export function CommunityDialog({
                     autoComplete="url"
                     autoCapitalize="none"
                     spellCheck={false}
-                    placeholder="wss://communities.buzz.xyz"
+                    placeholder="Paste a link or address"
                     maxLength={2048}
                     disabled={busy}
                     value={url}

@@ -1,7 +1,11 @@
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import type { OwnedCommunity } from "./builderlab-account";
-import { CommunityUrlField } from "./CommunityUrlField";
+import {
+  CommunityUrlField,
+  JOIN_COMMUNITY_INTRO,
+  JOIN_COMMUNITY_TITLE,
+} from "./CommunityUrlField";
 import { OnboardingScreen } from "./OnboardingScreen";
 import { SignedInAs } from "./SignedInAs";
 
@@ -21,6 +25,7 @@ export function JoinCommunity({
   viewer,
   name,
   onSwitchAccount,
+  switchAccountLabel = "Use a different account",
 }: {
   url: string;
   onUrlChange: (url: string) => void;
@@ -35,8 +40,10 @@ export function JoinCommunity({
   name?: string | undefined;
   /** Leaves for another account, for someone who expected their communities here. */
   onSwitchAccount?: (() => void) | undefined;
+  switchAccountLabel?: string | undefined;
 }) {
-  // The in-app Connect to a community landing's layout (CommunityLanding).
+  // Also the in-app landing (CommunityLanding), so every first "Join a
+  // community" looks and behaves the same.
   return (
     <OnboardingScreen
       labelledBy="welcome-title"
@@ -47,10 +54,10 @@ export function JoinCommunity({
             tabIndex={-1}
             className="text-heading text-standard"
           >
-            Connect to a community
+            {JOIN_COMMUNITY_TITLE}
           </h1>
           <p className="m-0 text-body text-subtle">
-            Communities are where you work with people and agents.
+            {JOIN_COMMUNITY_INTRO}
             {onCreate ? " Join an existing one or create your own." : ""}
           </p>
           {viewer && (
@@ -69,7 +76,7 @@ export function JoinCommunity({
                         variant="link"
                         onClick={onSwitchAccount}
                       >
-                        Use a different account
+                        {switchAccountLabel}
                       </Button>
                     </>
                   )

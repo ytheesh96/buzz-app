@@ -61,7 +61,11 @@ import {
   type OwnedCommunity,
   seededAccount,
 } from "./builderlab-account";
-import { CommunityUrlField } from "./CommunityUrlField";
+import {
+  CommunityUrlField,
+  JOIN_COMMUNITY_INTRO,
+  JOIN_COMMUNITY_TITLE,
+} from "./CommunityUrlField";
 import { ConnectChoice } from "./ConnectChoice";
 import { FindAccount } from "./FindAccount";
 import { CreateCommunityStep } from "./CreateCommunityStep";
@@ -360,6 +364,9 @@ export function Welcome({
   // The code of the invite link `finding` came from, claimed on Join; "" for
   // a bare address. Every submit sets it with `finding`.
   const [inviteCode, setInviteCode] = useState("");
+  // The connect choice asks for an invite: the community admits members by
+  // invite and the address came without one.
+  const [choiceAsksInvite, setChoiceAsksInvite] = useState(false);
   // Whether `finding` joins without Join Community: the community just
   // created, or one the signed-in account already consented to
   // (`accountConsents`). Every submit sets it with `finding`; Back from a
@@ -1425,6 +1432,11 @@ export function Welcome({
             }
             onImport={() => pause("key-import")}
             onBack={backHoldingLink}
+            askInvite={
+              choiceAsksInvite
+                ? { community: finding, onCodeChange: setInviteCode }
+                : undefined
+            }
           />
         ) : null;
       case "key-created":
@@ -1829,11 +1841,9 @@ export function Welcome({
               ref={focusCommunityHeading}
               className="text-heading text-standard"
             >
-              Join a community
+              {JOIN_COMMUNITY_TITLE}
             </h1>
-            <p className="text-body-sm text-subtle">
-              Enter a community address or an invite link to continue.
-            </p>
+            <p className="text-body-sm text-subtle">{JOIN_COMMUNITY_INTRO}</p>
           </>
         }
       >
@@ -2257,8 +2267,14 @@ export function Welcome({
             void hostedByThisBuilderlab(found, servers).then((hosted) => {
               if (lookup !== lookups.current) return;
               // Without a Builderlab sign-in, a key is the only way in: the
-              // connect choice creates or imports one.
-              if (!hosted) pause("connect-choice");
+              // connect choice creates or imports one, and asks for the
+              // invite a members-only community needs before that key exists.
+              if (!hosted) {
+                setChoiceAsksInvite(
+                  found.membershipRequired === true && !inviteCode,
+                );
+                pause("connect-choice");
+              }
               // A link asks before it opens the browser; a typed address
               // signs in at once.
               else if (invited)

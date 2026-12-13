@@ -42,6 +42,8 @@ it.each([
   "https://relay.example.com/invite/v2.code?next=evil",
   "buzz://join?relay=wss%3A%2F%2Frelay.example.com",
   "buzz://join?relay=ws%3A%2F%2Frelay.example.com&code=v2.code",
+  // A code pasted without its link is never looked up as a host.
+  "v2.acTJgVMn-cEaz84r5g7Az40Vz_JB5nAURtFFSq1oUIo",
 ])("refuses %j", (input) => {
   expect(enteredCommunity(input)).toBeUndefined();
 });

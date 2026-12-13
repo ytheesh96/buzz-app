@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createRef } from "react";
@@ -19,11 +25,32 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+// Add machine's "Use this computer" section reads one shared controller;
+// each test picks it (by default, outside the desktop app: no section).
+const localHost = vi.hoisted(() => ({
+  controller: undefined as
+    | import("../features/agents/local-buzz-host").LocalBuzzHostController
+    | undefined,
+}));
+
+vi.mock("../features/agents/local-buzz-host", async (importActual) => {
+  const actual =
+    await importActual<typeof import("../features/agents/local-buzz-host")>();
+  return {
+    ...actual,
+    localBuzzHost: () =>
+      (localHost.controller ??= actual.createLocalBuzzHostController({
+        isTauri: () => false,
+      })),
+  };
+});
+
 import { MachineEditorDialog, SelfHostedSetUp } from "./RemoteMachinesSettings";
 import { ProviderDialog } from "../bundled/agents/ProviderDialog";
 import { selfHostedProvider } from "../bundled/self-hosted-provider";
 import type { RegisteredAgentType } from "../features/agents/service";
 import { CloudIcon } from "../shared/design-system/icons";
+import { createLocalBuzzHostController } from "../features/agents/local-buzz-host";
 import { createRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import { parseMachinePairingLink } from "../features/agents/machine-pairing";
 import {
@@ -36,7 +63,8 @@ import {
 } from "../features/agents/remote-machines";
 
 class StubWebSocket {
-  static mode: "ok" | "fail" = "ok";
+  /** hang: never opens; refuse: closes before opening. */
+  static mode: "ok" | "fail" | "hang" | "refuse" = "ok";
   static helloExtra: Record<string, unknown> = {};
   static attestMode: "ok" | "unsupported" = "ok";
   static calls: Array<{ method: string; params?: Record<string, unknown> }> =
@@ -47,8 +75,11 @@ class StubWebSocket {
   closed = false;
 
   constructor(_url: string) {
+    if (StubWebSocket.mode === "hang") return;
     queueMicrotask(() => {
-      if (!this.closed) this.onopen?.();
+      if (this.closed) return;
+      if (StubWebSocket.mode === "refuse") this.close();
+      else this.onopen?.();
     });
   }
 
@@ -126,6 +157,7 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", StubWebSocket);
   tauri.isTauri.mockReturnValue(false);
   tauri.invoke.mockReset();
+  localHost.controller = undefined;
 });
 
 afterEach(() => {
@@ -241,6 +273,82 @@ it("lets the user save an offline machine anyway when the initial probe fails", 
     name: "Offline Box",
     token: "bha_offline",
   });
+});
+
+it("keeps Cancel working while Add machine connects, and a cancelled check saves nothing", async () => {
+  StubWebSocket.mode = "hang";
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  render(<MachineEditorDialog onClose={onClose} />);
+  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.paste("wss://slow-box.example.org/_buzz-host#token=bha_slow");
+  await user.click(screen.getByRole("button", { name: "Connect and save" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Connecting…");
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  expect(cancel).toBeEnabled();
+  await user.click(cancel);
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(remoteMachinesSnapshot()).toHaveLength(0);
+});
+
+it("says plainly when nothing answers at the address, and still offers Save anyway", async () => {
+  StubWebSocket.mode = "refuse";
+  const user = userEvent.setup();
+  render(<MachineEditorDialog onClose={() => {}} />);
+  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.paste("wss://off-box.example.org/_buzz-host#token=bha_off");
+  await user.click(screen.getByRole("button", { name: "Connect and save" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Nothing answered at this address. Is buzz-host running there?",
+  );
+  expect(screen.getByRole("button", { name: "Save anyway" })).toBeVisible();
+});
+
+it("offers Use this computer in Add machine, turning hosting on only after it says what happens", async () => {
+  const up = vi.fn().mockResolvedValue({ ok: true });
+  localHost.controller = createLocalBuzzHostController({
+    isTauri: () => true,
+    status: vi.fn().mockResolvedValue({
+      supported: true,
+      installKind: "none",
+      running: false,
+      healthy: false,
+      guestPort: 8467,
+      loopbackUrl: "ws://127.0.0.1:8467",
+      tailscaleAvailable: false,
+      tailscaleServeActive: false,
+      hasUpToken: false,
+      agents: [],
+    }),
+    up,
+  });
+  const user = userEvent.setup();
+  const onUseThisComputer = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <MachineEditorDialog
+      onClose={onClose}
+      onUseThisComputer={onUseThisComputer}
+    />,
+  );
+  // Connecting another computer stays available, with where a link comes from.
+  expect(screen.getByLabelText("Pairing link or server address")).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "How do I get a pairing link?" }),
+  ).toBeVisible();
+
+  await user.click(await screen.findByRole("button", { name: "Turn on" }));
+  const confirm = screen.getByRole("alertdialog", {
+    name: "Run agents on this computer?",
+  });
+  expect(confirm).toHaveTextContent(/downloads buzz-host/);
+  expect(up).not.toHaveBeenCalled();
+  await user.click(within(confirm).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(up).toHaveBeenCalled());
+  expect(onUseThisComputer).toHaveBeenCalled();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
 
 it("moves a typed pairing link's token into the token field on blur, not while typing", async () => {

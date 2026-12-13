@@ -233,7 +233,7 @@ export function FindCommunity({
   const consented = (!needsAge || adult) && (!needsAgreement || agreed);
   return (
     <>
-      {heading("Join Community")}
+      {heading("Join community")}
       <FoundCommunityRow found={found} address={found.url} />
       {(needsAge || needsAgreement) && (
         <div className="flex flex-col gap-3">

@@ -896,7 +896,9 @@ it("first launch prioritizes email and preserves community entry behind Join wit
   expect(
     screen.getByText("Your people, your agents, one place."),
   ).toBeVisible();
-  expect(screen.queryByRole("textbox", { name: "Community URL" })).toBeNull();
+  expect(
+    screen.queryByRole("textbox", { name: "Community address or invite link" }),
+  ).toBeNull();
   const options = screen.getByRole("button", {
     name: "Join with an invite link",
   });
@@ -913,7 +915,9 @@ it("first launch prioritizes email and preserves community entry behind Join wit
   expect(screen.queryByRole("button", { name: /Scan a QR code/ })).toBeNull();
   fireEvent.change(url, { target: { value: "community.example" } });
   fireEvent.click(screen.getByRole("button", { name: /^Back$/ }));
-  expect(screen.queryByRole("textbox", { name: "Community URL" })).toBeNull();
+  expect(
+    screen.queryByRole("textbox", { name: "Community address or invite link" }),
+  ).toBeNull();
   expect(
     screen.getByRole("button", { name: "Join with an invite link" }),
   ).toHaveFocus();
@@ -1097,7 +1101,7 @@ it("a returning sign-in to an account with no Buzz identity doesn’t silently c
   expect(commands()).not.toContain("identity_create");
   await user.click(screen.getByRole("button", { name: CREATE_ANYWAY }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     commands().filter((command) => command === "identity_create"),
@@ -1609,7 +1613,7 @@ it("Use my private key from Let’s find your account opens the app once the key
   // Connect form.
   expect(await screen.findByText("Signed in")).toBeVisible();
   expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
+    screen.queryByRole("heading", { name: "Join a community" }),
   ).toBeNull();
   expect(identity.snapshot()).toEqual({
     status: "ready",
@@ -1688,7 +1692,7 @@ it("Builderlab sign-in uses old Buzz's identity for an account with none, withou
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
   await act(async () => attempt.resolve(credential));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(identity.snapshot()).toEqual({ status: "ready", viewer });
@@ -1726,7 +1730,7 @@ it.each(["can't be read or is another account's"])(
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
     await act(async () => attempt.resolve(credential));
     expect(
-      await screen.findByRole("heading", { name: "Connect to a community" }),
+      await screen.findByRole("heading", { name: "Join a community" }),
     ).toBeVisible();
     expect(identity.snapshot()).toEqual({ status: "ready", viewer });
     expect(commands()).toEqual([
@@ -1761,7 +1765,7 @@ it("a failed link of old Buzz's key, such as an expired challenge, makes no new 
   expect(commands()).not.toContain("identity_create");
   await user.click(retry);
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({ status: "ready", viewer });
   expect(bindLegacy).toHaveBeenCalledTimes(2);
@@ -1788,7 +1792,7 @@ it("a relaunch after old Buzz's key was linked but not saved saves that key and 
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
   await act(async () => attempt.resolve(credential));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     screen.queryByRole("heading", { name: "Continue with this key" }),
@@ -2007,13 +2011,13 @@ it("a landing URL is looked up before sign-in, Sign in with Builderlab from the 
   // Setup carries on by itself (no key choice): the key is made, and it lands
   // on the find page for that URL, not on the choices page.
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(backupStatus).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("identity_create", {});
   expect(identity.snapshot()).toEqual({ status: "ready", viewer });
   expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
+    screen.queryByRole("heading", { name: "Join a community" }),
   ).toBeNull();
   expect(screen.queryByText("Signed in")).toBeNull();
   // The account saved no communities: nothing restored, nothing handed off.
@@ -2021,13 +2025,13 @@ it("a landing URL is looked up before sign-in, Sign in with Builderlab from the 
   expect(relay.relayCalls).toEqual([...lookup, ...lookup]);
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(urlField()).toHaveValue("Design.Relay.Example.com");
   // Continue from the choices page looks the same address up again.
   await user.click(urlContinue());
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(relay.relayCalls).toHaveLength(6);
   identity.dispose();
@@ -2283,7 +2287,7 @@ it("Use an existing key from the choice imports the key with no sign-in, no link
   // The import is the whole setup: nobody's account to link to, nothing to
   // offer a backup for, straight to the find page for the address.
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({
     status: "ready",
@@ -2295,7 +2299,7 @@ it("Use an existing key from the choice imports the key with no sign-in, no link
     }),
   ).toBeNull();
   expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
+    screen.queryByRole("heading", { name: "Join a community" }),
   ).toBeNull();
   expect(screen.queryByText("Signed in")).toBeNull();
   expect(connect).not.toHaveBeenCalled();
@@ -2858,10 +2862,10 @@ it("Sign in with Builderlab runs sign-in, creates the key mid-setup, and lands o
   expect(screen.queryByText("Signed in")).toBeNull();
   await act(async () => backedUp.resolve());
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toHaveFocus();
   expect(screen.queryByText("Signed in")).toBeNull();
   // No invite list yet: nothing serves pending invites, so the URL field is the only entry.
@@ -3010,7 +3014,7 @@ it.each([
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
     // No choice is offered: a key is created and linked, and setup goes on.
     expect(
-      await screen.findByRole("heading", { name: "Connect to a community" }),
+      await screen.findByRole("heading", { name: "Join a community" }),
     ).toBeVisible();
     expect(invoke).toHaveBeenCalledWith("identity_create", {});
     expect(bind.mock.calls).toEqual([[viewer]]);
@@ -3092,10 +3096,10 @@ it("a link that fails after the key is created blocks setup with Try again, whic
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toHaveFocus();
   expect(screen.queryByText("Signed in")).toBeNull();
   // The link ran again and, once it held, the backup followed.
@@ -3312,7 +3316,7 @@ it("a backup that times out after the key is made offers Try again, which re-run
   expect(bind.mock.calls).toEqual([[viewer]]);
   await act(async () => confirmed.resolve());
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(screen.queryByText("Signed in")).toBeNull();
   expect(backupStatus).toHaveBeenCalledTimes(1);
@@ -3363,7 +3367,7 @@ it("Connect to a community checks the typed URL, opens Finding community, and Ca
     </Welcome>,
   );
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   const field = () =>
     screen.getByRole("textbox", { name: "Community address or invite link" });
   // The page remounts after Cancel, so look the button up each time.
@@ -3377,12 +3381,11 @@ it("Connect to a community checks the typed URL, opens Finding community, and Ca
   expect(relayCalls).toEqual([]);
   await user.type(field(), "not a url{Enter}");
   expect(next()).toBeEnabled();
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "Enter a community address or invite link.",
-  );
-  expect(field()).toHaveAccessibleDescription(
-    "Enter a community address or invite link.",
-  );
+  // The parser's reason, not a repeat of the label.
+  const reason =
+    "Enter a wss:// or https:// relay URL without credentials, a path, query, or fragment.";
+  expect(screen.getByRole("alert")).toHaveTextContent(reason);
+  expect(field()).toHaveAccessibleDescription(reason);
   expect(relayCalls).toEqual([]);
   await user.clear(field());
   expect(screen.queryByRole("alert")).toBeNull();
@@ -3411,11 +3414,11 @@ it("Connect to a community checks the typed URL, opens Finding community, and Ca
   expect(screen.queryByText("Signed in")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   // Cancel's button is gone with the lookup: the heading takes focus.
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toHaveFocus();
   expect(field()).toHaveValue("Relay.Example.com:8443");
   await user.click(next());
@@ -3484,7 +3487,7 @@ async function connectPage(
     </Welcome>,
   );
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   return { identity, user, relayCalls };
 }
 
@@ -3563,7 +3566,7 @@ it("Cancel on Finding community after a create returns to Connect to a community
   await screen.findByRole("heading", { name: "Finding community" });
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(urlField()).toHaveValue("north-star.communities.buzz.xyz");
   identity.dispose();
@@ -3615,7 +3618,7 @@ it("a created community is joined once found, without Join Community, and contin
     "/",
     "/query",
   ]);
-  expect(screen.queryByRole("heading", { name: "Join Community" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Join community" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await act(async () => gate.resolve());
@@ -3674,7 +3677,7 @@ it("after a created community's automatic join fails, Back looks it up again thr
   ]);
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   // The retry waits for Join: only the lookup ran again.
   expect(relay.calls.slice(2).map(({ path }) => path)).toEqual([
@@ -3684,7 +3687,7 @@ it("after a created community's automatic join fails, Back looks it up again thr
   expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(urlField()).toHaveValue("relay.example.com:8443");
   identity.dispose();
@@ -3719,7 +3722,7 @@ it("a refused create stays on Create a community with the card's copy until the 
   expect(screen.getByRole("button", { name: "Back" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     screen.getByRole("button", { name: "Or create a community" }),
@@ -3943,13 +3946,13 @@ async function joinCommunityPage(
     </Welcome>,
   );
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   await user.type(
     screen.getByRole("textbox", { name: "Community address or invite link" }),
     `${address}{Enter}`,
   );
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
   return { communities, user };
@@ -4265,7 +4268,7 @@ it("a key imported from Connect to {host} joins with no account to save the comm
   await user.paste(ownedNsec);
   await user.click(continueWithKey());
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
   await user.click(screen.getByRole("button", { name: "Join" }));
@@ -4455,7 +4458,7 @@ it("a claim whose reply is lost is never claimed again: Back and Join read the j
   relay.lostClaim = false;
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Join" }));
   // Read before reclaim: the signed read finds the key admitted, so the code
@@ -4594,7 +4597,7 @@ it("a typed address the account's saved communities lack enters the app on the r
   expect(invites.open.mock.calls).toEqual([
     [{ community: relay.origin, code: "" }, member.pubkey],
   ]);
-  expect(screen.queryByRole("heading", { name: "Join Community" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Join community" })).toBeNull();
   identity.dispose();
 });
 
@@ -4643,7 +4646,7 @@ it("a typed address the restore admitted is selected and entered without the joi
     selected: relay.origin,
   });
   expect(invites.open).not.toHaveBeenCalled();
-  expect(screen.queryByRole("heading", { name: "Join Community" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Join community" })).toBeNull();
   identity.dispose();
 });
 
@@ -4667,7 +4670,7 @@ it("saved communities that all refuse the key or no longer host a community join
   );
   await act(async () => gate.resolve());
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(callsTo(relay, relayA)).toEqual(restoreRead(relayA, member));
   expect(callsTo(relay, relayB)).toEqual([
@@ -4809,11 +4812,11 @@ it("a relay that refuses the read says the community needs an invite, shows the 
   await user.click(screen.getByRole("button", { name: "Back" }));
   // Back lands on the find page, which looks the community up again.
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     screen.getByRole("textbox", { name: "Community address or invite link" }),
@@ -4993,7 +4996,7 @@ it("an invite link pasted on the landing is looked up at its origin, kept throug
   // This sign-in may be a returning user's, so it asks before making a key.
   await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
   expect(relay.calls).toEqual([...lookupCalls(relay), ...lookupCalls(relay)]);
@@ -5058,7 +5061,7 @@ it("someone new with an invite link creates a key with no account, is told to sa
   expect(claims(relay)).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
   await user.click(screen.getByRole("button", { name: "Join" }));
@@ -5112,7 +5115,7 @@ it("a signed-in account's consent covers a community its server hosts: an invite
   expect(
     await screen.findByRole("heading", { name: "Set up your profile" }),
   ).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "Join Community" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Join community" })).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(relay.calls).toEqual(
     expect.arrayContaining(claimCalls(relay, member)),
@@ -5365,7 +5368,7 @@ it.each(["launches Buzz", "arrives on the landing"])(
       expect(screen.queryByRole("heading", { name: "Buzz" })).toBeNull();
       expect(relay.calls).toEqual(lookupCalls(relay));
       await act(async () => signedIn.resolve(credential));
-      await screen.findByRole("heading", { name: "Join Community" });
+      await screen.findByRole("heading", { name: "Join community" });
       // Neither the link nor the sign-in accepted the policy or claimed.
       expect(screen.getByRole("button", { name: "Join" })).toBeDisabled();
       expect(claims(relay)).toEqual([]);
@@ -5808,7 +5811,7 @@ it("the same invite opened again during sign-in and after setup is consumed with
     expect(signals[0]?.aborted).toBe(false);
     expect(relay.calls).toEqual(lookupCalls(relay));
     await act(async () => signedIn.resolve(credential));
-    await screen.findByRole("heading", { name: "Join Community" });
+    await screen.findByRole("heading", { name: "Join community" });
     await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
     const sent = relay.calls.length;
     // Again with the key made and the client ready, where a link the deep-link
@@ -5816,7 +5819,7 @@ it("the same invite opened again during sign-in and after setup is consumed with
     links.arrive(link);
     await waitFor(() => expect(taken()).toHaveLength(3));
     expect(
-      screen.getByRole("heading", { name: "Join Community" }),
+      screen.getByRole("heading", { name: "Join community" }),
     ).toBeVisible();
     expect(relay.calls).toHaveLength(sent);
     expect(links.requests.snapshot()).toBeUndefined();
@@ -5855,7 +5858,7 @@ it("a different invite opened during sign-in stays with the deep-link owner: fir
     expect(links.requests.snapshot()).toBeUndefined();
     await act(async () => signedIn.resolve(credential));
     // First run still lands on its own invite's community.
-    await screen.findByRole("heading", { name: "Join Community" });
+    await screen.findByRole("heading", { name: "Join community" });
     expect(screen.getByText(relay.origin)).toBeVisible();
     await waitFor(() =>
       expect(links.requests.snapshot()).toMatchObject({
@@ -5890,11 +5893,11 @@ it("a link opened on the post-setup Join a community page is looked up there and
   try {
     // An account made from the plain landing, before any link.
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-    await screen.findByRole("heading", { name: "Connect to a community" });
+    await screen.findByRole("heading", { name: "Join a community" });
     await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
     links.arrive(osInvite(relay.origin));
     expect(
-      await screen.findByRole("heading", { name: "Join Community" }),
+      await screen.findByRole("heading", { name: "Join community" }),
     ).toBeVisible();
     // Taken by first run, so no join dialog waits behind it; only looked up.
     expect(links.offers).toEqual([[inviteCode, true]]);
@@ -5937,7 +5940,7 @@ async function refusedThenDifferentAccount(connect = vi.fn()) {
   const first = firstRunWithLinks({ connect, servers: hostingServers });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   await waitFor(() =>
     expect(first.communities.snapshot().status).toBe("ready"),
   );
@@ -5987,7 +5990,7 @@ it("Sign in after a refused join's Use a different account reaches the post-setu
   // community, which looks up the invite Use a different account held, as
   // a link opened there is, and its Join claims the code again.
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(screen.getByText("relay.example.com:8443")).toBeVisible();
   expect(
@@ -6063,7 +6066,7 @@ it("a link never joins at once, even after a typed address that the signed-in ac
     );
     // The account's consent leaves no boxes to tick, yet Join is still asked.
     expect(
-      await screen.findByRole("heading", { name: "Join Community" }),
+      await screen.findByRole("heading", { name: "Join community" }),
     ).toBeVisible();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(claims(relay)).toEqual([]);
@@ -6163,7 +6166,7 @@ it("I’ve used Buzz before on the invited page finds the account with the invit
   ]);
   await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(screen.getByText(relay.origin)).toBeVisible();
   expect(claims(relay)).toEqual([]);
@@ -6418,7 +6421,7 @@ it("an invite link pasted on the landing, then opened from the OS during setup, 
   await user.type(urlField(), `${inviteLink}{Enter}`);
   await user.click(await screen.findByRole("button", { name: CONNECT }));
   await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
-  await screen.findByRole("heading", { name: "Join Community" });
+  await screen.findByRole("heading", { name: "Join community" });
   await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
   // The same invite from the OS: first run holds it, so the deep-link owner
   // lets its copy go.
@@ -6762,7 +6765,7 @@ it("Cancel on the waiting page an invite opened returns to the invited page with
     expect(await waitingHeading()).toBeVisible();
     expect(screen.getByText("relay.example.com:8443")).toBeVisible();
     await act(async () => second.resolve(credential));
-    await screen.findByRole("heading", { name: "Join Community" });
+    await screen.findByRole("heading", { name: "Join community" });
     expect(claims(relay)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Join" }));
     await completeRequiredProfile(user);
@@ -7217,7 +7220,7 @@ it.each(HELD)(
       await act(async () => linked.resolve(null));
       await createAnywayIfAsked(how, user);
       expect(
-        await screen.findByRole("heading", { name: "Join Community" }),
+        await screen.findByRole("heading", { name: "Join community" }),
       ).toBeVisible();
       expect(screen.getByText(relay.origin)).toBeVisible();
       expectNoNext();
@@ -7313,7 +7316,7 @@ it.each(HELD)(
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await createAnywayIfAsked(how, user);
     expect(
-      await screen.findByRole("heading", { name: "Join Community" }),
+      await screen.findByRole("heading", { name: "Join community" }),
     ).toBeVisible();
     expectNoNext();
     await user.click(screen.getByRole("button", { name: "Join" }));
@@ -7541,7 +7544,7 @@ it("an invite link stays named on a failed setup that Continue without backup ca
     screen.getByRole("button", { name: "Continue without backup" }),
   );
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expectNoNext();
 });
@@ -7766,7 +7769,7 @@ it("a device that will not keep the join's record names the storage failure befo
   });
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   identity.dispose();
 });
@@ -8216,7 +8219,7 @@ it("a linked account is welcomed back with its npub, accepts only the linked key
   });
   expect(screen.queryByText("Signed in")).toBeNull();
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(screen.queryByText("Signed in")).toBeNull();
   expect(screen.queryByRole("list")).toBeNull();
@@ -8405,7 +8408,7 @@ it("a completed sign-in after Use a different account stops asking for credentia
   await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
   await screen.findByRole("alert");
   await user.click(screen.getByRole("button", { name: "Try again" }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   expect(refreshedBackup).toHaveBeenCalledExactlyOnceWith(viewer);
   expect(connect.mock.calls.map(([, options]) => options)).toEqual([
     plainSignIn,
@@ -8475,7 +8478,7 @@ it.each(["same", "different", "canceled"])(
       ]),
     );
     if (outcome === "same") {
-      await screen.findByRole("heading", { name: "Connect to a community" });
+      await screen.findByRole("heading", { name: "Join a community" });
       expect(refreshedBackup).toHaveBeenCalledExactlyOnceWith(viewer);
       expect(account).toHaveBeenCalledTimes(2);
     } else {
@@ -8537,7 +8540,7 @@ it("a backup that needs a fresh authentication offers Try again, which signs in 
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
   await screen.findByRole("alert");
   await user.click(screen.getByRole("button", { name: "Try again" }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   expect(connect.mock.calls.map(([, options]) => options)).toEqual([
     createAccount,
     switchedSignIn,
@@ -8602,7 +8605,7 @@ it("a backup that fails twice after the key is imported offers Try again each ti
   backUp.mockResolvedValueOnce(undefined);
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(backUp.mock.calls).toEqual([
     [owned.pubkey],
@@ -8690,7 +8693,7 @@ it("Automatic backup with the real account waits on the native uploader's pass f
     channels[0]?.onmessage(at(3, 4, { status: "complete" })),
   );
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     vi
@@ -8882,7 +8885,7 @@ it("importing a linked key backup status already lists discloses automatic backu
   await user.paste(ownedNsec);
   await user.click(continueWithKey());
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     screen.queryByRole("heading", {
@@ -8984,7 +8987,7 @@ it("Restore from backup recovers through its own browser sign-in, offers only th
   await act(async () => begun.resolve({ attempt: "attempt-1" }));
   // The linked key installs automatically and continues without confirmation.
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({
     status: "ready",
@@ -9051,7 +9054,7 @@ it.each([
     await user.paste(ownedNsec);
     await user.click(continueWithKey());
     expect(
-      await screen.findByRole("heading", { name: "Connect to a community" }),
+      await screen.findByRole("heading", { name: "Join a community" }),
     ).toBeVisible();
     expect(identity.snapshot()).toEqual({
       status: "ready",
@@ -9212,7 +9215,7 @@ it("a restore whose backups do not hold the linked key offers Enter your private
   await user.paste(ownedNsec);
   await user.click(continueWithKey());
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({
     status: "ready",
@@ -9379,7 +9382,7 @@ it("I lost my key lists the communities the old key owns, Back returns to Welcom
   );
   await act(async () => backedUp.resolve());
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   // The new key replaces the old one: created, the old binding released
   // (for the new key, which the account may then hold), the new key linked,
@@ -9438,7 +9441,7 @@ it("a transient unlink failure after Start over keeps the new key, and Try again
   );
   await act(async () => retried.resolve());
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(calls).toEqual([
     "identity_restore",
@@ -9482,7 +9485,7 @@ it("a transient link failure after a successful unlink retries only the link, ne
   ).toBeNull();
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(unbind).toHaveBeenCalledTimes(1);
   expect(calls).toEqual([
@@ -9510,7 +9513,7 @@ it("a linked account's owned communities are offered on Connect to a community, 
   );
   await importLinkedKey(user);
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   const rows = screen.getByRole("list", { name: "Communities you own" });
   expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
@@ -9534,11 +9537,11 @@ it("a linked account's owned communities are offered on Connect to a community, 
   expect(relay.relayCalls).toEqual(relay.lookup);
   await act(async () => relay.info.resolve());
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("heading", { name: "Connect to a community" }),
+    screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     screen.getByRole("list", { name: "Communities you own" }),
@@ -9563,7 +9566,7 @@ it("a linked account at the public Builderlab is offered Create a community from
   }));
   await importLinkedKey(user);
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
     screen.getByRole("button", { name: "Or create a community" }),
@@ -9601,14 +9604,14 @@ it("Connect from the choice as a linked account is welcomed back at the build po
   // The returning-user lane needs no branching of its own: it rests at done,
   // and the kept address picks the find page.
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({
     status: "ready",
     viewer: owned.pubkey,
   });
   expect(
-    screen.queryByRole("heading", { name: "Connect to a community" }),
+    screen.queryByRole("heading", { name: "Join a community" }),
   ).toBeNull();
   expect(screen.queryByText("Signed in")).toBeNull();
   expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
@@ -9746,7 +9749,7 @@ it("the development seed links and backs up a created key without a request, a n
   );
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({ status: "ready", viewer });
   // Neither kgoose (`plugin_host_request`), the binding signer nor the native
@@ -9842,7 +9845,7 @@ it("restores the backed-up key and continues without a welcome-back confirmation
     </Welcome>,
   );
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await screen.findByRole("heading", { name: "Connect to a community" });
+  await screen.findByRole("heading", { name: "Join a community" });
   expect(
     screen.queryByRole("heading", { name: "Continue with this key" }),
   ).toBeNull();
@@ -10497,7 +10500,7 @@ it.each([false])(
       </Welcome>,
     );
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-    await screen.findByRole("heading", { name: "Connect to a community" });
+    await screen.findByRole("heading", { name: "Join a community" });
     expect(backUp).toHaveBeenCalledExactlyOnceWith(viewer);
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("nsec_backup_set_choice", {
@@ -10601,7 +10604,7 @@ it.each(["unavailable", "not_offered"] as const)(
       screen.getByRole("button", { name: "Continue without backup" }),
     );
     expect(
-      await screen.findByRole("heading", { name: "Connect to a community" }),
+      await screen.findByRole("heading", { name: "Join a community" }),
     ).toBeVisible();
     expect(bind).toHaveBeenCalledExactlyOnceWith(viewer);
     expect(backUp).toHaveBeenCalledExactlyOnceWith(viewer);
@@ -10743,7 +10746,7 @@ it("first-run onboarding never asks about backup, even while the uploader waits 
     await screen.findByRole("button", { name: "Continue without backup" }),
   );
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   // The wait is published; an app-level decision would now read `noJoin`, which throws.
   await act(() => identity.backup.ready());
@@ -11040,7 +11043,7 @@ it("a sign-in from the landing a failed setup left, whose account is linked to t
   await leaveWithKey(user);
   await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(screen.queryByText("Continue with this key")).toBeNull();
   identity.dispose();
@@ -11449,7 +11452,7 @@ it("a sign-in from the landing a failed setup left, whose account has no key, li
   await leaveWithKey(user);
   await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(bind.mock.calls).toEqual([[viewer]]);
   expect(backUp.mock.calls).toEqual([[viewer]]);
@@ -11843,7 +11846,7 @@ it("Create account in place of the sign-in after Replace's restart sets up the n
   await user.click(await screen.findByRole("button", { name: "Cancel" }));
   await user.click(await screen.findByRole("button", { name: SIGN_IN }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(connect).toHaveBeenCalledTimes(2);
   expect(connect.mock.calls[1]?.[1]).toEqual(createAccount);
@@ -12028,7 +12031,7 @@ it("Mac recovery from an account's key screen rejects a different key, then impo
   ).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(
-    await screen.findByRole("heading", { name: "Connect to a community" }),
+    await screen.findByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(identity.snapshot()).toEqual({ status: "ready", viewer });
   expect(backUp).toHaveBeenCalledWith(viewer);

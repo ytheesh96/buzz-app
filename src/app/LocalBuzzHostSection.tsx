@@ -99,6 +99,43 @@ function shortId(id: string): string {
   return id.length > 16 ? `${id.slice(0, 12)}…` : id;
 }
 
+/** Asks before hosting starts or stops here: turning it on installs a
+ * background service, and turning it off stops the agents on this computer. */
+export function HostingConfirmDialog({
+  turning,
+  onCancel,
+  onConfirm,
+}: {
+  turning: "on" | "off";
+  onCancel(): void;
+  onConfirm(): void;
+}) {
+  const on = turning === "on";
+  return (
+    <AlertDialog
+      title={
+        on
+          ? "Run agents on this computer?"
+          : "Stop running agents on this computer?"
+      }
+      description={
+        on
+          ? "Buzz downloads buzz-host (about 65 MB) and runs it in the background, so agents here keep running after Buzz closes. When it's ready, choose This computer in Run on when you create an agent."
+          : "Agents on this computer stop, including any reply in progress, until you turn this on again. Their settings are kept."
+      }
+      onClose={onCancel}
+      actions={
+        <>
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button variant={on ? "primary" : "destructive"} onClick={onConfirm}>
+            {on ? "Turn on" : "Turn off"}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
 /** "This computer" on the Machines page: runs a Buzz-managed buzz-host here,
  * or shows one deployed with deploy.sh. Renders nothing outside the desktop
  * app. */
@@ -300,29 +337,10 @@ export function LocalBuzzHostSection({
   return (
     <section className="grid gap-3">
       {asking && (
-        <AlertDialog
-          title={
-            asking === "on"
-              ? "Run agents on this computer?"
-              : "Stop running agents on this computer?"
-          }
-          description={
-            asking === "on"
-              ? "Buzz downloads the agent service and runs it in the background. Agents you put on this computer keep running after Buzz closes."
-              : "Agents on this computer stop, including any reply in progress, until you turn this on again. Their settings are kept."
-          }
-          onClose={() => setAsking(null)}
-          actions={
-            <>
-              <Button onClick={() => setAsking(null)}>Cancel</Button>
-              <Button
-                variant={asking === "on" ? "primary" : "destructive"}
-                onClick={() => confirmHosting(asking === "on")}
-              >
-                {asking === "on" ? "Turn on" : "Turn off"}
-              </Button>
-            </>
-          }
+        <HostingConfirmDialog
+          turning={asking}
+          onCancel={() => setAsking(null)}
+          onConfirm={() => confirmHosting(asking === "on")}
         />
       )}
       <InlineHeader title={title} subtitle={subtitle || undefined} />

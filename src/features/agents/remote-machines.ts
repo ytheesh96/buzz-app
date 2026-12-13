@@ -1724,6 +1724,10 @@ export function useRemoteMachineStatuses(): Readonly<
 const LOOPBACK_TUNNEL_URL = /^ws:\/\/127\.0\.0\.1:\d{1,5}\/t\//;
 
 const CHECK_TIMEOUT_MS = 15_000;
+/** A direct address that doesn't open a socket by then isn't going to: Add
+ * machine says so instead of waiting out the usual 20 s. An Iroh tunnel
+ * still gets the usual time to find its route. */
+const PROBE_CONNECT_TIMEOUT_MS = 8_000;
 
 /** Ask a machine who it is and which agents it runs. */
 async function checkMachine(
@@ -1802,12 +1806,16 @@ export async function probeRemoteMachine({
   const tunnelled = allowLoopbackTunnel && LOOPBACK_TUNNEL_URL.test(url);
   const parsed = tunnelled ? { url, token: undefined } : parseMachineInput(url);
   if ("error" in parsed && parsed.error) throw new Error(parsed.error);
-  const connection = connectMachine({
-    id: "probe",
-    url: parsed.url,
-    token: parsed.token ?? token,
-    routes: [],
-  });
+  const connection = connectMachine(
+    {
+      id: "probe",
+      url: parsed.url,
+      token: parsed.token ?? token,
+      routes: [],
+    },
+    undefined,
+    tunnelled ? {} : { connectTimeoutMs: PROBE_CONNECT_TIMEOUT_MS },
+  );
   try {
     return await checkMachine((method) =>
       connection.call(method, {}, { signal, timeoutMs }),
