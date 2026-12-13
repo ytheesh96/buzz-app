@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeMachineConnections } from "./machine-connection";
 import type { CommunityReader } from "../communities/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import {
@@ -662,11 +663,16 @@ describe("remote-machine-discovery", () => {
     expect(activeDiscoveryRelayUrls()).toEqual(["wss://relay.example.org"]);
 
     const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const sockets: Array<{ url: string; closed: boolean }> = [];
+    let refuseAttest = false;
     class FakeWs {
       onopen: (() => void) | null = null;
       onmessage: ((event: { data: string }) => void) | null = null;
       onclose: (() => void) | null = null;
-      constructor(_url: string) {
+      state: { url: string; closed: boolean };
+      constructor(url: string) {
+        this.state = { url, closed: false };
+        sockets.push(this.state);
         queueMicrotask(() => this.onopen?.());
       }
       send(raw: string) {
@@ -676,12 +682,20 @@ describe("remote-machine-discovery", () => {
           params: Record<string, unknown>;
         };
         sent.push({ method: msg.method, params: msg.params });
-        this.onmessage?.({ data: JSON.stringify({ id: msg.id, result: {} }) });
+        const reply =
+          refuseAttest && msg.method === "machine.attest"
+            ? { id: msg.id, error: "Unknown method: machine.attest" }
+            : { id: msg.id, result: {} };
+        this.onmessage?.({ data: JSON.stringify(reply) });
       }
       close() {
+        if (this.state.closed) return;
+        this.state.closed = true;
         this.onclose?.();
       }
     }
+    // Attest goes through the app's machine connections, not its own socket.
+    vi.stubGlobal("WebSocket", FakeWs);
 
     const proof = ["auth", VIEWER, DISCOVERY_AUTH_CONDITION, "3".repeat(128)];
     const prepareAuth = vi.fn().mockResolvedValue(proof);
@@ -699,7 +713,6 @@ describe("remote-machine-discovery", () => {
       machinePubkey: MACHINE_KEY,
       isTauri: () => true,
       prepareAuth,
-      WebSocketImpl: FakeWs as unknown as typeof WebSocket,
     });
     expect(ok).toBe(true);
     expect(prepareAuth).toHaveBeenCalledWith(MACHINE_KEY);
@@ -720,7 +733,6 @@ describe("remote-machine-discovery", () => {
         prepareAuth: vi
           .fn()
           .mockResolvedValue(["auth", VIEWER, "", "3".repeat(128)]),
-        WebSocketImpl: FakeWs as unknown as typeof WebSocket,
       }),
     ).toBe(false);
     expect(
@@ -729,7 +741,6 @@ describe("remote-machine-discovery", () => {
         machinePubkey: MACHINE_KEY,
         isTauri: () => false,
         prepareAuth,
-        WebSocketImpl: FakeWs as unknown as typeof WebSocket,
       }),
     ).toBe(false);
 
@@ -743,12 +754,45 @@ describe("remote-machine-discovery", () => {
         isTauri: () => true,
         relayUrls: [],
         prepareAuth: prepareWithoutRelay,
-        WebSocketImpl: FakeWs as unknown as typeof WebSocket,
       }),
     ).toBe(false);
     expect(prepareWithoutRelay).not.toHaveBeenCalled();
     expect(sent).toHaveLength(callsBeforeNoRelay);
 
+    // An explicit route gets a connection of its own, closed afterwards;
+    // the machine's shared connection stays open.
+    const before = sent.length;
+    expect(
+      await attestRemoteMachineDiscovery({
+        machine,
+        machinePubkey: MACHINE_KEY,
+        url: "wss://other.example.org/_buzz-host",
+        isTauri: () => true,
+        prepareAuth,
+      }),
+    ).toBe(true);
+    expect(sent.slice(before).map((m) => m.method)).toEqual([
+      "auth",
+      "machine.attest",
+    ]);
+    expect(sockets.map((socket) => [socket.url, socket.closed])).toEqual([
+      ["wss://box.example.org/_buzz-host", false],
+      ["wss://other.example.org/_buzz-host", true],
+    ]);
+
+    // An older host that refuses machine.attest is a clean false.
+    refuseAttest = true;
+    expect(
+      await attestRemoteMachineDiscovery({
+        machine,
+        machinePubkey: MACHINE_KEY,
+        isTauri: () => true,
+        prepareAuth,
+      }),
+    ).toBe(false);
+
+    closeMachineConnections();
+    vi.unstubAllGlobals();
     controller.stop();
     expect(activeDiscoveryRelayUrls()).toEqual([]);
   });

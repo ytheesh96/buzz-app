@@ -5,7 +5,12 @@ import type { ReadFilter } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { visibleInterval } from "../../shared/visible-interval";
-import { resolveMachineWebSocketCandidates } from "./iroh-tunnel";
+import {
+  MachineRpcError,
+  connectMachine,
+  machineConnection,
+  type MachineConnection,
+} from "./machine-connection";
 import {
   DISCOVERY_FRESHNESS_MS,
   acceptMachineStatusSigner,
@@ -29,7 +34,6 @@ export const DISCOVERY_REFRESH_INTERVAL_MS = 45_000;
 const MAX_CANDIDATE_EVENTS = 64;
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX128 = /^[0-9a-f]{128}$/;
-const LOOPBACK_TUNNEL_URL = /^ws:\/\/127\.0\.0\.1:\d{1,5}(?:\/t\/|\/?$)/;
 
 export type WireStatusEvent = Readonly<{
   id: string;
@@ -304,112 +308,29 @@ export function activeDiscoveryRelayUrls(): readonly string[] {
   return [...urls];
 }
 
-function sendMachineAttestRpc({
-  url,
-  token,
-  auth,
-  relays,
-  allowLoopbackTunnel,
-  timeoutMs,
-  WebSocketImpl,
-}: {
-  url: string;
-  token: string;
-  auth: readonly string[];
-  relays: readonly string[];
-  allowLoopbackTunnel: boolean;
-  timeoutMs: number;
-  WebSocketImpl: new (url: string) => WebSocket;
-}): Promise<boolean> {
-  const tunnelled = allowLoopbackTunnel && LOOPBACK_TUNNEL_URL.test(url);
-  const parsed = tunnelled ? { url, token: undefined } : parseMachineInput(url);
-  if ("error" in parsed && parsed.error) return Promise.resolve(false);
-  const cleanUrl = parsed.url;
-  const cleanToken = (parsed.token ?? token).trim();
-
-  return new Promise<boolean>((resolve) => {
-    let ws: WebSocket;
-    let settled = false;
-    let nextId = 1;
-    const pending = new Map<
-      number,
-      { resolve(value: unknown): void; reject(reason: Error): void }
-    >();
-
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      for (const entry of pending.values()) entry.reject(new Error("closed"));
-      pending.clear();
-      try {
-        ws?.close();
-      } catch {
-        // Ignore close errors during teardown.
-      }
-      resolve(ok);
-    };
-
-    const timer = setTimeout(() => finish(false), timeoutMs);
-
+/**
+ * Sends the proof to each relay over `connection` (`auth` is done by the
+ * connection itself). True if any relay took it. Stops at the first failure
+ * that isn't buzz-host's own answer: the connection didn't work.
+ */
+async function attestOverConnection(
+  connection: MachineConnection,
+  auth: readonly string[],
+  relays: readonly string[],
+  timeoutMs: number,
+): Promise<boolean> {
+  let anyOk = false;
+  for (const relay of relays) {
     try {
-      ws = new WebSocketImpl(cleanUrl);
-    } catch {
-      finish(false);
-      return;
+      await connection.call("machine.attest", { auth, relay }, { timeoutMs });
+      anyOk = true;
+    } catch (error) {
+      // Older hosts and restricted allowCommunities answer with an error:
+      // keep trying the other relays.
+      if (!(error instanceof MachineRpcError)) break;
     }
-
-    const rpc = (method: string, params: Record<string, unknown> = {}) =>
-      new Promise<unknown>((res, rej) => {
-        const id = nextId++;
-        pending.set(id, { resolve: res, reject: rej });
-        try {
-          ws.send(JSON.stringify({ id, method, params }));
-        } catch (error) {
-          pending.delete(id);
-          rej(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-
-    ws.onmessage = (event) => {
-      let msg: { id?: number; result?: unknown; error?: string };
-      try {
-        msg = JSON.parse(String(event.data));
-      } catch {
-        return;
-      }
-      if (typeof msg.id !== "number") return;
-      const entry = pending.get(msg.id);
-      if (!entry) return;
-      pending.delete(msg.id);
-      if (msg.error) entry.reject(new Error(msg.error));
-      else entry.resolve(msg.result);
-    };
-
-    ws.onopen = () => {
-      void (async () => {
-        try {
-          if (cleanToken) {
-            await rpc("auth", { token: cleanToken });
-          }
-          let anyOk = false;
-          for (const relay of relays) {
-            try {
-              await rpc("machine.attest", { auth, relay });
-              anyOk = true;
-            } catch {
-              // Keep trying remaining relays; older hosts or restricted allowCommunities fail cleanly.
-            }
-          }
-          finish(anyOk);
-        } catch {
-          finish(false);
-        }
-      })();
-    };
-
-    ws.onclose = () => finish(false);
-  });
+  }
+  return anyOk;
 }
 
 /**
@@ -423,22 +344,18 @@ export async function attestRemoteMachineDiscovery({
   machine,
   machinePubkey,
   url,
-  allowLoopbackTunnel = false,
   relayUrls,
   timeoutMs = 10_000,
   isTauri = defaultIsTauri,
   prepareAuth,
-  WebSocketImpl = WebSocket,
 }: {
   machine: Pick<RemoteMachine, "id" | "url" | "routes" | "token">;
   machinePubkey: string;
   url?: string;
-  allowLoopbackTunnel?: boolean;
   relayUrls?: readonly string[];
   timeoutMs?: number;
   isTauri?: () => boolean;
   prepareAuth?: (pubkey: string) => Promise<readonly string[]>;
-  WebSocketImpl?: new (url: string) => WebSocket;
 }): Promise<boolean> {
   try {
     if (!isTauri()) return false;
@@ -466,25 +383,29 @@ export async function attestRemoteMachineDiscovery({
     ) {
       return false;
     }
-    const candidates = url
-      ? [{ url, allowLoopbackTunnel }]
-      : (await resolveMachineWebSocketCandidates(machine)).map((candidate) => ({
-          url: candidate.url,
-          allowLoopbackTunnel: candidate.routeType !== "wss",
-        }));
-    for (const candidate of candidates) {
-      const ok = await sendMachineAttestRpc({
-        url: candidate.url,
-        token: machine.token,
+    if (!url) {
+      // The machine's shared connection, on its best route.
+      return await attestOverConnection(
+        machineConnection(machine),
         auth,
         relays,
-        allowLoopbackTunnel: candidate.allowLoopbackTunnel,
         timeoutMs,
-        WebSocketImpl,
-      });
-      if (ok) return true;
+      );
     }
-    return false;
+    // Only the route the person just entered or the host just reported.
+    const parsed = parseMachineInput(url);
+    if ("error" in parsed && parsed.error) return false;
+    const connection = connectMachine({
+      id: machine.id,
+      url: parsed.url,
+      routes: [],
+      token: parsed.token ?? machine.token,
+    });
+    try {
+      return await attestOverConnection(connection, auth, relays, timeoutMs);
+    } finally {
+      connection.close();
+    }
   } catch {
     return false;
   }

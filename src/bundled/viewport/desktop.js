@@ -1,10 +1,7 @@
 // Agent desktop: the desktop popup, the Desktop tab, and the in-chat preview.
+import { agentListOf } from "../self-hosted-agents/agent-list.js";
 import { buildTurns } from "../self-hosted-agents/activity.js";
-import {
-  onVisibility,
-  pageVisible,
-  whileVisible,
-} from "../self-hosted-agents/visible.js";
+import { onVisibility, pageVisible } from "../self-hosted-agents/visible.js";
 import { attachPaste } from "./paste.js";
 
 /** How many turns' last screens are kept for their chat rows. */
@@ -882,67 +879,69 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
   // its desktop is up; `human`: someone has control of it.
   const desktopAgents = (() => {
     let agents = new Map();
-    let checkedAt = 0;
-    let loading = null;
     const listeners = new Set();
+    let off = null;
     // Card status dots want fresher running state than previews' names.
     let watchers = 0;
-    let stopPolling;
+    let offWatch = null;
     const same = (a, b) =>
       a &&
       b &&
       a.name === b.name &&
       a.running === b.running &&
       a.human === b.human;
-    const load = (maxAge = 60000) => {
-      if (loading || Date.now() - checkedAt < maxAge) return;
-      loading = client
-        .call("list", {}, { timeoutMs: 20000, allMachines: true })
-        .then((r) => {
-          const next = new Map(
-            (r.agents ?? [])
-              .filter(
-                (a) =>
-                  a.desktop &&
-                  a.desktopSupported !== false &&
-                  typeof a.pubkey === "string",
-              )
-              .map((a) => [
-                a.pubkey.toLowerCase(),
-                {
-                  name: a.name || "",
-                  running: a.desktopRunning === true,
-                  human: a.desktopLease?.holder === "human",
-                },
-              ]),
-          );
-          checkedAt = Date.now();
-          if (
-            next.size !== agents.size ||
-            [...next].some(([p, a]) => !same(agents.get(p), a))
-          ) {
-            agents = next;
-            for (const l of listeners) l();
-          }
-        })
-        .catch(() => (checkedAt = Date.now() - 45000)) // retry in about 15 s
-        .finally(() => (loading = null));
+    const update = (r) => {
+      const next = new Map(
+        (r?.agents ?? [])
+          .filter(
+            (a) =>
+              a.desktop &&
+              a.desktopSupported !== false &&
+              typeof a.pubkey === "string",
+          )
+          .map((a) => [
+            a.pubkey.toLowerCase(),
+            {
+              name: a.name || "",
+              running: a.desktopRunning === true,
+              human: a.desktopLease?.holder === "human",
+            },
+          ]),
+      );
+      if (
+        next.size !== agents.size ||
+        [...next].some(([p, a]) => !same(agents.get(p), a))
+      ) {
+        agents = next;
+        for (const l of [...listeners]) l();
+      }
+    };
+    const list = () => agentListOf(client);
+    const subscribe = (listener) => {
+      listeners.add(listener);
+      off ??= list().subscribe(update);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          off?.();
+          off = null;
+        }
+      };
     };
     return {
-      subscribe(listener) {
-        listeners.add(listener);
-        load();
-        return () => listeners.delete(listener);
-      },
+      subscribe,
       /** Like `subscribe`, and polls every 15 s while anyone watches and the window is visible. */
       watch(listener) {
-        listeners.add(listener);
-        load(15000);
+        const unsubscribe = subscribe(listener);
         if (watchers++ === 0)
-          stopPolling = whileVisible(() => load(15000), 15000);
+          // A listener of its own: the list keys subscribers by listener.
+          offWatch = list().subscribe((r) => update(r), { everyMs: 15000 });
         return () => {
-          listeners.delete(listener);
-          if (--watchers === 0) stopPolling();
+          unsubscribe();
+          if (--watchers === 0) {
+            offWatch?.();
+            offWatch = null;
+          }
         };
       },
       snapshot: () => agents,

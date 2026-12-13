@@ -8,10 +8,16 @@
 // loadable while Self-hosted Agents is disabled, and their contributions are
 // removed when the service goes away.
 
+import { agentListFromClient } from "./agent-list.js";
+
 export const CLIENT_SERVICE = "buzzHostClient";
 
-/** Methods consumers may call. `close` is deliberately absent. */
+/**
+ * Members consumers may use. `close` is deliberately absent. `agents` is the
+ * shared list of every machine's agents (agent-list.js).
+ */
 export const CLIENT_FACADE_METHODS = Object.freeze([
+  "agents",
   "call",
   "snapshot",
   "sessionFor",
@@ -35,11 +41,18 @@ function disabledError() {
  */
 export function createClientService(client) {
   let closed = false;
+  const call = (method, params, options) => {
+    if (closed) return Promise.reject(disabledError());
+    return client.call(method, params, options);
+  };
+  const list = agentListFromClient({ call });
   const service = Object.freeze({
-    call(method, params, options) {
-      if (closed) return Promise.reject(disabledError());
-      return client.call(method, params, options);
-    },
+    agents: Object.freeze({
+      read: (options) => list.read(options),
+      snapshot: () => list.snapshot(),
+      subscribe: (listener, options) => list.subscribe(listener, options),
+    }),
+    call,
     snapshot: () => client.snapshot(),
     sessionFor: (machineId) => client.sessionFor(machineId),
     machineFor: (pubkeyOrId) => client.machineFor(pubkeyOrId),
@@ -67,6 +80,7 @@ export function createClientService(client) {
     close() {
       if (closed) return;
       closed = true;
+      list.close();
       client.close();
     },
   };
