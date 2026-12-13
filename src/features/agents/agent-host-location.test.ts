@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { agentHostLocation, agentRunsHere } from "./agent-host-location";
+import {
+  agentHostLocation,
+  agentRunsHere,
+  hostLocationFor,
+} from "./agent-host-location";
 import type { LocalHostStatus } from "./local-buzz-host";
 import type { RemoteMachine } from "./remote-machines";
 
@@ -84,5 +88,42 @@ describe("agentHostLocation", () => {
     expect(agentHostLocation(false, "Omarchy").label).toBe("Omarchy");
     expect(agentHostLocation(false, "Remote machine").label).toBe("Remote");
     expect(agentHostLocation(false, undefined).label).toBe("Remote");
+  });
+});
+
+describe("hostLocationFor", () => {
+  const local = { desktop: true, status: status() };
+  it("names this computer for an agent its host lists", () => {
+    const here = {
+      desktop: true,
+      status: status({
+        machineId: "unknown",
+        agents: [{ pubkey: krabi, name: "Krabi", runtime: "x", state: "on" }],
+      }),
+    };
+    expect(hostLocationFor(krabi, {}, [], here).label).toBe("This computer");
+  });
+  it("names a linked machine from the agent's host map", () => {
+    expect(
+      hostLocationFor(
+        krabi.toUpperCase(),
+        { [krabi]: "omarchy" },
+        [m1, omarchy],
+        local,
+      ).label,
+    ).toBe("Omarchy");
+  });
+  it("names this computer for an agent on the adopted machine", () => {
+    expect(
+      hostLocationFor(krabi, { [krabi]: "m1" }, [m1, omarchy], local).label,
+    ).toBe("This computer");
+  });
+  it("says Remote for an agent no machine hosts", () => {
+    expect(hostLocationFor(krabi, {}, [m1, omarchy], local).label).toBe(
+      "Remote",
+    );
+    expect(
+      hostLocationFor(krabi, { [krabi]: "gone" }, [m1, omarchy], local).label,
+    ).toBe("Remote");
   });
 });

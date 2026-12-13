@@ -7,6 +7,7 @@ import {
 } from "../../features/profiles/name-preference";
 import { knownAgentPubkeys } from "../../features/agents/known";
 import type { Agent } from "../../features/agents/service";
+import type { AgentHostLocation } from "../../features/agents/agent-host-location";
 import { communityHost } from "../../features/messages/community-host";
 import {
   allowsOutsideMentions,
@@ -103,9 +104,16 @@ function recent<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
 }
 export type MentionCandidate = ReturnType<typeof buildCandidates>[number];
 
-/** A compact location caption for confirmed remote agents in both @ menus. */
-export function remoteMentionDetail(execution: MentionCandidate["execution"]) {
-  return execution === "remote" ? "Remote" : undefined;
+/**
+ * A compact location caption for confirmed remote agents in both @ menus,
+ * named like the message byline: "This computer" for this computer's
+ * buzz-host, the machine's name for a linked machine, else "Remote".
+ */
+export function remoteMentionDetail(
+  execution: MentionCandidate["execution"],
+  location?: Pick<AgentHostLocation, "label">,
+) {
+  return execution === "remote" ? (location?.label ?? "Remote") : undefined;
 }
 
 /** What the chooser offers. The host admits recipients itself (mention-admission). No reads or writes. */

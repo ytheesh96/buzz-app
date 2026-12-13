@@ -1,11 +1,13 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import {
   findLocalAdoptedMachine,
   localBuzzHost,
   type LocalBuzzHostSnapshot,
 } from "./local-buzz-host";
 import {
+  agentHostMapSnapshot,
   remoteMachinesSnapshot,
+  subscribeAgentHostMap,
   subscribeRemoteMachines,
   useRemoteMachineForAgent,
   type RemoteMachine,
@@ -62,6 +64,24 @@ export function agentHostLocation(
   });
 }
 
+/** Where `pubkey` runs, from the agent-to-machine map, the saved machines and
+ * this computer's host status. Pure; `useAgentHostLocations` feeds it. */
+export function hostLocationFor(
+  pubkey: string,
+  hosts: Readonly<Record<string, string>>,
+  machines: readonly RemoteMachine[],
+  local: Pick<LocalBuzzHostSnapshot, "desktop" | "status">,
+): AgentHostLocation {
+  const machineId = hosts[pubkey.trim().toLowerCase()];
+  const machine = machineId
+    ? machines.find((candidate) => candidate.id === machineId)
+    : undefined;
+  return agentHostLocation(
+    agentRunsHere(pubkey, machine, local, machines),
+    machine?.name,
+  );
+}
+
 let statusRequested = false;
 
 /** Reads this computer's buzz-host status once per app run, so the byline
@@ -93,5 +113,24 @@ export function useAgentHostLocation(pubkey: string): AgentHostLocation {
   return agentHostLocation(
     agentRunsHere(pubkey, machine, local, machines),
     machine?.name,
+  );
+}
+
+/** `useAgentHostLocation` for a list: one subscription, a lookup per row. */
+export function useAgentHostLocations(): (pubkey: string) => AgentHostLocation {
+  const machines = useSyncExternalStore(
+    subscribeRemoteMachines,
+    remoteMachinesSnapshot,
+    remoteMachinesSnapshot,
+  );
+  const hosts = useSyncExternalStore(
+    subscribeAgentHostMap,
+    agentHostMapSnapshot,
+    agentHostMapSnapshot,
+  );
+  const local = useLocalHostSnapshot();
+  return useCallback(
+    (pubkey: string) => hostLocationFor(pubkey, hosts, machines, local),
+    [hosts, machines, local],
   );
 }
