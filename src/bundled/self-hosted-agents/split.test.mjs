@@ -27,6 +27,8 @@ import { parseInviteMessage } from "./invite.js";
 import * as inviteCore from "./invite.js";
 import { ui } from "./ui.js";
 import * as core from "./index.js";
+import { selfHostedProvider } from "../self-hosted-provider";
+import { machineServicesSnapshot } from "../machines/machine-services";
 import * as orchestrator from "../orchestrator/index.js";
 import {
   createOrchestrator,
@@ -286,6 +288,9 @@ test("Self-hosted Agents: provides buzzHostClient, a link-only card, passive inv
         "function",
         `machineSharing.${fn}`,
       );
+    // Registered with this build's provider, and its sharing reaches the Machines page.
+    assert.equal(type.provider, selfHostedProvider);
+    assert.equal(machineServicesSnapshot().sharing, type.machineSharing);
     assert.deepEqual(
       registered.messages.map((m) => [m.id, m.title]),
       [["guest-invite", "Self-hosted Agents invite"]],

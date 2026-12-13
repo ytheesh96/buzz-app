@@ -8,12 +8,7 @@ import {
   useState,
 } from "react";
 import { resolveMachineWebSocketCandidates } from "../features/agents/iroh-tunnel";
-import {
-  peekMachinePairing,
-  subscribeMachinePairing,
-  takeMachinePairing,
-  type MachinePairing,
-} from "../features/agents/machine-pairing";
+import type { MachinePairing } from "../features/agents/machine-pairing";
 import {
   ProviderDialogActions,
   ProviderDialogFooter,
@@ -24,71 +19,24 @@ import {
   canAdoptToken,
   deriveMachineName,
   findDiscoveredMachineMatch,
-  formatPlatformLabel,
   isInsecureDowngrade,
   parseMachineInput,
   primaryWssUrl,
   probeRemoteMachine,
   type RemoteMachine,
-  type RemoteMachineStatus,
   refreshRemoteMachine,
-  removeRemoteMachine,
   updateRemoteMachine,
   useRemoteMachineStatuses,
   useRemoteMachines,
 } from "../features/agents/remote-machines";
-import {
-  ArrowsClockwiseIcon,
-  CloudIcon,
-  CloudOffIcon,
-  PencilSimpleIcon,
-  PlusIcon,
-  TrashIcon,
-} from "../shared/design-system/icons";
-import { Badge } from "../shared/design-system/ui/Badge";
 import { Button } from "../shared/design-system/ui/Button";
 import { Dialog } from "../shared/design-system/ui/Dialog";
-import { EmptyState } from "../shared/design-system/ui/EmptyState";
 import { Field } from "../shared/design-system/ui/Field";
 import { InlineHeader } from "../shared/design-system/ui/Header";
-import { IconButton } from "../shared/design-system/ui/IconButton";
 import { Input } from "../shared/design-system/ui/Input";
-import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
-import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
-import { LocalBuzzHostSection } from "./LocalBuzzHostSection";
 
 function hasIrohRoute(machine: RemoteMachine | undefined): boolean {
   return Boolean(machine?.routes.some((route) => route.type === "iroh"));
-}
-
-function hostLabel(machine: RemoteMachine): string {
-  if (machine.host) return machine.host;
-  const wssUrl = primaryWssUrl(machine);
-  if (wssUrl) {
-    try {
-      return new URL(wssUrl).host;
-    } catch {
-      return wssUrl;
-    }
-  }
-  const iroh = machine.routes.find((route) => route.type === "iroh");
-  if (!iroh) return "";
-  return iroh.nodeId.length > 12 ? `${iroh.nodeId.slice(0, 12)}…` : iroh.nodeId;
-}
-
-const ROUTE_BADGES = { iroh: "Iroh", wss: "WSS" } as const;
-
-function routeBadgesFor(
-  machine: RemoteMachine,
-  status: RemoteMachineStatus | undefined,
-): readonly string[] {
-  if (status?.state === "online" && status.activeRoute) {
-    return [ROUTE_BADGES[status.activeRoute]];
-  }
-  const badges: string[] = [];
-  if (hasIrohRoute(machine)) badges.push(ROUTE_BADGES.iroh);
-  if (primaryWssUrl(machine)) badges.push(ROUTE_BADGES.wss);
-  return badges;
 }
 
 /** The add/edit header's supporting text. */
@@ -467,249 +415,65 @@ export function MachineEditorDialog({
   );
 }
 
-type ManagerView =
-  | Readonly<{ kind: "list" }>
-  | Readonly<{ kind: "add" }>
-  | Readonly<{ kind: "edit"; machine: RemoteMachine }>
-  | Readonly<{ kind: "remove"; machine: RemoteMachine }>;
-
-/** The Self-hosted provider dialog's body: the machine list, with add, edit
- * and remove shown in place of it rather than in a second modal. */
-export function RemoteMachinesManager() {
+/** The Self-hosted provider dialog's body, where a setup step sends you:
+ * Add machine in place when there are none, otherwise a way to the Machines
+ * page, which lists, checks, edits and removes them. */
+export function SelfHostedSetUp({
+  onClose,
+  openMachines,
+}: {
+  onClose(): void;
+  /** Opens the Machines page; absent while the page isn't registered. */
+  openMachines?: (() => void) | undefined;
+}) {
   const machines = useRemoteMachines();
   const statuses = useRemoteMachineStatuses();
-  // A `buzz://pair` link opens Add machine prefilled. Read in render, consumed
-  // once shown, so a link that arrives while the dialog is open shows too.
-  const [pairing, setPairing] = useState(peekMachinePairing);
-  const [view, setView] = useState<ManagerView>(() =>
-    peekMachinePairing() ? { kind: "add" } : { kind: "list" },
-  );
-  useEffect(() => {
-    const show = () => {
-      const next = peekMachinePairing();
-      if (!next) return;
-      takeMachinePairing(next.id);
-      setPairing(next);
-      setView({ kind: "add" });
-    };
-    show();
-    return subscribeMachinePairing(show);
-  }, []);
   const urlInputRef = useRef<HTMLInputElement>(null);
-  const removeCancelRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const returnFocus = useRef<HTMLElement | null>(null);
-
-  // The trigger, not document.activeElement: WebKit does not focus clicked buttons.
-  const open = (
-    next: Exclude<ManagerView, { kind: "list" }>,
-    trigger: HTMLElement,
-  ) => {
-    returnFocus.current = trigger;
-    setView(next);
-  };
-  const back = () => {
-    setPairing(undefined);
-    setView({ kind: "list" });
-  };
-
+  const [adding] = useState(() => machines.length === 0);
   useLayoutEffect(() => {
-    if (view.kind === "add" || view.kind === "edit")
-      urlInputRef.current?.focus();
-    else if (view.kind === "remove") removeCancelRef.current?.focus();
-    else {
-      const trigger = returnFocus.current;
-      if (!trigger) return;
-      returnFocus.current = null;
-      // A removed machine takes its buttons with it.
-      (trigger.isConnected
-        ? trigger
-        : listRef.current?.querySelector<HTMLElement>("button:not([disabled])")
-      )?.focus();
-    }
-  }, [view]);
-
-  const subtitleFor = (machine: RemoteMachine) => {
-    const status = statuses[machine.id];
-    const parts: string[] = [];
-    const host = hostLabel(machine);
-    if (host) parts.push(host);
-    if (status?.state === "checking") {
-      parts.push("Checking…");
-    } else if (status?.state === "online") {
-      const count = status.agentCount ?? 0;
-      parts.push(`${count} ${count === 1 ? "agent" : "agents"}`);
-      if (machine.capabilities?.desktop === false) {
-        parts.push("No remote desktop");
-      }
-    } else if (status?.state === "offline") {
-      parts.push(status.error ? `Offline · ${status.error}` : "Offline");
-    }
-    return parts.join(" · ");
-  };
-
-  return (
-    <div className="grid gap-3">
-      <div ref={listRef} hidden={view.kind !== "list"} className="grid gap-3">
-        <LocalBuzzHostSection />
+    if (adding) urlInputRef.current?.focus();
+  }, [adding]);
+  const offline = machines.filter(
+    (machine) => statuses[machine.id]?.state === "offline",
+  );
+  const open = openMachines && (
+    <Button
+      type="button"
+      size="sm"
+      onClick={() => {
+        onClose();
+        openMachines();
+      }}
+    >
+      Open Machines
+    </Button>
+  );
+  if (adding)
+    return (
+      <div className="grid gap-3">
         <InlineHeader
-          title="Machines"
-          subtitle="Linux or macOS computers running buzz-host. Choose one in Run on when you create an agent."
-          actions={
-            machines.length > 0 ? (
-              <Button
-                type="button"
-                size="sm"
-                onClick={(event) => open({ kind: "add" }, event.currentTarget)}
-              >
-                <PlusIcon size={16} aria-hidden="true" />
-                Add machine
-              </Button>
-            ) : undefined
-          }
+          title="Add machine"
+          subtitle={formSubtitle(undefined)}
+          actions={open}
         />
-        {machines.length === 0 ? (
-          <EmptyState
-            icon={<CloudIcon size={24} aria-hidden="true" />}
-            title="No remote machines connected"
-            description="Add a Linux or macOS machine running buzz-host to run agents remotely and keep them online while this computer is off."
-            action={
-              <Button
-                type="button"
-                variant="prominent"
-                size="sm"
-                onClick={(event) => open({ kind: "add" }, event.currentTarget)}
-              >
-                Add machine
-              </Button>
-            }
-          />
-        ) : (
-          <SettingsGroup>
-            {machines.map((machine) => {
-              const status = statuses[machine.id];
-              const platformLabel = formatPlatformLabel(machine.platform);
-              const routeBadges = routeBadgesFor(machine, status);
-              const checking = status?.state === "checking";
-              const offline = status?.state === "offline";
-              return (
-                <PreferenceRow
-                  key={machine.id}
-                  icon={
-                    offline ? (
-                      <CloudOffIcon size={20} aria-hidden="true" />
-                    ) : (
-                      <CloudIcon size={20} aria-hidden="true" />
-                    )
-                  }
-                  title={
-                    <span className="inline-flex flex-wrap items-center gap-2">
-                      <span>{machine.name}</span>
-                      {platformLabel && <Badge>{platformLabel}</Badge>}
-                      {status?.state === "online" && (
-                        <Badge tone="success">Online</Badge>
-                      )}
-                      {offline && <Badge>Offline</Badge>}
-                      {routeBadges.map((label) => (
-                        <Badge key={label}>{label}</Badge>
-                      ))}
-                      {machine.source === "discovered" && (
-                        <Badge>Discovered</Badge>
-                      )}
-                      {machine.role === "guest" && <Badge>Guest</Badge>}
-                    </span>
-                  }
-                  subtitle={subtitleFor(machine)}
-                  trailing={
-                    <div className="flex items-center gap-1">
-                      <IconButton
-                        type="button"
-                        size="sm"
-                        aria-label={`Check ${machine.name}`}
-                        disabled={checking}
-                        icon={
-                          <ArrowsClockwiseIcon
-                            size={16}
-                            aria-hidden="true"
-                            className={
-                              checking ? "motion-safe:animate-spin" : undefined
-                            }
-                          />
-                        }
-                        onClick={() => void refreshRemoteMachine(machine.id)}
-                      />
-                      <IconButton
-                        type="button"
-                        size="sm"
-                        aria-label={`Edit ${machine.name}`}
-                        icon={<PencilSimpleIcon size={16} aria-hidden="true" />}
-                        onClick={(event) =>
-                          open({ kind: "edit", machine }, event.currentTarget)
-                        }
-                      />
-                      <IconButton
-                        type="button"
-                        size="sm"
-                        aria-label={`Remove ${machine.name}`}
-                        icon={<TrashIcon size={16} aria-hidden="true" />}
-                        onClick={(event) =>
-                          open({ kind: "remove", machine }, event.currentTarget)
-                        }
-                      />
-                    </div>
-                  }
-                />
-              );
-            })}
-          </SettingsGroup>
-        )}
+        <MachineEditorForm
+          urlInputRef={urlInputRef}
+          onCancel={onClose}
+          onSaved={onClose}
+        />
       </div>
-      {(view.kind === "add" || view.kind === "edit") && (
-        <>
-          <InlineHeader
-            title={
-              view.kind === "edit" ? `Edit ${view.machine.name}` : "Add machine"
-            }
-            subtitle={formSubtitle(
-              view.kind === "edit" ? view.machine : undefined,
-            )}
-          />
-          <MachineEditorForm
-            key={
-              view.kind === "edit"
-                ? view.machine.id
-                : `add-${pairing?.id ?? "manual"}`
-            }
-            machine={view.kind === "edit" ? view.machine : undefined}
-            pairing={view.kind === "add" ? pairing : undefined}
-            urlInputRef={urlInputRef}
-            onCancel={back}
-            onSaved={back}
-          />
-        </>
-      )}
-      {view.kind === "remove" && (
-        <>
-          <InlineHeader
-            title={`Remove ${view.machine.name}?`}
-            subtitle="Buzz will disconnect from this machine. Any agents already running on it keep running until removed there."
-          />
-          <ProviderDialogActions>
-            <Button ref={removeCancelRef} onClick={back}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                removeRemoteMachine(view.machine.id);
-                back();
-              }}
-            >
-              Remove
-            </Button>
-          </ProviderDialogActions>
-        </>
-      )}
-    </div>
+    );
+  return (
+    <InlineHeader
+      title="Machines"
+      subtitle={
+        offline.length > 0 && offline.length === machines.length
+          ? machines.length === 1
+            ? `${machines[0]?.name} is offline. Check or fix it on the Machines page.`
+            : "None of your machines are reachable. Check or fix them on the Machines page."
+          : "Your machines are on the Machines page, where you can add, check and fix them."
+      }
+      actions={open}
+    />
   );
 }

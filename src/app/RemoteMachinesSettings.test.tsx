@@ -19,40 +19,17 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
-// The dialog's "Host on this computer" section reads one shared controller;
-// each test picks it (by default, outside the desktop app: no section).
-const localHost = vi.hoisted(() => ({
-  controller: undefined as
-    | import("../features/agents/local-buzz-host").LocalBuzzHostController
-    | undefined,
-}));
-
-vi.mock("../features/agents/local-buzz-host", async (importActual) => {
-  const actual =
-    await importActual<typeof import("../features/agents/local-buzz-host")>();
-  return {
-    ...actual,
-    localBuzzHost: () =>
-      (localHost.controller ??= actual.createLocalBuzzHostController({
-        isTauri: () => false,
-      })),
-  };
-});
-
-import { MachineEditorDialog } from "./RemoteMachinesSettings";
+import { MachineEditorDialog, SelfHostedSetUp } from "./RemoteMachinesSettings";
 import { ProviderDialog } from "../bundled/agents/ProviderDialog";
 import { selfHostedProvider } from "../bundled/self-hosted-provider";
 import type { RegisteredAgentType } from "../features/agents/service";
 import { CloudIcon } from "../shared/design-system/icons";
-import { createLocalBuzzHostController } from "../features/agents/local-buzz-host";
 import { createRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
-import {
-  offerMachinePairing,
-  parseMachinePairingLink,
-  peekMachinePairing,
-} from "../features/agents/machine-pairing";
+import { parseMachinePairingLink } from "../features/agents/machine-pairing";
 import {
   addRemoteMachine,
+  refreshRemoteMachine,
+  remoteMachineStatusesSnapshot,
   remoteMachinesSnapshot,
   resetRemoteMachinesCache,
   SELF_HOSTED_TYPE_KEY,
@@ -149,7 +126,6 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", StubWebSocket);
   tauri.isTauri.mockReturnValue(false);
   tauri.invoke.mockReset();
-  localHost.controller = undefined;
 });
 
 afterEach(() => {
@@ -190,28 +166,26 @@ const selfHosted = {
   provider: selfHostedProvider,
 } satisfies RegisteredAgentType;
 
-function renderManager() {
+function renderSetUp(onClose = () => {}) {
   return render(
     <ProviderDialog
       type={selfHosted}
       finalFocus={createRef<HTMLElement>()}
-      onClose={() => {}}
+      onClose={onClose}
     />,
   );
 }
 
-it("adds a machine from a 1-paste pairing link, shows platform/online status, and removes it inside one dialog", async () => {
+it("Set up adds a first machine in place from a 1-paste pairing link and closes", async () => {
   const user = userEvent.setup();
-  renderManager();
+  const onClose = vi.fn();
+  renderSetUp(onClose);
 
   expect(screen.getByRole("dialog", { name: "Self-hosted" })).toBeVisible();
-  expect(await screen.findByText("No remote machines connected")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
-
-  // Add replaces the list in place rather than stacking a second modal.
-  expect(screen.getAllByRole("dialog")).toHaveLength(1);
-  const urlInput = screen.getByLabelText("Pairing link or server address");
-  expect(urlInput).toHaveFocus();
+  const urlInput = await screen.findByLabelText(
+    "Pairing link or server address",
+  );
+  await waitFor(() => expect(urlInput).toHaveFocus());
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
   expect(urlInput).toHaveValue("wss://mac-mini.example.org/_buzz-host");
   expect(screen.getByLabelText(/Machine name/)).toHaveAttribute(
@@ -223,81 +197,34 @@ it("adds a machine from a 1-paste pairing link, shows platform/online status, an
 
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
-  expect(await screen.findByText("Mac Mini")).toBeVisible();
-  expect(screen.getByRole("dialog", { name: "Self-hosted" })).toBeVisible();
-  expect(screen.queryByLabelText("Pairing link or server address")).toBeNull();
-  expect(screen.getByText("macOS")).toBeVisible();
-  expect(await screen.findByText("Online")).toBeVisible();
-  expect(remoteMachinesSnapshot()).toHaveLength(1);
-
-  await user.click(screen.getByRole("button", { name: "Remove Mac Mini" }));
-  expect(screen.getAllByRole("dialog")).toHaveLength(1);
-  expect(
-    screen.getByRole("heading", { name: "Remove Mac Mini?" }),
-  ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
-  await user.click(screen.getByRole("button", { name: "Remove" }));
-  expect(screen.getByText("No remote machines connected")).toBeVisible();
-  expect(remoteMachinesSnapshot()).toHaveLength(0);
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(remoteMachinesSnapshot()).toMatchObject([
+    { name: "Mac Mini", token: "bha_secret123", platform: "darwin" },
+  ]);
 });
 
-it("shows Host on this computer above Machines in the desktop app, off by default", async () => {
-  const status = vi.fn().mockResolvedValue({
-    supported: true,
-    installKind: "none",
-    running: false,
-    healthy: false,
-    guestPort: 8467,
-    loopbackUrl: "ws://127.0.0.1:8467",
-    tailscaleAvailable: false,
-    tailscaleServeActive: false,
-    hasUpToken: false,
-    agents: [],
-  });
-  const up = vi.fn();
-  localHost.controller = createLocalBuzzHostController({
-    isTauri: () => true,
-    status,
-    up,
-  });
-  renderManager();
-
-  const host = screen.getByRole("switch", { name: "Host on this computer" });
-  expect(host).not.toBeChecked();
-  expect(
-    host.compareDocumentPosition(
-      screen.getByRole("heading", { name: "Machines" }),
-    ) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(screen.getByText("No remote machines connected")).toBeVisible();
-  // Opening the dialog only reads the state; nothing is installed or started.
-  await waitFor(() => expect(status).toHaveBeenCalled());
-  expect(up).not.toHaveBeenCalled();
-});
-
-it("returns to the list when editing is cancelled, focusing the row's Edit button", async () => {
+it("Set up sends you to the Machines page once machines exist", async () => {
   const user = userEvent.setup();
-  renderManager();
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
-  await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
-  await user.click(screen.getByRole("button", { name: "Connect and save" }));
-  const edit = await screen.findByRole("button", { name: "Edit Mac Mini" });
+  addRemoteMachine({ name: "Box", url: "wss://box.example.org/_buzz-host" });
+  await refreshRemoteMachine(remoteMachinesSnapshot()[0]?.id ?? "");
+  StubWebSocket.mode = "fail";
+  await refreshRemoteMachine(remoteMachinesSnapshot()[0]?.id ?? "");
+  const onClose = vi.fn();
+  const openMachines = vi.fn();
+  render(<SelfHostedSetUp onClose={onClose} openMachines={openMachines} />);
 
-  await user.click(edit);
-  expect(screen.getByRole("heading", { name: "Edit Mac Mini" })).toBeVisible();
-  expect(screen.getByLabelText("Pairing link or server address")).toHaveValue(
-    "wss://mac-mini.example.org/_buzz-host",
-  );
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.getByRole("button", { name: "Edit Mac Mini" })).toHaveFocus();
+  expect(screen.getByText(/Box is offline/)).toBeVisible();
+  expect(screen.queryByLabelText("Pairing link or server address")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Open Machines" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(openMachines).toHaveBeenCalledOnce();
 });
 
 it("lets the user save an offline machine anyway when the initial probe fails", async () => {
   StubWebSocket.mode = "fail";
   const user = userEvent.setup();
-  renderManager();
+  render(<MachineEditorDialog onClose={() => {}} />);
 
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
   await user.type(
     screen.getByLabelText("Pairing link or server address"),
     "wss://offline-box.example.org/_buzz-host#token=bha_offline",
@@ -309,9 +236,11 @@ it("lets the user save an offline machine anyway when the initial probe fails", 
   );
   await user.click(screen.getByRole("button", { name: "Save anyway" }));
 
-  expect(await screen.findByText("Offline Box")).toBeVisible();
-  expect(remoteMachinesSnapshot()).toHaveLength(1);
-  expect(remoteMachinesSnapshot()[0]?.token).toBe("bha_offline");
+  await waitFor(() => expect(remoteMachinesSnapshot()).toHaveLength(1));
+  expect(remoteMachinesSnapshot()[0]).toMatchObject({
+    name: "Offline Box",
+    token: "bha_offline",
+  });
 });
 
 it("moves a typed pairing link's token into the token field on blur, not while typing", async () => {
@@ -361,9 +290,9 @@ it("adds a machine from the standalone dialog used by Create agent", async () =>
   );
 });
 
-it("renders Discovered and Iroh badges for an iroh-only machine and lets the user edit it without a wss:// URL", async () => {
+it("edits an iroh-only machine without a wss:// URL", async () => {
   const user = userEvent.setup();
-  addRemoteMachine({
+  const machine = addRemoteMachine({
     id: "m_iroh_only",
     name: "Omarchy Mesh",
     source: "discovered",
@@ -377,18 +306,10 @@ it("renders Discovered and Iroh badges for an iroh-only machine and lets the use
     ],
   });
 
-  renderManager();
+  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
 
-  expect(screen.getByText("Omarchy Mesh")).toBeVisible();
-  expect(screen.getByText("Linux")).toBeVisible();
-  expect(screen.getByText("Iroh")).toBeVisible();
-  expect(screen.getByText("Discovered")).toBeVisible();
-  expect(screen.getByText("abcdef012345…")).toBeVisible();
-  expect(screen.queryByText("WSS")).toBeNull();
-
-  await user.click(screen.getByRole("button", { name: "Edit Omarchy Mesh" }));
   expect(
-    screen.getByRole("heading", { name: "Edit Omarchy Mesh" }),
+    screen.getByRole("dialog", { name: /Edit Omarchy Mesh/ }),
   ).toBeVisible();
   expect(screen.getByLabelText(/Pairing link or server address/)).toHaveValue(
     "",
@@ -405,7 +326,9 @@ it("renders Discovered and Iroh badges for an iroh-only machine and lets the use
   );
   await user.click(screen.getByRole("button", { name: "Save anyway" }));
 
-  expect(await screen.findByText("Omarchy Studio")).toBeVisible();
+  await waitFor(() =>
+    expect(remoteMachinesSnapshot()[0]?.name).toBe("Omarchy Studio"),
+  );
   const saved = remoteMachinesSnapshot()[0];
   expect(saved).toMatchObject({
     id: "m_iroh_only",
@@ -420,19 +343,6 @@ it("renders Discovered and Iroh badges for an iroh-only machine and lets the use
       },
     ],
   });
-});
-
-it("shows the active WSS badge for a wss-backed machine when online", async () => {
-  const user = userEvent.setup();
-  renderManager();
-
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
-  await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
-  await user.click(screen.getByRole("button", { name: "Connect and save" }));
-
-  expect(await screen.findByText("Online")).toBeVisible();
-  expect(screen.getByText("WSS")).toBeVisible();
-  expect(screen.queryByText("Discovered")).toBeNull();
 });
 
 it("promotes a matching discovered card in place instead of creating a duplicate when adding manually", async () => {
@@ -453,13 +363,15 @@ it("promotes a matching discovered card in place instead of creating a duplicate
   });
 
   const user = userEvent.setup();
-  renderManager();
+  render(<MachineEditorDialog onClose={() => {}} />);
 
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  await user.click(screen.getByLabelText("Pairing link or server address"));
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
-  expect(await screen.findByText("Mac Mini")).toBeVisible();
+  await waitFor(() =>
+    expect(remoteMachinesSnapshot()[0]?.name).toBe("Mac Mini"),
+  );
   const machines = remoteMachinesSnapshot();
   expect(machines).toHaveLength(1);
   expect(machines[0]).toMatchObject({
@@ -491,9 +403,9 @@ it("keeps a tokened discovered card separate when adding a tokenless admin URL f
   });
 
   const user = userEvent.setup();
-  renderManager();
+  render(<MachineEditorDialog onClose={() => {}} />);
 
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  await user.click(screen.getByLabelText("Pairing link or server address"));
   await user.paste("wss://mac-mini.example.org:8447");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -520,8 +432,7 @@ it("opens Add machine prefilled from a buzz://pair link and saves only after the
     "buzz://pair?url=ws%3A%2F%2F127.0.0.1%3A8467&name=Studio#token=bha_0123456789abcdef",
   );
   if (!pairing) throw new Error("expected a pairing");
-  offerMachinePairing(pairing);
-  renderManager();
+  render(<MachineEditorDialog pairing={pairing} onClose={() => {}} />);
 
   const urlInput = await screen.findByLabelText(
     "Pairing link or server address",
@@ -530,19 +441,19 @@ it("opens Add machine prefilled from a buzz://pair link and saves only after the
   expect(screen.getByLabelText(/Machine name/)).toHaveValue("Studio");
   expect(screen.getByText("Access token detected")).toBeVisible();
   expect(screen.getByText(/Opened from a pairing link/)).toBeVisible();
-  expect(peekMachinePairing()).toBeUndefined();
   // Nothing is saved until Connect and save.
   expect(remoteMachinesSnapshot()).toHaveLength(0);
 
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
-  expect(await screen.findByText("Studio")).toBeVisible();
-  expect(remoteMachinesSnapshot()).toMatchObject([
-    {
-      name: "Studio",
-      url: "ws://127.0.0.1:8467",
-      token: "bha_0123456789abcdef",
-    },
-  ]);
+  await waitFor(() =>
+    expect(remoteMachinesSnapshot()).toMatchObject([
+      {
+        name: "Studio",
+        url: "ws://127.0.0.1:8467",
+        token: "bha_0123456789abcdef",
+      },
+    ]),
+  );
 });
 
 it("cancelling a pairing link's Add machine saves nothing", async () => {
@@ -551,27 +462,24 @@ it("cancelling a pairing link's Add machine saves nothing", async () => {
     "buzz://pair?url=wss%3A%2F%2Fbox.example.org#token=bha_0123456789abcdef",
   );
   if (!pairing) throw new Error("expected a pairing");
-  renderManager();
-  expect(screen.getByText("No remote machines connected")).toBeVisible();
-  // A link that arrives while the dialog is open shows too.
-  offerMachinePairing(pairing);
+  const onClose = vi.fn();
+  render(<MachineEditorDialog pairing={pairing} onClose={onClose} />);
   expect(
     await screen.findByLabelText("Pairing link or server address"),
   ).toHaveValue("wss://box.example.org");
   await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.getByText("No remote machines connected")).toBeVisible();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(remoteMachinesSnapshot()).toHaveLength(0);
 });
 
 it("refuses to switch a wss:// machine to plaintext ws:// when editing", async () => {
   const user = userEvent.setup();
-  addRemoteMachine({
+  const machine = addRemoteMachine({
     name: "Box",
     url: "wss://box.example.org/_buzz-host",
     token: "bha_secret",
   });
-  renderManager();
-  await user.click(screen.getByRole("button", { name: "Edit Box" }));
+  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
   const urlInput = screen.getByLabelText("Pairing link or server address");
   await user.clear(urlInput);
   await user.type(urlInput, "ws://127.0.0.1:8467");
@@ -597,12 +505,12 @@ it("auto-attests machine.attest with a kind=30003 proof on explicit admin add/sa
     return null;
   });
 
-  renderManager();
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  const view = render(<MachineEditorDialog onClose={() => {}} />);
+  await user.click(screen.getByLabelText("Pairing link or server address"));
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
-  expect(await screen.findByText("Mac Mini")).toBeVisible();
+  await waitFor(() => expect(remoteMachinesSnapshot()).toHaveLength(1));
   await waitFor(() => {
     expect(tauri.invoke).toHaveBeenCalledWith(
       "identity_prepare_machine_discovery_authorization",
@@ -617,11 +525,13 @@ it("auto-attests machine.attest with a kind=30003 proof on explicit admin add/sa
   // Older buzz-host lacking machine.attest still saves cleanly without error.
   StubWebSocket.calls = [];
   StubWebSocket.attestMode = "unsupported";
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  view.unmount();
+  render(<MachineEditorDialog onClose={() => {}} />);
+  await user.click(screen.getByLabelText("Pairing link or server address"));
   await user.paste("wss://old-box.example.org/_buzz-host#token=bha_old123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
-  expect(await screen.findByText("Old Box")).toBeVisible();
-  expect(remoteMachinesSnapshot()).toHaveLength(2);
+  await waitFor(() => expect(remoteMachinesSnapshot()).toHaveLength(2));
+  expect(remoteMachinesSnapshot()[1]?.name).toBe("Old Box");
 });
 
 it("does not auto-attest guest machines or passive refreshes", async () => {
@@ -637,11 +547,13 @@ it("does not auto-attest guest machines or passive refreshes", async () => {
     "cd".repeat(64),
   ]);
 
-  renderManager();
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  render(<MachineEditorDialog onClose={() => {}} />);
+  await user.click(screen.getByLabelText("Pairing link or server address"));
   await user.paste("wss://guest-box.example.org/_buzz-host#token=bhg_guest");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
-  expect(await screen.findByText("Guest Box")).toBeVisible();
+  await waitFor(() =>
+    expect(remoteMachinesSnapshot()[0]?.name).toBe("Guest Box"),
+  );
   expect(tauri.invoke).not.toHaveBeenCalledWith(
     "identity_prepare_machine_discovery_authorization",
     expect.anything(),
@@ -650,8 +562,10 @@ it("does not auto-attest guest machines or passive refreshes", async () => {
   // Passive refresh on an admin machine never calls machine.attest either.
   StubWebSocket.helloExtra = { role: "admin", machinePubkey };
   StubWebSocket.calls = [];
-  await user.click(screen.getByRole("button", { name: "Check Guest Box" }));
-  expect(await screen.findByText("Online")).toBeVisible();
+  const guest = remoteMachinesSnapshot()[0];
+  if (!guest) throw new Error("expected the guest machine");
+  await refreshRemoteMachine(guest.id);
+  expect(remoteMachineStatusesSnapshot()[guest.id]?.state).toBe("online");
   expect(tauri.invoke).not.toHaveBeenCalledWith(
     "identity_prepare_machine_discovery_authorization",
     expect.anything(),

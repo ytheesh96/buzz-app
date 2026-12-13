@@ -76,7 +76,7 @@ export const MACHINES_PAGE_TARGET = Object.freeze({
 let pending: MachinePairing | undefined;
 const listeners = new Set<() => void>();
 
-/** Hold `pairing` for Add machine (Machines page or the Self-hosted dialog); a newer one replaces it. */
+/** Hold `pairing` for the Machines page's Add machine; a newer one replaces it. */
 export function offerMachinePairing(pairing: MachinePairing): void {
   pending = pairing;
   for (const listener of [...listeners]) listener();

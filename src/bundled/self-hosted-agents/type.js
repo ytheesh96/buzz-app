@@ -24,6 +24,8 @@ import {
   machineForAgent,
   primaryWssUrl,
 } from "../../features/agents/remote-machines";
+import { CloudIcon } from "../../shared/design-system/icons";
+import { selfHostedProvider } from "../self-hosted-provider";
 import {
   effortOptions,
   modelChoices,
@@ -1147,6 +1149,8 @@ export function createType({
 
   ctx.agents.register({
     ...omarchyType,
+    icon: CloudIcon,
+    provider: selfHostedProvider,
     models: hostedModels,
     sessionControls: hostedSessions,
     savePick,

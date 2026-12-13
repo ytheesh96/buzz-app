@@ -21,6 +21,7 @@ import { CLIENT_SERVICE, createClientService } from "./service.js";
 import { createAgentRecordSync } from "./agent-records.js";
 import { createShareAccess } from "./share.js";
 import { createMachineSharing } from "./machine-share.js";
+import { provideMachineService } from "../machines/machine-services";
 import {
   createMcpMachineSection,
   registerMcpMachineSection,
@@ -77,6 +78,7 @@ export function apply(ctx) {
   const { shareAccess, onShared } = createShareAccess({ client });
   // Buzz's Machines page draws machine sharing; this reads and writes it.
   const machineSharing = createMachineSharing({ client, relay });
+  ctx.effect(() => provideMachineService("sharing", machineSharing));
 
   createType({
     React,

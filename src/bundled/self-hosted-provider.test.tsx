@@ -7,7 +7,6 @@ import {
   remoteMachineStatusesSnapshot,
   resetRemoteMachinesCache,
 } from "../features/agents/remote-machines";
-import { CloudIcon } from "../shared/design-system/icons";
 import {
   selfHostedProvider,
   withSelfHostedProvider,
@@ -76,36 +75,6 @@ it("asks to connect a machine, is ready once one is configured, and asks to mana
     attentionDescription: "None of your machines are reachable.",
   });
   stop();
-});
-
-it("gives only the Self-hosted type the provider and icon, through a real plugin context", async () => {
-  const register = vi.fn();
-  const registerTab = vi.fn();
-  const cleanup = vi.fn();
-  const root = new Context();
-  root.provide("agents", { register, registerTab });
-  const fiber = root.plugin(
-    withSelfHostedProvider({
-      apply(ctx) {
-        ctx.agents.register({ id: "omarchy", title: "Self-hosted" } as never);
-        ctx.agents.register({ id: "other", title: "Other" } as never);
-        ctx.agents.registerTab({ id: "tab" } as never);
-        ctx.effect(() => cleanup);
-      },
-    }),
-  );
-  await fiber;
-  expect(register).toHaveBeenNthCalledWith(1, {
-    id: "omarchy",
-    title: "Self-hosted",
-    icon: CloudIcon,
-    provider: selfHostedProvider,
-  });
-  expect(register).toHaveBeenNthCalledWith(2, { id: "other", title: "Other" });
-  expect(registerTab).toHaveBeenCalledWith({ id: "tab" });
-  expect(cleanup).not.toHaveBeenCalled();
-  await fiber.dispose();
-  expect(cleanup).toHaveBeenCalledOnce();
 });
 
 it("starts remote machine discovery and Host on this computer on apply and stops both on fiber dispose", async () => {
