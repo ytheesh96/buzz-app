@@ -20605,23 +20605,25 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
     }
   ).configArtifactWriter;
   const publish = writer.publish;
-  let release = () => {};
+  const held = deferred<void>();
+  const release = deferred<void>();
   writer.publish = async (event: RelayEvent) => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    held.resolve();
+    await release.promise;
     await publish(event);
   };
   const saving = f.service.save(bot, {
     attention: { "watch/chat": chat["watch/chat"] },
   });
-  await settle();
+  // Its digests settle off the event loop, so wait for the write itself
+  // rather than a tick.
+  await held.promise;
   // A new set waits behind it, then access may have changed.
   await f.seed("interest/other", { type: "interest", instructions: "Hey." });
   f.resync();
   await settle();
   expect(f.service.find(bot)?.attentionEnabled).toBe(false);
-  release();
+  release.resolve();
   await saving;
   await settle();
   // The set it dropped stays dropped until Find and a new set verify one.
