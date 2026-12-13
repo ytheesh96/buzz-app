@@ -4,9 +4,10 @@
 // "Cancel auto-resume". The native runner does the work (server/runner/recovery).
 import {
   EMPTY_RECOVERY,
-  RUNTIMES,
+  isCustomRuntime,
   normalizeRecoveryDraft,
   runtimeTitle,
+  runtimesFrom,
 } from "./config.js";
 import { whileVisible } from "./visible.js";
 import { modelChoices, profileOptions, useModels, useProfiles } from "./ui.js";
@@ -25,7 +26,11 @@ export function recoveryChanged(a, b) {
   );
 }
 
-/** Backup choices: "None" plus the allowed runtimes other than the primary. */
+/**
+ * Backup choices: "None" plus the allowed runtimes other than the primary,
+ * from the machine's own list. A custom runtime can be a primary but never a
+ * backup (buzz-host fails over only to Claude Code, Hermes or Antigravity).
+ */
 export function backupOptions({ primary, serverInfo } = {}) {
   const allowed =
     serverInfo?.role === "guest" &&
@@ -33,8 +38,11 @@ export function backupOptions({ primary, serverInfo } = {}) {
     serverInfo.limits.allowedRuntimes.length
       ? new Set(serverInfo.limits.allowedRuntimes)
       : null;
-  const runtimes = RUNTIMES.filter(
-    (r) => r.id !== primary && (!allowed || allowed.has(r.id)),
+  const runtimes = runtimesFrom(serverInfo).filter(
+    (r) =>
+      r.id !== primary &&
+      !isCustomRuntime(r.id) &&
+      (!allowed || allowed.has(r.id)),
   );
   return [
     { value: "", label: "None (wait for reset)" },
