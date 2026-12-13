@@ -2,10 +2,10 @@ import { useState } from "react";
 import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 import { ChecksIcon } from "../../shared/design-system/icons";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { hasUnread } from "./InboxRow";
 import { activityConversation } from "./useActivityMutes";
+import styles from "./MarkAllRead.module.css";
 
 /** The conversations the Activity badge counts as unread. */
 export function activityUnread(
@@ -64,13 +64,11 @@ export function MarkAllReadButton({
   if (!items.length || session.unread.sync().capability !== "frontier-sync")
     return null;
   return (
-    <IconButton
-      size="sm"
-      variant="ghost"
-      loading={pending}
-      aria-label="Mark all as read"
-      title="Mark all as read"
-      icon={<ChecksIcon size={16} aria-hidden="true" />}
+    <button
+      type="button"
+      className={styles.markAll}
+      disabled={pending}
+      aria-busy={pending || undefined}
       onClick={() => {
         if (pending) return;
         setPending(true);
@@ -78,6 +76,9 @@ export function MarkAllReadButton({
           .catch(() => notify("Couldn't mark everything as read", "error"))
           .finally(() => setPending(false));
       }}
-    />
+    >
+      <ChecksIcon size={16} aria-hidden="true" />
+      <span className="text-caption text-subtle">Mark all as read</span>
+    </button>
   );
 }

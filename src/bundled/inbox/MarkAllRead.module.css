@@ -1,0 +1,32 @@
+/* Laid out like the card's Unread only switch: control on top, caption below. */
+.markAll {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.markAll:hover:not(:disabled) {
+  color: var(--text-standard);
+}
+
+.markAll:hover:not(:disabled) span {
+  color: var(--text-standard);
+}
+
+.markAll:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.markAll:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
