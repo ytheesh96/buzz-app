@@ -144,6 +144,102 @@ it.each([
   },
 );
 
+const described = (description: unknown, tool: object = {}) => ({
+  title: "Bash: TMPDIR=/tmp node --test server/",
+  kind: "execute",
+  rawInput: { command: "TMPDIR=/tmp node --test server/" },
+  _meta: { buzz: { description } },
+  ...tool,
+});
+
+it.each([
+  [described("Run focused tests"), "Run focused tests"],
+  [described("Review the diff", { kind: "think" }), "Review the diff"],
+  [
+    described("  Run\n\ttests\u0007 now\u202e\u2066 ok\u200b "),
+    "Run tests now ok",
+  ],
+  [described("\u202e\n "), "Running a command"],
+  [described(42), "Running a command"],
+  [described("Issue body", { kind: "other" }), "Running a tool"],
+  [described("Read a file", { kind: "read" }), "Reading"],
+  [described("Run tests", { status: "pending" }), "Preparing a tool"],
+  [
+    described("Run tests", { _meta: { other: { description: "x" } } }),
+    "Running a command",
+  ],
+])("shows a tool's own description in place of its verb: %j", (tool, label) => {
+  expect(project(snapshot(tool)).get(agent)?.label).toBe(label);
+});
+
+it("caps a description at 80 characters without showing the command", () => {
+  const label = project(snapshot(described("step ".repeat(40)))).get(
+    agent,
+  )?.label;
+  expect([...(label ?? "")].length).toBeLessThanOrEqual(80);
+  expect(label).toMatch(/…$/);
+  expect(label).not.toContain("node --test");
+  expect(
+    [
+      ...(project(snapshot(described("🐝".repeat(100)))).get(agent)?.label ??
+        ""),
+    ].length,
+  ).toBe(80);
+});
+
+it("keeps waiting-for-permission over a description", () => {
+  const live = snapshot(described("Run tests"));
+  const [record] = live.records;
+  const body = JSON.parse(record?.plaintext ?? "{}");
+  body.payload.events.push({
+    ...body.payload.events[1],
+    seq: 2,
+    payload: {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "session/request_permission",
+      params: {
+        sessionId: "S",
+        toolCall: { toolCallId: "call" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      },
+    },
+  });
+  const permission = {
+    ...live,
+    records: [{ ...record, plaintext: JSON.stringify(body) }],
+  } as Snapshot;
+  expect(project(permission).get(agent)?.label).toBe("Waiting for permission");
+});
+
+it("keeps an earlier description when a later update has none", () => {
+  const live = snapshot(described("Run tests"));
+  const [record] = live.records;
+  const body = JSON.parse(record?.plaintext ?? "{}");
+  body.payload.events.push({
+    ...body.payload.events[1],
+    seq: 2,
+    payload: {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "S",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call",
+          status: "in_progress",
+        },
+      },
+    },
+  });
+  expect(
+    project({
+      ...live,
+      records: [{ ...record, plaintext: JSON.stringify(body) }],
+    } as Snapshot).get(agent)?.label,
+  ).toBe("Run tests");
+});
+
 it.each(["__proto__", "constructor", "toString", "hasOwnProperty"])(
   "treats inherited dictionary key %s as telemetry, not a label mapping",
   (key) => {

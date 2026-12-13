@@ -24,6 +24,30 @@ const verbs: Record<string, string> = {
   think: "Working",
 };
 
+/** Kinds whose description is the model's own summary of the step (a
+ * command, a sub-agent); hosts send no other, and the app shows no other. */
+const describedKinds = new Set(["execute", "think"]);
+const DESCRIPTION_MAX = 80;
+const UNSAFE_TEXT =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip control characters from untrusted tool descriptions.
+  /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+
+/** A tool's own description for compact UI: control, zero-width and bidi
+ * characters removed, whitespace collapsed, capped at 80 characters. */
+function compactDescription(value: string | undefined): string {
+  const text = (value ?? "")
+    .replace(UNSAFE_TEXT, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = [...text];
+  return chars.length > DESCRIPTION_MAX
+    ? `${chars
+        .slice(0, DESCRIPTION_MAX - 1)
+        .join("")
+        .trimEnd()}…`
+    : text;
+}
+
 function toolLabel(tool: ToolItem): string {
   if (tool.permission && !tool.permission.outcome)
     return "Waiting for permission";
@@ -39,6 +63,11 @@ function toolLabel(tool: ToolItem): string {
     ? localKind[tool.title]
     : undefined;
   const kind = local ?? tool.kind;
+  // The step's own plain-English description, never its command or arguments.
+  const description = describedKinds.has(kind)
+    ? compactDescription(tool.description)
+    : "";
+  if (description) return description;
   const verb =
     (Object.hasOwn(verbs, kind) ? verbs[kind] : undefined) ??
     // A Buzz tool is the one kind=other tool with a label of its own.
