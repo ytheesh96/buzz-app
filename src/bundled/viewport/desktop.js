@@ -103,6 +103,9 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
     let rfb = null;
     let viewerId = "";
     let connecting = null;
+    // Bumped by disconnect(), so a connect() it overtook stands down and the
+    // next open() starts a fresh one instead of reusing it.
+    let generation = 0;
     let state = { status: "off", mine: false, error: "", busy: "" };
     const listeners = new Set();
     const set = (patch) => {
@@ -155,7 +158,10 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 
     function connect() {
       if (rfb) return Promise.resolve();
-      connecting ??= (async () => {
+      if (connecting) return connecting;
+      const gen = ++generation;
+      const stale = () => gen !== generation;
+      const attempt = (async () => {
         set({ status: "connecting", error: "" });
         try {
           // noVNC is large, so it loads with the first desktop opened.
@@ -163,7 +169,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
             client.call("desktop.view", { pubkey }, { timeoutMs: 60000 }),
             import("@novnc/novnc"),
           ]);
-          if (state.status !== "connecting") return; // disconnected meanwhile
+          if (stale()) return; // disconnected meanwhile
           const desktopPath = v.ticket
             ? `/desktop?ticket=${encodeURIComponent(v.ticket)}`
             : v.path;
@@ -176,7 +182,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
               "No buzz-host server URL configured for this agent desktop.",
             );
           }
-          if (state.status !== "connecting") return; // disconnected while resolving routes
+          if (stale()) return; // disconnected while resolving routes
 
           const startCandidate = (index) => {
             const candidate = candidates[index];
@@ -233,18 +239,22 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
           viewerId = v.viewer;
           startCandidate(0);
         } catch (e) {
+          if (stale()) return; // a newer connect() owns the view now
           rfb = null;
           viewerId = "";
           set({ status: "off", error: String(e.message ?? e) });
           throw e;
         } finally {
-          connecting = null;
+          if (connecting === attempt) connecting = null;
         }
       })();
-      return connecting;
+      connecting = attempt;
+      return attempt;
     }
 
     function disconnect() {
+      generation++;
+      connecting = null;
       const r = rfb;
       rfb = null;
       viewerId = "";
@@ -635,7 +645,10 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
             view.busy === "watch" ? "Opening…" : "Open desktop",
           ),
         ),
-      stopError &&
+      // Errors while the desktop is up (a paste that failed, a take-over or
+      // hand-back that didn't go through) show over the stage; the off state
+      // shows the viewer's own error above.
+      ((view.status !== "off" && view.error) || stopError) &&
         h(
           "div",
           {
@@ -644,9 +657,14 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
               insetInline: 16,
               bottom: 16,
               zIndex: 2,
+              display: "grid",
+              gap: "var(--space-2)",
             },
           },
-          h(Note, { tone: "error" }, stopError),
+          view.status !== "off" &&
+            view.error &&
+            h(Note, { tone: "error" }, view.error),
+          stopError && h(Note, { tone: "error" }, stopError),
         ),
     );
 

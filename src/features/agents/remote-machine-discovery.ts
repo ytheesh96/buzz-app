@@ -8,6 +8,9 @@ import { visibleInterval } from "../../shared/visible-interval";
 import { resolveMachineWebSocketCandidates } from "./iroh-tunnel";
 import {
   DISCOVERY_FRESHNESS_MS,
+  acceptMachineStatusSigner,
+  machineHasBoundSigners,
+  machineStatusSignerAllowed,
   mergeDiscoveredMachine,
   parseMachineInput,
   remoteMachinesSnapshot,
@@ -103,6 +106,35 @@ export function isNewerMachineStatus(
     return candidate.updatedAt > current.updatedAt;
   }
   return candidate.eventId < current.eventId;
+}
+
+/**
+ * Drop statuses whose signer may not speak for the machine they name: a key
+ * other than the ones bound to that `machineId`. Any key the owner attested
+ * can sign a status, so without this an agent's key could claim the owner's
+ * machine and point its routes elsewhere. A machine nothing is bound to yet
+ * is skipped while more than one key claims it, so a forged status can't win
+ * the first binding by racing the real one in the same batch.
+ */
+export function filterBoundMachineStatuses(
+  statuses: readonly VerifiedRemoteMachineStatus[],
+): VerifiedRemoteMachineStatus[] {
+  const signersById = new Map<string, Set<string>>();
+  const allowed = statuses.filter((status) =>
+    machineStatusSignerAllowed(status.payload.machineId, status.pubkey),
+  );
+  for (const status of allowed) {
+    const id = status.payload.machineId;
+    const signers = signersById.get(id) ?? new Set<string>();
+    signers.add(status.pubkey.toLowerCase());
+    signersById.set(id, signers);
+  }
+  return allowed.filter((status) => {
+    const id = status.payload.machineId;
+    if ((signersById.get(id)?.size ?? 0) <= 1) return true;
+    // Several keys: only ones already bound to it, never a first binding.
+    return machineHasBoundSigners(id);
+  });
 }
 
 /** Collapse a batch of verified statuses to the latest event per `machineId`. */
@@ -537,7 +569,9 @@ export function createRemoteMachineDiscovery(
   };
 
   const applyVerified = (verified: readonly VerifiedRemoteMachineStatus[]) => {
-    const latestByMachine = selectLatestMachineStatuses(verified);
+    const latestByMachine = selectLatestMachineStatuses(
+      filterBoundMachineStatuses(verified),
+    );
     const currentNow = now();
 
     for (const [machineId, status] of latestByMachine) {
@@ -552,6 +586,15 @@ export function createRemoteMachineDiscovery(
         previous &&
         !isSameEvent &&
         !isNewerMachineStatus(previous, version)
+      ) {
+        continue;
+      }
+      if (
+        !acceptMachineStatusSigner(
+          machineId,
+          status.pubkey,
+          status.payload.agents.map((agent) => agent.pubkey),
+        )
       ) {
         continue;
       }
@@ -576,6 +619,7 @@ export function createRemoteMachineDiscovery(
           : {}),
         agents: status.payload.agents,
         lastSeen: observedAt,
+        signer: status.pubkey,
       });
       if (merged) {
         updateDiscoveredMachineStatus(merged.id, {

@@ -21,6 +21,7 @@ import {
   activeDiscoveryRelayUrls,
   attestRemoteMachineDiscovery,
   createRemoteMachineDiscovery,
+  filterBoundMachineStatuses,
   selectLatestMachineStatuses,
   startRemoteMachineDiscovery,
 } from "./remote-machine-discovery";
@@ -297,6 +298,66 @@ describe("remote-machine-discovery", () => {
       agentCount: 1,
     });
     stop();
+  });
+
+  it("ignores statuses for a machine from keys other than the one bound to it", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const attacker = "f".repeat(64);
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce([makeWireEvent({ id: "1".repeat(64) })])
+      .mockResolvedValueOnce([makeWireEvent({ id: "2".repeat(64) })]);
+    const decryptStatuses = vi
+      .fn()
+      .mockResolvedValueOnce([
+        makeVerified({ eventId: "1".repeat(64), createdAt: nowSec - 10 }),
+      ])
+      .mockResolvedValueOnce([
+        makeVerified({
+          eventId: "2".repeat(64),
+          pubkey: attacker,
+          createdAt: nowSec,
+          payload: {
+            name: "Hijacked",
+            updatedAt: nowSec,
+            routes: [
+              {
+                type: "iroh",
+                nodeId: "evil",
+                endpointAddr: "eyJpZCI6ImV2aWwifQ",
+              },
+            ],
+            agents: [{ pubkey: attacker }],
+          },
+        }),
+      ]);
+    const { relay } = createFakeRelay({
+      status: "ready",
+      viewer: VIEWER,
+      session: { read } as never,
+    });
+
+    const controller = createRemoteMachineDiscovery({
+      relay,
+      isTauri: () => true,
+      decryptStatuses,
+    });
+    await flushMicrotasks();
+    const before = remoteMachinesSnapshot()[0];
+    expect(before).toMatchObject({ id: "m-1", name: "Omarchy" });
+
+    await controller.refresh();
+    expect(remoteMachinesSnapshot()).toEqual([before]);
+    expect(agentHostMapSnapshot()).toEqual({ ["c".repeat(64)]: "m-1" });
+    controller.stop();
+
+    // Two keys racing for a machine nothing is bound to: neither binds it.
+    expect(
+      filterBoundMachineStatuses([
+        makeVerified({ payload: { machineId: "m-2" } }),
+        makeVerified({ pubkey: attacker, payload: { machineId: "m-2" } }),
+      ]),
+    ).toEqual([]);
   });
 
   it("breaks created_at ties by updatedAt and keeps newer events from being overwritten by older ones", async () => {
