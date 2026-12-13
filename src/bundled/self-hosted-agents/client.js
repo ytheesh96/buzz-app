@@ -64,7 +64,7 @@ export function createClient() {
       activeMachine();
     if (!target)
       throw new Error(
-        "No buzz-host server configured yet. Open Settings → Agent setup → Machines and paste your server URL or pairing link.",
+        "No machine added yet. Open Machines → Add machine and paste the machine's pairing link or address.",
       );
     return target;
   }

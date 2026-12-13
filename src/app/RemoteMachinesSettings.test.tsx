@@ -215,7 +215,7 @@ it("Set up adds a first machine in place from a 1-paste pairing link and closes"
 
   expect(screen.getByRole("dialog", { name: "Self-hosted" })).toBeVisible();
   const urlInput = await screen.findByLabelText(
-    "Pairing link or server address",
+    "Pairing link or machine address",
   );
   await waitFor(() => expect(urlInput).toHaveFocus());
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
@@ -246,7 +246,7 @@ it("Set up sends you to the Machines page once machines exist", async () => {
   render(<SelfHostedSetUp onClose={onClose} openMachines={openMachines} />);
 
   expect(screen.getByText(/Box is offline/)).toBeVisible();
-  expect(screen.queryByLabelText("Pairing link or server address")).toBeNull();
+  expect(screen.queryByLabelText("Pairing link or machine address")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Open Machines" }));
   expect(onClose).toHaveBeenCalledOnce();
   expect(openMachines).toHaveBeenCalledOnce();
@@ -258,7 +258,7 @@ it("lets the user save an offline machine anyway when the initial probe fails", 
   render(<MachineEditorDialog onClose={() => {}} />);
 
   await user.type(
-    screen.getByLabelText("Pairing link or server address"),
+    screen.getByLabelText("Pairing link or machine address"),
     "wss://offline-box.example.org/_buzz-host#token=bha_offline",
   );
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
@@ -280,7 +280,7 @@ it("keeps Cancel working while Add machine connects, and a cancelled check saves
   const user = userEvent.setup();
   const onClose = vi.fn();
   render(<MachineEditorDialog onClose={onClose} />);
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://slow-box.example.org/_buzz-host#token=bha_slow");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -296,7 +296,7 @@ it("says plainly when nothing answers at the address, and still offers Save anyw
   StubWebSocket.mode = "refuse";
   const user = userEvent.setup();
   render(<MachineEditorDialog onClose={() => {}} />);
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://off-box.example.org/_buzz-host#token=bha_off");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -334,7 +334,9 @@ it("offers Use this computer in Add machine, turning hosting on only after it sa
     />,
   );
   // Connecting another computer stays available, with where a link comes from.
-  expect(screen.getByLabelText("Pairing link or server address")).toBeVisible();
+  expect(
+    screen.getByLabelText("Pairing link or machine address"),
+  ).toBeVisible();
   expect(
     screen.getByRole("button", { name: "How do I get a pairing link?" }),
   ).toBeVisible();
@@ -355,7 +357,7 @@ it("moves a typed pairing link's token into the token field on blur, not while t
   const user = userEvent.setup();
   render(<MachineEditorDialog onClose={() => {}} />);
 
-  const urlInput = screen.getByLabelText("Pairing link or server address");
+  const urlInput = screen.getByLabelText("Pairing link or machine address");
   await user.type(urlInput, "wss://box.example.org/_buzz-host#token=bha_typed");
   // Typing is never interrupted mid-entry.
   expect(urlInput).toHaveValue(
@@ -388,7 +390,7 @@ it("adds a machine from the standalone dialog used by Create agent", async () =>
   render(<MachineEditorDialog onClose={onClose} onSaved={onSaved} />);
 
   expect(screen.getByRole("dialog", { name: /Add machine/ })).toBeVisible();
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -419,7 +421,7 @@ it("edits an iroh-only machine without a wss:// URL", async () => {
   expect(
     screen.getByRole("dialog", { name: /Edit Omarchy Mesh/ }),
   ).toBeVisible();
-  expect(screen.getByLabelText(/Pairing link or server address/)).toHaveValue(
+  expect(screen.getByLabelText(/Pairing link or machine address/)).toHaveValue(
     "",
   );
 
@@ -473,7 +475,7 @@ it("promotes a matching discovered card in place instead of creating a duplicate
   const user = userEvent.setup();
   render(<MachineEditorDialog onClose={() => {}} />);
 
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -513,7 +515,7 @@ it("keeps a tokened discovered card separate when adding a tokenless admin URL f
   const user = userEvent.setup();
   render(<MachineEditorDialog onClose={() => {}} />);
 
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://mac-mini.example.org:8447");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -543,7 +545,7 @@ it("opens Add machine prefilled from a buzz://pair link and saves only after the
   render(<MachineEditorDialog pairing={pairing} onClose={() => {}} />);
 
   const urlInput = await screen.findByLabelText(
-    "Pairing link or server address",
+    "Pairing link or machine address",
   );
   expect(urlInput).toHaveValue("ws://127.0.0.1:8467");
   expect(screen.getByLabelText(/Machine name/)).toHaveValue("Studio");
@@ -573,7 +575,7 @@ it("cancelling a pairing link's Add machine saves nothing", async () => {
   const onClose = vi.fn();
   render(<MachineEditorDialog pairing={pairing} onClose={onClose} />);
   expect(
-    await screen.findByLabelText("Pairing link or server address"),
+    await screen.findByLabelText("Pairing link or machine address"),
   ).toHaveValue("wss://box.example.org");
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -588,7 +590,7 @@ it("refuses to switch a wss:// machine to plaintext ws:// when editing", async (
     token: "bha_secret",
   });
   render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
-  const urlInput = screen.getByLabelText("Pairing link or server address");
+  const urlInput = screen.getByLabelText("Pairing link or machine address");
   await user.clear(urlInput);
   await user.type(urlInput, "ws://127.0.0.1:8467");
   await user.click(screen.getByRole("button", { name: "Save" }));
@@ -614,7 +616,7 @@ it("auto-attests machine.attest with a kind=30003 proof on explicit admin add/sa
   });
 
   const view = render(<MachineEditorDialog onClose={() => {}} />);
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
 
@@ -635,7 +637,7 @@ it("auto-attests machine.attest with a kind=30003 proof on explicit admin add/sa
   StubWebSocket.attestMode = "unsupported";
   view.unmount();
   render(<MachineEditorDialog onClose={() => {}} />);
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://old-box.example.org/_buzz-host#token=bha_old123");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
   await waitFor(() => expect(remoteMachinesSnapshot()).toHaveLength(2));
@@ -656,7 +658,7 @@ it("does not auto-attest guest machines or passive refreshes", async () => {
   ]);
 
   render(<MachineEditorDialog onClose={() => {}} />);
-  await user.click(screen.getByLabelText("Pairing link or server address"));
+  await user.click(screen.getByLabelText("Pairing link or machine address"));
   await user.paste("wss://guest-box.example.org/_buzz-host#token=bhg_guest");
   await user.click(screen.getByRole("button", { name: "Connect and save" }));
   await waitFor(() =>

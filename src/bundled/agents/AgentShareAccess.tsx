@@ -108,8 +108,8 @@ export function AgentShareButton({
     <>
       <IconButton
         ref={trigger}
-        aria-label="Share access"
-        title="Share access"
+        aria-label="Who can talk to it"
+        title="Who can talk to it"
         variant={variant}
         size="sm"
         icon={<ShareIcon aria-hidden="true" />}
@@ -231,7 +231,7 @@ export function AgentShareAccessDialog({
   return (
     <Dialog
       open
-      title="Share access"
+      title="Who can talk to it"
       description={agent.name}
       height="stable"
       bodyLayout="flex"

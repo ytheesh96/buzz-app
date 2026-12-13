@@ -468,7 +468,9 @@ it("edits the device list when no agent is named", async () => {
     rows: [{ name: "SAVED_KEY", value: "new" }],
   });
   expect(
-    screen.getByText("Variables every local agent on this device starts with."),
+    screen.getByText(
+      "Variables every local agent on this computer starts with.",
+    ),
   ).toBeInTheDocument();
 });
 

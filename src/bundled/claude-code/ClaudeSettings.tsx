@@ -68,7 +68,7 @@ export function ClaudeSettings({
   const connectForm = useRef<HTMLDivElement>(null);
   const storage = isApplePlatform(navigator.platform)
     ? "this Mac’s Keychain"
-    : "this device’s secure storage";
+    : "this computer’s secure storage";
   const check = useCallback(async () => {
     const current = ++request.current;
     setChecking(true);

@@ -250,7 +250,7 @@ export function effortOptions(efforts, value) {
     {
       value: "",
       label: "Default",
-      description: "The level this harness uses on the server",
+      description: "The level this harness uses on the machine",
     },
   ];
   for (const e of efforts ?? [])
@@ -283,7 +283,7 @@ export function profileOptions(profiles, value) {
     options.push({
       value,
       label: value,
-      description: profiles ? "Not on the server" : undefined,
+      description: profiles ? "Not on this machine" : undefined,
     });
   return options;
 }

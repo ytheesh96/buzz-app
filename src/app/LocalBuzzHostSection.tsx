@@ -84,7 +84,7 @@ function reachableSubtitle(status: LocalHostStatus): string {
   if (status.irohNodeId)
     return "Yes. Your other computers running Buzz connect to it directly, wherever they are.";
   if (status.running) return "Getting ready…";
-  return "Not while the host is stopped.";
+  return "Not while buzz-host is stopped.";
 }
 
 function tailscaleSubtitle(status: LocalHostStatus): string {
@@ -352,7 +352,7 @@ export function LocalBuzzHostSection({
             icon={
               compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
             }
-            title="Host on this computer"
+            title="Run agents on this computer"
             subtitle={hostSubtitle(snapshot)}
             trailing={
               running ? (
@@ -367,7 +367,7 @@ export function LocalBuzzHostSection({
             icon={
               compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
             }
-            label="Host on this computer"
+            label="Run agents on this computer"
             description={hostSubtitle(snapshot)}
             checked={enabled}
             disabled={busy || unsupported}
@@ -425,7 +425,7 @@ export function LocalBuzzHostSection({
                   title="Pairing link"
                   subtitle={
                     copyError ??
-                    "Connect another computer or phone to this host with one paste."
+                    "Connect another computer or phone to this computer with one paste."
                   }
                   trailing={
                     <Button

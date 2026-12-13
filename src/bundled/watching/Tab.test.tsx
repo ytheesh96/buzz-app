@@ -370,7 +370,7 @@ it.each(["source", "event", "timer"] as const)(
           .getAttribute("aria-disabled"),
       ).toBe("true");
       expect(
-        screen.getByText("Ask Ada to set this timer’s next run."),
+        screen.getByText("Ask Ada to set this check-in’s next run."),
       ).toBeTruthy();
     }
     fireEvent.click(
@@ -380,12 +380,15 @@ it.each(["source", "event", "timer"] as const)(
     // has no name of its own, so the title names its kind rather than echoing
     // the Interest's "Delete release?".
     const confirm = screen.getByRole("alertdialog", {
-      name: type === "timer" ? "Delete this timer?" : "Delete this watch?",
+      name:
+        type === "timer"
+          ? "Delete this scheduled check-in?"
+          : "Delete this watch?",
     });
     expect(
       within(confirm).getByText(
         type === "timer"
-          ? /^This deletes the “Every 1m.*” timer\./
+          ? /^This deletes the “Every 1m.*” check-in\./
           : /^This deletes the watch\./,
       ),
     ).toBeTruthy();
@@ -849,7 +852,7 @@ it("says why an agent's watches are not shown", async () => {
     changed();
   });
   expect(
-    await screen.findByText("This agent isn't running on this device."),
+    await screen.findByText("This agent isn't running on this computer."),
   ).toBeTruthy();
   await act(async () => {
     connection = { status: "disconnected", origin, viewer, scope: "" };

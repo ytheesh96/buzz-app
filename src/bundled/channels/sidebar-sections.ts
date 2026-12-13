@@ -229,15 +229,30 @@ export function compareRecent(a: ChannelSummary, b: ChannelSummary) {
   return compareName(a, b);
 }
 
+/** The Agents card under Home: not a saved section, so only its collapsed
+ * state is kept, as any card's is. */
+export const SIDEBAR_AGENT_PAGES_CARD = "agent-pages";
+
 const titles: Record<string, string> = {
-  pages: "Plugins",
+  pages: "Home",
   starred: "Favorites",
   solo: "Solo",
   channels: "Team",
   dms: "Direct messages",
 };
 
-/** A home card's title, such as Plugins for the pages card. */
+const emptyHints: Record<string, string> = {
+  solo: "Private chats with your agents. Start one with +.",
+  starred: "Drag a channel or chat here to keep it at hand.",
+  dms: "Messages with one person or a small group show here.",
+};
+
+/** The muted line an empty home card shows, so a new person knows what it holds. */
+export function sidebarEmptyHint(key: string): string | undefined {
+  return emptyHints[key];
+}
+
+/** A home card's title, such as Home for the pages card. */
 export function sidebarSectionTitle(key: string) {
   return titles[key] ?? key;
 }

@@ -89,6 +89,7 @@ import { LinkedKeyCheck, useSession } from "./LinkedKeyCheck";
 import { useLegacyIdentityOffer } from "./LegacyIdentityOffer";
 import { NextCommunity } from "./NextCommunity";
 import { OnboardingScreen } from "./OnboardingScreen";
+import { SecureStorageProblem } from "./SecureStorageProblem";
 import { OnboardingWordmark } from "./OnboardingWordmark";
 import { ProfileStep } from "./ProfileStep";
 import { PublicKeyPanel } from "./PublicKeyPanel";
@@ -1789,12 +1790,10 @@ export function Welcome({
                 )}
               </>
             ) : (
-              <>
-                <p role="alert">{state.error}</p>
-                <Button onClick={() => void identity.retry()}>
-                  Retry secure storage access
-                </Button>
-              </>
+              <SecureStorageProblem
+                error={state.error}
+                retry={() => void identity.retry()}
+              />
             )}
           </div>
         }

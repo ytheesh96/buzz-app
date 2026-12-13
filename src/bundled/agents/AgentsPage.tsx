@@ -1615,7 +1615,7 @@ function InventoryCard({
       )}
       {editable && <MenuItem onClick={onBuild}>Open settings</MenuItem>}
       {editable && session && type?.exportShared && (
-        <MenuItem onClick={() => setSharing(true)}>Share</MenuItem>
+        <MenuItem onClick={() => setSharing(true)}>Send a copy…</MenuItem>
       )}
       <MenuItem
         onClick={() => {
@@ -1980,7 +1980,7 @@ function teamPortNote({
     elsewhere.length &&
       `Not added: ${elsewhere.join(", ")}, in your other communities. Use Import an agent to add them here, then import the team again.`,
     foreign.length &&
-      `Kept out: ${foreign.join(", ")}, which another account on this device has.`,
+      `Kept out: ${foreign.join(", ")}, which another account on this computer has.`,
     ...notes,
   ]
     .filter(Boolean)

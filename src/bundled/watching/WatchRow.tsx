@@ -153,7 +153,7 @@ export function createWatchComponents({
           };
         case "timer":
           return {
-            type: "Schedule",
+            type: "Scheduled check-in",
             icon: ClockIcon,
             target: description.title,
           };
@@ -431,7 +431,7 @@ export function createWatchComponents({
                     </MenuNote>
                   )}
                   {watch.type === "timer" && !watch.enabled && (
-                    <MenuNote>{`Ask ${agent.name} to set this timer’s next run.`}</MenuNote>
+                    <MenuNote>{`Ask ${agent.name} to set this check-in’s next run.`}</MenuNote>
                   )}
                 </MenuGroup>
               </MenuPopup>
@@ -446,11 +446,13 @@ export function createWatchComponents({
               ownName
                 ? `Delete ${label.text}?`
                 : watch.type === "timer"
-                  ? "Delete this timer?"
+                  ? "Delete this scheduled check-in?"
                   : "Delete this watch?"
             }
             description={`This deletes the ${
-              watch.type === "timer" ? `“${description.title}” timer` : "watch"
+              watch.type === "timer"
+                ? `“${description.title}” check-in`
+                : "watch"
             }. The agent will stop watching for this trigger. This cannot be undone.`}
             pending={action.pending}
             initialFocus={cancel}

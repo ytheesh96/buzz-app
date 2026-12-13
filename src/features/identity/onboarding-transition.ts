@@ -1,5 +1,6 @@
 import "./onboarding-transition.css";
 import { flushSync } from "react-dom";
+import { pauseOnboardingMotion, slowGraphics } from "./onboarding-motion";
 
 let navigation = 0;
 
@@ -7,11 +8,15 @@ let navigation = 0;
 export function onboardingTransition(update: () => void, back = false) {
   if (
     !document.startViewTransition ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches
+    matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    slowGraphics()
   ) {
     update();
     return;
   }
+  // The snapshot is taken while nothing else draws: the wordmark and bees
+  // stop their frames now, before the transition starts.
+  pauseOnboardingMotion(true);
   document
     .querySelector("main")
     ?.style.setProperty("view-transition-name", "onboarding");
@@ -29,6 +34,7 @@ export function onboardingTransition(update: () => void, back = false) {
     .catch(() => {})
     .finally(() => {
       if (current !== navigation) return;
+      pauseOnboardingMotion(false);
       delete document.documentElement.dataset.onboardingDirection;
       document
         .querySelector("main")

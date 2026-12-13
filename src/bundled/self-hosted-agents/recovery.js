@@ -349,7 +349,7 @@ function BackupModelPicker({
     value,
     allowCustomModel: true,
     defaultLabel: "Harness default",
-    defaultDescription: `The model ${runtimeTitle(runtime)} uses on the server`,
+    defaultDescription: `The model ${runtimeTitle(runtime)} uses on the machine`,
     loading: models === undefined,
     disabled,
     ...(error ? { description: `Model list unavailable: ${error}` } : {}),

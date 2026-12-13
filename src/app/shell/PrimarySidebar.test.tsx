@@ -344,7 +344,9 @@ it("keeps Solo creation to chats and the New menu above the sections", async () 
   ).toBeNull();
   await user.click(screen.getByRole("button", { name: "New options" }));
   expect(
-    (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
+    (await screen.findAllByRole("menuitem")).map((item) =>
+      item.getAttribute("aria-label"),
+    ),
   ).toEqual(["New chat", "New channel", "New DM", "New workspace"]);
   await user.click(screen.getByRole("menuitem", { name: "New DM" }));
   expect(f.open).toHaveBeenLastCalledWith({

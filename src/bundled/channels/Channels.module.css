@@ -490,6 +490,15 @@ details:not([open]) > summary .sectionChevron {
   letter-spacing: var(--text-caption--letter-spacing);
   border-top: 1px solid var(--border-standard);
 }
+/* One muted line in an empty sidebar card, aligned with its rows. */
+.sectionHint {
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+}
 .empty {
   padding: var(--space-8) var(--space-4);
   color: var(--text-subtle);

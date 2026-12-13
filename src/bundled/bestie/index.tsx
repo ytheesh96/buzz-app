@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { BestieNavigationContext } from "../../app/shell/bestie-context";
 import type { PluginModule } from "../../plugins/api";
 import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
@@ -84,6 +85,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
 };
 
 function BestieStatus({ children }: { children: ReactNode }) {
+  // The header names the page as its sidebar row does.
+  const title = useContext(BestieNavigationContext)?.label ?? "Bestie";
   return (
     <div className="h-full min-h-0">
       <FullPageSurface aria-label="Bestie">
@@ -91,7 +94,7 @@ function BestieStatus({ children }: { children: ReactNode }) {
           <PanelHeader
             title={
               <PanelHeaderLabel
-                title="Bestie"
+                title={title}
                 icon={<BestieIcon size="1rem" />}
               />
             }

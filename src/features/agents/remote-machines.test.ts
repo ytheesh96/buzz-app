@@ -144,7 +144,9 @@ describe("remote-machines", () => {
     expect(parseMachineInput("http://box.example.org").error).toMatch(
       /wss:\/\//,
     );
-    expect(parseMachineInput("   ").error).toMatch(/Enter a server URL/);
+    expect(parseMachineInput("   ").error).toMatch(
+      /Enter a pairing link or machine address/,
+    );
   });
 
   it("accepts plaintext ws:// only for this computer's loopback, saved as 127.0.0.1", () => {

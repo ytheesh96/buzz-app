@@ -22,7 +22,11 @@ import { SidebarTour } from "./SidebarTour";
 import { SidebarUnread } from "./SidebarUnread";
 import { SidebarSection } from "./SidebarSection";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
-import { sidebarSectionTitle } from "./sidebar-sections";
+import {
+  SIDEBAR_AGENT_PAGES_CARD,
+  sidebarSectionTitle,
+} from "./sidebar-sections";
+import { sidebarPageGroups } from "../../app/shell/sidebar-pages";
 import { Button } from "../../shared/design-system/ui/Button";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -182,8 +186,10 @@ function ScopedSidebar({
       )}
     </>
   );
-  // Without a community the pages keep their Plugins card, as in one.
+  // Without a community the pages keep their Home and Agents cards, as in one.
   const [pagesOpen, setPagesOpen] = useState(true);
+  const [agentPagesOpen, setAgentPagesOpen] = useState(true);
+  const pageGroups = sidebarPageGroups(props.children);
   return (
     <SidebarBoundary key={`${scope}:${connection.generation}`} header={header}>
       {session && inventory ? (
@@ -361,7 +367,18 @@ function ScopedSidebar({
                 open={pagesOpen}
                 onToggle={setPagesOpen}
               >
-                {props.children}
+                {pageGroups ? pageGroups.home : props.children}
+              </SidebarSection>
+            )}
+            {pageGroups?.agents && (
+              <SidebarSection
+                sectionKey={SIDEBAR_AGENT_PAGES_CARD}
+                title="Agents"
+                hideMoreActions
+                open={agentPagesOpen}
+                onToggle={setAgentPagesOpen}
+              >
+                {pageGroups.agents}
               </SidebarSection>
             )}
             {/* A connection retrying by itself is still connecting; only a

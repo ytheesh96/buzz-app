@@ -267,7 +267,7 @@ function pathLabel(status: RemoteMachineStatus | undefined): string {
   if (status?.state === "offline") return "Not connected";
   if (status?.state !== "online") return "Checking…";
   if (status.activePath === "direct")
-    return status.activeRoute === "iroh" ? "Direct" : "Direct to its server";
+    return status.activeRoute === "iroh" ? "Direct" : "Direct to the machine";
   if (status.activePath === "relay") return "Via relay";
   if (status.activePath === "none") return "Not measured";
   return "Checking…";
@@ -314,7 +314,9 @@ function InspectorMenu({
         <MenuItem onClick={() => void refreshRemoteMachine(machine.id)}>
           Check now
         </MenuItem>
-        {canShare && <MenuItem onClick={onShare}>Share…</MenuItem>}
+        {canShare && (
+          <MenuItem onClick={onShare}>Invite to this machine…</MenuItem>
+        )}
         {onEdit && <MenuItem onClick={onEdit}>Edit configuration</MenuItem>}
         <MenuItem tone="danger" onClick={onRemove}>
           Remove from this app
@@ -603,7 +605,7 @@ export function MachineInspector({
             onClick={() => setSharingOpen(true)}
           >
             <ShareIcon size={16} aria-hidden="true" />
-            Share…
+            Invite to this machine…
           </Button>
         )}
       </Section>

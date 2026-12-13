@@ -61,7 +61,7 @@ const defaultText = (section: Section) =>
 const bytes = (text: string) => new TextEncoder().encode(text.trim()).length;
 
 const firstChoiceNotice =
-  "Older Codex conversations on this device may start over once on their next turn.";
+  "Older Codex conversations on this computer may start over once on their next turn.";
 
 const PROFILE: MarkdownProfile = {
   syntax: [remarkGfm],
@@ -557,7 +557,7 @@ export function BaseInstructions({
       <InlineHeader
         id={`${noticeId}-title`}
         title="Base instructions"
-        subtitle="What Buzz tells every agent on this device before its own instructions. You can turn some sections off or replace them with your own text."
+        subtitle="What Buzz tells every agent on this computer before its own instructions. You can turn some sections off or replace them with your own text."
       />
       {saved.unreadable && (
         <p role="alert" className="m-0 text-body-sm text-danger">

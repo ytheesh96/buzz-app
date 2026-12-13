@@ -368,7 +368,7 @@ export function MachineEditorForm({
           signal: controller.signal,
         });
       } else {
-        throw new Error("Enter a server URL.");
+        throw new Error("Enter a pairing link or machine address.");
       }
       if (controller.signal.aborted) return;
       persist(cleanUrl, cleanToken, probe);
@@ -400,7 +400,7 @@ export function MachineEditorForm({
           />
         )}
         <Field
-          label="Pairing link or server address"
+          label="Pairing link or machine address"
           optional={irohOnlyCapable}
           description={
             irohOnlyCapable

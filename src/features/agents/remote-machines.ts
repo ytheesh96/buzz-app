@@ -178,7 +178,12 @@ export function isInsecureDowngrade(from: string, to: string): boolean {
  */
 export function parseMachineInput(raw: string): ParsedMachineInput {
   const text = String(raw ?? "").trim();
-  if (!text) return { url: "", token: undefined, error: "Enter a server URL." };
+  if (!text)
+    return {
+      url: "",
+      token: undefined,
+      error: "Enter a pairing link or machine address.",
+    };
   const hashIndex = text.indexOf("#");
   let base = text;
   let token: string | undefined;

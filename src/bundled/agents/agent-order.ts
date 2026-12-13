@@ -50,7 +50,7 @@ export function useAgentOrder(
     setError(
       saved
         ? ""
-        : "The agent order couldn't be saved on this device. Try again.",
+        : "The agent order couldn't be saved on this computer. Try again.",
     );
     return saved;
   };
