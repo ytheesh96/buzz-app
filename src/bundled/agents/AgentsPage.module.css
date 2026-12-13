@@ -143,6 +143,10 @@
 .detailsScroll {
   --profile-content-inset: var(--space-5);
   --agent-footer-height: 0px;
+  /* Contains absolutely positioned content (visually hidden labels and
+     inputs), so it scrolls and clips here instead of overflowing .build and
+     scrolling a host that scrolls, such as a panel card. */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
