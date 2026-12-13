@@ -133,15 +133,16 @@ export function MessageOptions({
                       : "outline"
               }
               aria-pressed={chosen ? isChosen : undefined}
-              disabled={!interactive || !!chosen}
-              focusableWhenDisabled={isChosen}
+              // The chosen option stays readable, not greyed; tapping it
+              // again does nothing.
+              disabled={!isChosen && (!interactive || !!chosen)}
               title={
                 interactive || isChosen
                   ? undefined
                   : "Only the people this message is for can choose"
               }
               onClick={() => {
-                if (!choose) return;
+                if (!choose || !interactive || chosen) return;
                 setFailed(false);
                 setSending(option.id);
                 try {

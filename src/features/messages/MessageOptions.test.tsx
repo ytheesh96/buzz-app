@@ -111,6 +111,7 @@ it("greys out the rest once the viewer picked, from any device", () => {
   expect(button("Hold").getAttribute("aria-pressed")).toBe("false");
   expect(enabled("Hold")).toBe(false);
   fireEvent.click(button("Hold"));
+  fireEvent.click(button("Ship it"));
   expect(choose).not.toHaveBeenCalled();
 });
 

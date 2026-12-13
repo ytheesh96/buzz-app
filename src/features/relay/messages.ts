@@ -782,9 +782,9 @@ export function createMessages(
       );
     },
     /** Picks `optionId` of `row`'s options: posts the option's label where
-     * `row` is, top level or in its thread, naming `row` with a `mention`
-     * e-tag and a `choice` tag. A `reply` e-tag would start a thread on a
-     * top-level message, so a DM pick stays in the DM as typed text would. */
+     * `row` is, top level or in its thread, with a `choice` tag naming `row`.
+     * No `reply` e-tag names `row`: on a top-level message it would start a
+     * thread, so a DM pick stays in the DM as typed text would. */
     choose(row: ChannelMessage, optionId: string) {
       const option = row.options?.find(({ id }) => id === optionId);
       if (!option) throw new Error("That option is no longer offered.");

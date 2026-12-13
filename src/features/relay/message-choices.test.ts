@@ -81,7 +81,6 @@ it("refuses an option set a client would not show", () => {
 it("folds an offer and its pick as ordinary text messages", () => {
   const asked = message(agent, channel, "Ready to ship?", 1, offer);
   const picked = message(person, channel, "Ship it", 2, [
-    ["e", asked.id, "", "mention"],
     ["choice", "ship", asked.id],
   ]);
   const [offerRow, pickRow] = foldMessages(channel, relay.pubkey, [
@@ -94,7 +93,7 @@ it("folds an offer and its pick as ordinary text messages", () => {
     "Ship it",
     "Hold",
   ]);
-  // A mention-marked e-tag keeps the pick at the top level.
+  // The pick stays at the top level.
   expect(pickRow?.content).toBe("Ship it");
   expect(pickRow?.threadRootId).toBeUndefined();
   expect(pickRow?.choice).toEqual({ messageId: asked.id, optionId: "ship" });
@@ -124,7 +123,7 @@ function sender() {
   return { messages, sent: () => send.mock.calls.at(-1)?.[0] };
 }
 
-it("a tap posts the label at the top level, naming the message and option", () => {
+it("a tap posts the label at the top level, naming the message and option in its choice tag", () => {
   const asked = message(agent, channel, "Ready to ship?", 1, offer);
   const [row] = foldMessages(channel, relay.pubkey, [asked]);
   assert(row);
@@ -135,15 +134,12 @@ it("a tap posts the label at the top level, naming the message and option", () =
     expect.arrayContaining([
       ["h", channel],
       ["p", agent.pubkey],
-      ["e", asked.id, "", "mention"],
       ["choice", "hold", asked.id],
     ]),
   );
-  expect(
-    sent()?.tags.some(
-      ([name, , , marker]) => name === "e" && marker === "reply",
-    ),
-  ).toBe(false);
+  // No e-tag: the signers accept only canonical thread references, and a
+  // reply link would move the pick into a thread.
+  expect(sent()?.tags.filter(([name]) => name === "e")).toEqual([]);
   expect(() => messages.choose(row, "gone")).toThrow("no longer offered");
 });
 
@@ -159,11 +155,8 @@ it("a tap on a thread message replies in that thread", () => {
   assert(row);
   const { messages, sent } = sender();
   messages.choose(row, "ship");
-  expect(sent()?.tags).toEqual(
-    expect.arrayContaining([
-      ["e", root.id, "", "reply"],
-      ["e", asked.id, "", "mention"],
-      ["choice", "ship", asked.id],
-    ]),
-  );
+  expect(sent()?.tags.filter(([name]) => name === "e")).toEqual([
+    ["e", root.id, "", "reply"],
+  ]);
+  expect(sent()?.tags).toContainEqual(["choice", "ship", asked.id]);
 });

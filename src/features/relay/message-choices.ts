@@ -3,10 +3,10 @@
  * A message offers options with signed tags, in order:
  *   ["option", "<id>", "<label>"]
  *   ["option-style", "<id>", "primary" | "danger"]   (optional)
- * A pick is an ordinary kind 9 message whose text is the label, with
+ * A pick is an ordinary kind 9 message whose text is the label, posted where
+ * the message is (top level, or its thread), with
  *   ["choice", "<id>", "<message id>"]
- * and an `e` tag naming the message. Clients that don't know these tags show
- * both messages as plain text. */
+ * Clients that don't know these tags show both messages as plain text. */
 
 /** At most this many options are offered; later ones are ignored. */
 export const MAX_MESSAGE_OPTIONS = 4;
@@ -120,8 +120,10 @@ export function optionTags(
   return tags;
 }
 
-/** The tags that make a message a pick of `optionId` on `messageId`. */
+/** The tag that makes a message a pick of `optionId` on `messageId`. It is
+ * the pick's only reference to that message: the app's signers accept only
+ * the canonical thread `e` tags on a message, and a `reply` e-tag would put a
+ * pick of a top-level message in a thread. */
 export const choiceTags = (messageId: string, optionId: string): string[][] => [
-  ["e", messageId, "", "mention"],
   [CHOICE_TAG, optionId, messageId],
 ];
