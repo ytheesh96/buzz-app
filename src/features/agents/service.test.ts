@@ -79,7 +79,7 @@ import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
 import { channelTemplates } from "../channel-templates/local";
 import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
-import { keypair, message, signed } from "../relay/testing";
+import { type Key, keypair, message, signed, unsigned } from "../relay/testing";
 import { createRelayReader } from "../relay/reader";
 import type { LiveBatch } from "../relay/incoming";
 import type { RelaySession } from "../relay/session";
@@ -11703,6 +11703,19 @@ const ownerMessage = (
 /** A message in `channel` the relay signed and stored. */
 const posted = (content: string, created_at: number) =>
   eventDto(message(author, channel, content, created_at));
+/** A message in `channel` as the relay's verified records, for traffic of
+ * hundreds: a real id but no signature, since signing and verifying that many
+ * would take most of a test's time. */
+const relayed = (content: string, created_at: number, key: Key = author) => {
+  const event = unsigned(key, {
+    kind: 9,
+    content,
+    created_at,
+    tags: [["h", channel]],
+  });
+  proven.add(event);
+  return event;
+};
 /** What each run heard, a catch-up's events in order. */
 const heard = (run: { mock: { calls: readonly (readonly unknown[])[] } }) =>
   run.mock.calls.flatMap(([input]) => {
@@ -14005,13 +14018,10 @@ it.each([
       // A minute of traffic: more than the last read's lag holds at once.
       const sent: ReturnType<typeof posted>[] = [];
       for (let index = 0; index < 60 * rate; index++) {
-        const busy = eventDto(
-          message(
-            index % rate < matching ? author : stranger,
-            channel,
-            `message ${index}`,
-            nowSeconds(),
-          ),
+        const busy = relayed(
+          `message ${index}`,
+          nowSeconds(),
+          index % rate < matching ? author : stranger,
         );
         first.history.push(busy);
         sent.push(busy);
@@ -14439,7 +14449,7 @@ it("gives no live message again after a restart when a polled watch hears more t
     // More than a stream keeps as heard, inside one overlap, while polls run.
     const sent: ReturnType<typeof posted>[] = [];
     for (let index = 0; index < 300; index++) {
-      const live = posted(`live ${index}`, nowSeconds());
+      const live = relayed(`live ${index}`, nowSeconds());
       first.history.push(live);
       sent.push(live);
       first.emit({ events: [live], channelId: channel });
@@ -20595,23 +20605,25 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
     }
   ).configArtifactWriter;
   const publish = writer.publish;
-  let release = () => {};
+  const held = deferred<void>();
+  const release = deferred<void>();
   writer.publish = async (event: RelayEvent) => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    held.resolve();
+    await release.promise;
     await publish(event);
   };
   const saving = f.service.save(bot, {
     attention: { "watch/chat": chat["watch/chat"] },
   });
-  await settle();
+  // Its digests settle off the event loop, so wait for the write itself
+  // rather than a tick.
+  await held.promise;
   // A new set waits behind it, then access may have changed.
   await f.seed("interest/other", { type: "interest", instructions: "Hey." });
   f.resync();
   await settle();
   expect(f.service.find(bot)?.attentionEnabled).toBe(false);
-  release();
+  release.resolve();
   await saving;
   await settle();
   // The set it dropped stays dropped until Find and a new set verify one.
