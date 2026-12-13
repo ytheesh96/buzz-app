@@ -117,6 +117,7 @@ import type { Outbox } from "../relay/outbox";
 /** Sending the draft: the checks and prompts that gate it, the recipients and
  * attachments it carries, and the publish, schedule, edit and forward paths.
  * `Composer`'s `send` passes the values it reads from the render. */
+import type { useComposerSeeding } from "./use-composer-seeding";
 export type ComposerSendInputs = {
   session: OwnedComposerProps["session"];
   extensions: OwnedComposerProps["extensions"];
@@ -293,10 +294,7 @@ export type ComposerSendInputs = {
   autoTagged: RefObject<string | undefined>;
   viewerEdited: RefObject<string | undefined>;
   needsRecipient: boolean;
-  recipientHint:
-    | "Choose an agent to send"
-    | "Tag an agent to send"
-    | "Tag a person or agent to send";
+  recipientHint: ReturnType<typeof useComposerSeeding>["recipientHint"];
   prepareRecipients: (
     explicit: readonly string[],
     fromPill?: boolean,

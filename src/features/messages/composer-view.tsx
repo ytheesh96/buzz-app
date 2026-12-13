@@ -146,6 +146,7 @@ import type { ComponentType, JSX } from "react";
 /** The composer's form: the draft editor and its toolbar, the banners and
  * rails around it, and the dialogs it opens. `Composer` computes every value
  * this reads and calls it as its last step, so it renders in the same pass. */
+import type { useComposerSeeding } from "./use-composer-seeding";
 export type ComposerViewInputs = {
   session: OwnedComposerProps["session"];
   extensions: OwnedComposerProps["extensions"];
@@ -403,10 +404,7 @@ export type ComposerViewInputs = {
   pendingMentions: ReturnType<typeof useComposerInsertion>["pendingMentions"];
   viewerEdited: RefObject<string | undefined>;
   seeding: RefObject<boolean>;
-  recipientHint:
-    | "Choose an agent to send"
-    | "Tag an agent to send"
-    | "Tag a person or agent to send";
+  recipientHint: ReturnType<typeof useComposerSeeding>["recipientHint"];
   untagged: boolean;
   send: (human?: boolean, at?: number) => Promise<void>;
   isEmptyForShortcuts: () => boolean;

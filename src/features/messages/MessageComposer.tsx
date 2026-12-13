@@ -1,42 +1,27 @@
 import { ForwardDisclosure } from "./ForwardDisclosure";
 
-import { traceDraft } from "../../shared/draft-diagnostics";
-
 import { useChatLinkSharing } from "./useChatLinkSharing";
-import { useGifDraftPreview } from "../../bundled/emoji/GifDraftPreview";
 
 import { restoreChatLinks } from "./composer-chat-cards";
 
 import { TypingPresentation } from "../conversation/typing-presentation";
-import { useTypingBroadcast } from "./useTypingBroadcast";
+
 import { TypingIndicator } from "./TypingIndicator";
-import { useComposerDockRef, useComposerScope } from "./composer-overlay";
 
-import { LayerAddressContext } from "./view-layer";
 import { threadDraftKey } from "./reply-target";
-import { useEffectEvent } from "react";
-import { useMessageEditScope } from "./MessageEditScope";
 
-import { useMessageDeletion } from "./MessageManagement";
-import { useToastNotification } from "../../shared/design-system/ui/Toast";
-import { writeClipboardText } from "../../shared/clipboard";
+import { useMessageEditScope } from "./MessageEditScope";
 
 import { DraftMentionRoster } from "./draft-mention-roster";
 import {
   outsideMentionReferences,
   pickedAgents,
-  mentionAdmission,
   mentionChannel,
-  pastedMentionRecipient,
 } from "./mention-admission";
 
-import { composerChips, readComposerSnapshot } from "./composer-document";
-import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
-import { messageEditText } from "./message-edit";
-import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
-import { useListedChannel } from "../relay/listed-channel";
+import { useMessageEdit } from "./useMessageEdit";
 
-import { useFileDrop } from "./use-file-drop";
+import { useListedChannel } from "../relay/listed-channel";
 
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useBringAgents } from "./useBringAgents";
@@ -45,45 +30,19 @@ import { useOutsideMentions } from "./useOutsideMentions";
 import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
-import { knownAgentPubkeys } from "../agents/known";
-import {
-  seedAgents,
-  seedEvidenceSettled,
-  seedMentions,
-} from "./remembered-mentions";
-import { rememberAgentsPreference } from "./mention-preferences";
+
 import { useSendWithModEnterPreference } from "./send-key-preference";
 import { useEditWithUpArrowPreference } from "./edit-key-preference";
 
-import { useChosenAgent } from "../solo/default-agent";
 import { soloAudience } from "../solo/recipients";
 
 import { useAgentChoices } from "../agents/use-choices";
-import { soloAgentsOnly, soloHasPeople, soloRoster } from "../solo/people";
-import {
-  ChatCircleIcon,
-  LockIcon,
-  PaperclipIcon,
-} from "../../shared/design-system/icons/index";
-import { channelIcon } from "../channels/channel-icon";
-
-import { useVoiceCapture } from "./useVoiceCapture";
+import { soloRoster } from "../solo/people";
+import { PaperclipIcon } from "../../shared/design-system/icons/index";
 
 import { useSettledLinks } from "./ComposerLinkPreviews";
-import {
-  MAX_ATTACHMENT_FILES,
-  uploadedItem,
-  useAttachmentDraft,
-} from "./attachment-draft";
 
-import { splitPartition } from "../relay/partition";
 import {
-  attachmentMarkdown,
-  imetaAttachments,
-  validateUploadResult,
-} from "../relay/attachments";
-import {
-  useContext,
   useEffect,
   useCallback,
   useLayoutEffect,
@@ -98,8 +57,6 @@ import { fullSession } from "./composer-session";
 
 import {
   draftRetirementCursor,
-  draftWasRetired,
-  readView,
   writeView,
   viewRevision,
   viewScopePurgeToken,
@@ -109,9 +66,8 @@ import {
 } from "../../shared/view-state";
 import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
-import { usesLargeEmojiPresentation } from "./emoji-size";
+
 import {
-  mentionDraft,
   hostComposerProvenance,
   type MentionDraft,
   type MentionRecipient,
@@ -121,11 +77,6 @@ import { ComposerAccessories } from "../conversation/ComposerAccessories";
 
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { useSessionState } from "../agents/react";
-import type { DraftPicks } from "./ComposerModels";
-
-import { useCompletionEditor } from "../conversation/useCompletionEditor";
-
-import type { AnnotationMenuRequest } from "./composer-dom";
 
 import { composerMarkdown } from "./composer-markdown";
 import type {
@@ -135,17 +86,13 @@ import type {
 } from "./composer-dom";
 import { TargetOpenerProvider } from "../conversation/opener";
 
-import { followUpQueue } from "./follow-up-queue";
-
 import {
   carryHeldDraft,
   endRelease,
   StillHeld,
   useReplyHold,
 } from "./reply-hold";
-import { useScheduledEditRequest } from "./ScheduleSend";
-import { foldMessages } from "../relay/fold";
-import type { ScheduledSend } from "../relay/scheduled-sends";
+
 import type {
   MessageComposerProps,
   OwnedComposerProps,
@@ -156,22 +103,8 @@ import {
   type DraftSaveResult,
   registerDraftSave,
 } from "./composer-draft-saves";
-import {
-  untouchedDraft,
-  noSubscription,
-  wellFormedRecipient,
-  routedKey,
-  cannotOpen,
-} from "./composer-helpers";
-import {
-  recoveryFor,
-  type AcceptedDraft,
-  type RecoveredSend,
-  takeMissedRecovery,
-  errorForRecovery,
-  subscribeRecovery,
-  missedRecovery,
-} from "./composer-send-recovery";
+import { cannotOpen } from "./composer-helpers";
+import type { AcceptedDraft } from "./composer-send-recovery";
 import { useLatestCallbacks, useEqualList } from "./composer-hooks";
 import { RecipientAvatars } from "./RecipientAvatars";
 import { ComposerDockSlot } from "./ComposerDockSlot";
@@ -181,6 +114,10 @@ import { useComposerInsertion } from "./use-composer-insertion";
 import { renderComposerView } from "./composer-view";
 import { composerSend } from "./composer-send";
 import { useComposerDraft } from "./use-composer-draft";
+import { useComposerSeeding } from "./use-composer-seeding";
+import { useComposerEditStart } from "./use-composer-edit-start";
+import { useComposerRecovery } from "./use-composer-recovery";
+import { useComposerTools } from "./use-composer-tools";
 export { flushPendingDraft } from "./composer-draft-saves";
 export type { MessageComposerProps } from "./MessageComposer.types";
 
@@ -1015,728 +952,148 @@ function Composer({
         },
       }
     : undefined;
-  const editLocked = useListedChannel(
-    listed,
+  const {
+    completion,
+    scheduledFiles,
+    form,
+    outbox,
+    editingDisabled,
+    editDisabled,
+    gifPreview,
+    emojiCatalog,
+    attachments,
+    sentFiles,
+    composerView,
+    layerAddress,
+    notify,
+    voice,
+    attachFiles,
+    pickerFocus,
+    canAttach,
+    picker,
+    dockRef,
+    chips,
+    notifyTyping,
+    ChannelIcon,
+    iconPlaceholder,
+    label,
+    composerFiles,
+    setRefusedTypes,
+    unsupported,
+    announcementHost,
+    dragging,
+    largeEmojiDraft,
+    annotationMenu,
+    setAnnotationMenu,
+    closeAnnotationMenu,
+  } = useComposerTools({
+    session,
+    extensions,
+    scope,
     channelId,
-    (channel) => !!channel?.archived || !!channel?.readOnly,
-  );
-  const editDisabled = disabled || editLocked;
-  const chips = useMemo(
-    () => composerChips(readComposerSnapshot(value.document)),
-    [value.document],
-  );
-  const editingDisabled =
-    disabled ||
-    admitting ||
-    sending ||
-    !!accepted ||
-    !!submission?.locked ||
-    (editing.target && (editing.locked || editDisabled)) ||
-    false;
-  const notifyTyping = useTypingBroadcast(
-    session.typing?.send,
+    channelName,
+    customLabel,
+    placeholder,
+    onFocusedRemoval,
+    threadRootId,
+    submission,
+    disabled,
+    replyHeld,
+    permitted,
+    value,
+    sending,
+    admitting,
+    active,
+    presented,
+    draftKey,
+    accepted,
+    draft,
+    solo,
+    listed,
+    cached,
+    host,
+    inputId,
+    sendHeld,
+    input,
+    setAttachmentError,
+    refuseAttachment,
+    editing,
+    replacing,
+    replacingRef,
+  });
+  const { reconcileDraft, finishDraft, requestDeletion, resolveDraft } =
+    useComposerRecovery({
+      session,
+      scope,
+      onDraftSaved,
+      submission,
+      valueRef,
+      conflictDraft,
+      recoveryKey,
+      updateDraft,
+      draftKey,
+      dirty,
+      edited,
+      accepted,
+      reportConflict,
+      revision,
+      purgeToken,
+      diagnose,
+      setStorageFailed,
+      writing,
+      draftAtRevision,
+      savedCursor,
+      forgetConflict,
+      setConflict,
+      diagnosticEditor,
+      setAccepted,
+      stickyPicks,
+      setPicks,
+      sendAttempt,
+      caret,
+      input,
+      outside,
+      restoreSelection,
+      setLinkEdit,
+      linkEdit,
+      cancelDraftSave,
+      persist,
+      setError,
+      setFailedSend,
+      focusRestoredDraft,
+      editing,
+      replacing,
+      replacingRef,
+      form,
+      outbox,
+      completion,
+    });
+  const { startQueuedEdit, startEdit } = useComposerEditStart({
+    session,
     channelId,
     threadRootId,
-    // A held workspace tells no one it is typing until its target is confirmed.
-    active &&
-      !replyHeld &&
-      !editingDisabled &&
-      !editing.target &&
-      !submission &&
-      !cached,
-  );
-  // The editor's placeholder is text, so a channel's own placeholder is drawn
-  // over it with its sidebar icon; DMs, threads and edits keep their text.
-  const ChannelIcon = useListedChannel(listed, channelId, channelIcon);
-  const channelLabel =
-    !editing.target && customLabel === undefined && !threadRootId;
-  const iconPlaceholder =
-    channelLabel && placeholder === undefined && ChannelIcon !== ChatCircleIcon;
-  const label = channelLabel
-    ? `Message ${ChannelIcon === LockIcon ? "" : "#"}${channelName}`
-    : editing.target
-      ? "Edit message"
-      : (customLabel ?? "Reply to thread");
-  const gifPreview = useGifDraftPreview(extensions?.tools);
-  const attachments = useAttachmentDraft(
-    session,
-    `${scope}:${draftKey}`,
-    channelId,
-    !!submission?.attachments,
-    host ? [scope, `${draftKey}:files`] : undefined,
-  );
-  // A scheduled edit's files, kept and added, apart from the draft's staged
-  // ones. Each composer has its own: another composer on this draft (media
-  // review beside a thread) never touches this one's edit.
-  const scheduledFiles = useAttachmentDraft(
-    session,
-    `${scope}:${draftKey}:scheduled:${inputId}`,
-    channelId,
-  );
-  const composerFiles = replacing ? scheduledFiles : attachments;
-  const sentFiles = composerFiles.items;
-  // The relay refuses a type only at upload, after the file's chip is shown.
-  // Its notice names the files refused while this composer held them, until
-  // dismissed. A file that arrives already refused is left to its chip: its
-  // draft returned with it, or a failed send restored it under that send's
-  // own notice.
-  const held = useRef(attachments.items);
-  const [refusedTypes, setRefusedTypes] = useState<readonly string[]>([]);
-  useEffect(() => {
-    const before = held.current;
-    held.current = attachments.items;
-    const refused = attachments.items.filter(
-      (item) =>
-        item.unsupported &&
-        before.some((prior) => prior.id === item.id && !prior.unsupported),
-    );
-    if (refused.length)
-      setRefusedTypes((ids) => [...ids, ...refused.map((item) => item.id)]);
-  }, [attachments.items]);
-  const unsupported = attachments.items.filter((item) =>
-    refusedTypes.includes(item.id),
-  );
-  const picker = useRef<HTMLInputElement>(null);
-  const pickerFocus = useRef<
-    { ids: readonly string[]; owner: Element | null } | undefined
-  >(undefined);
-  const form = useRef<HTMLFormElement>(null);
-  const composerView = useComposerScope();
-  // Rows above draw their readers in this dock, around the form.
-  const dockRef = useComposerDockRef();
-  const layerAddress = useContext(LayerAddressContext);
-  const [announcementHost, setAnnouncementHost] = useState<Element | null>(
-    null,
-  );
-  useLayoutEffect(() => {
-    const node = form.current;
-    if (node)
-      setAnnouncementHost(
-        node.closest('[role="dialog"][aria-modal="true"]') ??
-          node.ownerDocument.body,
-      );
-  }, []);
-  const notify = useToastNotification();
-  const handOffFocus = useEffectEvent(() => {
-    if (!form.current?.contains(document.activeElement)) return;
-    const text = input.current?.value ?? "";
-    onFocusedRemoval?.();
-    if (!text.trim() || !session.channels?.get?.(channelId)?.archived) return;
-    const copy = async () => {
-      try {
-        await writeClipboardText(text);
-        notify("Text copied", "success");
-      } catch {
-        notify("Couldn’t copy text", "error", {
-          label: "Try again",
-          onClick: () => void copy(),
-          timeout: Infinity,
-        });
-      }
-    };
-    notify(`${solo ? "Chat" : "Channel"} archived: ${channelName}`, "info", {
-      label: "Copy text",
-      onClick: () => void copy(),
-      timeout: Infinity,
-    });
-  });
-  useLayoutEffect(() => () => handOffFocus(), []);
-  const canAttach = submission
-    ? !!submission.attachments && !!session.attachments?.uploadForNewChat
-    : !!session.attachments;
-  const voice = useVoiceCapture(
-    attachments.store,
-    !active ||
-      editingDisabled ||
-      !!editing.target ||
-      !!replacing ||
-      !canAttach ||
-      replyHeld,
-    refuseAttachment,
-  );
-  useEffect(() => {
-    if (disabled) attachments.store.cancel();
-    else attachments.store.resume();
-  }, [disabled, attachments.store]);
-  // Queued uploads wait for the release too; they resume where they were.
-  // The hold starts in the commit that holds Send, before an upload settles.
-  // It ends with the passive effects, after a closing composer's store
-  // subscription ends, so only a view that stays open resumes the queue.
-  const uploadHold = useRef<() => void>(undefined);
-  useLayoutEffect(() => {
-    if (replyHeld) uploadHold.current = attachments.store.hold();
-  }, [replyHeld, attachments.store]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each hold the layout effect takes ends here.
-  useEffect(() => {
-    const release = uploadHold.current;
-    uploadHold.current = undefined;
-    return release;
-  }, [replyHeld, attachments.store]);
-  useEffect(() => {
-    const pending = pickerFocus.current;
-    if (!pending) return;
-    const selected = pending.ids.map((id) =>
-      sentFiles.find((item) => item.id === id),
-    );
-    if (
-      !presented ||
-      editingDisabled ||
-      editing.target ||
-      document.activeElement !== pending.owner ||
-      selected.some((item) => !item || item.status === "error")
-    ) {
-      pickerFocus.current = undefined;
-      return;
-    }
-    if (selected.every((item) => item?.status === "ready")) {
-      pickerFocus.current = undefined;
-      input.current?.focus();
-      return;
-    }
-    // A later upload must not undo a deliberate focus move, even a round trip.
-    const moved = (event: FocusEvent) => {
-      if (event.target !== pending.owner) pickerFocus.current = undefined;
-    };
-    document.addEventListener("focusin", moved, true);
-    return () => document.removeEventListener("focusin", moved, true);
-  }, [sentFiles, presented, editingDisabled, editing.target]);
-  const dragging = useFileDrop(
-    form,
-    active &&
-      canAttach &&
-      !replyHeld &&
-      !editingDisabled &&
-      !editing.target &&
-      !voice.capturing,
-    attachFiles,
-  );
-  function attachFiles(files: readonly File[], folders?: ReadonlySet<File>) {
-    if (
-      !permitted.current ||
-      editingDisabled ||
-      voice.isCapturing() ||
-      !files.length
-    )
-      return;
-    if (editing.target) {
-      refuseAttachment("Finish editing before attaching new files.");
-      return;
-    }
-    // A release moves only text, so files wait for the confirmed target.
-    if (sendHeld.current) {
-      refuseAttachment(
-        "Attach files after the page confirms where replies go.",
-      );
-      return;
-    }
-    if (!canAttach) {
-      refuseAttachment(
-        submission?.attachments
-          ? "Create this conversation before attaching files."
-          : submission
-            ? "Files can’t be attached here."
-            : "Uploads are unavailable on this connection.",
-      );
-      return;
-    }
-    // A drop can hold folders, which the notice must not call files.
-    const kind = !folders?.size
-      ? "file"
-      : folders.size === files.length
-        ? "folder"
-        : "item";
-    const store = (replacingRef.current ? scheduledFiles : attachments).store;
-    try {
-      const before = store.snapshot().length;
-      const left = store.add(files, undefined, folders);
-      const added = store
-        .snapshot()
-        .slice(before)
-        .map((item) => item.id);
-      const refused = files.length - added.length;
-      setAttachmentError(
-        left.length
-          ? {
-              title: added.length
-                ? `Could not attach ${refused} of ${files.length} ${kind}s`
-                : `Could not attach ${refused} ${kind}s`,
-              description: left.join(" "),
-            }
-          : undefined,
-      );
-      return added;
-    } catch (reason) {
-      setAttachmentError({
-        title: `Could not attach ${kind}`,
-        description:
-          reason instanceof Error ? reason.message : "Could not attach files.",
-      });
-    }
-  }
-  const outbox = session.outbox;
-  const emojiCatalog = useSyncExternalStore(
-    session.emoji.subscribe,
-    session.emoji.snapshot,
-    session.emoji.snapshot,
-  );
-  const largeEmojiDraft = usesLargeEmojiPresentation(
-    draft,
-    emojiCatalog.entries,
-  );
-  const completion = useCompletionEditor(
+    sourceRootId,
+    submission,
+    valueRef,
+    permitted,
+    updateDraft,
+    host,
+    caret,
     input,
-    active && !editingDisabled && !!outbox?.supports(9),
-  );
-  const [annotationMenu, setAnnotationMenu] = useState<AnnotationMenuRequest>();
-  const closeAnnotationMenu = useCallback(
-    () => setAnnotationMenu(undefined),
-    [],
-  );
-  function loadSaved(raw: string | null) {
-    diagnose("load", revision.current, raw);
-    let next: MentionDraft;
-    try {
-      next = restoreChatLinks(mentionDraft(JSON.parse(raw ?? "null")));
-    } catch {
-      next = mentionDraft("");
-    }
-    cancelDraftSave();
-    forgetConflict();
-    revision.current = raw;
-    draftAtRevision.current = next;
-    savedCursor.current = draftRetirementCursor(scope, draftKey);
-    dirty.current = false;
-    edited.current = false;
-    valueRef.current = next;
-    updateDraft(next);
-    input.current?.reset(next);
-    // A replaced draft keeps none of the outside-mention switches.
-    outside.reset();
-    completion.invalidate();
-    setLinkEdit(null);
-    restoreSelection.current = undefined;
-    caret.current = undefined;
-    setConflict(false);
-    setStorageFailed(false);
-  }
-  function visibleDraftWasRetired(current: string | null, removed?: string) {
-    const backup = conflictDraft.current?.saved;
-    const local = valueRef.current;
-    const unchangedBackup = backup?.draft === local;
-    const raw = unchangedBackup
-      ? backup.revision
-      : draftAtRevision.current === local
-        ? revision.current
-        : undefined;
-    const cursor = unchangedBackup ? backup.cursor : savedCursor.current;
-    return (
-      raw != null &&
-      current !== raw &&
-      (raw === removed || draftWasRetired(scope, draftKey, raw, cursor))
-    );
-  }
-  // Message-local picks return with their recovered draft. Solo preferences
-  // remain the chat's current choices, including edits made during an upload.
-  const reconcileDraft = useEffectEvent(
-    (
-      restored?: MentionDraft,
-      recoveredPicks?: DraftPicks,
-      deletedRevision?: string,
-      // The draft was hidden until now, behind a message edit.
-      hidden = false,
-    ) => {
-      traceDraft(scope, draftKey, "reconcile", diagnosticEditor);
-      if (
-        submission ||
-        editing.target ||
-        replacingRef.current ||
-        writing.current
-      )
-        return;
-      const currentPurgeToken = viewScopePurgeToken(scope);
-      if (currentPurgeToken !== undefined && currentPurgeToken !== purgeToken) {
-        setAccepted(undefined);
-        loadSaved(null);
-        return;
-      }
-      if (accepted) {
-        // The recovered revision can precede attachment adoption. The explicit
-        // recovery notification below reconciles the mounted owner afterward.
-        if (recoveryFor(session).get(recoveryKey) === accepted) return;
-        const current = viewRevision(scope, draftKey);
-        if (current !== undefined) {
-          setAccepted(undefined);
-          loadSaved(current);
-          if (!stickyPicks && restored && current === JSON.stringify(restored))
-            setPicks(recoveredPicks ?? {});
-        }
-        return;
-      }
-      const current = viewRevision(scope, draftKey);
-      if (current === undefined) return;
-      if (visibleDraftWasRetired(current, deletedRevision)) {
-        loadSaved(current);
-        return;
-      }
-      diagnose("reconcile", revision.current, current);
-      const recovering = !!restored && current === JSON.stringify(restored);
-      if (current === revision.current) {
-        // The storage listener usually loads the recovered revision before
-        // its notification arrives.
-        if (!stickyPicks && recovering && !dirty.current)
-          setPicks(recoveredPicks ?? {});
-        return;
-      }
-      const empty =
-        !valueRef.current.text.trim() &&
-        !valueRef.current.recipients.length &&
-        !composerMarkdown(valueRef.current).trim();
-      // An explicit successful recovery may replace only the cleared follow-up,
-      // never a meaningful unsaved edit. Ordinary external revisions keep their
-      // conflict behavior. The storage notification may have just backed up
-      // that empty follow-up before the explicit recovery reaches this editor.
-      if (recovering && empty && !sendAttempt.current) loadSaved(current);
-      else if (
-        dirty.current ||
-        sendAttempt.current ||
-        // Loading closes an open link dialog and discards what it holds.
-        linkEdit ||
-        // Text typed here is never replaced under the user: storage can lose
-        // a save that read back, and another window can write mid-typing. The
-        // user is here while focus is in this composer, its controls included.
-        // A composer holding nothing has nothing to offer back.
-        (edited.current &&
-          !(empty && !valueRef.current.forward) &&
-          !hidden &&
-          form.current?.contains(document.activeElement) &&
-          document.hasFocus())
-      ) {
-        const pending = cancelDraftSave();
-        // Two windows can independently arrive at the same draft before saving.
-        if (pending && current === JSON.stringify(pending.draft)) {
-          revision.current = current;
-          draftAtRevision.current = pending.draft;
-          savedCursor.current = draftRetirementCursor(scope, draftKey);
-          setStorageFailed(false);
-        } else {
-          diagnose("changed", revision.current, current);
-          reportConflict();
-        }
-        return;
-      } else loadSaved(current);
-      if (!stickyPicks && recovering) setPicks(recoveredPicks ?? {});
-    },
-  );
-  const editingDraft = !!editing.target || !!replacing;
-  const deferredRecovery = useRef<RecoveredSend | undefined>(undefined);
-  const wasEditing = useRef(false);
-  useEffect(() => {
-    if (submission) return;
-    const stop = subscribeView(
-      scope,
-      (_key, removed) =>
-        reconcileDraft(
-          undefined,
-          undefined,
-          removed?.find(({ key }) => key === draftKey)?.revision,
-        ),
-      draftKey,
-    );
-    // Reconcile changes while message-edit mode or mounting paused this listener.
-    // The draft restored on leaving an edit was hidden throughout it, so a
-    // fully saved one follows wherever focus lands afterwards.
-    reconcileDraft(
-      deferredRecovery.current?.draft,
-      deferredRecovery.current?.picks,
-      undefined,
-      wasEditing.current && !editingDraft,
-    );
-    wasEditing.current = editingDraft;
-    if (!editingDraft && deferredRecovery.current) {
-      takeMissedRecovery(session, recoveryKey);
-      const failure = errorForRecovery(
-        deferredRecovery.current.preparationError,
-      );
-      setError(failure);
-      setFailedSend(failure);
-      deferredRecovery.current = undefined;
-    }
-    return stop;
-  }, [scope, submission, editingDraft, session, recoveryKey, draftKey]);
-  const receiveRecovery = useEffectEvent((recovered: RecoveredSend) => {
-    const hidden = editing.target || replacingRef.current;
-    if (hidden) deferredRecovery.current = recovered;
-    reconcileDraft(recovered.draft, recovered.picks);
-    if (!hidden) {
-      takeMissedRecovery(session, recoveryKey);
-      const failure = errorForRecovery(recovered.preparationError);
-      setError(failure);
-      setFailedSend(failure);
-    }
+    setLinkEdit,
+    flushDraft,
+    setError,
+    beforeEdit,
+    editing,
+    setReplacing,
+    replacingRef,
+    editScope,
+    editableRows,
+    editDisabled,
+    editingDisabled,
+    scheduledFiles,
+    completion,
   });
-  useEffect(() => {
-    const stop = subscribeRecovery(session, recoveryKey, (recovered) =>
-      receiveRecovery(recovered),
-    );
-    // Recovery may have completed between unmount and this subscription. Replay
-    // only if its saved caption still owns the draft; never attach an old error
-    // to a replacement written while the composer was away.
-    const missed = missedRecovery.get(session)?.get(recoveryKey);
-    if (missed) {
-      if (viewRevision(scope, draftKey) === JSON.stringify(missed.draft))
-        receiveRecovery(missed);
-      else takeMissedRecovery(session, recoveryKey);
-    }
-    return stop;
-  }, [session, recoveryKey, scope, draftKey]);
-  function resolveDraft(keep: boolean) {
-    cancelDraftSave();
-    const current = viewRevision(scope, draftKey);
-    diagnose(keep ? "keep" : "use-saved", revision.current, current);
-    if (current === undefined) {
-      setStorageFailed(true);
-      return;
-    }
-    if (keep && !visibleDraftWasRetired(current)) {
-      dirty.current = true;
-      persist(valueRef.current, current);
-    } else loadSaved(current);
-  }
-  function finishDraft(pending: AcceptedDraft) {
-    if (recoveryFor(session).get(recoveryKey) !== pending) {
-      reconcileDraft();
-      return;
-    }
-    const result = persist(pending.next, pending.revision, pending);
-    // No stale sent text needs cleanup if nothing was saved and absence is
-    // still readable.
-    if (
-      result === "failed" &&
-      (pending.revision !== null || viewRevision(scope, draftKey) !== null)
-    )
-      return;
-    const peerRevision =
-      result === "changed" ? viewRevision(scope, draftKey) : undefined;
-    if (result === "changed" && peerRevision === undefined) return;
-    recoveryFor(session).delete(recoveryKey);
-    setAccepted(undefined);
-    // Another editor owns this revision. Acceptance cannot erase its work.
-    if (peerRevision !== undefined) {
-      loadSaved(peerRevision);
-      return;
-    }
-    dirty.current = false;
-    edited.current = false;
-    onDraftSaved?.();
-  }
-  useEffect(() => {
-    if (outbox?.supports(9)) void session.emoji.ensure();
-  }, [session, outbox]);
-  useLayoutEffect(() => {
-    // Delivery closes while the input is still disabled. Focus only after React
-    // has committed the restored, editable draft; preserve its saved selection.
-    if (focusRestoredDraft.current) {
-      focusRestoredDraft.current = false;
-      input.current?.focus();
-    }
-    if (restoreSelection.current) {
-      const { start, end } = restoreSelection.current;
-      input.current?.focus();
-      input.current?.setSelectionRange(start, end);
-      restoreSelection.current = undefined;
-      return;
-    }
-    if (caret.current === undefined) return;
-    input.current?.focus();
-    input.current?.setSelectionRange(caret.current, caret.current);
-    caret.current = undefined;
-  });
-  const requestDeletion = useMessageDeletion();
-  const startEdit = useEffectEvent((row: ChannelMessage) => {
-    if (
-      !permitted.current ||
-      editingDisabled ||
-      editDisabled ||
-      submission ||
-      !input.current
-    )
-      return;
-    const current = editableRows().find((item) => item.id === row.id);
-    if (!current || !lastEditableMessage(session, [current])) {
-      setError("This message is no longer available to edit.");
-      return;
-    }
-    if (editing.target || replacingRef.current) {
-      setError("Finish or cancel your current edit first.");
-      input.current.focus();
-      return;
-    }
-    flushDraft();
-    completion.invalidate();
-    beforeEdit.current = {
-      value: valueRef.current,
-      restore: input.current.checkpoint(),
-    };
-    const next = mentionDraft(
-      editing.start(current, (body) => composerMarkdown(mentionDraft(body))),
-    );
-    valueRef.current = next;
-    updateDraft(next);
-    input.current.reset(next);
-    setLinkEdit(null);
-    caret.current = next.text.length;
-    setError(undefined);
-  });
-  const startQueuedEdit = (id: string) => {
-    if (
-      !host ||
-      !permitted.current ||
-      editingDisabled ||
-      submission ||
-      !input.current
-    )
-      return;
-    if (editing.target || replacingRef.current) {
-      setError("Finish or cancel your current edit first.");
-      input.current.focus();
-      return;
-    }
-    try {
-      const queue = followUpQueue(host);
-      const entry = queue
-        .snapshot()
-        .find((entry) => entry.id === id && entry.channelId === channelId);
-      if (!entry?.message)
-        throw new Error("This queued message is no longer available to edit.");
-      const lease = queue.edit(id);
-      flushDraft();
-      completion.invalidate();
-      beforeEdit.current = {
-        value: valueRef.current,
-        restore: input.current.checkpoint(),
-      };
-      const body = editing.startDraft({
-        id,
-        content: entry.text,
-        saveDraft: lease.save,
-        cancelDraft: lease.cancel,
-      });
-      const next = mentionDraft(body);
-      valueRef.current = next;
-      updateDraft(next);
-      input.current.reset(next);
-      setLinkEdit(null);
-      caret.current = next.text.length;
-      setError(undefined);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    }
-  };
-  const startScheduledEdit = (item: ScheduledSend) => {
-    if (
-      !item.message ||
-      !permitted.current ||
-      editingDisabled ||
-      submission ||
-      !input.current
-    )
-      return;
-    if (editing.target || replacingRef.current) {
-      setError("Finish or cancel your current edit first.");
-      input.current.focus();
-      return;
-    }
-    flushDraft();
-    completion.invalidate();
-    beforeEdit.current = {
-      value: valueRef.current,
-      restore: input.current.checkpoint(),
-    };
-    const [row] = foldMessages(channelId, "", [item.message], {
-      includeReplies: true,
-    });
-    const text = row
-      ? messageEditText(
-          row,
-          session.profiles.snapshot(),
-          session.agentLibrary.snapshot().identities,
-        )
-      : item.message.content;
-    // Its uploads show as chips, as they did before it was scheduled, when
-    // the text ends with exactly the links attachmentMessage appended for
-    // them; the rest of the text stays as written. Otherwise it is edited
-    // as text, links and all.
-    // Only uploads this community's relay holds, as a new send checks them.
-    const origin = splitPartition(session.scope)?.communityOrigin;
-    const uploads = imetaAttachments(item.message.tags);
-    const ours =
-      !!origin &&
-      uploads.length <= MAX_ATTACHMENT_FILES &&
-      uploads.length ===
-        item.message.tags.filter(([name]) => name === "imeta").length &&
-      uploads.every((upload) => {
-        try {
-          validateUploadResult(upload, origin, upload.size, upload.name);
-          return true;
-        } catch {
-          return false;
-        }
-      });
-    const links = uploads
-      .map((upload) => attachmentMarkdown(upload.name, upload))
-      .join("\n\n");
-    const caption = !(ours && uploads.length)
-      ? undefined
-      : text === links
-        ? ""
-        : text.endsWith(`\n\n${links}`)
-          ? text.slice(0, -links.length - 2)
-          : undefined;
-    const next = mentionDraft(caption ?? text);
-    const at = item.sendAt ?? Math.floor(Date.now() / 1000);
-    const kept = (name: string, marker?: string) =>
-      item.message?.tags.find(
-        (tag) => tag[0] === name && (marker === undefined || tag[3] === marker),
-      )?.[1];
-    const parentId = kept("e", "reply");
-    const media = kept(MEDIA_TARGET_TAG);
-    replacingRef.current = {
-      id: item.id,
-      at,
-      ...(parentId ? { parentId } : {}),
-      ...(media ? { mediaTargetUrl: media } : {}),
-      ...(caption === undefined ? {} : { chips: true as const }),
-    };
-    scheduledFiles.store.clear();
-    if (caption !== undefined)
-      scheduledFiles.store.adopt(uploads.map(uploadedItem));
-    setReplacing(replacingRef.current);
-    valueRef.current = next;
-    updateDraft(next);
-    input.current.reset(next);
-    setLinkEdit(null);
-    caret.current = next.text.length;
-    setError(undefined);
-    input.current.focus();
-  };
-  // A scheduled reply is filed under the root its send names.
-  useScheduledEditRequest(
-    channelId,
-    threadRootId ? (sourceRootId ?? threadRootId) : undefined,
-    startScheduledEdit,
-  );
-  useEffect(() => {
-    if (!editScope) return;
-    const start = (row: ChannelMessage) => startEdit(row);
-    editScope.current = start;
-    editScope.input.current = input.current;
-    return () => {
-      if (editScope.current === start) {
-        editScope.current = undefined;
-        editScope.input.current = null;
-      }
-    };
-  }, [editScope]);
   const {
     replaceRecipients,
     keepProseCaret,
@@ -1782,428 +1139,62 @@ function Composer({
   // removals until the composer is shown again. Like the window's seed, the
   // tag is this composer's own prefill and isn't saved until the viewer edits
   // the draft, so showing the chat again tags the current default agent.
-  const seedMention = defaultMention;
-  // Alone with agents, the toolbar holds every agent of the viewer's latest
-  // message instead, keys joined so the snapshot keeps its identity.
-  const seekingAgents =
-    routing && presented && !submission && !threadRootId && !routed.length;
-  const subscribeAgents = useCallback(
-    (listener: () => void) => {
-      if (!seekingAgents) return noSubscription();
-      const rows = session.channels.subscribeWindow?.(channelId, listener);
-      const choices = session.agentChoices.subscribe(listener);
-      return () => {
-        rows?.();
-        choices();
-      };
-    },
-    [seekingAgents, session.channels, session.agentChoices, channelId],
-  );
-  const chosenAgent = useChosenAgent(scope);
-  const lastAgents = useSyncExternalStore(subscribeAgents, () => {
-    if (!seekingAgents || defaultMention) return undefined;
-    const history = session.channels.window?.(channelId);
-    // The history decides before any stand-in does.
-    if (
-      !replaced &&
-      (history?.status === "idle" || history?.status === "loading")
-    )
-      return undefined;
-    // Once the viewer set the remembered agents aside for tags, the history
-    // is skipped. A reference is never a remembered agent.
-    const admitted = mentionAdmission(
-      session,
-      channelId,
-      agentChoices,
-      mentionRoster,
-    );
-    return seedAgents(
-      session,
-      channelId,
-      replaced ? [] : (history?.rows ?? []),
-      (key) => admitted(key) && !referenced(key),
-      session.agentChoices
-        .snapshot()
-        .selectable.some((choice) => choice.pubkey === chosenAgent)
-        ? chosenAgent
-        : undefined,
-    ).join(",");
+  const {
+    seededRoute,
+    autoTagged,
+    viewerEdited,
+    needsRecipient,
+    recipientHint,
+    prepareRecipients,
+    seeding,
+    untagged,
+  } = useComposerSeeding({
+    session,
+    scope,
+    channelId,
+    threadRootId,
+    submission,
+    requireMention,
+    valueRef,
+    routed,
+    value,
+    presented,
+    updateDraft,
+    draftKey,
+    conflict,
+    accepted,
+    draft,
+    solo,
+    withPeople,
+    mentionRoster,
+    setReplacedKey,
+    setRouted,
+    admits,
+    defaultMention,
+    replaced,
+    agentChoices,
+    automaticTag,
+    sendPending,
+    pluginSeeds,
+    workspaceDefaults,
+    seededKey,
+    seedClosed,
+    seedApplied,
+    seedSource,
+    seedKey,
+    input,
+    editing,
+    routing,
+    referenced,
+    named,
+    addressed,
+    pillKey,
+    attachments,
+    completion,
+    replaceRecipients,
+    insert,
+    currentAdmission,
   });
-  const seededAgents: readonly MentionRecipient[] = !routing
-    ? []
-    : defaultMention
-      ? mentionAdmission(
-          session,
-          channelId,
-          agentChoices,
-          mentionRoster,
-        )(defaultMention.pubkey)
-        ? [defaultMention]
-        : []
-      : (lastAgents?.split(",") ?? []).flatMap(
-          (key) =>
-            pastedMentionRecipient(
-              session,
-              channelId,
-              key,
-              agentChoices,
-              mentionRoster,
-            ) ?? [],
-        );
-  const autoTagged = useRef<string | undefined>(undefined);
-  // The draft key the viewer edited while this composer is shown, and the
-  // draft as a plugin's default last prefilled it (see ComposerDefault).
-  const viewerEdited = useRef<string | undefined>(undefined);
-  const pluginTag = useRef<string | undefined>(undefined);
-  // Whether that prefill came from the workspace's composerDefault, which
-  // still owns it after the workspace clears the value.
-  const workspaceTag = useRef(false);
-  const seeding = useRef(false);
-  const prefill = (apply: () => boolean) => {
-    seeding.current = true;
-    try {
-      if (!apply()) return false;
-    } finally {
-      seeding.current = false;
-    }
-    automaticTag.current = JSON.stringify(valueRef.current);
-    return true;
-  };
-  const seededRoute = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!presented) {
-      autoTagged.current = undefined;
-      viewerEdited.current = undefined;
-      // Hidden untouched, the pill refills for the current default when shown.
-      if (
-        seededRoute.current === routedKey(routed) &&
-        untouchedDraft(valueRef.current) &&
-        !attachments.store.snapshot().length
-      )
-        setRouted([]);
-      seededRoute.current = undefined;
-    }
-    if (
-      !presented ||
-      conflict ||
-      sendPending ||
-      completion.composing.current ||
-      editing.target
-    )
-      return;
-    // Alone with agents, the agent joins the toolbar, never the text. An empty
-    // pill is always refilled, even after a send, so removed mentions fall back.
-    if (routing) {
-      if (routed.length || (named.length && replaced)) return;
-      // A saved pick is restored whole, however discovery stands; the send
-      // checks each agent and asks the viewer about any it can't reach.
-      const chosen = readView<unknown>(scope, pillKey, null);
-      // An empty pick: the viewer set the agents aside for the draft's tags.
-      // Reopened, it stays aside while they remain; once they are gone, the
-      // main agent stands in.
-      if (Array.isArray(chosen) && !chosen.length) {
-        if (!replaced) {
-          setReplacedKey(draftKey);
-          return;
-        }
-        writeView(scope, pillKey, null);
-      }
-      const kept = Array.isArray(chosen)
-        ? chosen
-            .filter(wellFormedRecipient)
-            .map(({ pubkey, name }) => ({ pubkey, name }))
-        : [];
-      if (kept.length) {
-        setRouted(kept);
-        return;
-      }
-      if (seededAgents.length) {
-        setRouted(seededAgents.map(({ pubkey, name }) => ({ pubkey, name })));
-        seededRoute.current = routedKey(seededAgents);
-      }
-      return;
-    }
-    const automatic =
-      automaticTag.current !== undefined &&
-      automaticTag.current === JSON.stringify(valueRef.current);
-    const tagged = valueRef.current.recipients;
-    // An attachment is the viewer's content, as for the history seed.
-    const attached = pluginSeeds && attachments.items.length > 0;
-    // A workspace's untouched prefill is withdrawn once the workspace clears
-    // its default, even where no plugin seeds the composer any longer.
-    if (
-      !pluginSeeds &&
-      workspaceTag.current &&
-      automatic &&
-      pluginTag.current === automaticTag.current &&
-      !attachments.items.length
-    ) {
-      workspaceTag.current = false;
-      if (tagged.length && !prefill(() => replaceRecipients([]))) return;
-      automaticTag.current = undefined;
-      pluginTag.current = undefined;
-      autoTagged.current = undefined;
-      return;
-    }
-    // A plugin's untouched prefill follows its later answers while shown, and
-    // is withdrawn when it no longer answers, so a later answer tags again.
-    if (
-      pluginSeeds &&
-      automatic &&
-      !attached &&
-      pluginTag.current === automaticTag.current
-    ) {
-      if (!seedMention) {
-        if (tagged.length && !prefill(() => replaceRecipients([]))) return;
-        automaticTag.current = undefined;
-        pluginTag.current = undefined;
-        autoTagged.current = undefined;
-        return;
-      }
-      const kept =
-        tagged.length === 1 && tagged[0]?.pubkey === seedMention.pubkey;
-      if (!kept && !prefill(() => replaceRecipients([seedMention]))) return;
-      pluginTag.current = automaticTag.current;
-      workspaceTag.current = !!workspaceDefaults;
-      autoTagged.current = draftKey;
-      return;
-    }
-    if (autoTagged.current === draftKey) return;
-    // Shown again untouched, the prefill retags for the current default. A
-    // saved draft is the viewer's, however it was addressed.
-    if (automatic && attached) {
-      autoTagged.current = draftKey;
-      return;
-    }
-    if (automatic) {
-      // Until the default can be tagged, as when its evidence is loading. A
-      // plugin's default replaces a seed that tags anyone else as well.
-      if (
-        seedMention &&
-        (((!pluginSeeds || tagged.length === 1) &&
-          seedMention.pubkey === tagged[0]?.pubkey) ||
-          prefill(() => replaceRecipients([seedMention])))
-      ) {
-        autoTagged.current = draftKey;
-        if (pluginSeeds) {
-          pluginTag.current = automaticTag.current;
-          workspaceTag.current = !!workspaceDefaults;
-        }
-      }
-      return;
-    }
-    // Required submissions can restore prose or receive a default after typing.
-    // Other drafts keep their saved recipients, including an absent tag.
-    const untouchedInitial =
-      seededKey === draftKey &&
-      typeof submission?.initialDraft === "string" &&
-      draft === submission.initialDraft;
-    // A plugin's default, like the history seed, tags only a draft that holds
-    // nothing the viewer put in or edited since it was shown.
-    if (
-      value.recipients.length ||
-      (draft.trim() && !untouchedInitial && !(submission && requireMention)) ||
-      (pluginSeeds &&
-        (viewerEdited.current === draftKey ||
-          seedClosed.current ||
-          !untouchedDraft(valueRef.current) ||
-          attached))
-    ) {
-      autoTagged.current = draftKey;
-      return;
-    }
-    if (seedMention && admits()(seedMention.pubkey)) {
-      if (
-        prefill(() =>
-          insert(
-            `@${seedMention.name} `,
-            seedMention,
-            { start: 0, end: 0, query: "" },
-            undefined,
-            false,
-          ),
-        )
-      ) {
-        if (pluginSeeds) {
-          pluginTag.current = automaticTag.current;
-          workspaceTag.current = !!workspaceDefaults;
-        }
-        input.current?.setSelectionRange(
-          valueRef.current.text.length,
-          valueRef.current.text.length,
-        );
-      }
-    }
-  });
-  // The seed's message or the evidence classifying its agents may arrive
-  // after mount (the window or thread page lands; mentioned profiles are
-  // ensured on open; the library is idle until a chooser runs), and each send
-  // changes the viewer's latest message. The seed then fills an empty
-  // composer, or replaces its own earlier prefill, once per message and
-  // showing (an edit of the user's settles it): a removed chip stays removed
-  // until the composer is shown again, a newer message of the viewer's
-  // lands, or a send here replaces the draft with the composer's own
-  // follow-up. reset() replaces the editor without a change event, so
-  // nothing persists; focus stays with its current owner, and the caret
-  // follows the prefill.
-  useEffect(() => {
-    if (!presented) {
-      seedApplied.current = undefined;
-      seedClosed.current = false;
-      return;
-    }
-    if (conflict || editing.target || completion.composing.current) return;
-    // Content the user put in, unlike this effect's own prefill, closes the
-    // seed until the composer is shown again, even once it is cleared.
-    const automatic =
-      automaticTag.current !== undefined &&
-      automaticTag.current === JSON.stringify(valueRef.current);
-    // Alone with agents, the toolbar holds them, never the text: a prefill
-    // made before that was known is withdrawn.
-    if (routing) {
-      if (automatic && valueRef.current.recipients.length) {
-        const empty = mentionDraft("");
-        valueRef.current = empty;
-        updateDraft(empty);
-        input.current?.reset(empty);
-        automaticTag.current = undefined;
-      }
-      return;
-    }
-    if (!untouchedDraft(valueRef.current) && !automatic) {
-      seedClosed.current = true;
-      return;
-    }
-    if (
-      seedClosed.current ||
-      !seedSource ||
-      submission ||
-      sendPending ||
-      accepted ||
-      attachments.items.length
-    )
-      return;
-    const key = seedKey(seedSource);
-    if (seedApplied.current === key) return;
-    if (!rememberAgentsPreference()) {
-      // Opting out changes future prefills, not the current draft.
-      seedApplied.current = key;
-      return;
-    }
-    // Partial agent evidence may name a subset of the agents: that seed shows
-    // now and is replaced as names resolve, final once the evidence settles.
-    // An empty seed waits for settled evidence before ending a prefilled
-    // chain; settled, it ends one whether the message tagged people or no one.
-    const seed = seedMentions(session, seedSource);
-    const settled = seedEvidenceSettled(session, seedSource);
-    if (settled) seedApplied.current = key;
-    if (!seed.recipients.length && !settled) return;
-    if (JSON.stringify(seed) === JSON.stringify(valueRef.current)) return;
-    valueRef.current = seed;
-    updateDraft(seed);
-    input.current?.reset(seed);
-    automaticTag.current = seed.recipients.length
-      ? JSON.stringify(seed)
-      : undefined;
-    // reset() leaves the caret at the start. Put it after the prefill even
-    // while unfocused: a retained editor keeps its caret when focused later.
-    input.current?.setSelectionRange(seed.text.length, seed.text.length);
-  });
-  // Alone in a Solo chat, a send addresses agents; with people it is a conversation.
-  const needsRecipient = (requireMention || solo) && !withPeople;
-  const recipientHint = routing
-    ? "Choose an agent to send"
-    : submission
-      ? "Tag an agent to send"
-      : "Tag a person or agent to send";
-  // A pending mention may yet become the recipient; sending waits for it.
-  const untagged =
-    needsRecipient &&
-    !editing.target &&
-    !addressed.length &&
-    !value.pending?.length;
-  async function prepareRecipients(
-    explicit: readonly string[],
-    fromPill = false,
-  ) {
-    const channel = await session.channelWrites.refreshMembership(channelId);
-    if (!currentAdmission())
-      throw new Error("The session changed. Review its channel and retry.");
-    // The pill stands in only while the chat is the viewer and agents; a
-    // person who joined since needs the agents tagged by name.
-    if (
-      fromPill &&
-      !soloAgentsOnly(
-        channel.members,
-        session.viewer,
-        knownAgentPubkeys(
-          session.profiles.snapshot(),
-          session.agentChoices.snapshot(),
-        ),
-      )
-    )
-      throw new Error("Someone joined this chat. Tag an agent to send.");
-    let references: readonly string[] = [];
-    if (explicit.some((key) => !channel.members?.includes(key))) {
-      // Only your agents join. Anyone else outside the chat is a reference,
-      // as in a DM; only a complete agent read can tell a name is not yours.
-      await session.agentChoices.refresh();
-      if (!currentAdmission())
-        throw new Error("The session changed. Review its channel and retry.");
-      const agents = session.agentChoices.snapshot();
-      references = explicit.filter(
-        (key) =>
-          !channel.members?.includes(key) &&
-          outsideMentionReferences(channel, agents.identities, key),
-      );
-      if (references.length && !agents.complete)
-        throw new Error("Could not load your agents. Retry.");
-    }
-    const recipients = explicit.filter((key) => !references.includes(key));
-    // Membership may have changed since the render's check: a reference that
-    // joined in the meantime notifies too, so check the cap again here,
-    // before anyone is added or the message queues.
-    if (recipients.length > 32) throw new Error("Choose at most 32 recipients");
-    if (!recipients.length) {
-      // An untagged send relies on a person being present; confirm it against
-      // the fresh roster and agent inventory, not the rendered snapshot.
-      await session.agentChoices.refresh();
-      if (!currentAdmission())
-        throw new Error("The session changed. Review its channel and retry.");
-      const profiles = session.profiles.snapshot();
-      if (
-        !soloHasPeople(
-          channel.members,
-          session.viewer,
-          profiles,
-          knownAgentPubkeys(profiles, session.agentChoices.snapshot()),
-        )
-      )
-        throw new Error("Tag an agent to send.");
-    }
-    const missing = recipients.filter((key) => !channel.members?.includes(key));
-    if (missing.length) {
-      if (
-        missing.some(
-          (key) =>
-            !session.agentChoices
-              .snapshot()
-              .selectable.some((agent) => agent.pubkey === key),
-        )
-      )
-        throw new Error(
-          "Tag a person already in this chat or one of your available agents.",
-        );
-      await session.channelWrites.addAgents(
-        channelId,
-        missing,
-        currentAdmission,
-      );
-      if (!currentAdmission())
-        throw new Error("The session changed. Review its channel and retry.");
-    }
-    return { recipients, references };
-  }
   function send(human = false, at?: number) {
     return composerSend(
       {
@@ -2516,6 +1507,7 @@ function Composer({
       leadingCommands,
       canAttach,
       attachDisabled,
+      picker,
     ],
   );
   const disclosure =
