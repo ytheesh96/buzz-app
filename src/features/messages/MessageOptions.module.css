@@ -1,0 +1,44 @@
+/* The footer of an agent's message bubble: its options as compact pills on
+   the bubble's own background, then the pick. */
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* Labels are at most 40 characters, but a narrow pane (a thread panel, a
+   small window) can still be narrower than one: let a long label wrap
+   inside its pill instead of running past the bubble's edge. */
+.row > button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.row > button > span {
+  white-space: normal;
+}
+
+/* The pick: the chosen pill keeps its outline and gains a check; the other
+   options are disabled and step back. */
+.row > button[data-option-dimmed] {
+  opacity: 0.8;
+}
+
+.check {
+  flex-shrink: 0;
+  margin-inline-end: var(--space-half);
+}
+
+.chosen {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}

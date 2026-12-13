@@ -114,6 +114,7 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
+import { MessageOptions } from "./MessageOptions";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -571,6 +572,11 @@ function MessageRowContent({
     row.channelId,
     (channel) => (channel?.channelType === "dm" && channel.members) || none,
   );
+  const soloChat = useListedChannel(
+    references?.channels,
+    row.channelId,
+    (channel) => channel?.channelType === "solo",
+  );
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   const unreadLabel =
     threadUnread?.manual === "local-only"
@@ -953,6 +959,19 @@ function MessageRowContent({
   // while its card is mounted, and they return to the host list while its
   // fallback shows. A remounted card starts healthy and claims again.
   const bodyShown = !attachmentOnly;
+  // Options are the bubble's footer, under its text.
+  const optionsContent = row.options && (
+    <MessageOptions
+      row={row}
+      audience={{
+        agentAuthor,
+        viewer,
+        unmentioned: soloChat || (!!viewer && dmMembers.includes(viewer)),
+        canWrite: !!listed && !readOnly && !archived,
+      }}
+      choose={session?.messages.choose}
+    />
+  );
   const messageRenderer = useMessageRenderer(extensions?.messages, row);
   const [failedRenderer, setFailedRenderer] = useState<MessageRenderer>();
   const claims =
@@ -2015,6 +2034,7 @@ function MessageRowContent({
                     body
                   )}
                   {editedInBubble && shown.edited && <EditedMarker />}
+                  {optionsContent}
                   {reactionsInBubble && !withoutReactions && reactionContent}
                 </div>
               )}
@@ -2034,6 +2054,7 @@ function MessageRowContent({
               {!editedInBody && !editedInBubble && shown.edited && (
                 <EditedMarker />
               )}
+              {!bodyShown && optionsContent}
             </MessageTimestampHint>
           </div>
           {!reactionsInBubble && !withoutReactions && reactionContent}

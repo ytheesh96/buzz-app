@@ -296,3 +296,27 @@ test("pin commands name one channel and one message, with only a client id besid
   ])
     assert.equal(validPinCommand(invalid), false);
 });
+
+test("broker signs a tap-to-choose pick: a reaction naming its option", () => {
+  const pick = {
+    kind: 7,
+    content: "Merge it and publish the release tonight",
+    created_at: 1788810000,
+    tags: [
+      ["e", "a".repeat(64)],
+      ["p", "b".repeat(64)],
+      ["h", "channel"],
+      ["choice", "tonight"],
+      ["client-id", "unique"],
+    ],
+  };
+  assert.equal(validMessageTemplate(pick), true);
+  // A pick is one reaction: a reply's marked e tag is refused, as on any reaction.
+  assert.equal(
+    validMessageTemplate({
+      ...pick,
+      tags: [...pick.tags, ["e", "c".repeat(64), "", "reply"]],
+    }),
+    false,
+  );
+});
