@@ -114,6 +114,7 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
+import { MessageOptions } from "./MessageOptions";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -570,6 +571,11 @@ function MessageRowContent({
     references?.channels,
     row.channelId,
     (channel) => (channel?.channelType === "dm" && channel.members) || none,
+  );
+  const soloChat = useListedChannel(
+    references?.channels,
+    row.channelId,
+    (channel) => channel?.channelType === "solo",
   );
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   const unreadLabel =
@@ -2033,6 +2039,19 @@ function MessageRowContent({
               )}
               {!editedInBody && !editedInBubble && shown.edited && (
                 <EditedMarker />
+              )}
+              {row.options && (
+                <MessageOptions
+                  row={row}
+                  audience={{
+                    agentAuthor,
+                    viewer,
+                    unmentioned:
+                      soloChat || (!!viewer && dmMembers.includes(viewer)),
+                    canWrite: !!listed && !readOnly && !archived,
+                  }}
+                  choose={session?.messages.choose}
+                />
               )}
             </MessageTimestampHint>
           </div>

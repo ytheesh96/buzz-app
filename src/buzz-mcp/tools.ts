@@ -86,6 +86,10 @@ import { attestedOwner } from "../features/agents/owner-attestation";
 import type { AgentSettingsProposal } from "../features/agents/settings-proposal";
 import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
 import { checkCodeBlocks } from "./code-blocks";
+import {
+  MAX_MESSAGE_OPTIONS,
+  optionTags,
+} from "../features/relay/message-choices";
 import type {
   BuzzClient,
   BuzzEvent,
@@ -129,6 +133,22 @@ const request = {
 const final = {
   type: "boolean",
   description: "Your last message this turn; ends the turn.",
+} as const;
+const options = {
+  type: "array",
+  maxItems: MAX_MESSAGE_OPTIONS,
+  description:
+    "Up to 4 tap-to-choose buttons under the message for the person it addresses (a mention, or the DM or Solo chat's person). A tap posts the label as their reply, with a choice tag naming the option id.",
+  items: {
+    type: "object",
+    properties: {
+      id: { ...str, description: "1-32 letters, digits, - or _." },
+      label: { ...str, description: "Button text, at most 40 characters." },
+      style: { type: "string", enum: ["primary", "danger"] },
+    },
+    required: ["id", "label"],
+    additionalProperties: false,
+  },
 } as const;
 /** The channel types a channel list can ask for, as NIP-CL names them. */
 const CHANNEL_TYPES = ["stream", "forum", "dm", "workflow", "system"];
@@ -269,12 +289,13 @@ export const TOOLS: readonly Tool[] = [
       audience,
       request,
       final,
+      options,
     },
     ["audience"],
   ),
   tool(
     "reply_in_subthread",
-    "Reply under a specific message, nested in a subthread below it rather than in the main thread. Use when asked to reply in a subthread, or to keep a side discussion under the message it is about. Takes send's text, path, files, mentions, audience, request and final, and refuses what send refuses; the channel is the parent's.",
+    "Reply under a specific message, nested in a subthread below it rather than in the main thread. Use when asked to reply in a subthread, or to keep a side discussion under the message it is about. Takes send's text, path, files, mentions, audience, request, final and options, and refuses what send refuses; the channel is the parent's.",
     {
       parent: { ...str, description: "Id of the message to reply under" },
       text: str,
@@ -284,6 +305,7 @@ export const TOOLS: readonly Tool[] = [
       audience,
       request,
       final,
+      options,
     },
     ["parent", "audience"],
   ),
@@ -2243,6 +2265,23 @@ function requestOf(args: Args): string[][] {
   return [["buzz:request", id]];
 }
 
+/** The tags for a message's tap-to-choose options. */
+function optionsOf(args: Args): string[][] {
+  if (args.options === undefined) return [];
+  if (!Array.isArray(args.options))
+    throw new Error("options must be a list of {id, label}.");
+  return optionTags(
+    args.options.map((option) => {
+      const { id, label, style } = (option ?? {}) as Record<string, unknown>;
+      return {
+        id: typeof id === "string" ? id : "",
+        label: typeof label === "string" ? label : "",
+        ...(typeof style === "string" ? { style } : {}),
+      };
+    }),
+  );
+}
+
 /** The tags for a message's required audience. */
 function audienceOf(args: Args): string[][] {
   const { audience } = args;
@@ -2292,6 +2331,7 @@ async function post(
   // Refuse an overlong message or invalid code block before uploading its files.
   checkLength(args.audience as "everyone" | "details" | "agents", body);
   await checkCodeBlocks(body);
+  const offered = optionsOf(args);
   // Uploads come after every refusal; their links name no one.
   // One deadline bounds every relay read the recipients need, so a stalled
   // relay delays a send once, not once per read.
@@ -2325,6 +2365,7 @@ async function post(
       ...files.tags,
       ...(await tools.emoji(content)),
       ...extra,
+      ...offered,
       ...(ownConversation(tools, channel, root)
         ? contextTags(tools.client.contextTokens?.())
         : []),

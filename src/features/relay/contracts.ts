@@ -1,3 +1,4 @@
+import type { MessageChoice, MessageOption } from "./message-choices";
 import type { ForwardSnapshot } from "./forwarded-message";
 import type { VerifiedProfile } from "./verified-profile";
 import type { ReadFilter } from "./events";
@@ -181,6 +182,11 @@ export type ChannelMessage = Readonly<{
   /** Signed `plugin-request` tag: an agent's plugin change request, by id.
    * Untrusted display metadata; the device that holds the request decides. */
   pluginRequest?: Readonly<{ id: string }>;
+  /** Signed `option` tags: tap-to-choose options the author offers, in order.
+   * Untrusted display data; who may pick is the renderer's call. */
+  options?: readonly MessageOption[];
+  /** Signed `choice` tag: this message picks an option of another message. */
+  choice?: MessageChoice;
   /** The single signed `message-data` tag of the event supplying the current
    * body: structured display data. Untrusted; a renderer checks its signer.
    * Absent when that event is an edit signed by a key other than the original

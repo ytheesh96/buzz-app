@@ -7,6 +7,7 @@ import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleClaim } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
+import { messageChoice, messageOptions } from "./message-choices";
 import { emojiTags } from "./emoji";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
@@ -435,6 +436,12 @@ export function foldMessages(
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
+    // The original event's signed tags: an edit changes text, not options.
+    const options =
+      event.kind === 9 || event.kind === 40002
+        ? messageOptions(event.tags)
+        : [];
+    const choice = event.kind === 9 ? messageChoice(event.tags) : undefined;
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
       ? []
@@ -521,6 +528,8 @@ export function foldMessages(
           ? { notice: "execution-failure" as const }
           : {}),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
+        ...(options.length ? { options } : {}),
+        ...(choice ? { choice } : {}),
         ...(() => {
           const source = edits[0] ?? event;
           if (source.pubkey !== event.pubkey) return {};

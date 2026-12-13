@@ -383,6 +383,11 @@ if that desktop app is up and running.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
+- **Choice buttons.** An agent can put up to four options on a message, such
+  as **Ship it** or **Hold**. The person it's for (a mention, or you in a DM or
+  Solo chat) taps one instead of typing; Buzz posts the label as their reply
+  and the buttons then show what was chosen. Everyone else sees them
+  read-only. Agents add them with the `send` tool's `options`.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.

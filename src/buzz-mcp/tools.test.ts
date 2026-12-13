@@ -446,6 +446,33 @@ it("replies in the current thread and notifies the members it names", async () =
   ]);
 });
 
+it("puts tap-to-choose options on a message, and refuses an invalid set", async () => {
+  const { client, published } = fake(community);
+  await callTool(client, { channel: "chan", root }, "send", {
+    audience: "everyone",
+    text: "Ready to ship?",
+    options: [
+      { id: "ship", label: "Ship it", style: "primary" },
+      { id: "hold", label: "Hold" },
+    ],
+  });
+  expect(published.at(-1)?.tags).toEqual([
+    ["h", "chan"],
+    ["e", root, "", "reply"],
+    ["option", "ship", "Ship it"],
+    ["option-style", "ship", "primary"],
+    ["option", "hold", "Hold"],
+  ]);
+  await expect(
+    callTool(client, { channel: "chan", root }, "send", {
+      audience: "everyone",
+      text: "Pick",
+      options: [{ id: "has space", label: "x" }],
+    }),
+  ).rejects.toThrow("Option id");
+  expect(published).toHaveLength(1);
+});
+
 // As a model that fills in every optional field sends it.
 it("replies in the current thread when channel and reply are blank", async () => {
   const { client, published } = fake(community);

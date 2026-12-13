@@ -19,6 +19,7 @@ import {
   type ChannelMessage,
 } from "./contracts";
 import { messageAuthor } from "./fold";
+import { choiceTags } from "./message-choices";
 import { isThreadContent, threadReference } from "./thread-reference";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
@@ -779,6 +780,33 @@ export function createMessages(
           mediaTargetUrl,
         ),
       );
+    },
+    /** Picks `optionId` of `row`'s options: posts the option's label where
+     * `row` is, top level or in its thread, naming `row` with a `mention`
+     * e-tag and a `choice` tag. A `reply` e-tag would start a thread on a
+     * top-level message, so a DM pick stays in the DM as typed text would. */
+    choose(row: ChannelMessage, optionId: string) {
+      const option = row.options?.find(({ id }) => id === optionId);
+      if (!option) throw new Error("That option is no longer offered.");
+      const out = writer(9, row.channelId);
+      // The author is asked, as a mention would ask them.
+      const mentions = row.authorId === viewer ? [] : [row.authorId];
+      const template = row.threadRootId
+        ? replyTemplate(
+            row.channelId,
+            row.threadRootId,
+            option.label,
+            mentions,
+            [],
+            row.replyParentId ?? row.threadRootId,
+            [],
+            {},
+          )
+        : messageTemplate(row.channelId, option.label, mentions, [], [], {});
+      return out.send({
+        ...template,
+        tags: [...template.tags, ...choiceTags(row.id, option.id)],
+      });
     },
     /** The unsigned reply `reply` would publish, for a scheduled send. */
     replyTemplate(

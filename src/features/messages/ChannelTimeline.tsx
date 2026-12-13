@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { MessageOptionsScope } from "./MessageOptions";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { isThreadTitleLine } from "./thread-title-line";
@@ -3253,7 +3254,9 @@ function Timeline({
   );
   return (
     <>
-      <MessageContextMenus>{feed}</MessageContextMenus>
+      <MessageOptionsScope rows={window.rows}>
+        <MessageContextMenus>{feed}</MessageContextMenus>
+      </MessageOptionsScope>
       {/* After the history, so keyboard order follows the card's place
           between the history and the composer. */}
       {sheet}
