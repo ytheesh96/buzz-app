@@ -72,13 +72,13 @@ it("opens the join steps from a pasted invite page link", async () => {
     screen.getByRole("heading", { name: "Join a community" }),
   ).toBeVisible();
   expect(
-    screen.queryByRole("button", { name: "Create a community" }),
+    screen.queryByRole("button", { name: "Or create a community" }),
   ).not.toBeInTheDocument();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "https://relay.example/invite/v2.invite",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   const dialog = await screen.findByRole("main");
   expect(dialog).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -86,7 +86,7 @@ it("opens the join steps from a pasted invite page link", async () => {
     "v2.invite",
   );
   expect(
-    within(dialog).queryByLabelText("Community URL"),
+    within(dialog).queryByLabelText("Community address or invite link"),
   ).not.toBeInTheDocument();
 });
 
@@ -94,18 +94,18 @@ it("opens the join steps from a community address", async () => {
   const user = userEvent.setup();
   landing();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "https://relay.example",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   const dialog = await screen.findByRole("main");
   expect(await within(dialog).findByLabelText("Invite code")).toBeVisible();
   expect(
-    within(dialog).queryByLabelText("Community URL"),
+    within(dialog).queryByLabelText("Community address or invite link"),
   ).not.toBeInTheDocument();
   await user.click(within(dialog).getByRole("button", { name: "Back" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("Invite link or community URL")).toHaveValue(
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
     "https://relay.example",
   );
 });
@@ -117,10 +117,10 @@ it.each(["relay.example", "v2.dev"])(
     const user = userEvent.setup();
     landing();
     await user.type(
-      screen.getByLabelText("Invite link or community URL"),
+      screen.getByLabelText("Community address or invite link"),
       host,
     );
-    await user.click(screen.getByRole("button", { name: "Join" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     const dialog = await screen.findByRole("main");
     expect(await within(dialog).findByLabelText("Invite code")).toHaveValue("");
     expect(communityRequest).toHaveBeenLastCalledWith(
@@ -132,16 +132,18 @@ it.each(["relay.example", "v2.dev"])(
   },
 );
 
-it("asks for an invite link or community URL when the pasted value is neither", async () => {
+it("says why a pasted value is neither an invite link nor a community address", async () => {
   const user = userEvent.setup();
   landing();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "not a link",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(
-    await screen.findByText("Paste an invite link or community URL."),
+    await screen.findByText(
+      "Enter a wss:// or https:// relay URL without credentials, a path, query, or fragment.",
+    ),
   ).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
@@ -156,10 +158,10 @@ it.each([
     const user = userEvent.setup();
     vi.mocked(communityRequest).mockClear();
     landing();
-    const input = screen.getByLabelText("Invite link or community URL");
+    const input = screen.getByLabelText("Community address or invite link");
     await user.click(input);
     await user.paste(code);
-    await user.click(screen.getByRole("button", { name: "Join" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(
       await screen.findByText(
         "Paste the whole invite link, not only its code.",
@@ -184,7 +186,9 @@ it("presents an opened invite and clears it on close", async () => {
 it("offers creating a community where hosting is available", async () => {
   const user = userEvent.setup();
   const { onCreate } = landing({ hosted: true });
-  await user.click(screen.getByRole("button", { name: "Create a community" }));
+  await user.click(
+    screen.getByRole("button", { name: "Or create a community" }),
+  );
   expect(onCreate).toHaveBeenCalledOnce();
 });
 
@@ -195,17 +199,17 @@ it("lets a failed submitted lookup be corrected without losing the landing link"
   const user = userEvent.setup();
   landing();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "https://relay.example",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   const dialog = await screen.findByRole("main");
   expect(
     await within(dialog).findByText("Community unavailable"),
   ).toBeVisible();
-  expect(within(dialog).getByLabelText("Community URL")).toHaveValue(
-    "https://relay.example",
-  );
+  expect(
+    within(dialog).getByLabelText("Community address or invite link"),
+  ).toHaveValue("https://relay.example");
   await user.click(within(dialog).getByRole("button", { name: "Continue" }));
   expect(await within(dialog).findByLabelText("Invite code")).toBeVisible();
 });
@@ -222,10 +226,10 @@ it("lets Back leave a submitted lookup the host never answers, keeping the landi
   const user = userEvent.setup();
   landing();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "https://quiet.example",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   const dialog = await screen.findByRole("main");
   expect(within(dialog).getByRole("status")).toHaveTextContent(
     "Finding your community…",
@@ -234,7 +238,7 @@ it("lets Back leave a submitted lookup the host never answers, keeping the landi
   expect(back).toBeEnabled();
   await user.click(back);
   expect(lookup?.aborted).toBe(true);
-  expect(screen.getByLabelText("Invite link or community URL")).toHaveValue(
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
     "https://quiet.example",
   );
 });
@@ -257,10 +261,10 @@ it("omits invite entry when the access check succeeds and keeps policy links inl
   const user = userEvent.setup();
   landing();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "https://relay.example",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByText("Open community")).toBeVisible();
   expect(screen.queryByLabelText("Invite code")).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -288,10 +292,10 @@ it("does not infer an invite requirement from denied access on an open relay", a
   const user = userEvent.setup();
   landing();
   await user.type(
-    screen.getByLabelText("Invite link or community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "https://relay.example",
   );
-  await user.click(screen.getByRole("button", { name: "Join" }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByText("Open community")).toBeVisible();
   expect(screen.queryByLabelText("Invite code")).not.toBeInTheDocument();
 });

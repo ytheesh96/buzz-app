@@ -51,7 +51,7 @@ function relay(answers: () => Record<string, Response | Error>) {
 }
 const join = () => screen.getByRole("button", { name: /join/i });
 const joinCommunity = () =>
-  screen.queryByRole("heading", { name: "Join Community" });
+  screen.queryByRole("heading", { name: "Join community" });
 /** Secondary first, primary last, as the design system's footers order them. */
 const precedes = (first: HTMLElement, second: HTMLElement) =>
   Boolean(
@@ -153,7 +153,7 @@ it("without a policy Join needs no consent", async () => {
     />,
   );
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(document.querySelector("img")).toBeNull();
@@ -292,7 +292,7 @@ it("with autoJoin a policy's consent is still asked on Join Community", async ()
     />,
   );
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(join()).toBeDisabled();
   expect(onJoin).not.toHaveBeenCalled();
@@ -316,7 +316,7 @@ it("a community whose consent was given asks nothing on Join Community, and Join
     />,
   );
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(consentGiven).toHaveBeenCalledWith(
     expect.objectContaining({ url, policy }),
@@ -473,7 +473,7 @@ it("an unreachable relay offers Retry, which looks again", async () => {
   };
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(request).toHaveBeenCalledTimes(4);
 });

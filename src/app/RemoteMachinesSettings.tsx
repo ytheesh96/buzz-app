@@ -6,8 +6,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { resolveMachineWebSocketCandidates } from "../features/agents/iroh-tunnel";
+import { localBuzzHost } from "../features/agents/local-buzz-host";
 import type { MachinePairing } from "../features/agents/machine-pairing";
 import {
   ProviderDialogActions,
@@ -29,11 +31,20 @@ import {
   useRemoteMachineStatuses,
   useRemoteMachines,
 } from "../features/agents/remote-machines";
+import { LaptopIcon } from "../shared/design-system/icons";
+import { Accordion } from "../shared/design-system/ui/Accordion";
 import { Button } from "../shared/design-system/ui/Button";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { Field } from "../shared/design-system/ui/Field";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import { Input } from "../shared/design-system/ui/Input";
+import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
+import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
+import { HostingConfirmDialog } from "./LocalBuzzHostSection";
+
+/** Installs buzz-host on another Linux or macOS computer and starts it. */
+const BUZZ_HOST_INSTALL_COMMAND =
+  "curl -fsSL https://github.com/ytheesh96/buzz-host/releases/latest/download/install.sh | sh -s -- --up";
 
 function hasIrohRoute(machine: RemoteMachine | undefined): boolean {
   return Boolean(machine?.routes.some((route) => route.type === "iroh"));
@@ -43,7 +54,107 @@ function hasIrohRoute(machine: RemoteMachine | undefined): boolean {
 function formSubtitle(machine: RemoteMachine | undefined): string {
   if (machine && hasIrohRoute(machine) && !primaryWssUrl(machine))
     return "This machine connects over Iroh. Optionally add a wss:// fallback URL or update its access token.";
-  return "Paste the pairing link from your machine, or type its server address.";
+  if (machine) return "Paste a new pairing link, or change its address.";
+  return "Choose a computer to run your agents.";
+}
+
+/** Add machine's first path: turn on hosting here instead of pairing.
+ * Shown only in the desktop app, while hosting here is off. */
+function UseThisComputer({
+  disabled,
+  onTurnedOn,
+}: {
+  disabled: boolean;
+  onTurnedOn(): void;
+}) {
+  const controller = localBuzzHost();
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.snapshot,
+    controller.snapshot,
+  );
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (controller.snapshot().desktop) void controller.refresh();
+  }, [controller]);
+  if (
+    !snapshot.desktop ||
+    snapshot.enabled ||
+    snapshot.phase === "unsupported" ||
+    (snapshot.status && snapshot.status.installKind !== "none")
+  )
+    return null;
+  return (
+    <section className="grid gap-2" aria-label="Use this computer">
+      <SettingsGroup>
+        <PreferenceRow
+          icon={<LaptopIcon size={20} aria-hidden="true" />}
+          title="Use this computer"
+          subtitle="Run agents here. They keep running after Buzz closes."
+          trailing={
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={disabled}
+              onClick={() => setAsking(true)}
+            >
+              Turn on
+            </Button>
+          }
+        />
+      </SettingsGroup>
+      {asking && (
+        <HostingConfirmDialog
+          turning="on"
+          onCancel={() => setAsking(false)}
+          onConfirm={() => {
+            setAsking(false);
+            void controller.setEnabled(true);
+            onTurnedOn();
+          }}
+        />
+      )}
+      <h3 className="m-0 pt-2 text-label-sm text-secondary">
+        Or connect another computer
+      </h3>
+    </section>
+  );
+}
+
+/** Where a pairing link comes from, for someone who has never made one. */
+function PairingLinkHelp() {
+  return (
+    <Accordion
+      variant="form"
+      items={[
+        {
+          value: "pairing-help",
+          title: "How do I get a pairing link?",
+          triggerLabel: "How do I get a pairing link?",
+          content: (
+            <div className="grid gap-2 text-body-sm text-secondary">
+              <p className="m-0">
+                If the other computer runs Buzz, open Machines there, turn on
+                hosting for This computer, and choose Copy pairing link.
+              </p>
+              <p className="m-0">
+                Otherwise, run this in a terminal on that computer (Linux or
+                macOS). It installs buzz-host, starts it, and prints a pairing
+                link:
+              </p>
+              <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-surface-inset p-2 text-code">
+                {BUZZ_HOST_INSTALL_COMMAND}
+              </pre>
+              <p className="m-0">
+                To print the link again later, run{" "}
+                <code className="text-code">buzz-host pair</code> there.
+              </p>
+            </div>
+          ),
+        },
+      ]}
+    />
+  );
 }
 
 /** The add/edit machine fields and actions. Actions render into the
@@ -54,14 +165,19 @@ export function MachineEditorForm({
   urlInputRef,
   onCancel,
   onSaved,
-  onPendingChange,
+  onUseThisComputer,
+  active = true,
 }: {
   machine?: RemoteMachine | undefined;
   pairing?: MachinePairing | undefined;
   urlInputRef: RefObject<HTMLInputElement | null>;
+  /** False once the surrounding dialog is closing: a check in progress
+   * stops and saves nothing. */
+  active?: boolean;
   onCancel(): void;
   onSaved(machine: RemoteMachine): void;
-  onPendingChange?: ((pending: boolean) => void) | undefined;
+  /** Hosting was turned on here instead of adding a machine. */
+  onUseThisComputer?: (() => void) | undefined;
 }) {
   const editing = Boolean(machine);
   const irohOnlyCapable = hasIrohRoute(machine);
@@ -78,15 +194,20 @@ export function MachineEditorForm({
   const [urlError, setUrlError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState("");
   const [probeFailed, setProbeFailed] = useState(false);
-  const [pending, setPendingState] = useState(false);
+  const [pending, setPending] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const formId = useId();
 
   useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    if (!active) abortRef.current?.abort();
+  }, [active]);
 
-  const setPending = (next: boolean) => {
-    setPendingState(next);
-    onPendingChange?.(next);
+  /** Stops a check in progress; nothing is saved. */
+  const stop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setPending(false);
   };
 
   const clearErrors = () => {
@@ -188,7 +309,7 @@ export function MachineEditorForm({
   };
 
   const save = async ({ skipCheck = false }: { skipCheck?: boolean } = {}) => {
-    if (pending) return;
+    if (pending || !active) return;
     const trimmedUrl = rawUrl.trim();
     let cleanUrl = "";
     let cleanToken = token.trim();
@@ -269,13 +390,22 @@ export function MachineEditorForm({
           void save();
         }}
       >
+        {!editing && !pairing && (
+          <UseThisComputer
+            disabled={pending}
+            onTurnedOn={() => {
+              stop();
+              (onUseThisComputer ?? onCancel)();
+            }}
+          />
+        )}
         <Field
           label="Pairing link or server address"
           optional={irohOnlyCapable}
           description={
             irohOnlyCapable
               ? "Optional backup address. This machine already connects directly."
-              : "Paste the link from your machine, or type its wss:// address. For buzz-host on this computer, ws://127.0.0.1:<port> also works."
+              : "Paste the pairing link from that computer, or type its wss:// address."
           }
           error={urlError}
         >
@@ -292,6 +422,31 @@ export function MachineEditorForm({
             }}
           />
         </Field>
+        {/* What the check is doing, or why it failed, right under the
+            address it was for. */}
+        {pending && (
+          <p role="status" className="m-0 text-body-sm text-secondary">
+            Connecting…
+          </p>
+        )}
+        {submitError && (
+          <p role="alert" className="m-0 text-body-sm text-danger">
+            {submitError}
+            {probeFailed && (
+              <>
+                {" "}
+                <Button
+                  size="inline"
+                  variant="link"
+                  onClick={() => void save({ skipCheck: true })}
+                >
+                  Save anyway
+                </Button>
+              </>
+            )}
+          </p>
+        )}
+        {!editing && !irohOnlyCapable && <PairingLinkHelp />}
         <Field
           label="Machine name"
           optional
@@ -338,24 +493,16 @@ export function MachineEditorForm({
             this machine.
           </p>
         )}
-        {submitError && (
-          <p role="alert" className="m-0 text-body-sm text-danger">
-            {submitError}
-          </p>
-        )}
       </form>
       <ProviderDialogActions>
-        <Button disabled={pending} onClick={onCancel}>
+        <Button
+          onClick={() => {
+            stop();
+            onCancel();
+          }}
+        >
           Cancel
         </Button>
-        {probeFailed && (
-          <Button
-            disabled={pending}
-            onClick={() => void save({ skipCheck: true })}
-          >
-            Save anyway
-          </Button>
-        )}
         <Button type="submit" form={formId} variant="primary" loading={pending}>
           {editing ? "Save" : "Connect and save"}
         </Button>
@@ -371,22 +518,26 @@ export function MachineEditorDialog({
   pairing,
   onClose,
   onSaved,
+  onUseThisComputer,
 }: {
   machine?: RemoteMachine | undefined;
   /** A `buzz://pair` link's prefill for Add machine. */
   pairing?: MachinePairing | undefined;
   onClose(): void;
   onSaved?: ((machine: RemoteMachine) => void) | undefined;
+  /** Hosting was turned on here instead; the dialog closes. */
+  onUseThisComputer?: (() => void) | undefined;
 }) {
   const [open, setOpen] = useState(true);
-  const [pending, setPending] = useState(false);
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   return (
     <Dialog
       open={open}
+      // Closing while it connects stops the check: the form unmounts with
+      // the dialog and aborts it, and a late answer saves nothing.
       onOpenChange={(next) => {
-        if (!next && !pending) setOpen(false);
+        if (!next) setOpen(false);
       }}
       onOpenChangeComplete={(next) => {
         if (!next) onClose();
@@ -395,7 +546,6 @@ export function MachineEditorDialog({
       description={formSubtitle(machine)}
       size="compact"
       initialFocus={urlInputRef}
-      preventClose={pending}
       actions={<div ref={setFooter} className="contents" />}
     >
       <ProviderDialogFooter value={footer}>
@@ -403,10 +553,14 @@ export function MachineEditorDialog({
           machine={machine}
           pairing={pairing}
           urlInputRef={urlInputRef}
-          onPendingChange={setPending}
+          active={open}
           onCancel={() => setOpen(false)}
           onSaved={(saved) => {
             onSaved?.(saved);
+            setOpen(false);
+          }}
+          onUseThisComputer={() => {
+            onUseThisComputer?.();
             setOpen(false);
           }}
         />

@@ -85,7 +85,7 @@ export function parsePastedInvite(input: string): InviteLink | null {
  * normalized hostname has that shape is a code pasted without its link,
  * whatever its case, final dot, port or root slash; `v2.dev`,
  * `v2.relay.example` and `wss://v2.<code>` stay addresses. */
-function isBareInviteCode(value: string) {
+export function isBareInviteCode(value: string) {
   try {
     return (
       !value.includes("://") &&
@@ -102,4 +102,26 @@ export function pastedInviteError(input: string, fallback: string) {
   return isBareInviteCode(input)
     ? "Paste the whole invite link, not only its code."
     : fallback;
+}
+
+const UNREADABLE = "Enter a community address or invite link.";
+
+/**
+ * Why typed community input can't be read, in words that say what to fix:
+ * the address parser's own reason (a `ws://` address, a path, credentials)
+ * rather than a repeat of the field's label.
+ */
+export function communityInputError(input: string) {
+  const value = input.trim();
+  if (!value) return UNREADABLE;
+  if (isBareInviteCode(value))
+    return "Paste the whole invite link, not only its code.";
+  if (/^buzz:/i.test(value) || /\/invite\//i.test(value))
+    return "This invite link isn’t complete. Copy the whole link and paste it again.";
+  try {
+    enteredRelayOrigin(value);
+  } catch (error) {
+    if (error instanceof Error && error.message) return error.message;
+  }
+  return UNREADABLE;
 }

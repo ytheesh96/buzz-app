@@ -1,6 +1,10 @@
+import { useState } from "react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { OnboardingBack } from "./OnboardingBack";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Field } from "../../shared/design-system/ui/Field";
+import { Input } from "../../shared/design-system/ui/Input";
+import { parsePastedInvite } from "../communities/invite-link";
 
 /**
  * Pause on a found community that this build's Builderlab does not host (one
@@ -18,6 +22,7 @@ export function ConnectChoice({
   onConnect,
   onImport,
   onBack,
+  askInvite,
 }: {
   /** The found community's host, as the find page shows it. */
   host: string;
@@ -29,7 +34,17 @@ export function ConnectChoice({
   onImport: () => void;
   /** Return to the landing with the address kept. */
   onBack: () => void;
+  /** The community admits members by invite and none came with the address:
+   * ask for it here, before a key exists, rather than after the join fails. */
+  askInvite?:
+    | {
+        /** The found community's origin, to read a pasted link's code. */
+        community: string;
+        onCodeChange: (code: string) => void;
+      }
+    | undefined;
 }) {
+  const [invite, setInvite] = useState("");
   return (
     <>
       <div>
@@ -58,6 +73,37 @@ export function ConnectChoice({
           {host}
         </span>
       </div>
+      {askInvite && (
+        <div className="flex flex-col gap-3 text-left">
+          <p className="m-0 text-body-sm text-standard">
+            This community admits members by invite. Paste your invite before
+            you create your key.
+          </p>
+          <Field
+            label="Invite link or code"
+            description="No invite? Create your key anyway, then send your public key to a community administrator so they can add you."
+          >
+            <Input
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              maxLength={4096}
+              value={invite}
+              onChange={(event) => {
+                const pasted = event.target.value;
+                setInvite(pasted);
+                // People are sent links: keep the code of one for this community.
+                const link = parsePastedInvite(pasted);
+                askInvite.onCodeChange(
+                  link?.code && link.community === askInvite.community
+                    ? link.code
+                    : pasted.trim(),
+                );
+              }}
+            />
+          </Field>
+        </div>
+      )}
       <div className="flex flex-col gap-2">
         <Button variant="prominent" size="lg" onClick={onCreate}>
           Create a key on this computer

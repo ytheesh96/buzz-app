@@ -17,6 +17,9 @@ const CALL_TIMEOUT_MS = 120_000;
 const QUIET_MS = 15_000;
 const QUIET_ANSWER_MS = 5_000;
 const CLOSED = "Connection to buzz-host closed";
+/** A refused or unanswered connection: nothing to sign in to. */
+export const NOT_ANSWERING_MESSAGE =
+  "Nothing answered at this address. Is buzz-host running there?";
 
 export const NO_ROUTE_MESSAGE =
   "No reachable WebSocket route configured for this machine yet.";
@@ -110,6 +113,7 @@ function dial(
   url: string,
   token: string,
   signal: AbortSignal,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
 ): Promise<MachineSocket> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -118,6 +122,7 @@ function dial(
       { resolve(value: unknown): void; reject(error: Error): void }
     >();
     let nextId = 1;
+    let opened = false;
     let ready = false;
     let draining = false;
 
@@ -186,8 +191,8 @@ function dial(
     const onAbort = () => shut(new Error(CLOSED));
     signal.addEventListener("abort", onAbort, { once: true });
     const connectTimer = setTimeout(
-      () => shut(new Error(`Timed out connecting to ${url}.`)),
-      CONNECT_TIMEOUT_MS,
+      () => shut(new Error(NOT_ANSWERING_MESSAGE)),
+      connectTimeoutMs,
     );
 
     ws.onmessage = (event) => {
@@ -204,17 +209,11 @@ function dial(
       if (message.error) entry.reject(new MachineRpcError(`${message.error}`));
       else entry.resolve(message.result);
     };
-    ws.onclose = () =>
-      shut(
-        new Error(
-          ready
-            ? CLOSED
-            : `Could not reach ${url}. Check that buzz-host is running and ${
-                token ? "the pairing link is valid" : "reachable"
-              }.`,
-        ),
-      );
+    // A refused connection may report only an error, so either ends it.
+    ws.onerror = ws.onclose = () =>
+      shut(new Error(opened ? CLOSED : NOT_ANSWERING_MESSAGE));
     ws.onopen = async () => {
+      opened = true;
       clearTimeout(connectTimer);
       try {
         if (token)
@@ -241,6 +240,11 @@ const IDLE: MachineConnectionState = Object.freeze({
   session: null,
 });
 
+export type ConnectMachineOptions = Readonly<{
+  /** How long to wait for the socket to open, per route. */
+  connectTimeoutMs?: number | undefined;
+}>;
+
 /**
  * A connection to a machine that isn't shared, for signing in to one that
  * isn't saved yet. The caller closes it.
@@ -248,6 +252,7 @@ const IDLE: MachineConnectionState = Object.freeze({
 export function connectMachine(
   machine: MachineTarget,
   onState?: () => void,
+  { connectTimeoutMs }: ConnectMachineOptions = {},
 ): MachineConnection {
   const token = machine.token.trim();
   const ended = new AbortController();
@@ -303,7 +308,10 @@ export function connectMachine(
       if (ended.signal.aborted) break;
       set({ ...route, status: "connecting", error: "" });
       try {
-        return adopt(await dial(route.url, token, ended.signal), route);
+        return adopt(
+          await dial(route.url, token, ended.signal, connectTimeoutMs),
+          route,
+        );
       } catch (error) {
         failure = asError(error);
       }
@@ -369,7 +377,12 @@ export function connectMachine(
       const [best] = await resolveMachineWebSocketCandidates(machine);
       if (!best || best.routeType === state.routeType) return;
       try {
-        const better = await dial(best.url, token, ended.signal);
+        const better = await dial(
+          best.url,
+          token,
+          ended.signal,
+          connectTimeoutMs,
+        );
         if (ended.signal.aborted) better.close();
         else adopt(better, best);
       } catch {

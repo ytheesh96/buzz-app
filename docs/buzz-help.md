@@ -390,7 +390,8 @@ if that desktop app is up and running.
   the Linux or macOS machines running buzz-host that this app connects to.
   Add one with a pairing link (`wss://…#token=…`, or a `buzz://pair?…` link
   from `buzz-host pair`), or turn on **Host on this computer** to install and run buzz-host here
-  (desktop app; off by default). **Run on** in Create agent then picks the
+  (desktop app; off by default). **Add machine** offers both: **Use this computer**, and
+  **How do I get a pairing link?** with the one install command for another computer. **Run on** in Create agent then picks the
   machine, and **Harness** picks from what runs there. Agents there use that
   machine's own Claude Code or Codex sign-in.
   - Share a machine with a friend from the **Machines** page. The

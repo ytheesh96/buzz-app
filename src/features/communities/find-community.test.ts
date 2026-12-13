@@ -92,6 +92,19 @@ it("reports only what the relay publishes, with the icon sanitized, from two una
   });
 });
 
+it("says when the relay admits only its members, so first run can ask for the invite before a key exists", async () => {
+  const found = await find({
+    "/": Response.json({ ...buzz, supported_nips: [1, 11, 43] }),
+    "/api/join-policy": Response.json({}),
+  });
+  expect(found.membershipRequired).toBe(true);
+  const open = await find({
+    "/": Response.json({ ...buzz, supported_nips: [1, 11] }),
+    "/api/join-policy": Response.json({}),
+  });
+  expect(open.membershipRequired).toBeUndefined();
+});
+
 it.each([self.toUpperCase(), self.slice(1), 42, null])(
   "keeps only a well-formed relay key, dropping self %j",
   async (value) => {

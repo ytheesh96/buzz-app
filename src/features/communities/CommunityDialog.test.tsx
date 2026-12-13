@@ -82,14 +82,18 @@ it("publishes a description-only edit to an existing community profile", async (
     "Use your identity across communities. Your profile and conversations stay separate in each one.",
   );
   await waitFor(() =>
-    expect(screen.getByLabelText("Community URL")).toHaveFocus(),
+    expect(
+      screen.getByLabelText("Community address or invite link"),
+    ).toHaveFocus(),
   );
   // Continue contacts the destination with the viewer's identity before joining.
-  expect(screen.getByLabelText("Community URL")).toHaveAccessibleDescription(
-    "Paste your community link. Continue shares your Buzz identity with the community so you can preview it before joining.",
+  expect(
+    screen.getByLabelText("Community address or invite link"),
+  ).toHaveAccessibleDescription(
+    "For example relay.example.com, or an invite link someone sent you. Continue shares your Buzz identity with the community so you can preview it before joining.",
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://relay.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -172,7 +176,7 @@ it.each([false, true])(
       />,
     );
     await user.type(
-      screen.getByLabelText("Community URL"),
+      screen.getByLabelText("Community address or invite link"),
       "wss://relay.example",
     );
     await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -234,7 +238,7 @@ it("names exact relay claim refusals and keeps other failures generic", async ()
     <CommunityDialog communities={communities} mode="join" close={() => {}} />,
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://relay.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -307,7 +311,7 @@ it.each([
     );
     const user = userEvent.setup();
     await user.type(
-      screen.getByLabelText("Community URL"),
+      screen.getByLabelText("Community address or invite link"),
       "wss://relay.example",
     );
     await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -365,7 +369,7 @@ it("explains an inherited invalid avatar when editing at join and recovers on re
   );
   const user = userEvent.setup();
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://relay.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -426,7 +430,9 @@ it("keeps join unavailable after native identity hydration, but still saves a lo
     expect(
       screen.getByText(/connecting to communities is not available/),
     ).toBeVisible();
-    expect(screen.queryByLabelText("Community URL")).toBeNull();
+    expect(
+      screen.queryByLabelText("Community address or invite link"),
+    ).toBeNull();
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
     const form = screen.getByRole("dialog").querySelector("form");
     if (!form) throw new Error("Join dialog form is missing");
@@ -458,10 +464,14 @@ it("keeps join unavailable after native identity hydration, but still saves a lo
 
 const unreadable = "Enter a community address or invite link.";
 const bareCode = "Paste the whole invite link, not only its code.";
+const notSecure =
+  "Enter a wss:// or https:// relay URL without credentials, a path, query, or fragment.";
 
 it.each([
   ["", unreadable],
-  ["not a relay", unreadable],
+  // The parser's own reason, not a repeat of the field's label.
+  ["ws://localhost:3900", notSecure],
+  ["not a relay", notSecure],
   ["v2.acTJgVMn-cEaz84r5g7Az40Vz_JB5nAURtFFSq1oUIo", bareCode],
   // A sentence-ending dot copied with the code still normalizes to it.
   ["v2.acTJgVMn-cEaz84r5g7Az40Vz_JB5nAURtFFSq1oUIo.", bareCode],
@@ -485,7 +495,7 @@ it.each([
         close={() => {}}
       />,
     );
-    const input = screen.getByLabelText("Community URL");
+    const input = screen.getByLabelText("Community address or invite link");
     if (value) {
       await user.click(input);
       await user.paste(value);
@@ -537,7 +547,7 @@ it.each([
         close={() => {}}
       />,
     );
-    await user.click(screen.getByLabelText("Community URL"));
+    await user.click(screen.getByLabelText("Community address or invite link"));
     await user.paste(value);
     await user.click(screen.getByRole("button", { name: "Continue" }));
     // The access step names the canonical origin the lookup went to.
@@ -587,7 +597,7 @@ it("prefills an invite but requires explicit discovery and claim before membersh
       }}
     />,
   );
-  expect(screen.getByLabelText("Community URL")).toHaveValue(
+  expect(screen.getByLabelText("Community address or invite link")).toHaveValue(
     "https://relay.example",
   );
   expect(requests).not.toHaveBeenCalled();
@@ -717,7 +727,9 @@ it.each([
       />,
     );
     if (pasted) {
-      await user.click(screen.getByLabelText("Community URL"));
+      await user.click(
+        screen.getByLabelText("Community address or invite link"),
+      );
       await user.paste(pasted);
     }
     await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -765,7 +777,9 @@ it.each([
       />,
     );
     if (pasted) {
-      await user.click(screen.getByLabelText("Community URL"));
+      await user.click(
+        screen.getByLabelText("Community address or invite link"),
+      );
       await user.paste(pasted);
     }
     await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -942,7 +956,7 @@ it("opens a checked connection address separately without replacing or removing 
     expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
       "Enter a wss:// or https:// relay address without a path. Changing the connection URL does not rename or move this community.",
     );
-    const address = screen.getByLabelText("Community URL");
+    const address = screen.getByLabelText("Community address or invite link");
     expect(address).toHaveValue(original);
     fireEvent.change(address, { target: { value: "wss://new.example" } });
     expect(address).toHaveValue("wss://new.example");
@@ -1099,7 +1113,7 @@ it("asks the community's issuer again before each Continue's request", async () 
     />,
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://relay.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1149,7 +1163,7 @@ it("tells the person to try again after an issuer refusal, not to restart", asyn
     />,
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://relay.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1196,7 +1210,7 @@ it("offers federated sign-in when joining refuses for it, then lets Continue run
     />,
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://relay.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1221,9 +1235,9 @@ it("offers federated sign-in when joining refuses for it, then lets Continue run
   );
   // Completing login replays nothing captured before it.
   expect(vi.mocked(fetch).mock.calls.length).toBe(requests);
-  await user.clear(screen.getByLabelText("Community URL"));
+  await user.clear(screen.getByLabelText("Community address or invite link"));
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://other.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1276,7 +1290,7 @@ it.each(["edit", "close"])(
         close={() => {}}
       />,
     );
-    const field = screen.getByLabelText("Community URL");
+    const field = screen.getByLabelText("Community address or invite link");
     await user.type(field, "wss://old.example");
     await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(
@@ -1343,7 +1357,7 @@ it("lets Cancel, Close and Escape leave a lookup the host never answers", async 
       close={close}
     />,
   );
-  const field = screen.getByLabelText("Community URL");
+  const field = screen.getByLabelText("Community address or invite link");
   await user.type(field, "wss://quiet.example");
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(lookups).toHaveLength(1));
@@ -1375,7 +1389,7 @@ it("lets Cancel, Close and Escape leave a lookup the host never answers", async 
     />,
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://quiet.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1417,7 +1431,7 @@ it.each([
         close={() => {}}
       />,
     );
-    const field = screen.getByLabelText("Community URL");
+    const field = screen.getByLabelText("Community address or invite link");
     await user.type(field, "wss://quiet.example");
     await user.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
@@ -1459,7 +1473,7 @@ it("reads no profile from a host whose late answer arrives after Cancel", async 
     />,
   );
   await user.type(
-    screen.getByLabelText("Community URL"),
+    screen.getByLabelText("Community address or invite link"),
     "wss://quiet.example",
   );
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1499,7 +1513,7 @@ it("keeps a cancelled lookup's late profile refusal off the corrected address", 
       close={() => {}}
     />,
   );
-  const field = screen.getByLabelText("Community URL");
+  const field = screen.getByLabelText("Community address or invite link");
   await user.type(field, "wss://closed.example");
   await user.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(refusals).toHaveLength(1));
@@ -1544,7 +1558,7 @@ it.each([
         close={() => {}}
       />,
     );
-    const field = screen.getByLabelText("Community URL");
+    const field = screen.getByLabelText("Community address or invite link");
     await user.type(field, "wss://quiet.example");
     await user.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
@@ -1646,7 +1660,9 @@ it("keeps a submitted address submitted after the host withdraws its one-use con
   expect(screen.getByRole("status")).toHaveTextContent(
     "Finding your community…",
   );
-  expect(screen.queryByLabelText("Community URL")).toBeNull();
+  expect(
+    screen.queryByLabelText("Community address or invite link"),
+  ).toBeNull();
   expect(lookups).toHaveLength(1);
 });
 

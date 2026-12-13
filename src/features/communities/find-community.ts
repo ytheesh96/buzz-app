@@ -14,6 +14,9 @@ export type FoundCommunity = {
   /** The relay deployment's key (NIP-11 `self`), when it is well-formed. */
   self?: string | undefined;
   policy: JoinPolicy | null;
+  /** The relay admits only its members (it advertises NIP-43): a new key
+   * needs an invite, or an administrator to add it. */
+  membershipRequired?: boolean | undefined;
 };
 
 export type FindFailure =
@@ -109,6 +112,9 @@ export async function findCommunity(
     icon: communityIcon(info.icon),
     self: relaySelf(info),
     policy: await policyAnswer(await policy),
+    ...(Array.isArray(info.supported_nips) && info.supported_nips.includes(43)
+      ? { membershipRequired: true }
+      : {}),
   };
 }
 
