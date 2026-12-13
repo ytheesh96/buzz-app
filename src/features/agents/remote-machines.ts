@@ -1,5 +1,5 @@
 import { freezeArray } from "../../shared/freeze-array";
-import { useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   irohTunnelDisconnect,
   irohTunnelPath,
@@ -1509,6 +1509,52 @@ export function useRemoteAgentHosts(): Readonly<Record<string, string>> {
     agentHostMapSnapshot,
     () => EMPTY_AGENT_HOSTS,
   );
+}
+
+function subscribeMachinesAndAgentHosts(listener: () => void): () => void {
+  const stopMachines = subscribeRemoteMachines(listener);
+  const stopHosts = subscribeAgentHostMap(listener);
+  return () => {
+    stopMachines();
+    stopHosts();
+  };
+}
+
+const NO_MACHINE_NAMES: ReadonlyMap<string, string> = new Map();
+
+/**
+ * The name of the machine each of `pubkeys` runs on (agents on no saved
+ * machine are left out). Re-renders only when one of these names changes, not
+ * each time discovery rewrites the machine list or another agent's host.
+ */
+export function useRemoteMachineNamesForAgents(
+  pubkeys: readonly string[],
+): ReadonlyMap<string, string> {
+  const key = pubkeys.join(",");
+  const snapshot = useCallback(
+    () =>
+      key
+        ? key
+            .split(",")
+            .map((pubkey) => remoteMachineNameForAgent(pubkey) ?? "")
+            .join("\n")
+        : "",
+    [key],
+  );
+  const names = useSyncExternalStore(
+    subscribeMachinesAndAgentHosts,
+    snapshot,
+    () => "",
+  );
+  return useMemo(() => {
+    if (!key) return NO_MACHINE_NAMES;
+    const list = names.split("\n");
+    const map = new Map<string, string>();
+    key.split(",").forEach((pubkey, i) => {
+      if (list[i]) map.set(pubkey, list[i]);
+    });
+    return map;
+  }, [key, names]);
 }
 
 // ----- Live probe & per-machine status store -----

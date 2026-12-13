@@ -53,11 +53,7 @@ import {
   RemoteWorkIcon,
 } from "./RemoteAgentHint";
 import { remoteWorkDetail } from "../agents/execution-location";
-import {
-  remoteMachineNameForAgent,
-  useRemoteAgentHosts,
-  useRemoteMachines,
-} from "../agents/remote-machines";
+import { useRemoteMachineNamesForAgents } from "../agents/remote-machines";
 import { ActivityStepPreview, activityStepLabel } from "./ActivityStepPreview";
 import { AgentActivityRow } from "../agents/AgentActivityRow";
 import { NavigationCard } from "../../shared/design-system/ui/NavigationItem";
@@ -498,8 +494,9 @@ export const TypingIndicator = memo(function TypingIndicator({
     selection.snapshot,
     selection.snapshot,
   );
-  useRemoteMachines();
-  useRemoteAgentHosts();
+  const machineNames = useRemoteMachineNamesForAgents(
+    nameable ? nameable.split(",") : [],
+  );
   // Read only the already-loaded channel window to name threads. No ensure/read.
   const needsRows = agents.length > 0 && !threadRootId;
   const subscribeRows = useCallback(
@@ -647,7 +644,7 @@ export const TypingIndicator = memo(function TypingIndicator({
       ? remoteWorkDetail(
           agent?.execution,
           agent?.runtime,
-          remoteMachineNameForAgent(pubkey),
+          machineNames.get(pubkey),
         )
       : undefined;
     const status = work

@@ -83,11 +83,7 @@ import {
   RemoteAgentHint,
 } from "../../features/messages/RemoteAgentHint";
 import { remoteWorkDetail } from "../../features/agents/execution-location";
-import {
-  remoteMachineNameForAgent,
-  useRemoteAgentHosts,
-  useRemoteMachines,
-} from "../../features/agents/remote-machines";
+import { useRemoteMachineNamesForAgents } from "../../features/agents/remote-machines";
 
 const noSubscribe = () => () => {};
 type ActivitySnapshot = ReturnType<
@@ -323,10 +319,9 @@ function MessageWork(
     hasWork ? session.agentChoices.subscribe : noSubscribe,
     session.agentChoices.snapshot,
   );
-  useRemoteMachines();
-  useRemoteAgentHosts();
   const resolveName = useChannelIdentityNames(session, channelId);
   const keys = entries.map((entry) => entry.agent);
+  const machineNames = useRemoteMachineNamesForAgents(keys);
   const identityKeys = keys.join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
@@ -403,7 +398,7 @@ function MessageWork(
           ? remoteWorkDetail(
               choice?.execution,
               choice?.runtime,
-              remoteMachineNameForAgent(entry.agent),
+              machineNames.get(entry.agent),
             )
           : undefined,
         working: entry.working,
