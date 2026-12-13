@@ -9,7 +9,6 @@ export type OptionPick = Readonly<{
   optionId: string;
   createdAt: number;
 }>;
-type Pick = OptionPick;
 
 /** The option picks among `rows`, by the message picked from, earliest first.
  * A pick and the message it answers are in the same conversation, so the rows
@@ -17,7 +16,7 @@ type Pick = OptionPick;
 export function pickIndex(
   rows: readonly ChannelMessage[],
 ): ReadonlyMap<string, readonly OptionPick[]> {
-  const picks = new Map<string, Pick[]>();
+  const picks = new Map<string, OptionPick[]>();
   for (const row of rows) {
     if (!row.choice || row.delivery === "failed") continue;
     const list = picks.get(row.choice.messageId) ?? [];
@@ -62,12 +61,12 @@ export function optionRule(row: ChannelMessage, audience: OptionAudience) {
 /** The option picked: the viewer's own first pick, from any device; for a
  * read-only viewer, the first pick by anyone the message addresses. */
 export function pickedOption(
-  picks: readonly Pick[],
+  picks: readonly OptionPick[],
   row: ChannelMessage,
   rule: NonNullable<ReturnType<typeof optionRule>>,
   viewer: string | undefined,
 ) {
-  const offered = (pick: Pick) =>
+  const offered = (pick: OptionPick) =>
     !!row.options?.some((option) => option.id === pick.optionId);
   return (
     rule.interactive
