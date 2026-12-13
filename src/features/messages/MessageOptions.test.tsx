@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import {
   MessageOptions,
-  MessageOptionsScope,
+  pickIndex,
   type OptionAudience,
 } from "./MessageOptions";
 
@@ -55,13 +55,12 @@ function show(
 ) {
   const choose = vi.fn();
   const view = render(
-    <MessageOptionsScope rows={[offer, ...rows]}>
-      <MessageOptions
-        row={offer}
-        audience={{ ...audience, ...overrides }}
-        choose={choose}
-      />
-    </MessageOptionsScope>,
+    <MessageOptions
+      row={offer}
+      picks={pickIndex([offer, ...rows]).get(offer.id)}
+      audience={{ ...audience, ...overrides }}
+      choose={choose}
+    />,
   );
   return { choose, ...view };
 }

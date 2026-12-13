@@ -114,7 +114,7 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
-import { MessageOptions } from "./MessageOptions";
+import { MessageOptions, type OptionPick } from "./MessageOptions";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -201,6 +201,8 @@ export type MessageRowProps = {
   profile: Profile | undefined;
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
   agentPubkeys?: ReadonlySet<string> | undefined;
+  /** Picks of this row's options in its conversation; see MessageOptions. */
+  optionPicks?: readonly OptionPick[] | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
   media(url: string, size?: "small", channel?: string): string | undefined;
   /** Receives the thread the link was opened from: the row’s root, or the row. */
@@ -399,6 +401,7 @@ function MessageRowContent({
   onMediaTime,
   onOpenMediaReview,
   agentPubkeys,
+  optionPicks,
 }: MessageContentProps) {
   const [avatarFocused, setAvatarFocused] = useState(false);
   // Work its author still runs, drawn under this row, is the next row of this
@@ -2043,6 +2046,7 @@ function MessageRowContent({
               {row.options && (
                 <MessageOptions
                   row={row}
+                  picks={optionPicks}
                   audience={{
                     agentAuthor,
                     viewer,

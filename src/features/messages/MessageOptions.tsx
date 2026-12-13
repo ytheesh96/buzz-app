@@ -1,19 +1,22 @@
-import { createContext, useContext, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import { useState } from "react";
 import type { ChannelMessage } from "../relay/contracts";
 import { Button } from "../../shared/design-system/ui/Button";
 import { CheckIcon } from "../../shared/design-system/icons";
 import styles from "./MessageOptions.module.css";
 
-type Pick = Readonly<{ authorId: string; optionId: string; createdAt: number }>;
-type Picks = ReadonlyMap<string, readonly Pick[]>;
-
-const PicksContext = createContext<Picks>(new Map());
+export type OptionPick = Readonly<{
+  authorId: string;
+  optionId: string;
+  createdAt: number;
+}>;
+type Pick = OptionPick;
 
 /** The option picks among `rows`, by the message picked from, earliest first.
  * A pick and the message it answers are in the same conversation, so the rows
- * a list shows hold both. */
-export function pickIndex(rows: readonly ChannelMessage[]): Picks {
+ * a list shows hold both; the list hands each row its own. */
+export function pickIndex(
+  rows: readonly ChannelMessage[],
+): ReadonlyMap<string, readonly OptionPick[]> {
   const picks = new Map<string, Pick[]>();
   for (const row of rows) {
     if (!row.choice || row.delivery === "failed") continue;
@@ -28,20 +31,6 @@ export function pickIndex(rows: readonly ChannelMessage[]): Picks {
   for (const list of picks.values())
     list.sort((a, b) => a.createdAt - b.createdAt);
   return picks;
-}
-
-/** Lets the option rows of `rows` see which options were picked. */
-export function MessageOptionsScope({
-  rows,
-  children,
-}: {
-  rows: readonly ChannelMessage[];
-  children: ReactNode;
-}) {
-  const picks = useMemo(() => pickIndex(rows), [rows]);
-  return (
-    <PicksContext.Provider value={picks}>{children}</PicksContext.Provider>
-  );
 }
 
 export type OptionAudience = Readonly<{
@@ -91,14 +80,16 @@ export function pickedOption(
  * option's label as a reply; the options then show what was picked. */
 export function MessageOptions({
   row,
+  picks,
   audience,
   choose,
 }: {
   row: ChannelMessage;
+  /** The picks of this row's options in its conversation, earliest first. */
+  picks?: readonly OptionPick[] | undefined;
   audience: OptionAudience;
   choose?: ((row: ChannelMessage, optionId: string) => unknown) | undefined;
 }) {
-  const picks = useContext(PicksContext).get(row.id);
   const [sending, setSending] = useState<string>();
   const [failed, setFailed] = useState(false);
   const rule = optionRule(row, audience);
