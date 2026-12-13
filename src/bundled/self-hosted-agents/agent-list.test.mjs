@@ -31,6 +31,11 @@ function setup(t) {
       doc.dispatchEvent(new Event("visibilitychange"));
       await settle();
     },
+    async show() {
+      doc.visibilityState = "visible";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+    },
     async wait(ms, step = 1000) {
       for (let at = 0; at < ms; at += step) {
         vi.advanceTimersByTime(step);
@@ -130,8 +135,8 @@ test("read with maxAgeMs 0 waits for a load that starts after it", async (t) => 
   assert.equal(count, 2);
 });
 
-test("a failed load is retried in 10 s while someone subscribes", async (t) => {
-  const { wait, settle } = setup(t);
+test("a failed load is retried in 10 s while someone subscribes and the window is visible", async (t) => {
+  const { wait, settle, hide, show } = setup(t);
   const { loads, load } = counting();
   loads.fail = true;
   const list = createAgentList({ load });
@@ -140,9 +145,14 @@ test("a failed load is retried in 10 s while someone subscribes", async (t) => {
   assert.equal(loads.count, 1);
   await wait(10_000);
   assert.equal(loads.count, 2);
+  await hide();
+  await wait(60_000);
+  assert.equal(loads.count, 2, "the retry due while hidden waits");
+  await show();
+  assert.equal(loads.count, 3, "and runs when the window is shown");
   off();
   await wait(30_000);
-  assert.equal(loads.count, 2, "no retries once nobody subscribes");
+  assert.equal(loads.count, 3, "no retries once nobody subscribes");
 });
 
 test("the client service shares one list, and closing it stops loads", async (t) => {

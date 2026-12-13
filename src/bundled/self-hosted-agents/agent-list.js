@@ -4,7 +4,7 @@
 // machine. It polls only while someone subscribes with `everyMs`, and only
 // while the window is visible.
 
-import { whileVisible } from "./visible.js";
+import { onVisibility, pageVisible, whileVisible } from "./visible.js";
 
 const EMPTY = Object.freeze({ agents: Object.freeze([]), errors: [] });
 /** How long a list counts as fresh for a subscriber that doesn't poll. */
@@ -31,6 +31,7 @@ export function createAgentList({
   let stopPolling = null;
   let pollingEvery = Infinity;
   let retry = null;
+  let stopWaiting = null; // set while a retry waits for the window to show
 
   const quiet = (promise) => void promise.catch(() => {});
 
@@ -57,11 +58,28 @@ export function createAgentList({
   }
 
   function retryIn(ms) {
-    if (retry !== null) return;
+    if (retry !== null || stopWaiting) return;
     retry = timers.setTimeout(() => {
       retry = null;
-      if (watchers.size) quiet(read({ maxAgeMs: 0 }));
+      // A hidden window waits to be shown before trying again.
+      if (pageVisible()) return void retryNow();
+      stopWaiting = onVisibility(() => {
+        if (!pageVisible()) return;
+        cancelRetry();
+        retryNow();
+      });
     }, ms);
+  }
+
+  function retryNow() {
+    if (watchers.size && !closed) quiet(read({ maxAgeMs: 0 }));
+  }
+
+  function cancelRetry() {
+    if (retry !== null) timers.clearTimeout(retry);
+    retry = null;
+    stopWaiting?.();
+    stopWaiting = null;
   }
 
   /**
@@ -130,18 +148,14 @@ export function createAgentList({
       return () => {
         if (!watchers.delete(listener)) return;
         repoll();
-        if (!watchers.size && retry !== null) {
-          timers.clearTimeout(retry);
-          retry = null;
-        }
+        if (!watchers.size) cancelRetry();
       };
     },
     close() {
       closed = true;
       watchers.clear();
       repoll();
-      if (retry !== null) timers.clearTimeout(retry);
-      retry = null;
+      cancelRetry();
     },
   };
 }
