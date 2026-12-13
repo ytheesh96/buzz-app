@@ -177,7 +177,7 @@ it("reconnect AUTH must not reuse previous-generation roster before establishmen
   h.removeAgent();
   expect(() =>
     h.session.messages.send("c", "@Agent", [h.agent.pubkey]),
-  ).toThrow(/membership/);
+  ).toThrow(/who is in this channel/);
   await vi.advanceTimersByTimeAsync(LIVE_RESTART_SPREAD_MS);
   await h.socket(1).auth();
   // No new stream has reached EOSE and no post-reconnect finite read has run.

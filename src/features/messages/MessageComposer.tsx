@@ -5841,7 +5841,7 @@ function Composer({
                   aria-hidden="true"
                   className="shrink-0"
                 />
-                <span>{error ?? editing.error}</span>
+                {error ?? editing.error}
               </p>
               {error && error === failedSend && !editing.target && (
                 <Button
