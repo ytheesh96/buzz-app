@@ -45,6 +45,18 @@ import type { CodexRuntime } from "../../src/bundled/codex/runtime";
 import type { Spawn } from "../../src/bundled/codex/rpc";
 import type { CodexSetup } from "../../src/bundled/codex/setup";
 import type { RolloutFiles } from "../../src/bundled/codex/transcript";
+import { createType as createSelfHostedType } from "../../src/bundled/self-hosted-agents/type.js";
+import { ui as selfHostedUi } from "../../src/bundled/self-hosted-agents/ui.js";
+import { AgentMcpServers } from "../../src/bundled/agents/AgentMcpServers";
+import { pluginAgentUi } from "../../src/bundled/agents/plugin-agent-ui";
+import { Button } from "../../src/shared/design-system/ui/Button";
+import { Field } from "../../src/shared/design-system/ui/Field";
+import { Input } from "../../src/shared/design-system/ui/Input";
+import { PreferenceRow } from "../../src/shared/design-system/ui/PreferenceRow";
+import { Select } from "../../src/shared/design-system/ui/Select";
+import { SettingsGroup } from "../../src/shared/design-system/ui/SettingsGroup";
+import { Textarea } from "../../src/shared/design-system/ui/Textarea";
+import * as React from "react";
 
 const harness = new URLSearchParams(location.search).get("harness");
 const settingsSync = new URLSearchParams(location.search).has("settingsSync");
@@ -165,7 +177,82 @@ const staticStore = <T,>(state: T) => ({
   subscribe: () => () => {},
 });
 const thinkingTypes: Record<string, RegisteredAgentType> = {};
-if (thinkingHarness === "claude") {
+if (thinkingHarness === "self-hosted") {
+  // The self-hosted type's own Settings tab, answered by a stand-in machine.
+  const replies: Record<string, unknown> = {
+    hello: { role: "owner", limits: {}, runtimes: [] },
+    "settings.get": {
+      runtime: "claude",
+      model: "",
+      effort: "",
+      concurrency: 4,
+      runner: "host",
+      respondTo: "owner-only",
+      quotaRecovery: {},
+      status: "running",
+    },
+    "instructions.get": { instructions: "Help with the example project." },
+    "recovery.status": {},
+    "mcp.get": { list: { servers: [] } },
+  };
+  const session = { role: "owner", limits: {} };
+  const offline = { status: "disconnected" };
+  const machine = { url: "wss://machine.example", epoch: 0, session };
+  const client = {
+    subscribe: () => () => {},
+    snapshot: () => machine,
+    sessionFor: () => session,
+    listMachines: () => [],
+    call: async (method: string) => {
+      if (method in replies) return replies[method];
+      throw new Error(`Unavailable in the fixture: ${method}`);
+    },
+  };
+  const agentUi = Object.freeze({
+    version: 2,
+    AgentMcpServers,
+    SettingsGroup,
+    PreferenceRow,
+    Select,
+    Field,
+    Input,
+    Textarea,
+    Button,
+    ModelPicker,
+    AgentInstructions,
+    AgentSaveButton,
+    ...pluginAgentUi({
+      subscribe: () => () => {},
+      snapshot: () => offline,
+    } as never),
+  });
+  let registered: RegisteredAgentType | undefined;
+  createSelfHostedType({
+    React,
+    client,
+    ctx: {
+      reflect: {
+        get: (name: string) => (name === "agentUi" ? agentUi : undefined),
+      },
+      agents: {
+        register: (value: RegisteredAgentType) => {
+          registered = value;
+        },
+      },
+    },
+    uiKit: selfHostedUi(React),
+    invalidateCatalog: () => {},
+    ActivityTab: () => null,
+  } as never);
+  if (!registered) throw new Error("Missing self-hosted type");
+  thinkingTypes["self-hosted"] = {
+    ...registered,
+    key: "fixture/self-hosted",
+    pluginId: "fixture",
+    revision: "1",
+    id: "self-hosted",
+  };
+} else if (thinkingHarness === "claude") {
   const setup = staticStore({
     status: { state: "ready", version: "fixture" },
     running: undefined,
