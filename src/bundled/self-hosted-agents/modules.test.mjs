@@ -927,6 +927,8 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
     setAttribute() {},
     style: {},
     addEventListener() {},
+    removeEventListener() {},
+    appendChild() {},
     remove() {},
   };
   const hadDocument = "document" in globalThis;
