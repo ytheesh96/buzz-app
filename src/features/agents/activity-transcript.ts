@@ -42,6 +42,10 @@ export type ToolItem = Base & {
   completedAt?: number;
   truncated: boolean;
   permission?: { options: string[]; outcome?: string };
+  /** The tool's own one-line summary of the step (Buzz host
+   * `_meta.buzz.description`, e.g. "Run focused tests"), as sent. Older hosts
+   * send none. Compact UI sanitizes it before display. */
+  description?: string;
   /** Calls recorded while this tool was executing, in recorded order. */
   children?: TranscriptItem[];
   /** Heading above `children`; defaults to `"Calls recorded during this script"`. */
@@ -700,6 +704,10 @@ function buildTranscript(
           if (str(update.title)) item.title = str(update.title);
           if (str(update.kind)) item.kind = str(update.kind);
           if (str(update.status)) item.status = str(update.status);
+          const description = str(
+            object(object(update._meta)?.buzz)?.description,
+          );
+          if (description) item.description = description;
           if (update.rawInput !== undefined) {
             item.input = display(update.rawInput);
             const text = str(object(update.rawInput)?.text);
