@@ -532,6 +532,26 @@ impl RawTunnel {
         SocketAddr::from((Ipv4Addr::LOCALHOST, self.port))
     }
 
+    /// How the pooled connection carries data now, e.g. `direct 12 ms`,
+    /// `relay 80 ms` or `none` (still connecting or closed).
+    pub(crate) fn path(&self) -> String {
+        let Ok(slot) = self.shared.connection.try_lock() else {
+            return "none".into();
+        };
+        let path = match slot.as_ref().filter(|c| c.close_reason().is_none()) {
+            Some(conn) => tunnel_path(
+                conn.paths()
+                    .iter()
+                    .map(|p| (p.is_selected(), p.is_ip(), p.is_relay(), p.rtt())),
+            ),
+            None => TunnelPath::NONE,
+        };
+        match path.rtt_ms {
+            Some(ms) => format!("{} path, {ms} ms", path.path),
+            None => format!("{} path", path.path),
+        }
+    }
+
     /// Makes sure a live connection is pooled, dialing within `dial_timeout`
     /// if needed, so a caller can fall back before handing out the port.
     pub(crate) async fn connect(&self, dial_timeout: Duration) -> Result<(), String> {
@@ -573,7 +593,7 @@ async fn raw_serve(mut socket: TcpStream, shared: Arc<RawShared>) {
         DIAL_TIMEOUT,
     )
     .await
-    else {
+    .inspect_err(|error| eprintln!("Iroh raw tunnel stream failed: {error}")) else {
         // The client sees a closed connection, as for a refused TCP dial.
         return;
     };

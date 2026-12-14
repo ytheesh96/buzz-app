@@ -147,6 +147,7 @@ fn route(routes: &Routes, name: &str, addr: EndpointAddr) {
             route,
             addr,
             alpn: iroh_tunnel::GATEWAY_ALPN,
+            launch_only: false,
             state: tokio::sync::Mutex::default(),
         }),
     );
@@ -424,6 +425,36 @@ fn routes_are_validated_and_saved() {
         saved.set("https://relay.example.org", None, None).unwrap(),
         None
     );
+    let reloaded = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    reloaded.read(file);
+    assert_eq!(reloaded.get("https://relay.example.org").unwrap(), None);
+}
+
+#[test]
+fn launch_routes_apply_for_this_run_without_being_saved() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let mut addr = EndpointAddr::new(iroh::SecretKey::generate().public());
+    addr.addrs
+        .insert(TransportAddr::Ip("203.0.113.7:4433".parse().unwrap()));
+    let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&addr).unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(FILE);
+    let routes = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    routes.read(file.clone());
+    routes.launch_routes(&format!(
+        " Relay.Example.org={encoded}@buzz-host/ws/1 , bad entry, other.example.org=e30"
+    ));
+    assert_eq!(
+        routes.get("https://relay.example.org").unwrap(),
+        Some(Route::Iroh {
+            node_id: addr.id.to_string(),
+            endpoint_addr: encoded,
+            alpn: Some("buzz-host/ws/1".into()),
+        })
+    );
+    assert_eq!(routes.get("https://other.example.org").unwrap(), None);
+    // Saving another route doesn't persist the launch-time one.
+    routes.set("https://third.example.org", None, None).unwrap();
     let reloaded = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
     reloaded.read(file);
     assert_eq!(reloaded.get("https://relay.example.org").unwrap(), None);

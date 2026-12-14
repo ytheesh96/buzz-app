@@ -13,6 +13,13 @@
 //! (and is retried over iroh after [`RETRY_AFTER`]). A host without a route
 //! never touches iroh.
 //!
+//! Every connection to a routed host logs which way it went, on stderr with a
+//! `[relay-route]` prefix: `via iroh` (and the iroh path) or `via DNS` (and
+//! why). Hosts without a route log nothing.
+//!
+//! Without a UI, a route can be set at launch with `BUZZ_RELAY_IROH_ROUTES`
+//! (see [`ENV`]); it isn't saved and wins over the saved route.
+//!
 //! Routes cover the relay's default HTTPS port, the only one a community
 //! origin uses. reqwest's resolver hook doesn't see the port, so a URL with an
 //! explicit non-default port on a routed host would not reach the relay; the
@@ -41,6 +48,10 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// After a failed dial, DNS is used without trying iroh for this long.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const FILE: &str = "relay-iroh-routes.json";
+/// Launch-time routes, not saved: `<relay host>=<endpointAddr>[@<alpn>]`,
+/// comma-separated. The address is the gateway's base64url `EndpointAddr`.
+const ENV: &str = "BUZZ_RELAY_IROH_ROUTES";
+const LOG: &str = "[relay-route]";
 const MAX_ROUTES: usize = 64;
 
 /// A community's private route, in the shape of a machine's `iroh` route.
@@ -69,6 +80,8 @@ struct Host {
     route: Route,
     addr: EndpointAddr,
     alpn: &'static [u8],
+    /// Set from `ENV` for this run only: never written to the file.
+    launch_only: bool,
     state: tokio::sync::Mutex<State>,
 }
 
@@ -119,12 +132,55 @@ impl Routes {
         for (name, route) in stored.routes.into_iter().take(MAX_ROUTES) {
             match host(&route) {
                 Ok(host) => {
+                    eprintln!("{LOG} {name}: saved route to gateway {}", route.node_id());
                     hosts.insert(name, Arc::new(host));
                 }
-                Err(error) => eprintln!("Ignoring relay iroh route for {name}: {error}"),
+                Err(error) => eprintln!("{LOG} {name}: ignoring saved route: {error}"),
             }
         }
         *self.file.lock().unwrap() = Some(file);
+    }
+
+    /// Applies launch-time routes (`ENV`) over the saved ones.
+    fn launch_routes(&self, raw: &str) {
+        for item in raw
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+        {
+            let parsed = (|| {
+                let (name, rest) = item
+                    .split_once('=')
+                    .ok_or("expected <relay host>=<endpointAddr>[@<alpn>]")?;
+                let name = origin_host(&format!("https://{}", name.trim()))?;
+                let (endpoint_addr, alpn) = match rest.split_once('@') {
+                    Some((addr, alpn)) => (addr, Some(alpn.trim().to_owned())),
+                    None => (rest, None),
+                };
+                let addr = iroh_tunnel::validate_endpoint_addr(
+                    endpoint_addr,
+                    &iroh_tunnel::relay_policy()?,
+                )?;
+                let route = Route::Iroh {
+                    node_id: addr.id.to_string(),
+                    endpoint_addr: endpoint_addr.trim().to_owned(),
+                    alpn,
+                };
+                let mut host = host(&route)?;
+                host.launch_only = true;
+                Ok::<_, String>((name, host))
+            })();
+            match parsed {
+                Ok((name, host)) => {
+                    eprintln!(
+                        "{LOG} {name}: route to gateway {} from {ENV} (this run only)",
+                        host.route.node_id()
+                    );
+                    self.hosts.lock().unwrap().insert(name, Arc::new(host));
+                }
+                Err(error) => eprintln!("{LOG} ignoring {ENV} entry: {error}"),
+            }
+        }
     }
 
     fn write(&self) -> Result<(), String> {
@@ -137,6 +193,7 @@ impl Routes {
                 .lock()
                 .unwrap()
                 .iter()
+                .filter(|(_, host)| !host.launch_only)
                 .map(|(name, host)| (name.clone(), host.route.clone()))
                 .collect(),
         };
@@ -201,7 +258,10 @@ impl Routes {
                     Some(mode) => mode.clone(),
                     None => iroh_tunnel::relay_policy()?.relay_mode(),
                 };
-                iroh_tunnel::bind_endpoint(mode).await
+                let endpoint = iroh_tunnel::bind_endpoint(mode).await?;
+                // A new id each launch: a gateway allowlist can't pin it yet.
+                eprintln!("{LOG} this app's iroh node id: {}", endpoint.id());
+                Ok::<_, String>(endpoint)
             })
             .await
             .cloned()
@@ -215,7 +275,14 @@ impl Routes {
         }
         let host = self.hosts.lock().unwrap().get(&normalize(name))?.clone();
         let mut state = host.state.lock().await;
-        if state.retry_at.is_some_and(|at| Instant::now() < at) {
+        if let Some(wait) = state
+            .retry_at
+            .and_then(|at| at.checked_duration_since(Instant::now()))
+        {
+            eprintln!(
+                "{LOG} {name}: connection via DNS (iroh retried in {}s)",
+                wait.as_secs() + 1
+            );
             return None;
         }
         let dialed = async {
@@ -226,16 +293,23 @@ impl Routes {
             }
             let tunnel = state.tunnel.as_ref().expect("started above");
             tunnel.connect(self.dial_timeout).await?;
-            Ok::<_, String>(tunnel.local_addr())
+            Ok::<_, String>((tunnel.local_addr(), tunnel.path()))
         }
         .await;
         match dialed {
-            Ok(local) => {
+            Ok((local, path)) => {
+                eprintln!(
+                    "{LOG} {name}: connection via iroh (gateway {}, {path})",
+                    host.route.node_id()
+                );
                 state.retry_at = None;
                 Some(local)
             }
             Err(error) => {
-                eprintln!("Relay iroh route for {name} unavailable, using DNS: {error}");
+                eprintln!(
+                    "{LOG} {name}: connection via DNS (iroh failed: {error}; retried in {}s)",
+                    RETRY_AFTER.as_secs()
+                );
                 state.retry_at = Some(Instant::now() + RETRY_AFTER);
                 None
             }
@@ -306,8 +380,16 @@ fn host(route: &Route) -> Result<Host, String> {
         route: route.clone(),
         addr,
         alpn,
+        launch_only: false,
         state: tokio::sync::Mutex::default(),
     })
+}
+
+impl Route {
+    fn node_id(&self) -> &str {
+        let Route::Iroh { node_id, .. } = self;
+        node_id
+    }
 }
 
 fn normalize(name: &str) -> String {
@@ -344,7 +426,11 @@ impl reqwest::dns::Resolve for Resolver {
 
 /// Reads the saved routes from the app data directory, once at startup.
 pub(crate) fn load(app_data: &Path) {
-    Routes::global().read(app_data.join(FILE));
+    let routes = Routes::global();
+    routes.read(app_data.join(FILE));
+    if let Ok(raw) = std::env::var(ENV) {
+        routes.launch_routes(&raw);
+    }
 }
 
 /// The relay client factory for HTTP: `builder` with relay hosts resolved
