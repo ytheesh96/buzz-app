@@ -963,6 +963,19 @@ pub(crate) async fn credential_pairing_communities(
     Ok(())
 }
 
+impl CredentialService {
+    /// The communities saved in Buzz, as the page last reported them.
+    pub(crate) fn saved_communities(&self) -> Vec<String> {
+        self.0
+            .pairings
+            .communities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default()
+    }
+}
+
 /// The page's pairing prompt began (`mounted`) or stopped listening.
 #[tauri::command]
 pub(crate) fn credential_pair_prompt(service: tauri::State<'_, CredentialService>, mounted: bool) {

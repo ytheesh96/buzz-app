@@ -963,7 +963,7 @@ pub(crate) fn client(protected: bool) -> Result<&'static reqwest::Client, String
     static PROTECTED: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
     let cell = if protected { &PROTECTED } else { &PLAIN };
     cell.get_or_init(|| {
-        let builder = reqwest::Client::builder()
+        let builder = crate::relay_route::http(reqwest::Client::builder())
             .user_agent(crate::relay::user_agent())
             .redirect(reqwest::redirect::Policy::none());
         if protected {

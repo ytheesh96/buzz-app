@@ -1,0 +1,593 @@
+use super::*;
+use futures_util::{SinkExt as _, StreamExt as _};
+use iroh::endpoint::presets;
+use iroh::{Endpoint, TransportAddr};
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+const RELAY: &str = "relay.example.org";
+
+/// What the front door saw on one connection: TLS server name and head.
+type Seen = (Option<String>, String);
+
+/// A relay's TLS front door on loopback with a certificate for `RELAY` only.
+/// Answers `GET /` with `200 ok` and a WebSocket upgrade with an echo.
+async fn front_door() -> (
+    SocketAddr,
+    rustls::pki_types::CertificateDer<'static>,
+    tokio::sync::mpsc::UnboundedReceiver<Seen>,
+) {
+    let certified = rcgen::generate_simple_self_signed(vec![RELAY.into()]).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let root = certified.cert.der().clone();
+    let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![root.clone()], key)
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (seen, seen_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let (acceptor, seen) = (acceptor.clone(), seen.clone());
+            tokio::spawn(async move {
+                // A client that refuses the certificate ends the handshake.
+                let Ok(mut stream) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let sni = stream.get_ref().1.server_name().map(str::to_owned);
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(stream.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                let _ = seen.send((sni, head.clone()));
+                let key = head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| value.trim().to_owned())
+                });
+                let Some(key) = key else {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await
+                        .unwrap();
+                    let _ = stream.shutdown().await;
+                    return;
+                };
+                let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+                stream
+                    .write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                let mut socket = WebSocketStream::from_raw_socket(
+                    stream,
+                    tungstenite::protocol::Role::Server,
+                    None,
+                )
+                .await;
+                while let Some(Ok(message)) = socket.next().await {
+                    if message.is_text() && socket.send(message).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (addr, root, seen_rx)
+}
+
+/// A buzz-host iroh gateway stand-in: accepts `GATEWAY_ALPN` and pipes each
+/// stream, byte for byte, to `target`. Counts the streams it carried.
+async fn gateway(target: SocketAddr) -> (Endpoint, EndpointAddr, Arc<AtomicUsize>) {
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![iroh_tunnel::GATEWAY_ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let mut addr = EndpointAddr::new(endpoint.id());
+    addr.addrs
+        .extend(endpoint.bound_sockets().into_iter().map(TransportAddr::Ip));
+    let streams = Arc::new(AtomicUsize::new(0));
+    let (accepting, counted) = (endpoint.clone(), streams.clone());
+    tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            let Ok(conn) = incoming.await else { continue };
+            let counted = counted.clone();
+            tokio::spawn(async move {
+                while let Ok((send, recv)) = conn.accept_bi().await {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        let Ok(mut tcp) = TcpStream::connect(target).await else {
+                            // The relay refused: end the stream, as a gateway does.
+                            let mut send = send;
+                            let _ = send.finish();
+                            let _ = send.stopped().await;
+                            drop(recv);
+                            return;
+                        };
+                        let mut stream = tokio::io::join(recv, send);
+                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                    });
+                }
+            });
+        }
+    });
+    (endpoint, addr, streams)
+}
+
+/// A plain server on `localhost`, standing in for the relay as DNS reaches
+/// it: answers `GET /ws` with a WebSocket upgrade and anything else with
+/// `dns`. Returns its port.
+async fn dns_server() -> u16 {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = server.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = tcp.read_u8().await else {
+                        return;
+                    };
+                    head.push(byte);
+                }
+                if head.starts_with(b"GET /ws ") {
+                    let head = String::from_utf8(head).unwrap();
+                    let key = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
+                        .unwrap();
+                    let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+                    let _ = tcp.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes()).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                } else {
+                    let _ = tcp
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ndns",
+                        )
+                        .await;
+                }
+            });
+        }
+    });
+    port
+}
+
+/// Routes that dial with iroh relays off, as the gateway stand-in listens.
+fn routes(port: u16) -> &'static Routes {
+    Box::leak(Box::new(Routes::new(
+        Some(RelayMode::Disabled),
+        port,
+        Duration::from_secs(2),
+    )))
+}
+
+/// Registers a route the way `set` would, minus the advertised-address
+/// policy, which rejects the stand-in's loopback address.
+fn route(routes: &Routes, name: &str, addr: EndpointAddr) {
+    let route = Route::Iroh {
+        node_id: addr.id.to_string(),
+        endpoint_addr: String::new(),
+        alpn: None,
+    };
+    routes.hosts.lock().unwrap().insert(
+        name.to_owned(),
+        Arc::new(Host {
+            route,
+            addr,
+            alpn: iroh_tunnel::GATEWAY_ALPN,
+            launch_only: false,
+            state: tokio::sync::Mutex::default(),
+        }),
+    );
+}
+
+fn http_client(
+    routes: &'static Routes,
+    root: &rustls::pki_types::CertificateDer<'static>,
+) -> reqwest::Client {
+    reqwest::Client::builder()
+        .dns_resolver(Resolver(routes))
+        .tls_certs_only([reqwest::Certificate::from_der(root).unwrap()])
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+}
+
+fn connector(root: &rustls::pki_types::CertificateDer<'static>) -> Connector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(root.clone()).unwrap();
+    Connector::Rustls(Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
+    ))
+}
+
+#[tokio::test]
+async fn a_routed_host_goes_through_the_gateway_with_its_own_name() {
+    let (door, root, mut seen) = front_door().await;
+    let (gateway, gateway_addr, streams) = gateway(door).await;
+    let routes = routes(ROUTED_PORT);
+    route(routes, RELAY, gateway_addr);
+
+    // HTTP: the example name has no route to this test's front door except
+    // through the gateway.
+    let response = http_client(routes, &root)
+        .get(format!("https://{RELAY}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "ok");
+    let (sni, head) = seen.recv().await.unwrap();
+    assert_eq!(sni.as_deref(), Some(RELAY));
+    assert!(head.contains(&format!("\r\nhost: {RELAY}\r\n")), "{head}");
+
+    // WebSocket: same name, same certificate check, over the pooled connection.
+    let (mut socket, _) = routes
+        .websocket(
+            format!("wss://{RELAY}/").into_client_request().unwrap(),
+            None,
+            false,
+            Some(connector(&root)),
+        )
+        .await
+        .unwrap();
+    let (sni, head) = seen.recv().await.unwrap();
+    assert_eq!(sni.as_deref(), Some(RELAY));
+    assert!(head.contains(&format!("\r\nHost: {RELAY}\r\n")), "{head}");
+    socket.send(Message::text("over iroh")).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::text("over iroh")
+    );
+    assert_eq!(streams.load(Ordering::SeqCst), 2);
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn the_certificate_is_still_checked_against_the_name() {
+    // The gateway reaches a front door whose certificate is for another name.
+    let (door, root, mut seen) = front_door().await;
+    let (gateway, gateway_addr, streams) = gateway(door).await;
+    let routes = routes(ROUTED_PORT);
+    let other = "other.example.org";
+    route(routes, other, gateway_addr);
+
+    let refused = http_client(routes, &root)
+        .get(format!("https://{other}/"))
+        .send()
+        .await;
+    assert!(refused.is_err());
+    let refused = routes
+        .websocket(
+            format!("wss://{other}/").into_client_request().unwrap(),
+            None,
+            false,
+            Some(connector(&root)),
+        )
+        .await;
+    assert!(refused.is_err());
+    // Both went through the tunnel and stopped at TLS, before any request.
+    assert!(streams.load(Ordering::SeqCst) >= 2);
+    assert!(seen.try_recv().is_err());
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn an_unreachable_gateway_falls_back_to_dns() {
+    // A gateway that is gone: its address no longer answers.
+    let (door, ..) = front_door().await;
+    let (gone, gone_addr, _) = gateway(door).await;
+    gone.close().await;
+    // A plain server on `localhost`, on the port the routes cover.
+    let port = dns_server().await;
+    let routes = routes(port);
+    route(routes, "localhost", gone_addr);
+
+    let (_socket, response) = routes
+        .websocket(
+            format!("ws://localhost:{port}/ws")
+                .into_client_request()
+                .unwrap(),
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 101);
+
+    // The failed dial is remembered: HTTP goes straight to DNS.
+    let started = Instant::now();
+    let body = reqwest::Client::builder()
+        .dns_resolver(Resolver(routes))
+        .build()
+        .unwrap()
+        .get(format!("http://localhost:{port}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "dns");
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_stalled_dial_still_falls_back_within_the_dial_timeout() {
+    let port = dns_server().await;
+    // A gateway address that swallows every packet: a dial to it hangs until
+    // it times out.
+    let black_hole = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut addr = EndpointAddr::new(iroh::SecretKey::generate().public());
+    addr.addrs
+        .insert(TransportAddr::Ip(black_hole.local_addr().unwrap()));
+    let routes = routes(port);
+    route(routes, "localhost", addr.clone());
+    let host = routes.hosts.lock().unwrap()["localhost"].clone();
+    let tunnel = RawTunnel::start(
+        routes.endpoint().await.unwrap(),
+        addr,
+        iroh_tunnel::GATEWAY_ALPN,
+        routes.dial_timeout,
+    )
+    .await
+    .unwrap();
+    let local = tunnel.local_addr();
+    host.state.lock().await.tunnel = Some(Arc::new(tunnel));
+
+    // A client already holding the port starts a dial, which holds the
+    // pooled connection while it hangs.
+    let mut stray = TcpStream::connect(local).await.unwrap();
+    stray.write_all(b"x").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Connections to the host neither queue behind that dial nor wait for it
+    // past the dial timeout (2 s here): each falls back to DNS.
+    let started = Instant::now();
+    let (first, second) = tokio::join!(
+        routes.tunnel("localhost", port),
+        routes.tunnel("localhost", port)
+    );
+    assert_eq!((first, second), (None, None));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+    drop(black_hole);
+}
+
+#[tokio::test]
+async fn a_gateway_that_cannot_reach_the_relay_falls_back_to_dns() {
+    // Bound first, so the refusing port below can't be the same one.
+    let port = dns_server().await;
+    let (_, root, _) = front_door().await;
+    // The gateway answers, but what it forwards to refuses connections.
+    let refused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (gateway, gateway_addr, streams) = gateway(refused).await;
+
+    // HTTP (on the routed port, which a URL can only name by default): the
+    // connection that went through the gateway fails, and the host is backed
+    // off, so the next one goes through DNS.
+    let http = routes(ROUTED_PORT);
+    route(http, RELAY, gateway_addr.clone());
+    assert!(http_client(http, &root)
+        .get(format!("https://{RELAY}/"))
+        .send()
+        .await
+        .is_err());
+    assert_eq!(streams.load(Ordering::SeqCst), 1);
+    assert_eq!(http.tunnel(RELAY, ROUTED_PORT).await, None);
+    assert_eq!(streams.load(Ordering::SeqCst), 1);
+
+    // WebSocket: the same, falling back to the DNS server.
+    let ws = routes(port);
+    route(ws, "localhost", gateway_addr);
+    let connect = || {
+        ws.websocket(
+            format!("ws://localhost:{port}/ws")
+                .into_client_request()
+                .unwrap(),
+            None,
+            false,
+            None,
+        )
+    };
+    assert!(connect().await.is_err());
+    assert_eq!(streams.load(Ordering::SeqCst), 2);
+    let (_socket, response) = connect().await.unwrap();
+    assert_eq!(response.status(), 101);
+    assert_eq!(streams.load(Ordering::SeqCst), 2);
+    gateway.close().await;
+}
+
+#[test]
+fn only_saved_communities_can_be_routed() {
+    let saved = vec![
+        "https://relay.example.org".to_owned(),
+        "wss://other.example.org/".to_owned(),
+    ];
+    for origin in [
+        "https://relay.example.org",
+        "wss://Relay.Example.org/",
+        "https://other.example.org",
+    ] {
+        assert!(saved_community(origin, &saved).is_ok(), "{origin}");
+    }
+    for origin in [
+        "https://api.github.com",
+        "https://example.org",
+        "https://relay.example.org.evil.test",
+        "not a url",
+    ] {
+        assert!(saved_community(origin, &saved).is_err(), "{origin}");
+    }
+    assert!(saved_community("https://relay.example.org", &[]).is_err());
+}
+
+#[tokio::test]
+async fn hosts_without_a_route_never_touch_iroh() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = server.accept().await.unwrap();
+            let _ = tcp
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+    let routes = routes(port);
+    let addr = EndpointAddr::new(iroh::SecretKey::generate().public());
+    route(routes, RELAY, addr);
+
+    let body = reqwest::Client::builder()
+        .dns_resolver(Resolver(routes))
+        .build()
+        .unwrap()
+        .get(format!("http://localhost:{port}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "ok");
+    assert_eq!(
+        routes.resolve("localhost").await.unwrap(),
+        tokio::net::lookup_host(("localhost", 0))
+            .await
+            .unwrap()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(routes.tunnel("localhost", port).await, None);
+    // Nothing started an iroh endpoint.
+    assert!(routes.endpoint.get().is_none());
+}
+
+#[test]
+fn routes_are_validated_and_saved() {
+    let encode = |addr: &EndpointAddr| {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(addr).unwrap())
+    };
+    let mut addr = EndpointAddr::new(iroh::SecretKey::generate().public());
+    addr.addrs
+        .insert(TransportAddr::Ip("203.0.113.7:4433".parse().unwrap()));
+    let encoded = encode(&addr);
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(FILE);
+
+    let saved = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    saved.read(file.clone());
+    let route = saved
+        .set("https://Relay.Example.org/", Some(&encoded), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&route).unwrap(),
+        serde_json::json!({ "type": "iroh", "nodeId": addr.id.to_string(), "endpointAddr": encoded })
+    );
+    // The same host, whichever form of the origin names it.
+    assert_eq!(
+        saved.get("wss://relay.example.org").unwrap(),
+        Some(route.clone())
+    );
+
+    let reloaded = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    reloaded.read(file.clone());
+    assert_eq!(
+        reloaded.get("https://relay.example.org").unwrap(),
+        Some(route)
+    );
+
+    for origin in [
+        "http://relay.example.org",
+        "https://relay.example.org:8443",
+        "https://203.0.113.7",
+        "https://relay.example.org/path",
+        "https://user@relay.example.org",
+        "not a url",
+    ] {
+        assert!(saved.set(origin, Some(&encoded), None).is_err(), "{origin}");
+    }
+    for junk in ["", "e30", "not base64!"] {
+        assert!(saved
+            .set("https://relay.example.org", Some(junk), None)
+            .is_err());
+    }
+    assert!(saved
+        .set("https://relay.example.org", Some(&encoded), Some("h2"))
+        .is_err());
+    // A loopback-only address isn't dialable from another machine's invite.
+    let mut local = EndpointAddr::new(addr.id);
+    local
+        .addrs
+        .insert(TransportAddr::Ip("127.0.0.1:4433".parse().unwrap()));
+    assert!(saved
+        .set("https://relay.example.org", Some(&encode(&local)), None)
+        .is_err());
+
+    assert_eq!(
+        saved.set("https://relay.example.org", None, None).unwrap(),
+        None
+    );
+    let reloaded = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    reloaded.read(file);
+    assert_eq!(reloaded.get("https://relay.example.org").unwrap(), None);
+}
+
+#[test]
+fn launch_routes_apply_for_this_run_without_being_saved() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let mut addr = EndpointAddr::new(iroh::SecretKey::generate().public());
+    addr.addrs
+        .insert(TransportAddr::Ip("203.0.113.7:4433".parse().unwrap()));
+    let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&addr).unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(FILE);
+    let routes = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    routes.read(file.clone());
+    routes.launch_routes(&format!(
+        " Relay.Example.org={encoded}@buzz-host/ws/1 , bad entry, other.example.org=e30"
+    ));
+    assert_eq!(
+        routes.get("https://relay.example.org").unwrap(),
+        Some(Route::Iroh {
+            node_id: addr.id.to_string(),
+            endpoint_addr: encoded,
+            alpn: Some("buzz-host/ws/1".into()),
+        })
+    );
+    assert_eq!(routes.get("https://other.example.org").unwrap(), None);
+    // Saving another route doesn't persist the launch-time one.
+    routes.set("https://third.example.org", None, None).unwrap();
+    let reloaded = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
+    reloaded.read(file);
+    assert_eq!(reloaded.get("https://relay.example.org").unwrap(), None);
+}

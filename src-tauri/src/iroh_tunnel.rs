@@ -21,6 +21,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// ALPN buzz-host accepts tunnelled HTTP/WebSocket streams on.
 pub const ALPN: &[u8] = b"buzz-host/ws/1";
+/// ALPN of a buzz-host iroh gateway (`buzz-host-iroh gateway --alpn
+/// buzz-gateway/tls/1`): raw bytes to the relay's TLS front door.
+pub const GATEWAY_ALPN: &[u8] = b"buzz-gateway/tls/1";
 
 const RELAYS_ENV: &str = "BUZZ_MESH_IROH_RELAYS";
 const MAX_ENDPOINT_ADDR_LEN: usize = 64 * 1024;
@@ -48,13 +51,13 @@ const MESH_LLM_DEFAULT_RELAYS: &[&str] = &[
 
 /// Locally configured relay policy (`BUZZ_MESH_IROH_RELAYS`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RelayPolicy {
+pub(crate) enum RelayPolicy {
     Disabled,
     Default,
     Custom(Vec<RelayUrl>),
 }
 
-fn relay_policy() -> Result<RelayPolicy, String> {
+pub(crate) fn relay_policy() -> Result<RelayPolicy, String> {
     relay_policy_from(std::env::var(RELAYS_ENV).ok().as_deref())
 }
 
@@ -104,7 +107,7 @@ fn parse_configured_relay(raw: &str) -> Result<RelayUrl, String> {
 }
 
 impl RelayPolicy {
-    fn relay_mode(&self) -> RelayMode {
+    pub(crate) fn relay_mode(&self) -> RelayMode {
         match self {
             Self::Disabled => RelayMode::Disabled,
             Self::Default => RelayMode::Default,
@@ -128,7 +131,10 @@ impl RelayPolicy {
 
 /// Decodes an advertised `EndpointAddr` (URL_SAFE_NO_PAD base64 JSON) and
 /// keeps only transports this node may dial. Fails when none remain.
-fn validate_endpoint_addr(raw: &str, policy: &RelayPolicy) -> Result<EndpointAddr, String> {
+pub(crate) fn validate_endpoint_addr(
+    raw: &str,
+    policy: &RelayPolicy,
+) -> Result<EndpointAddr, String> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > MAX_ENDPOINT_ADDR_LEN {
         return Err("Iroh endpoint address is empty or too long.".into());
@@ -229,13 +235,18 @@ impl Drop for Tunnel {
     }
 }
 
+/// A dial-only endpoint: no discovery, relays per the local policy.
+pub(crate) async fn bind_endpoint(relay_mode: RelayMode) -> Result<Endpoint, String> {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(relay_mode)
+        .bind()
+        .await
+        .map_err(|e| format!("Could not start Iroh endpoint: {e}"))
+}
+
 impl Tunnel {
     async fn start(relay_mode: RelayMode) -> Result<Self, String> {
-        let endpoint = Endpoint::builder(presets::Minimal)
-            .relay_mode(relay_mode)
-            .bind()
-            .await
-            .map_err(|e| format!("Could not start Iroh endpoint: {e}"))?;
+        let endpoint = bind_endpoint(relay_mode).await?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| format!("Could not bind Iroh tunnel listener: {e}"))?;
@@ -422,25 +433,259 @@ async fn open_stream(
         let machine = machines.get(machine_id).ok_or("Unknown machine")?;
         (machine.addr.clone(), machine.connection.clone())
     };
+    open_pooled(&shared.endpoint, &addr, ALPN, &slot, DIAL_TIMEOUT).await
+}
+
+/// Opens a bi-stream on `slot`'s pooled connection to `addr`, dialing (once
+/// more if the pooled connection turns out to be dead) as needed.
+async fn open_pooled(
+    endpoint: &Endpoint,
+    addr: &EndpointAddr,
+    alpn: &[u8],
+    slot: &ConnectionSlot,
+    dial_timeout: Duration,
+) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), String> {
     let mut slot = slot.lock().await;
     for _ in 0..2 {
-        let conn = match slot.as_ref().filter(|c| c.close_reason().is_none()) {
-            Some(conn) => conn.clone(),
-            None => {
-                let conn =
-                    tokio::time::timeout(DIAL_TIMEOUT, shared.endpoint.connect(addr.clone(), ALPN))
-                        .await
-                        .map_err(|_| "Timed out connecting over Iroh".to_owned())?
-                        .map_err(|e| format!("Could not connect over Iroh: {e}"))?;
-                slot.insert(conn).clone()
-            }
-        };
+        let conn = pooled(endpoint, addr, alpn, &mut slot, dial_timeout).await?;
         match conn.open_bi().await {
             Ok(stream) => return Ok(stream),
             Err(_) => *slot = None,
         }
     }
     Err("Could not open an Iroh stream".into())
+}
+
+/// The slot's live connection, dialing `addr` when there is none.
+async fn pooled(
+    endpoint: &Endpoint,
+    addr: &EndpointAddr,
+    alpn: &[u8],
+    slot: &mut Option<Connection>,
+    dial_timeout: Duration,
+) -> Result<Connection, String> {
+    if let Some(conn) = slot.as_ref().filter(|c| c.close_reason().is_none()) {
+        return Ok(conn.clone());
+    }
+    let conn = tokio::time::timeout(dial_timeout, endpoint.connect(addr.clone(), alpn))
+        .await
+        .map_err(|_| "Timed out connecting over Iroh".to_owned())?
+        .map_err(|e| format!("Could not connect over Iroh: {e}"))?;
+    Ok(slot.insert(conn).clone())
+}
+
+struct RawShared {
+    endpoint: Endpoint,
+    addr: EndpointAddr,
+    alpn: Vec<u8>,
+    connection: ConnectionSlot,
+    /// Bounds every dial, the pooled redials of in-flight streams included,
+    /// so [`RawTunnel::connect`] never waits behind a slow one for long.
+    dial_timeout: Duration,
+    /// Why a stream last ended before the gateway sent anything back, such as
+    /// a gateway that is up but can't reach what it forwards to.
+    failure: Mutex<Option<String>>,
+}
+
+impl RawShared {
+    fn fail(&self, reason: String) {
+        eprintln!("Iroh raw tunnel stream failed: {reason}");
+        self.failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(reason);
+    }
+}
+
+/// Raw-stream mode: a loopback TCP port whose every connection is piped,
+/// byte for byte, onto a bi-stream of one pooled iroh connection to `addr` on
+/// `alpn`, such as a buzz-host gateway's `GATEWAY_ALPN`. Nothing is parsed or
+/// rewritten, so TLS runs end to end between the local client and whatever
+/// the gateway forwards to. Like any loopback port, other local processes can
+/// open it; they reach only what this node may already reach.
+pub(crate) struct RawTunnel {
+    shared: Arc<RawShared>,
+    port: u16,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RawTunnel {
+    fn drop(&mut self) {
+        self.accept.abort();
+        close_slot(&self.shared.connection);
+    }
+}
+
+impl RawTunnel {
+    pub(crate) async fn start(
+        endpoint: Endpoint,
+        addr: EndpointAddr,
+        alpn: &[u8],
+        dial_timeout: Duration,
+    ) -> Result<Self, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|e| format!("Could not bind Iroh tunnel listener: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Could not read Iroh tunnel port: {e}"))?
+            .port();
+        let shared = Arc::new(RawShared {
+            endpoint,
+            addr,
+            alpn: alpn.to_vec(),
+            connection: ConnectionSlot::default(),
+            dial_timeout,
+            failure: Mutex::default(),
+        });
+        let accept = tokio::spawn(raw_accept_loop(listener, shared.clone()));
+        Ok(Self {
+            shared,
+            port,
+            accept,
+        })
+    }
+
+    /// The loopback address to connect to instead of the remote host.
+    pub(crate) fn local_addr(&self) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, self.port))
+    }
+
+    /// How the pooled connection carries data now, e.g. `direct 12 ms`,
+    /// `relay 80 ms` or `none` (still connecting or closed).
+    pub(crate) fn path(&self) -> String {
+        let Ok(slot) = self.shared.connection.try_lock() else {
+            return "none".into();
+        };
+        let path = match slot.as_ref().filter(|c| c.close_reason().is_none()) {
+            Some(conn) => tunnel_path(
+                conn.paths()
+                    .iter()
+                    .map(|p| (p.is_selected(), p.is_ip(), p.is_relay(), p.rtt())),
+            ),
+            None => TunnelPath::NONE,
+        };
+        match path.rtt_ms {
+            Some(ms) => format!("{} path, {ms} ms", path.path),
+            None => format!("{} path", path.path),
+        }
+    }
+
+    /// Makes sure a live connection is pooled, dialing if needed, so a caller
+    /// can fall back before handing out the port. Waiting for a dial already
+    /// in progress counts against the same timeout.
+    pub(crate) async fn connect(&self) -> Result<(), String> {
+        let shared = &self.shared;
+        tokio::time::timeout(shared.dial_timeout, async {
+            let mut slot = shared.connection.lock().await;
+            pooled(
+                &shared.endpoint,
+                &shared.addr,
+                &shared.alpn,
+                &mut slot,
+                shared.dial_timeout,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| "Timed out connecting over Iroh".to_owned())?
+        .map(drop)
+    }
+
+    /// Takes the reason a stream last failed before the gateway answered, if
+    /// one did since the last call.
+    pub(crate) fn take_failure(&self) -> Option<String> {
+        self.shared
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// The gateway side of a raw stream: marks the tunnel failed when it ends
+/// before sending a byte.
+struct Answered<R> {
+    inner: R,
+    answered: bool,
+    shared: Arc<RawShared>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Answered<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if !self.answered {
+            match &polled {
+                std::task::Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                    self.answered = true;
+                }
+                std::task::Poll::Ready(Ok(())) => {
+                    self.answered = true;
+                    self.shared
+                        .fail("the gateway closed the stream without answering".into());
+                }
+                std::task::Poll::Ready(Err(error)) => {
+                    self.answered = true;
+                    self.shared.fail(format!(
+                        "the gateway stream failed before answering: {error}"
+                    ));
+                }
+                std::task::Poll::Pending => {}
+            }
+        }
+        polled
+    }
+}
+
+async fn raw_accept_loop(listener: TcpListener, shared: Arc<RawShared>) {
+    loop {
+        match listener.accept().await {
+            Ok((socket, _)) => {
+                tokio::spawn(raw_serve(socket, shared.clone()));
+            }
+            Err(error) => {
+                eprintln!("Iroh tunnel accept failed: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+async fn raw_serve(mut socket: TcpStream, shared: Arc<RawShared>) {
+    let _ = socket.set_nodelay(true);
+    // Only a client that sends something gets a stream, so a connection
+    // opened and closed unused never counts as a gateway failure.
+    if !matches!(socket.peek(&mut [0]).await, Ok(1..)) {
+        return;
+    }
+    let (send, recv) = match open_pooled(
+        &shared.endpoint,
+        &shared.addr,
+        &shared.alpn,
+        &shared.connection,
+        shared.dial_timeout,
+    )
+    .await
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            shared.fail(error);
+            // The client sees a closed connection, as for a refused TCP dial.
+            return;
+        }
+    };
+    let recv = Answered {
+        inner: recv,
+        answered: false,
+        shared: shared.clone(),
+    };
+    let mut remote = tokio::io::join(recv, send);
+    let _ = tokio::io::copy_bidirectional(&mut socket, &mut remote).await;
 }
 
 /// How a pooled connection currently carries data, for the Machines page.

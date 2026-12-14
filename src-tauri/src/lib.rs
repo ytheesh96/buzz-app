@@ -115,6 +115,7 @@ mod relaunch;
 mod relay;
 mod relay_admin;
 mod relay_policy;
+mod relay_route;
 mod saved_downloads;
 mod sign_out;
 mod speech;
@@ -820,6 +821,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         iroh_tunnel::iroh_tunnel_endpoint,
         iroh_tunnel::iroh_tunnel_disconnect,
         iroh_tunnel::iroh_tunnel_path,
+        relay_route::relay_iroh_route,
+        relay_route::relay_iroh_route_set,
         local_buzz_host::local_buzz_host_status,
         local_buzz_host::local_buzz_host_up,
         local_buzz_host::local_buzz_host_down,
@@ -1302,6 +1305,9 @@ pub fn run() {
                 }) {
                     eprintln!("Could not prepare the media menu: {error}");
                 }
+            }
+            if let Ok(app_data) = app.path().app_data_dir() {
+                relay_route::load(&app_data);
             }
             // Only app-owned storage is created; a development build keeps its agents
             // in the installed app's (`legacy_identifier::agents`). Preview uses the
