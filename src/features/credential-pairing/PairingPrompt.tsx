@@ -27,8 +27,9 @@ export function PairingPrompt({
   useEffect(() => {
     const list = saved ? saved.split("\n") : [];
     // Native code routes only saved communities: save invite routes after.
-    void setPairingCommunities(list, active).then(() =>
-      saveOfferedIrohRoutes(list),
+    void setPairingCommunities(list, active).then(
+      () => saveOfferedIrohRoutes(list),
+      () => {},
     );
   }, [saved, active]);
   // Native asks only while a prompt listens. This one is mounted only in the
