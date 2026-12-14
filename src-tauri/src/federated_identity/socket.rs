@@ -314,9 +314,10 @@ fn missing_evidence(unsigned: Option<&'static str>, data: &str) -> Option<&'stat
     (text.as_str()? == MISSING_EVIDENCE).then_some(unsigned)
 }
 /// The native upgrade to `relay`, or `None` when the community does not
-/// advertise NIP-FI and the renderer connects instead. An advertising relay
-/// is upgraded natively even without a token, so its missing-evidence `401`
-/// can become the sign-in prompt; a shadow relay admits that upgrade.
+/// advertise NIP-FI and has no iroh route, and the renderer connects instead.
+/// An advertising relay is upgraded natively even without a token, so its
+/// missing-evidence `401` can become the sign-in prompt; a shadow relay admits
+/// that upgrade.
 async fn upgrade(
     fi: &FederatedIdentity,
     identity: &IdentityHost,
@@ -328,7 +329,15 @@ async fn upgrade(
     let authorization = fi.assertion_for_socket(identity, &url, id, stop).await?;
     let (assertion, unsigned) = (authorization.assertion, authorization.unsigned);
     if assertion.is_none() && unsigned.is_none() {
-        return Ok(None);
+        // A relay host with an iroh route is reachable only natively, so its
+        // socket stays native, plainly: NIP-42 runs over it as in the renderer.
+        if !crate::relay_route::routed(relay) {
+            return Ok(None);
+        }
+        eprintln!(
+            "[relay-route] {}: live socket is native (no NIP-FI)",
+            url.host_str().unwrap_or_default()
+        );
     }
     let cancel = match &assertion {
         Some(assertion) => {
@@ -559,6 +568,37 @@ mod tests {
         assert_eq!(ok.as_str(), r#"["OK","auth",true,""]"#);
         // Admitted frames pass through; only the canonical refusal is one.
         assert_eq!(missing_evidence(unsigned, &ok), None);
+        community.assert_uncarried(&server.await.unwrap());
+    }
+
+    /// A relay without NIP-FI but with an iroh route is still upgraded
+    /// natively, plainly: the renderer's socket can't reach it over iroh.
+    #[tokio::test]
+    async fn upgrade_is_native_for_a_routed_relay_without_nip_fi() {
+        let community = community(false).await;
+        crate::relay_route::route_for_test(&relay(&community));
+        let server = community.serve_socket(|mut relay| async move {
+            relay
+                .send(Message::Text(r#"["AUTH","challenge"]"#.into()))
+                .await
+                .unwrap();
+        });
+        let (mut socket, assertion, unsigned, _) = upgrade(
+            &community.fi,
+            &community.host,
+            &relay(&community),
+            uuid::Uuid::new_v4().to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .expect("a native socket");
+        assert!(assertion.is_none());
+        assert_eq!(unsigned, None);
+        let Some(Ok(Message::Text(challenge))) = socket.next().await else {
+            panic!("no challenge")
+        };
+        assert_eq!(challenge.as_str(), r#"["AUTH","challenge"]"#);
         community.assert_uncarried(&server.await.unwrap());
     }
 
