@@ -6,7 +6,6 @@ import {
   parsePastedInvite,
   pastedInviteError,
 } from "../../features/communities/invite-link";
-import { routedInviteLink } from "../../features/communities/invite-iroh-route";
 import type { Member, Role } from "../../features/communities/roster";
 
 export {
@@ -77,12 +76,7 @@ export const mintInvite = (
           max_uses,
         }
       : { ttl_secs, max_uses },
-  ).then(async (invite) => {
-    // A community this app reaches over a private iroh route shares the app
-    // link with that route, since its web invite page may be unreachable.
-    const url = await routedInviteLink(community, invite.code);
-    return url ? { ...invite, url } : invite;
-  });
+  );
 
 /** One page of the community's invites, newest first. */
 export const listInvites = (community: string, before?: string) =>

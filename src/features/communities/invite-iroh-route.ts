@@ -9,23 +9,24 @@ import { resolveCommunity } from "./destination";
  * reached; the URL, TLS name and certificate check stay on the relay's name,
  * and iroh's handshake proves the gateway owns the node id.
  *
- * Native code routes only a community saved in Buzz, so an accepted route
- * waits here, in memory, until the community it came with is saved.
+ * Reading a link saves nothing. A route is offered only when the person
+ * accepts: joining the community ({@link offerInviteIrohRoute}, which waits
+ * here, in memory, until native code knows the community is saved), or, for a
+ * community already saved, confirming {@link askIrohRouteChange}'s dialog.
  *
  * Address refresh (out of scope here): an app that is connected could re-read
  * the gateway's current address and call {@link saveIrohRoute} again; until
  * then a stale address falls back to DNS and the owner re-sends the invite.
  */
 
-/** The ALPN of a buzz-host iroh gateway: raw TLS to the relay's front door. */
-const GATEWAY_ALPN = "buzz-gateway/tls/1";
 const MAX_LENGTH = 3072;
 const MAX_TRANSPORT_ADDRS = 32;
 const MAX_PENDING = 8;
 
 /**
  * The node id of a well-formed base64url `EndpointAddr` (a 64-hex node id and
- * 1–32 transport addresses); `undefined` otherwise. Native code checks the
+ * 1–32 transport addresses: a home relay URL alone is enough, iroh
+ * hole-punches from there); `undefined` otherwise. Native code checks the
  * addresses against the relay policy when it uses them.
  */
 export function irohEndpointNodeId(
@@ -97,14 +98,14 @@ export async function saveIrohRoute(
 }
 
 /**
- * Remembers the route an invite offered for `community` and tries to save it
- * now, which works when the community is already saved (a fresh invite to a
- * community joined before). Otherwise {@link saveOfferedIrohRoutes} saves it
- * once the join has saved the community.
+ * Remembers the route of an invite the person accepted by joining
+ * `community`, and tries to save it now. Native code routes only a saved
+ * community, so until it knows the join saved it, the route waits for
+ * {@link saveOfferedIrohRoutes}. Call only on an accepted join.
  */
 export function offerInviteIrohRoute(community: string, endpointAddr: string) {
   const relay = relayOf(community);
-  if (!relay || !isTauri()) return;
+  if (!relay || !isTauri() || !readIrohEndpointAddr(endpointAddr)) return;
   const { host, url } = relay;
   offered.delete(host);
   offered.set(host, Object.freeze({ community: url, addr: endpointAddr }));
@@ -113,6 +114,12 @@ export function offerInviteIrohRoute(community: string, endpointAddr: string) {
   void saveIrohRoute(url, endpointAddr).then((saved) => {
     if (saved && offered.get(host)?.addr === endpointAddr) offered.delete(host);
   });
+}
+
+/** Whether two community IDs or URLs name the same relay. */
+export function sameRelay(a: string, b: string) {
+  const host = relayOf(a)?.host;
+  return !!host && host === relayOf(b)?.host;
 }
 
 /** Saves the offered routes of communities in `saved`, after native code has
@@ -132,39 +139,84 @@ export async function saveOfferedIrohRoutes(saved: readonly string[]) {
 }
 
 /**
- * A `buzz://join` link that carries the gateway route this app uses for
- * `community`, or `undefined` when it has none to share (no saved route, or
- * one to a buzz-host listener rather than a gateway).
+ * A route an invite offers for a community already saved here, waiting for
+ * the person's answer. `change` says what saving it does: add a route, give
+ * the saved node a fresh address, or replace the saved node with another
+ * (the private address changes).
  */
-export async function routedInviteLink(
+export type IrohRouteChange = Readonly<{
+  community: string;
+  host: string;
+  endpointAddr: string;
+  change: "add" | "refresh" | "replace";
+}>;
+
+let asked: IrohRouteChange | undefined;
+let asking = 0;
+const askListeners = new Set<() => void>();
+const emitAsked = (next: IrohRouteChange | undefined) => {
+  asked = next;
+  for (const listener of askListeners) listener();
+};
+
+export const irohRouteChanges = {
+  subscribe(listener: () => void) {
+    askListeners.add(listener);
+    return () => askListeners.delete(listener);
+  },
+  snapshot: () => asked,
+};
+
+/**
+ * Asks the person whether to save the route a fresh invite offers for
+ * `community`, which is already saved here. Nothing is saved until
+ * {@link confirmIrohRouteChange}; a later ask replaces this one.
+ */
+export async function askIrohRouteChange(
   community: string,
-  code: string,
-): Promise<string | undefined> {
+  endpointAddr: string,
+) {
   const relay = relayOf(community);
-  if (!relay || !code || !isTauri()) return undefined;
+  const nodeId = irohEndpointNodeId(endpointAddr);
+  if (!relay || !nodeId || !isTauri()) return;
+  const ask = ++asking;
+  let saved: string | undefined;
   try {
-    const route = await invoke<{
-      type?: unknown;
-      endpointAddr?: unknown;
-      alpn?: unknown;
-    } | null>("relay_iroh_route", { community: relay.url });
-    const addr =
-      route?.type === "iroh" && typeof route.endpointAddr === "string"
-        ? readIrohEndpointAddr(route.endpointAddr)
-        : undefined;
-    if (!addr || (route?.alpn != null && route.alpn !== GATEWAY_ALPN))
-      return undefined;
-    const link = new URL("buzz://join");
-    link.searchParams.set("relay", `wss://${relay.host}`);
-    link.searchParams.set("code", code);
-    link.searchParams.set("iroh", addr);
-    return link.toString();
+    const route = await invoke<{ type?: unknown; nodeId?: unknown } | null>(
+      "relay_iroh_route",
+      { community: relay.url },
+    );
+    if (route?.type === "iroh" && typeof route.nodeId === "string")
+      saved = route.nodeId.toLowerCase();
   } catch {
-    return undefined;
+    // Unknown: ask as for a new route.
   }
+  if (ask !== asking) return;
+  emitAsked(
+    Object.freeze({
+      community: relay.url,
+      host: relay.host,
+      endpointAddr: endpointAddr.trim(),
+      change: !saved ? "add" : saved === nodeId ? "refresh" : "replace",
+    }),
+  );
+}
+
+/** Saves the asked route (the person confirmed); false when native refused. */
+export async function confirmIrohRouteChange(): Promise<boolean> {
+  const change = asked;
+  dismissIrohRouteChange();
+  return change ? saveIrohRoute(change.community, change.endpointAddr) : false;
+}
+
+/** The person declined (or closed the dialog): nothing is saved. */
+export function dismissIrohRouteChange() {
+  asking++;
+  if (asked) emitAsked(undefined);
 }
 
 /** Forget offered routes (for tests). */
 export function resetOfferedIrohRoutes() {
   offered.clear();
+  dismissIrohRouteChange();
 }

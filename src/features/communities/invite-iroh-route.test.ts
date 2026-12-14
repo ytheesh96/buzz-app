@@ -7,10 +7,13 @@ const tauri = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => tauri);
 
 import {
+  askIrohRouteChange,
+  confirmIrohRouteChange,
+  dismissIrohRouteChange,
+  irohRouteChanges,
   offerInviteIrohRoute,
   readIrohEndpointAddr,
   resetOfferedIrohRoutes,
-  routedInviteLink,
   saveOfferedIrohRoutes,
 } from "./invite-iroh-route";
 import { parseInviteLink } from "./invite-link";
@@ -43,7 +46,6 @@ it.each([
 });
 
 it("reads the route from a join link, and a malformed one keeps the invite", () => {
-  tauri.invoke.mockRejectedValue(new Error("not saved"));
   expect(parseInviteLink(LINK)).toEqual({
     community: "https://relay.example",
     code: "v2.invite",
@@ -55,6 +57,23 @@ it("reads the route from a join link, and a malformed one keeps the invite", () 
         `buzz://join?relay=wss%3A%2F%2Frelay.example&code=v2.invite&iroh=${iroh}`,
       ),
     ).toEqual({ community: "https://relay.example", code: "v2.invite" });
+});
+
+it("parsing a link saves nothing and offers nothing", async () => {
+  tauri.invoke.mockResolvedValue(null);
+  // Deep links, pasted text and the moderation revoke box all parse.
+  for (let i = 0; i < 3; i++) parseInviteLink(LINK);
+  await saveOfferedIrohRoutes(["https://relay.example"]);
+  expect(tauri.invoke).not.toHaveBeenCalled();
+  expect(irohRouteChanges.snapshot()).toBeUndefined();
+});
+
+it("accepts a route with only a home relay address", () => {
+  const relayOnly = encode({
+    id: "ab".repeat(32),
+    addrs: [{ Relay: "https://iroh-relay.example./" }],
+  });
+  expect(readIrohEndpointAddr(relayOnly)).toBe(relayOnly);
 });
 
 it("saves an offered route only once its community is saved", async () => {
@@ -78,31 +97,57 @@ it("saves an offered route only once its community is saved", async () => {
   expect(tauri.invoke.mock.calls.length).toBe(calls);
 });
 
-it("shares the app link with a saved gateway route, and nothing else", async () => {
-  tauri.invoke.mockResolvedValueOnce({
-    type: "iroh",
-    nodeId: "ab".repeat(32),
-    endpointAddr: ADDR,
-  });
-  const link = await routedInviteLink("https://relay.example", "v2.invite");
-  tauri.invoke.mockRejectedValue(new Error("not saved"));
-  expect(link && parseInviteLink(link)).toEqual({
-    community: "https://relay.example",
-    code: "v2.invite",
-    iroh: ADDR,
-  });
+const NEW_NODE = encode({
+  id: "cd".repeat(32),
+  addrs: [{ Relay: "https://iroh-relay.example./" }],
+});
 
-  tauri.invoke.mockResolvedValueOnce(null);
-  expect(
-    await routedInviteLink("https://relay.example", "v2.invite"),
-  ).toBeUndefined();
-  // A route to a buzz-host listener isn't a gateway a friend can use.
-  tauri.invoke.mockResolvedValueOnce({
+it.each([
+  ["add", null],
+  ["refresh", { type: "iroh", nodeId: "ab".repeat(32), endpointAddr: ADDR }],
+  [
+    "replace",
+    { type: "iroh", nodeId: "cd".repeat(32), endpointAddr: NEW_NODE },
+  ],
+])(
+  "asks before saving a route for a saved community (%s), and saves only on confirm",
+  async (change, saved) => {
+    tauri.invoke.mockImplementation(async (command) =>
+      command === "relay_iroh_route" ? saved : null,
+    );
+    await askIrohRouteChange("https://relay.example", ADDR);
+    expect(irohRouteChanges.snapshot()).toMatchObject({
+      community: "https://relay.example",
+      host: "relay.example",
+      endpointAddr: ADDR,
+      change,
+    });
+    expect(tauri.invoke).not.toHaveBeenCalledWith(
+      "relay_iroh_route_set",
+      expect.anything(),
+    );
+    await confirmIrohRouteChange();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("relay_iroh_route_set", {
+      community: "https://relay.example",
+      endpointAddr: ADDR,
+    });
+    expect(irohRouteChanges.snapshot()).toBeUndefined();
+  },
+);
+
+it("a declined change saves nothing", async () => {
+  tauri.invoke.mockResolvedValue({
     type: "iroh",
-    endpointAddr: ADDR,
-    alpn: "buzz-host/ws/1",
+    nodeId: "cd".repeat(32),
+    endpointAddr: NEW_NODE,
   });
-  expect(
-    await routedInviteLink("https://relay.example", "v2.invite"),
-  ).toBeUndefined();
+  await askIrohRouteChange("https://relay.example", ADDR);
+  expect(irohRouteChanges.snapshot()?.change).toBe("replace");
+  dismissIrohRouteChange();
+  expect(irohRouteChanges.snapshot()).toBeUndefined();
+  expect(await confirmIrohRouteChange()).toBe(false);
+  expect(tauri.invoke).not.toHaveBeenCalledWith(
+    "relay_iroh_route_set",
+    expect.anything(),
+  );
 });

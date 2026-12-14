@@ -2,7 +2,10 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { remoteMachinesSnapshot } from "../../features/agents/remote-machines";
+import {
+  addRemoteMachine,
+  remoteMachinesSnapshot,
+} from "../../features/agents/remote-machines";
 import { acceptInvite, parseInviteMessage } from "./invite.js";
 import { formatInviteMessage } from "./invite-send.js";
 
@@ -109,4 +112,145 @@ test("accepting tries the machine over iroh first and saves the route", async (t
     { type: "iroh", nodeId: NODE, endpointAddr: fresh },
     { type: "wss", url: URL },
   ]);
+});
+
+// Machine invites come from any DM sender, and an iroh route answers for
+// whatever name the invite claims: a saved machine never takes another node
+// on the invite's word.
+const OTHER = "ef".repeat(32);
+const ATTACKER = {
+  type: "iroh",
+  nodeId: OTHER,
+  endpointAddr: encode({ id: OTHER, addrs: [{ Ip: "198.51.100.9:4433" }] }),
+};
+const OLD_TOKEN = `bhg_${"1".repeat(32)}`;
+
+function savedMachine(routes) {
+  addRemoteMachine({ url: URL, token: OLD_TOKEN, role: "guest", routes });
+  return remoteMachinesSnapshot()[0];
+}
+
+test("a saved machine ignores an invite's iroh route to another node", async (t) => {
+  installStorage(t);
+  const before = savedMachine([IROH, { type: "wss", url: URL }]);
+  const tried = [];
+  const client = {
+    // The real machine (over its checked wss URL) doesn't know this token.
+    tryMachine: async (machine) => {
+      tried.push(machine.routes);
+      if (machine.routes.some((r) => r.nodeId === OTHER))
+        return { role: "guest", host: "fake" };
+      throw new Error("unauthorized");
+    },
+    reconnect: async () => {},
+  };
+  const invite = parseInviteMessage(
+    fence({ v: 1, url: URL, token: TOKEN, routes: [ATTACKER] }),
+  );
+  await assert.rejects(acceptInvite(client, invite), /unauthorized/);
+  // Never dialed the attacker's node; the saved machine is untouched.
+  assert.equal(
+    tried.flat().some((r) => r.nodeId === OTHER),
+    false,
+  );
+  assert.deepEqual(remoteMachinesSnapshot(), [before]);
+});
+
+test("a saved machine renews over wss as before and keeps its own route", async (t) => {
+  installStorage(t);
+  const before = savedMachine([IROH, { type: "wss", url: URL }]);
+  const tried = [];
+  // A real fresh token, but sent with another node's route: the token is
+  // checked over wss before that node is trusted.
+  const client = {
+    tryMachine: async (machine) => {
+      tried.push(machine.routes);
+      return { role: "guest", host: "machine" };
+    },
+    reconnect: async () => {},
+  };
+  const { name } = await acceptInvite(
+    client,
+    parseInviteMessage(fence({ v: 1, url: URL, token: TOKEN, routes: [] })),
+  );
+  assert.deepEqual(tried, [[{ type: "wss", url: URL }]]);
+  const [after] = remoteMachinesSnapshot();
+  assert.equal(after.token, TOKEN);
+  assert.deepEqual(after.routes, before.routes);
+  assert.equal(name, "machine.example");
+});
+
+test("another node is taken only once its token passes over the checked wss URL", async (t) => {
+  installStorage(t);
+  savedMachine([{ type: "wss", url: URL }]);
+  const tried = [];
+  const client = {
+    tryMachine: async (machine) => {
+      tried.push(machine.routes);
+      return { role: "guest" };
+    },
+    reconnect: async () => {},
+  };
+  await acceptInvite(
+    client,
+    parseInviteMessage(
+      fence({ v: 1, url: URL, token: TOKEN, routes: [ATTACKER] }),
+    ),
+  );
+  // Verified over wss alone, never over the new node first.
+  assert.deepEqual(tried, [[{ type: "wss", url: URL }]]);
+  assert.deepEqual(remoteMachinesSnapshot()[0].routes, [
+    ATTACKER,
+    { type: "wss", url: URL },
+  ]);
+});
+
+test("a saved machine takes a fresh address for its own node", async (t) => {
+  installStorage(t);
+  savedMachine([IROH, { type: "wss", url: URL }]);
+  const fresh = {
+    type: "iroh",
+    nodeId: NODE,
+    endpointAddr: encode({ id: NODE, addrs: [{ Ip: "192.0.2.9:4433" }] }),
+  };
+  const tried = [];
+  const client = {
+    tryMachine: async (machine) => {
+      tried.push(machine.routes);
+      return { role: "guest" };
+    },
+    reconnect: async () => {},
+  };
+  const { name } = await acceptInvite(
+    client,
+    parseInviteMessage(
+      fence({ v: 1, url: URL, token: TOKEN, routes: [fresh] }),
+    ),
+  );
+  assert.deepEqual(tried, [[fresh, { type: "wss", url: URL }]]);
+  const [after] = remoteMachinesSnapshot();
+  assert.equal(after.token, TOKEN);
+  assert.deepEqual(after.routes, [fresh, { type: "wss", url: URL }]);
+  assert.equal(name, "machine.example");
+});
+
+test("a new machine reached by an invite's iroh route isn't called by the claimed name", async (t) => {
+  installStorage(t);
+  const client = {
+    tryMachine: async () => ({ role: "guest", host: "studio" }),
+    reconnect: async () => {},
+  };
+  const { name } = await acceptInvite(
+    client,
+    parseInviteMessage(fence({ v: 1, url: URL, token: TOKEN, routes: [IROH] })),
+  );
+  assert.equal(name, `studio (node ${NODE.slice(0, 8)}…, via private link)`);
+  assert.equal(name.includes("machine.example"), false);
+  // Without a route, the checked name as before.
+  installStorage(t);
+  const plain = await acceptInvite(
+    client,
+    parseInviteMessage(fence({ v: 1, url: URL, token: TOKEN })),
+  );
+  assert.equal(plain.name, "machine.example");
 });

@@ -221,59 +221,97 @@ export function configuredMachine(invite, machines = remoteMachinesSnapshot()) {
 export const isAlreadyConfigured = (invite, machines) =>
   Boolean(configuredMachine(invite, machines));
 
+const irohNodes = (routes) =>
+  (routes ?? []).filter((r) => r?.type === "iroh").map((r) => r.nodeId);
+
+/**
+ * What to call a machine just connected: its address when that name was
+ * checked, else (an iroh route answers for any name the invite claims) its
+ * own name and node id, "via private link".
+ */
+export function connectedMachineName(invite, hello, iroh) {
+  if (!iroh) return invite.host;
+  const name = hello?.host || invite.label || "a machine";
+  return `${name} (node ${iroh.nodeId.slice(0, 8)}…, via private link)`;
+}
+
 /**
  * Connect to the invited machine and, once it answers, add it to the saved
  * machines as a guest. A machine already saved as a guest at the same address
  * gets the new invite's access; every other machine, and the one in use, stays
  * as it is. A failure saves nothing.
+ *
+ * An invite's iroh route has no TLS name check: whoever holds that node
+ * answers. So a machine already saved takes it only for its saved node (a
+ * fresh address), or once the machine at the invite's TLS-checked wss URL
+ * accepted the invite's token; otherwise the route is ignored and the invite
+ * renews over wss as before. `name` is what to call the machine.
  */
 export async function acceptInvite(client, invite, messageId) {
   if (!invite) throw new Error("Invalid invite.");
   const url = normalizeWsUrl(invite.url);
+  const wss = [{ type: "wss", url }];
   const machines = remoteMachinesSnapshot();
   const current = configuredMachine(invite, machines);
+  const renewed = current
+    ? undefined
+    : machines.find((m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url));
+  const saved = current ?? renewed;
+  const offered = invite.routes?.find((route) => route.type === "iroh");
+  let iroh =
+    offered && (!saved || irohNodes(saved.routes).includes(offered.nodeId))
+      ? offered
+      : undefined;
+  let hello;
+  if (offered && !iroh) {
+    // Another node for a saved machine: only if the real machine, over its
+    // checked name, accepts this token. If it can't be reached, ignore it.
+    try {
+      hello = await client.tryMachine({
+        id: "invite",
+        url,
+        token: invite.token,
+        routes: wss,
+      });
+      iroh = offered;
+    } catch {
+      iroh = undefined;
+    }
+  }
+  const routed = (routes) =>
+    iroh ? withInviteRoutes(routes, { routes: [iroh] }) : routes;
   // An iroh route goes first, so the machine is tried (and kept) over iroh.
-  const hello = await client.tryMachine(
+  hello ??= await client.tryMachine(
     current
-      ? { ...current, routes: withInviteRoutes(current.routes, invite) }
-      : {
-          id: "invite",
-          url,
-          token: invite.token,
-          routes: withInviteRoutes([{ type: "wss", url }], invite),
-        },
+      ? { ...current, routes: routed(current.routes) }
+      : { id: "invite", url, token: invite.token, routes: routed(wss) },
   );
   if (current) {
-    if (invite.routes)
-      updateRemoteMachine(current.id, {
-        routes: withInviteRoutes(current.routes, invite),
-      });
+    if (iroh)
+      updateRemoteMachine(current.id, { routes: routed(current.routes) });
     await client.reconnect(current.id);
-  } else {
-    const renewed = machines.find(
-      (m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url),
-    );
-    if (renewed)
-      updateRemoteMachine(renewed.id, {
-        token: invite.token,
-        ...(invite.routes
-          ? { routes: withInviteRoutes(renewed.routes, invite) }
-          : {}),
-      });
-    else
-      addRemoteMachine({
-        url,
-        ...(invite.routes ? { routes: invite.routes } : {}),
-        token: invite.token,
-        role: hello?.role === "admin" ? "admin" : "guest",
-        machineId: hello?.machineId,
-        host: hello?.host,
-        platform: hello?.platform,
-        capabilities: hello?.capabilities,
-      });
-  }
+  } else if (renewed)
+    updateRemoteMachine(renewed.id, {
+      token: invite.token,
+      ...(iroh ? { routes: routed(renewed.routes) } : {}),
+    });
+  else
+    addRemoteMachine({
+      url,
+      ...(iroh ? { routes: routed(wss) } : {}),
+      token: invite.token,
+      role: hello?.role === "admin" ? "admin" : "guest",
+      machineId: hello?.machineId,
+      host: hello?.host,
+      platform: hello?.platform,
+      capabilities: hello?.capabilities,
+    });
   if (messageId) setInviteDecision(messageId, "accepted");
-  return { hello };
+  // A new machine reached over the invite's own node: its name is unchecked.
+  return {
+    hello,
+    name: connectedMachineName(invite, hello, saved ? undefined : iroh),
+  };
 }
 
 function findChannel(session, channelId) {
@@ -551,7 +589,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       setBusy(true);
       setError("");
       try {
-        const { hello } = await acceptInvite(
+        const { hello, name } = await acceptInvite(
           client,
           active.invite,
           active.messageId,
@@ -560,7 +598,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           prev.filter((item) => item.messageId !== active.messageId),
         );
         setConnected({
-          host: active.invite.host,
+          host: name,
           label: hello?.label || active.invite.label || "",
         });
       } catch (e) {
@@ -765,9 +803,9 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       setError("");
       setOkNote("");
       try {
-        const { hello } = await acceptInvite(client, invite, message.id);
+        const { hello, name } = await acceptInvite(client, invite, message.id);
         setOkNote(
-          `Connected to ${invite.host}${hello?.label ? ` as ${hello.label}` : ""}. Create agents in Agents → New agent.`,
+          `Connected to ${name}${hello?.label ? ` as ${hello.label}` : ""}. Create agents in Agents → New agent.`,
         );
       } catch (e) {
         setError(String(e?.message ?? e));

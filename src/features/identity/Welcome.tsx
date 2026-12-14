@@ -29,6 +29,10 @@ import type {
 } from "../communities/invite-intent";
 import { parsePastedInvite } from "../communities/invite-link";
 import {
+  offerInviteIrohRoute,
+  sameRelay,
+} from "../communities/invite-iroh-route";
+import {
   type Admission,
   admitCommunity,
   CLAIM_REFUSALS,
@@ -436,6 +440,10 @@ export function Welcome({
   // gate lifts (`enterApp`), as the deep-link owner's held link did before
   // first run took it.
   const appLink = useRef<JoinRequest | undefined>(undefined);
+  /** The private iroh route of the link taken, offered only once it's joined. */
+  const linkRoute = useRef<{ community: string; iroh: string } | undefined>(
+    undefined,
+  );
   // Whether `finding` came from an OS link first run took, before sign-in or
   // after setup, rather than a typed address: every way back that holds a
   // link (`leaveFor`) keeps it either way.
@@ -505,6 +513,9 @@ export function Welcome({
    */
   const takeLink = useCallback((link: JoinRequest, ask: boolean) => {
     fromLink.current = true;
+    linkRoute.current = link.iroh
+      ? { community: link.community, iroh: link.iroh }
+      : undefined;
     appLink.current = undefined;
     setFinding(link.community);
     setInviteCode(link.code);
@@ -519,6 +530,7 @@ export function Welcome({
    */
   const dropHeldLink = useCallback(() => {
     appLink.current = undefined;
+    linkRoute.current = undefined;
     fromLink.current = false;
     setFinding(undefined);
     setInvited(undefined);
@@ -1022,12 +1034,21 @@ export function Welcome({
   const enterApp = () => {
     const current = identity.snapshot();
     setLeftSetup(false);
+    const route = linkRoute.current;
     const link = handoff.current
-      ? { community: handoff.current, code: inviteCode }
+      ? {
+          community: handoff.current,
+          code: inviteCode,
+          // The link's route goes on with it, still offered only on Join.
+          ...(route && sameRelay(route.community, handoff.current)
+            ? { iroh: route.iroh }
+            : {}),
+        }
       : appLink.current;
     if (link && current.status === "ready") invites.open(link, current.viewer);
     handoff.current = undefined;
     appLink.current = undefined;
+    linkRoute.current = undefined;
     heldEntry.current = undefined;
     fromLink.current = false;
     setFinding(undefined);
@@ -1352,6 +1373,10 @@ export function Welcome({
         : unreachable();
     }
     if (!admission) return;
+    // Joining the link's community accepts its private route too.
+    const route = linkRoute.current;
+    if (route && sameRelay(route.community, found.url))
+      offerInviteIrohRoute(found.url, route.iroh);
     const step = { found, read: admission.found, admission };
     // Existing relay profiles are preserved; only a missing profile needs setup.
     if (!admission.found.exists) return setProfileStep(step);

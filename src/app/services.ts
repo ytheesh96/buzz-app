@@ -59,6 +59,11 @@ import type {
   JoinVisitState,
 } from "../features/communities/invite-intent";
 import {
+  askIrohRouteChange,
+  offerInviteIrohRoute,
+  sameRelay,
+} from "../features/communities/invite-iroh-route";
+import {
   joinBeneath,
   withoutJoin,
   type OpenTarget,
@@ -239,9 +244,17 @@ export function createServices() {
   const inviteIntent = createInviteIntent();
   // Every visit of one opening carries its token: the opening's in-memory
   // state, retirement and completion follow it, not the address it started on.
-  const openJoin = (viewer: string, state: JoinVisitState) => {
+  // An opening's private iroh route (from its invite), offered only when its
+  // join finishes for that community; Close and a cancelled opening drop it.
+  const joinRoutes = new Map<string, { community: string; iroh: string }>();
+  const openJoin = (viewer: string, state: JoinVisitState, iroh?: string) => {
     const visit = crypto.randomUUID();
     inviteIntent.set(visit, state);
+    if (iroh && state.community) {
+      joinRoutes.set(visit, { community: state.community, iroh });
+      while (joinRoutes.size > 8)
+        joinRoutes.delete(joinRoutes.keys().next().value as string);
+    }
     const target: OpenTarget = {
       ...joinBeneath(navigation.snapshot().entry.target),
       join: {
@@ -253,8 +266,10 @@ export function createServices() {
     void navigation.open(target).then((result) => {
       // A refused or cancelled opening keeps no code. A superseded one may
       // still stand in history (Back landed first), so it keeps its state.
-      if (result.status === "failed" || result.status === "cancelled")
+      if (result.status === "failed" || result.status === "cancelled") {
         inviteIntent.delete((key) => key === visit);
+        joinRoutes.delete(visit);
+      }
     });
   };
   const invites = {
@@ -291,20 +306,26 @@ export function createServices() {
     // The join dialog is a visit over the current one, so Back closes it and
     // Forward reopens it. With no code to claim, an existing membership just
     // opens its community; so does a fresh invite carrying a private iroh
-    // route, whose route was saved when the link was read (no re-join).
+    // route, which asks before saving that route (no re-join).
     open(invite: JoinRequest, viewer: string) {
       const { memberships } = communities.snapshot();
       const id = resolveCommunity(invite.community).id;
       const saved = memberships.some((m) => m.id === id);
       if (!saved || (invite.code && !invite.iroh)) {
-        openJoin(viewer, {
+        openJoin(
           viewer,
-          community: resolveCommunity(invite.community).url,
-          code: invite.code,
-          connect: invite.submitted === true,
-        });
+          {
+            viewer,
+            community: resolveCommunity(invite.community).url,
+            code: invite.code,
+            connect: invite.submitted === true,
+          },
+          invite.iroh,
+        );
         return;
       }
+      if (invite.iroh)
+        void askIrohRouteChange(resolveCommunity(id).url, invite.iroh);
       // Select now, not in the navigation effect, so a link read in the
       // meantime is not discarded as a community switch.
       communities.select(id);
@@ -325,6 +346,7 @@ export function createServices() {
       const join = target.join;
       if (!join) return;
       inviteIntent.delete((visit) => visit === join.visit);
+      joinRoutes.delete(join.visit);
       navigation.dismiss(
         (visit) => visit.join?.visit === join.visit,
         withoutJoin(target),
@@ -337,6 +359,11 @@ export function createServices() {
     complete(target: OpenTarget, joined: string | undefined) {
       const join = target.join;
       if (!join) return;
+      // The person joined: the invite's route applies, to its own community.
+      const route = joinRoutes.get(join.visit);
+      joinRoutes.delete(join.visit);
+      if (joined && route && sameRelay(route.community, joined))
+        offerInviteIrohRoute(joined, route.iroh);
       // What each opening offers now: its edited address, else its original.
       const offers = (visit: string, community?: string) =>
         !!joined &&
@@ -373,6 +400,14 @@ export function createServices() {
       }
       for (const visit of joinVisits.values()) before.delete(visit);
       if (before.size) inviteIntent.delete((visit) => before.has(visit));
+      // A finished join retires its visit just before it completes (in the
+      // same task), so its route goes a moment later.
+      if (before.size)
+        queueMicrotask(() => {
+          const live = new Set(joinVisits.values());
+          for (const visit of before)
+            if (!live.has(visit)) joinRoutes.delete(visit);
+        });
     }),
   );
   // Codes are the viewer's: another identity never inherits them.
@@ -382,6 +417,7 @@ export function createServices() {
     if (viewer === inviteViewer) return;
     inviteViewer = viewer;
     inviteIntent.delete((_visit, state) => state?.viewer !== viewer);
+    joinRoutes.clear();
   });
   // A community the account just created is joined as an address the person
   // already chose: the join dialog opens on it and connects at once.

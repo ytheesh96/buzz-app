@@ -1,8 +1,5 @@
 import { enteredRelayOrigin, resolveCommunity } from "./destination";
-import {
-  offerInviteIrohRoute,
-  readIrohEndpointAddr,
-} from "./invite-iroh-route";
+import { readIrohEndpointAddr } from "./invite-iroh-route";
 
 export type InviteLink = Readonly<{
   community: string;
@@ -49,9 +46,11 @@ export function parseInviteLink(input: string): InviteLink | null {
       return null;
     const iroh = url.searchParams.getAll("iroh");
     const route = iroh.length === 1 ? readIrohEndpointAddr(iroh[0]) : undefined;
-    if (!route) return { community, code: codes[0] };
-    offerInviteIrohRoute(community, route);
-    return { community, code: codes[0], iroh: route };
+    // Reading saves nothing: the route is offered only when the person
+    // accepts the join, or confirms it for a community saved already.
+    return route
+      ? { community, code: codes[0], iroh: route }
+      : { community, code: codes[0] };
   } catch {
     return null;
   }
