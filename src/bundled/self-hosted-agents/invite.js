@@ -7,6 +7,7 @@ import {
   remoteMachinesSnapshot,
   updateRemoteMachine,
 } from "../../features/agents/remote-machines";
+import { irohEndpointNodeId } from "../../features/communities/invite-iroh-route";
 
 export const INVITE_FENCE = "buzz-host-invite";
 export const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
@@ -96,6 +97,35 @@ export function normalizeWsUrl(raw) {
   }
 }
 
+/**
+ * The invite's optional `routes` ([{type:"iroh", endpointAddr}, {type:"wss",
+ * url}], best first) as machine routes: the first well-formed iroh route, then
+ * `url` as the wss route. Empty without a usable iroh route, so an invite
+ * without one (or an old one) reads exactly as before. A malformed route is
+ * dropped, never the invite.
+ */
+export function parseInviteRoutes(raw, url) {
+  if (!Array.isArray(raw)) return [];
+  for (const route of raw.slice(0, 8)) {
+    if (!route || typeof route !== "object" || route.type !== "iroh") continue;
+    const endpointAddr =
+      typeof route.endpointAddr === "string" ? route.endpointAddr.trim() : "";
+    const nodeId = irohEndpointNodeId(endpointAddr);
+    if (!nodeId) continue;
+    // A stated node id must be the one the address carries.
+    if (
+      route.nodeId !== undefined &&
+      String(route.nodeId).trim().toLowerCase() !== nodeId
+    )
+      continue;
+    return [
+      { type: "iroh", nodeId, endpointAddr },
+      { type: "wss", url },
+    ];
+  }
+  return [];
+}
+
 export function parseInviteMessage(content) {
   if (typeof content !== "string" || !content.includes(INVITE_FENCE))
     return null;
@@ -128,6 +158,7 @@ export function parseInviteMessage(content) {
   const label =
     typeof data.label === "string" ? data.label.trim().slice(0, 80) : "";
   const host = extractHost(url);
+  const routes = parseInviteRoutes(data.routes, url);
   return {
     v: 1,
     url,
@@ -135,7 +166,21 @@ export function parseInviteMessage(content) {
     host,
     ...(label ? { label } : {}),
     ...(ownerPubkey ? { ownerPubkey } : {}),
+    ...(routes.length ? { routes } : {}),
   };
+}
+
+/** `routes` with the invite's iroh route first, replacing a saved route to the
+ * same node (the invite's address is the fresh one). */
+function withInviteRoutes(routes, invite) {
+  const iroh = invite.routes?.find((route) => route.type === "iroh");
+  if (!iroh) return routes;
+  return [
+    iroh,
+    ...routes.filter(
+      (route) => !(route.type === "iroh" && route.nodeId === iroh.nodeId),
+    ),
+  ];
 }
 
 export function isOneToOneDm(channel) {
@@ -187,24 +232,38 @@ export async function acceptInvite(client, invite, messageId) {
   const url = normalizeWsUrl(invite.url);
   const machines = remoteMachinesSnapshot();
   const current = configuredMachine(invite, machines);
+  // An iroh route goes first, so the machine is tried (and kept) over iroh.
   const hello = await client.tryMachine(
-    current ?? {
-      id: "invite",
-      url,
-      token: invite.token,
-      routes: [{ type: "wss", url }],
-    },
+    current
+      ? { ...current, routes: withInviteRoutes(current.routes, invite) }
+      : {
+          id: "invite",
+          url,
+          token: invite.token,
+          routes: withInviteRoutes([{ type: "wss", url }], invite),
+        },
   );
   if (current) {
+    if (invite.routes)
+      updateRemoteMachine(current.id, {
+        routes: withInviteRoutes(current.routes, invite),
+      });
     await client.reconnect(current.id);
   } else {
     const renewed = machines.find(
       (m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url),
     );
-    if (renewed) updateRemoteMachine(renewed.id, { token: invite.token });
+    if (renewed)
+      updateRemoteMachine(renewed.id, {
+        token: invite.token,
+        ...(invite.routes
+          ? { routes: withInviteRoutes(renewed.routes, invite) }
+          : {}),
+      });
     else
       addRemoteMachine({
         url,
+        ...(invite.routes ? { routes: invite.routes } : {}),
         token: invite.token,
         role: hello?.role === "admin" ? "admin" : "guest",
         machineId: hello?.machineId,
