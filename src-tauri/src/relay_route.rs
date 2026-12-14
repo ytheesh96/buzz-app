@@ -9,16 +9,24 @@
 //! and certificate check all stay on the relay's name, so NIP-42, NIP-98 and
 //! Blossom auth see exactly what they see today.
 //!
-//! When the gateway can't be reached, the host resolves through DNS as before
-//! (and is retried over iroh after [`RETRY_AFTER`]). A host without a route
-//! never touches iroh.
+//! When the gateway can't be reached within [`DIAL_TIMEOUT`] (waiting behind
+//! another dial included), or a connection through it ends before the relay
+//! answers (the gateway is up but can't reach the relay), the host resolves
+//! through DNS as before and is retried over iroh after [`RETRY_AFTER`]. A
+//! connection that fails that way is not retried; the next one falls back. A
+//! host without a route never touches iroh.
+//!
+//! With `HTTPS_PROXY` (or `ALL_PROXY`) set, reqwest connects to the proxy and
+//! never resolves the relay host itself, so routes are bypassed for HTTP.
 //!
 //! Every connection to a routed host logs which way it went, on stderr with a
 //! `[relay-route]` prefix: `via iroh` (and the iroh path) or `via DNS` (and
 //! why). Hosts without a route log nothing.
 //!
 //! Without a UI, a route can be set at launch with `BUZZ_RELAY_IROH_ROUTES`
-//! (see [`ENV`]); it isn't saved and wins over the saved route.
+//! (see [`ENV`]); it isn't saved and wins over the saved route. From the page,
+//! `relay_iroh_route_set` only routes a community saved in Buzz, so a script
+//! can't send another site's traffic through a gateway of its choosing.
 //!
 //! Routes cover the relay's default HTTPS port, the only one a community
 //! origin uses. reqwest's resolver hook doesn't see the port, so a URL with an
@@ -87,7 +95,7 @@ struct Host {
 
 #[derive(Default)]
 struct State {
-    tunnel: Option<RawTunnel>,
+    tunnel: Option<Arc<RawTunnel>>,
     retry_at: Option<Instant>,
 }
 
@@ -269,50 +277,83 @@ impl Routes {
 
     /// The loopback address that carries `name:port` over iroh, or `None` to
     /// connect as usual: no route, another port, or the gateway unreachable.
+    /// The host's state is only held to pick the tunnel, never across a dial,
+    /// so other requests to the host don't queue behind one.
     async fn tunnel(&self, name: &str, port: u16) -> Option<SocketAddr> {
         if port != self.port {
             return None;
         }
         let host = self.hosts.lock().unwrap().get(&normalize(name))?.clone();
-        let mut state = host.state.lock().await;
-        if let Some(wait) = state
-            .retry_at
-            .and_then(|at| at.checked_duration_since(Instant::now()))
-        {
-            eprintln!(
-                "{LOG} {name}: connection via DNS (iroh retried in {}s)",
-                wait.as_secs() + 1
-            );
-            return None;
-        }
-        let dialed = async {
-            if state.tunnel.is_none() {
-                let endpoint = self.endpoint().await?;
-                state.tunnel =
-                    Some(RawTunnel::start(endpoint, host.addr.clone(), host.alpn).await?);
-            }
-            let tunnel = state.tunnel.as_ref().expect("started above");
-            tunnel.connect(self.dial_timeout).await?;
-            Ok::<_, String>((tunnel.local_addr(), tunnel.path()))
-        }
-        .await;
-        match dialed {
-            Ok((local, path)) => {
+        let tunnel = {
+            let mut state = host.state.lock().await;
+            if let Some(wait) = state
+                .retry_at
+                .and_then(|at| at.checked_duration_since(Instant::now()))
+            {
                 eprintln!(
-                    "{LOG} {name}: connection via iroh (gateway {}, {path})",
-                    host.route.node_id()
+                    "{LOG} {name}: connection via DNS (iroh retried in {}s)",
+                    wait.as_secs() + 1
                 );
-                state.retry_at = None;
-                Some(local)
+                return None;
+            }
+            if state.tunnel.is_none() {
+                let started = async {
+                    let endpoint = self.endpoint().await?;
+                    RawTunnel::start(endpoint, host.addr.clone(), host.alpn, self.dial_timeout)
+                        .await
+                }
+                .await;
+                match started {
+                    Ok(tunnel) => state.tunnel = Some(Arc::new(tunnel)),
+                    Err(error) => {
+                        drop(state);
+                        self.back_off(&host, name, &error).await;
+                        return None;
+                    }
+                }
+            }
+            state.tunnel.clone().expect("started above")
+        };
+        let checked = match tunnel.take_failure() {
+            Some(failure) => Err(failure),
+            None => tunnel.connect().await,
+        };
+        match checked {
+            Ok(()) => {
+                eprintln!(
+                    "{LOG} {name}: connection via iroh (gateway {}, {})",
+                    host.route.node_id(),
+                    tunnel.path()
+                );
+                Some(tunnel.local_addr())
             }
             Err(error) => {
-                eprintln!(
-                    "{LOG} {name}: connection via DNS (iroh failed: {error}; retried in {}s)",
-                    RETRY_AFTER.as_secs()
-                );
-                state.retry_at = Some(Instant::now() + RETRY_AFTER);
+                self.back_off(&host, name, &error).await;
                 None
             }
+        }
+    }
+
+    /// Sends `host` through DNS for [`RETRY_AFTER`].
+    async fn back_off(&self, host: &Host, name: &str, error: &str) {
+        let mut state = host.state.lock().await;
+        eprintln!(
+            "{LOG} {name}: connection via DNS (iroh failed: {error}; retried in {}s)",
+            RETRY_AFTER.as_secs()
+        );
+        state.retry_at = Some(Instant::now() + RETRY_AFTER);
+        // Already acted on: the retry starts clean.
+        if let Some(tunnel) = &state.tunnel {
+            tunnel.take_failure();
+        }
+    }
+
+    /// Marks `name` failed after a connection through its tunnel failed before
+    /// the relay answered.
+    async fn failed(&self, name: &str, error: &str) {
+        let host = self.hosts.lock().unwrap().get(&normalize(name)).cloned();
+        if let Some(host) = host {
+            self.back_off(&host, name, error).await;
         }
     }
 
@@ -350,13 +391,26 @@ impl Routes {
             )
             .await;
         };
+        let name = uri.host().unwrap_or_default().to_owned();
         // The request keeps its URL: Host, SNI and the certificate check stay
         // on the relay's name.
-        let socket = TcpStream::connect(local).await?;
-        if disable_nagle {
-            socket.set_nodelay(true)?;
+        let connected = async {
+            let socket = TcpStream::connect(local).await?;
+            if disable_nagle {
+                socket.set_nodelay(true)?;
+            }
+            tokio_tungstenite::client_async_tls_with_config(request, socket, config, connector)
+                .await
         }
-        tokio_tungstenite::client_async_tls_with_config(request, socket, config, connector).await
+        .await;
+        if let Err(error) = &connected {
+            // An HTTP answer came from the relay; anything else (TLS, an early
+            // EOF, a broken handshake) means the route didn't reach it.
+            if !matches!(error, tungstenite::Error::Http(_)) {
+                self.failed(&name, &error.to_string()).await;
+            }
+        }
+        connected
     }
 }
 
@@ -394,6 +448,20 @@ impl Route {
 
 fn normalize(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Fails unless `origin` names one of `communities` (community URLs, as the
+/// page reports them), so a route can't be set for any other host.
+fn saved_community(origin: &str, communities: &[String]) -> Result<(), String> {
+    let name = origin_host(origin)?;
+    if communities
+        .iter()
+        .any(|community| origin_host(community).is_ok_and(|saved| saved == name))
+    {
+        Ok(())
+    } else {
+        Err("A relay route needs a community saved in Buzz.".into())
+    }
 }
 
 /// The relay host a route is for: a community origin on the default port.
@@ -470,13 +538,18 @@ pub(crate) fn relay_iroh_route(community: String) -> Result<Option<Route>, Strin
 }
 
 /// Sets the community's iroh route (a gateway's base64url `EndpointAddr`), or
-/// removes it when `endpoint_addr` is absent.
+/// removes it when `endpoint_addr` is absent. Only a community saved in Buzz
+/// can get a route.
 #[tauri::command]
 pub(crate) fn relay_iroh_route_set(
+    credentials: tauri::State<'_, crate::credential_service::CredentialService>,
     community: String,
     endpoint_addr: Option<String>,
     alpn: Option<String>,
 ) -> Result<Option<Route>, String> {
+    if endpoint_addr.is_some() {
+        saved_community(&community, &credentials.saved_communities())?;
+    }
     Routes::global().set(&community, endpoint_addr.as_deref(), alpn.as_deref())
 }
 

@@ -1306,13 +1306,13 @@ pub fn run() {
                     eprintln!("Could not prepare the media menu: {error}");
                 }
             }
+            if let Ok(app_data) = app.path().app_data_dir() {
+                relay_route::load(&app_data);
+            }
             // Only app-owned storage is created; a development build keeps its agents
             // in the installed app's (`legacy_identifier::agents`). Preview uses the
             // OS-resolved legacy parent, never a browser-supplied path or a
             // different environment source.
-            if let Ok(app_data) = app.path().app_data_dir() {
-                relay_route::load(&app_data);
-            }
             let paths = (|| {
                 let app_data = app
                     .path()

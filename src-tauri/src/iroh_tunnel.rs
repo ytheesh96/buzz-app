@@ -479,6 +479,22 @@ struct RawShared {
     addr: EndpointAddr,
     alpn: Vec<u8>,
     connection: ConnectionSlot,
+    /// Bounds every dial, the pooled redials of in-flight streams included,
+    /// so [`RawTunnel::connect`] never waits behind a slow one for long.
+    dial_timeout: Duration,
+    /// Why a stream last ended before the gateway sent anything back, such as
+    /// a gateway that is up but can't reach what it forwards to.
+    failure: Mutex<Option<String>>,
+}
+
+impl RawShared {
+    fn fail(&self, reason: String) {
+        eprintln!("Iroh raw tunnel stream failed: {reason}");
+        self.failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(reason);
+    }
 }
 
 /// Raw-stream mode: a loopback TCP port whose every connection is piped,
@@ -505,6 +521,7 @@ impl RawTunnel {
         endpoint: Endpoint,
         addr: EndpointAddr,
         alpn: &[u8],
+        dial_timeout: Duration,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -518,6 +535,8 @@ impl RawTunnel {
             addr,
             alpn: alpn.to_vec(),
             connection: ConnectionSlot::default(),
+            dial_timeout,
+            failure: Mutex::default(),
         });
         let accept = tokio::spawn(raw_accept_loop(listener, shared.clone()));
         Ok(Self {
@@ -552,20 +571,74 @@ impl RawTunnel {
         }
     }
 
-    /// Makes sure a live connection is pooled, dialing within `dial_timeout`
-    /// if needed, so a caller can fall back before handing out the port.
-    pub(crate) async fn connect(&self, dial_timeout: Duration) -> Result<(), String> {
+    /// Makes sure a live connection is pooled, dialing if needed, so a caller
+    /// can fall back before handing out the port. Waiting for a dial already
+    /// in progress counts against the same timeout.
+    pub(crate) async fn connect(&self) -> Result<(), String> {
         let shared = &self.shared;
-        let mut slot = shared.connection.lock().await;
-        pooled(
-            &shared.endpoint,
-            &shared.addr,
-            &shared.alpn,
-            &mut slot,
-            dial_timeout,
-        )
+        tokio::time::timeout(shared.dial_timeout, async {
+            let mut slot = shared.connection.lock().await;
+            pooled(
+                &shared.endpoint,
+                &shared.addr,
+                &shared.alpn,
+                &mut slot,
+                shared.dial_timeout,
+            )
+            .await
+        })
         .await
+        .map_err(|_| "Timed out connecting over Iroh".to_owned())?
         .map(drop)
+    }
+
+    /// Takes the reason a stream last failed before the gateway answered, if
+    /// one did since the last call.
+    pub(crate) fn take_failure(&self) -> Option<String> {
+        self.shared
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// The gateway side of a raw stream: marks the tunnel failed when it ends
+/// before sending a byte.
+struct Answered<R> {
+    inner: R,
+    answered: bool,
+    shared: Arc<RawShared>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Answered<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if !self.answered {
+            match &polled {
+                std::task::Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                    self.answered = true;
+                }
+                std::task::Poll::Ready(Ok(())) => {
+                    self.answered = true;
+                    self.shared
+                        .fail("the gateway closed the stream without answering".into());
+                }
+                std::task::Poll::Ready(Err(error)) => {
+                    self.answered = true;
+                    self.shared.fail(format!(
+                        "the gateway stream failed before answering: {error}"
+                    ));
+                }
+                std::task::Poll::Pending => {}
+            }
+        }
+        polled
     }
 }
 
@@ -585,17 +658,31 @@ async fn raw_accept_loop(listener: TcpListener, shared: Arc<RawShared>) {
 
 async fn raw_serve(mut socket: TcpStream, shared: Arc<RawShared>) {
     let _ = socket.set_nodelay(true);
-    let Ok((send, recv)) = open_pooled(
+    // Only a client that sends something gets a stream, so a connection
+    // opened and closed unused never counts as a gateway failure.
+    if !matches!(socket.peek(&mut [0]).await, Ok(1..)) {
+        return;
+    }
+    let (send, recv) = match open_pooled(
         &shared.endpoint,
         &shared.addr,
         &shared.alpn,
         &shared.connection,
-        DIAL_TIMEOUT,
+        shared.dial_timeout,
     )
     .await
-    .inspect_err(|error| eprintln!("Iroh raw tunnel stream failed: {error}")) else {
-        // The client sees a closed connection, as for a refused TCP dial.
-        return;
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            shared.fail(error);
+            // The client sees a closed connection, as for a refused TCP dial.
+            return;
+        }
+    };
+    let recv = Answered {
+        inner: recv,
+        answered: false,
+        shared: shared.clone(),
     };
     let mut remote = tokio::io::join(recv, send);
     let _ = tokio::io::copy_bidirectional(&mut socket, &mut remote).await;
