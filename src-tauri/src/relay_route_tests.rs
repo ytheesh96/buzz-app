@@ -248,6 +248,13 @@ async fn a_routed_host_goes_through_the_gateway_with_its_own_name() {
     let (sni, head) = seen.recv().await.unwrap();
     assert_eq!(sni.as_deref(), Some(RELAY));
     assert!(head.contains(&format!("\r\nhost: {RELAY}\r\n")), "{head}");
+    assert_eq!(
+        routes.path(&format!("https://{RELAY}")).await.unwrap(),
+        ConnectionPath {
+            routed: true,
+            last: Some(LinkPath::Iroh)
+        }
+    );
 
     // WebSocket: same name, same certificate check, over the pooled connection.
     let (mut socket, _) = routes
@@ -409,6 +416,14 @@ async fn a_gateway_that_cannot_reach_the_relay_falls_back_to_dns() {
     assert_eq!(streams.load(Ordering::SeqCst), 1);
     assert_eq!(http.tunnel(RELAY, ROUTED_PORT).await, None);
     assert_eq!(streams.load(Ordering::SeqCst), 1);
+    // The UI sees the fallback, not just the saved route.
+    assert_eq!(
+        http.path(&format!("wss://{RELAY}/")).await.unwrap(),
+        ConnectionPath {
+            routed: true,
+            last: Some(LinkPath::Dns)
+        }
+    );
 
     // WebSocket: the same, falling back to the DNS server.
     let ws = routes(port);
@@ -493,6 +508,21 @@ async fn hosts_without_a_route_never_touch_iroh() {
     assert_eq!(routes.tunnel("localhost", port).await, None);
     // Nothing started an iroh endpoint.
     assert!(routes.endpoint.get().is_none());
+    // Routed but never used; and a host without a route.
+    let unused = ConnectionPath {
+        routed: true,
+        last: None,
+    };
+    assert_eq!(routes.path(&format!("https://{RELAY}")).await, Ok(unused));
+    let unrouted = ConnectionPath {
+        routed: false,
+        last: None,
+    };
+    assert_eq!(
+        routes.path("https://other.example.org").await,
+        Ok(unrouted)
+    );
+    assert!(routes.path("not a url").await.is_err());
 }
 
 #[test]

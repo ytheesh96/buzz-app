@@ -97,6 +97,27 @@ struct Host {
 struct State {
     tunnel: Option<Arc<RawTunnel>>,
     retry_at: Option<Instant>,
+    /// Which way the host's last connection went, for the status UI.
+    last: Option<LinkPath>,
+}
+
+/// Which way a connection to a routed host went.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LinkPath {
+    /// Through the private iroh route.
+    Iroh,
+    /// Through public DNS, as for a host without a route.
+    Dns,
+}
+
+/// What [`relay_connection_path`] reports for a community.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConnectionPath {
+    /// Whether the relay host has a route (saved or from [`ENV`]).
+    routed: bool,
+    /// The way its last connection went; `None` before one, or without a route.
+    last: Option<LinkPath>,
 }
 
 /// Relay hosts with an iroh route, and their tunnels.
@@ -225,6 +246,23 @@ impl Routes {
             .map(|host| host.route.clone()))
     }
 
+    /// Whether the community origin's host has a route, and which way its
+    /// last connection went.
+    async fn path(&self, origin: &str) -> Result<ConnectionPath, String> {
+        let name = origin_host(origin)?;
+        let host = self.hosts.lock().unwrap().get(&name).cloned();
+        Ok(match host {
+            Some(host) => ConnectionPath {
+                routed: true,
+                last: host.state.lock().await.last,
+            },
+            None => ConnectionPath {
+                routed: false,
+                last: None,
+            },
+        })
+    }
+
     /// Whether the relay at `relay` (a `wss://` or `https://` URL) has a
     /// route, whatever its port or the route's current state. The renderer
     /// can't dial iroh, so such a relay's live socket is always native.
@@ -309,6 +347,7 @@ impl Routes {
                     "{LOG} {name}: connection via DNS (iroh retried in {}s)",
                     wait.as_secs() + 1
                 );
+                state.last = Some(LinkPath::Dns);
                 return None;
             }
             if state.tunnel.is_none() {
@@ -340,6 +379,7 @@ impl Routes {
                     host.route.node_id(),
                     tunnel.path()
                 );
+                host.state.lock().await.last = Some(LinkPath::Iroh);
                 Some(tunnel.local_addr())
             }
             Err(error) => {
@@ -357,6 +397,7 @@ impl Routes {
             RETRY_AFTER.as_secs()
         );
         state.retry_at = Some(Instant::now() + RETRY_AFTER);
+        state.last = Some(LinkPath::Dns);
         // Already acted on: the retry starts clean.
         if let Some(tunnel) = &state.tunnel {
             tunnel.take_failure();
@@ -567,6 +608,14 @@ pub(crate) async fn tunnel(name: &str, port: u16) -> Option<SocketAddr> {
 #[tauri::command]
 pub(crate) fn relay_iroh_route(community: String) -> Result<Option<Route>, String> {
     Routes::global().get(&community)
+}
+
+/// Whether the community's relay has an iroh route and which way its last
+/// connection went (`iroh` or `dns`), so the UI shows the path in use rather
+/// than only whether a route is saved.
+#[tauri::command]
+pub(crate) async fn relay_connection_path(community: String) -> Result<ConnectionPath, String> {
+    Routes::global().path(&community).await
 }
 
 /// Sets the community's iroh route (a gateway's base64url `EndpointAddr`), or

@@ -61,6 +61,7 @@ import {
   useMachineUpdate,
   versionLabel,
 } from "./machine-update";
+import { machineLinkLabel } from "./machine-link";
 import styles from "./MachinesMap.module.css";
 
 export type Navigator = Readonly<{ open(target: OpenTarget): unknown }>;
@@ -351,6 +352,7 @@ export function MachineInspector({
 }) {
   const { agents, agentsError, sharing, update, profiles, nameOf } = view;
   const online = status?.state === "online";
+  const link = machineLinkLabel(machine, status);
   const guest = machine.role === "guest";
   const { sharing: adapter } = useMachineServices();
   const [sharingOpen, setSharingOpen] = useState(false);
@@ -414,6 +416,7 @@ export function MachineInspector({
         <LocalBuzzHostSection title="Hosting" subtitle="" compact />
       ) : (
         <Section title="Connection">
+          {link && <Row label="Connection">{link}</Row>}
           <Row label="Path">{pathLabel(status)}</Row>
           {online && status?.rttMs !== undefined && (
             <Row label="Round trip">{`${status.rttMs} ms`}</Row>

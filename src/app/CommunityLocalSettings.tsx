@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { CommunityDialog } from "../features/communities/CommunityDialog";
+import { CommunityConnectionStatus } from "../features/communities/CommunityConnectionStatus";
 import { CommunityRepositoriesSettings } from "./CommunityRepositoriesSettings";
 import { DefaultLifetimeSettings } from "../features/solo/DefaultLifetimeSettings";
 import { relayPartition } from "../features/relay/partition";
@@ -186,6 +187,7 @@ export function CommunityLocalSettings({
           >
             <Input value={address} readOnly />
           </Field>
+          <CommunityConnectionStatus address={address} />
           {copyError && (
             <p role="alert" className="m-0 text-body-sm text-danger">
               {copyError}

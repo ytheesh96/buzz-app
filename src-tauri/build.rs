@@ -118,6 +118,7 @@ fn main() {
             "iroh_tunnel_path",
             "relay_iroh_route",
             "relay_iroh_route_set",
+            "relay_connection_path",
             "local_buzz_host_status",
             "local_buzz_host_up",
             "local_buzz_host_down",
