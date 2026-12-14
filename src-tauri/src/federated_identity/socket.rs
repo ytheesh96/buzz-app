@@ -106,7 +106,7 @@ pub(crate) async fn relay_socket_connect(
         stop.clone(),
     );
     let result = tokio::select! { _ = stop.cancelled() => Err("Native socket canceled".into()), result = connect => result };
-    let (mut socket, assertion, unsigned, cancel) = match result {
+    let (mut socket, assertion, unsigned, cancel, live) = match result {
         Ok(Some(connection)) => connection,
         result => {
             sockets
@@ -184,6 +184,8 @@ pub(crate) async fn relay_socket_connect(
         }
         // Do not flush queued protected frames after expiry or retirement.
         drop(socket);
+        // The status UI stops reporting this socket's path.
+        drop(live);
         registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -288,12 +290,14 @@ pub(crate) fn relay_socket_close(
 }
 
 /// The socket, its assertion, or the sign-in reason a connection sent without
-/// one to an advertising relay keeps for its whole lifetime.
+/// one to an advertising relay keeps for its whole lifetime, and its
+/// [`crate::relay_route::LiveSocket`], held until the socket drops.
 type Upgraded = (
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     Option<super::assertion::Assertion>,
     Option<&'static str>,
     CancellationToken,
+    crate::relay_route::LiveSocket,
 );
 
 /// NIP-FI's missing-evidence Nostr text: a denial after the upgrade.
@@ -369,7 +373,9 @@ async fn upgrade(
     let config = WebSocketConfig::default()
         .max_message_size(Some(1024 * 1024))
         .max_frame_size(Some(1024 * 1024));
-    let (socket, _) = tokio::select! {
+    // Dropping this future (the caller's stop, the 30 s timeout, a session
+    // change) drops a connected socket's LiveSocket with it.
+    let (socket, _, live) = tokio::select! {
         _ = cancel.cancelled() => return Err("Federated session changed".into()),
         result = tokio::time::timeout(Duration::from_secs(30), crate::relay_route::live_websocket(request, Some(config), false, connector())) => match result.map_err(|_| "Native socket timed out")? {
             Ok(connection) => connection,
@@ -409,7 +415,7 @@ async fn upgrade(
     }
     // Only a connection sent without a token can be refused for missing it.
     let unsigned = unsigned.filter(|_| assertion.is_none());
-    Ok(Some((socket, assertion, unsigned, cancel)))
+    Ok(Some((socket, assertion, unsigned, cancel, live)))
 }
 
 /// Tests' loopback communities use one self-signed root.
@@ -543,7 +549,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let (mut socket, assertion, unsigned, _) = upgrade(
+        let (mut socket, assertion, unsigned, _, _) = upgrade(
             &community.fi,
             &community.host,
             &relay(&community),
@@ -583,7 +589,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let (mut socket, assertion, unsigned, _) = upgrade(
+        let (mut socket, assertion, unsigned, _, _) = upgrade(
             &community.fi,
             &community.host,
             &relay(&community),
@@ -617,7 +623,7 @@ mod tests {
                 .unwrap();
             let _ = relay.next().await;
         });
-        let (mut socket, _, unsigned, _) = upgrade(
+        let (mut socket, _, unsigned, _, _) = upgrade(
             &community.fi,
             &community.host,
             &relay(&community),
@@ -658,7 +664,7 @@ mod tests {
     async fn missing_evidence_text_after_signed_upgrade_is_not_a_sign_in_refusal() {
         let community = community(true).await;
         let server = community.serve_socket(|_| async {});
-        let (_, assertion, unsigned, _) = upgrade(
+        let (_, assertion, unsigned, _, _) = upgrade(
             &community.fi,
             &community.host,
             &relay(&community),
