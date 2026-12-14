@@ -209,30 +209,68 @@ const machineHasUrl = (machine, url) =>
     ...machine.routes.filter((r) => r?.type === "wss").map((r) => r.url),
   ].some((u) => normalizeWsUrl(u) === url);
 
-/** The saved machine this invite already connects to, or undefined. */
+const irohNodes = (routes) =>
+  (routes ?? []).filter((r) => r?.type === "iroh").map((r) => r.nodeId);
+
+const offeredIroh = (invite) =>
+  invite?.routes?.find((route) => route.type === "iroh");
+
+/** The saved machine added over this node's iroh route alone (unverified), if any. */
+const unverifiedForNode = (machines, nodeId) =>
+  nodeId
+    ? machines.find((m) => m.unverified && irohNodes(m.routes).includes(nodeId))
+    : undefined;
+
+/**
+ * The saved machine this invite already connects to, or undefined. A machine
+ * added over an unchecked iroh route has no address of its own: it matches
+ * only an invite with its token and node, never by the URL it claimed.
+ */
 export function configuredMachine(invite, machines = remoteMachinesSnapshot()) {
   if (!invite) return undefined;
   const url = normalizeWsUrl(invite.url);
+  const node = offeredIroh(invite)?.nodeId;
   return machines.find(
-    (m) => m.token === invite.token && machineHasUrl(m, url),
+    (m) =>
+      m.token === invite.token &&
+      (m.unverified
+        ? Boolean(node) && irohNodes(m.routes).includes(node)
+        : machineHasUrl(m, url)),
   );
 }
 
 export const isAlreadyConfigured = (invite, machines) =>
   Boolean(configuredMachine(invite, machines));
 
-const irohNodes = (routes) =>
-  (routes ?? []).filter((r) => r?.type === "iroh").map((r) => r.nodeId);
+/** The iroh node id a machine's `hello` names (newer buzz-host), or undefined. */
+export function helloIrohNodeId(hello) {
+  const id = typeof hello?.irohNodeId === "string" ? hello.irohNodeId : "";
+  return HEX64.test(id) ? id.toLowerCase() : undefined;
+}
+
+const nodeLabel = (iroh) => `node ${iroh.nodeId.slice(0, 8)}…`;
+
+/** The saved name of a machine only an unchecked iroh route vouches for. */
+export const unverifiedMachineName = (iroh) =>
+  `Unverified machine (${nodeLabel(iroh)})`;
 
 /**
  * What to call a machine just connected: its address when that name was
- * checked, else (an iroh route answers for any name the invite claims) its
- * own name and node id, "via private link".
+ * checked, else (an iroh route answers for any name the invite claims) an
+ * unverified machine by node id, "via private link", with the name it gives
+ * itself only as its claim.
  */
 export function connectedMachineName(invite, hello, iroh) {
   if (!iroh) return invite.host;
-  const name = hello?.host || invite.label || "a machine";
-  return `${name} (node ${iroh.nodeId.slice(0, 8)}…, via private link)`;
+  const says = hello?.host ? ` — says it is “${hello.host}”` : "";
+  return `Unverified machine (${nodeLabel(iroh)}, via private link)${says}`;
+}
+
+/** `routes` without iroh routes to nodes other than `pin`, with `fresh` (an
+ * address for `pin`) first. */
+function pinnedRoutes(routes, pin, fresh) {
+  const kept = routes.filter((r) => r.type !== "iroh" || r.nodeId === pin);
+  return fresh ? withInviteRoutes(kept, { routes: [fresh] }) : kept;
 }
 
 /**
@@ -242,10 +280,13 @@ export function connectedMachineName(invite, hello, iroh) {
  * as it is. A failure saves nothing.
  *
  * An invite's iroh route has no TLS name check: whoever holds that node
- * answers. So a machine already saved takes it only for its saved node (a
- * fresh address), or once the machine at the invite's TLS-checked wss URL
- * accepted the invite's token; otherwise the route is ignored and the invite
- * renews over wss as before. `name` is what to call the machine.
+ * answers. So the invite is checked over its TLS-checked wss URL first, and
+ * an iroh route is kept only for the node that `hello` names (`irohNodeId`),
+ * and only once it was dialled; that node is pinned on the machine, and every
+ * saved route to another node is dropped. When the wss URL can't be reached:
+ * a saved machine uses only its pinned node, and a new machine is saved as
+ * its own unverified entry, keyed by node id, never by the URL it claims.
+ * `name` is what to call the machine.
  */
 export async function acceptInvite(client, invite, messageId) {
   if (!invite) throw new Error("Invalid invite.");
@@ -253,65 +294,144 @@ export async function acceptInvite(client, invite, messageId) {
   const wss = [{ type: "wss", url }];
   const machines = remoteMachinesSnapshot();
   const current = configuredMachine(invite, machines);
+  const offered = offeredIroh(invite);
+  // A saved machine at this address whose guest access the invite renews.
   const renewed = current
     ? undefined
-    : machines.find((m) => TOKEN_RE.test(m.token) && machineHasUrl(m, url));
-  const saved = current ?? renewed;
-  const offered = invite.routes?.find((route) => route.type === "iroh");
-  let iroh =
-    offered && (!saved || irohNodes(saved.routes).includes(offered.nodeId))
-      ? offered
-      : undefined;
+    : machines.find(
+        (m) => !m.unverified && TOKEN_RE.test(m.token) && machineHasUrl(m, url),
+      );
+  const saved = current?.unverified ? undefined : (current ?? renewed);
+  const done = (hello, name) => {
+    if (messageId) setInviteDecision(messageId, "accepted");
+    return { hello, name };
+  };
+
   let hello;
-  if (offered && !iroh) {
-    // Another node for a saved machine: only if the real machine, over its
-    // checked name, accepts this token. If it can't be reached, ignore it.
-    try {
-      hello = await client.tryMachine({
-        id: "invite",
+  let wssError;
+  try {
+    hello = await client.tryMachine({
+      id: "invite",
+      url,
+      token: invite.token,
+      routes: wss,
+    });
+  } catch (error) {
+    wssError = error;
+  }
+
+  if (hello) {
+    // Checked: the real machine named its own node (or none, on older hosts).
+    const pin = helloIrohNodeId(hello);
+    let fresh;
+    if (offered && offered.nodeId === pin) {
+      try {
+        await client.tryMachine({
+          id: "invite",
+          url: "",
+          token: invite.token,
+          routes: [offered],
+        });
+        fresh = offered;
+      } catch {
+        // Not reachable now: keep the machine on wss rather than save a dead route.
+      }
+    }
+    const pinned = { pinnedIrohNodeId: pin };
+    // A machine first added over that same node, unverified, is this one.
+    const upgrade = saved ? undefined : unverifiedForNode(machines, pin);
+    if (saved) {
+      updateRemoteMachine(saved.id, {
+        ...(saved === renewed ? { token: invite.token } : {}),
+        routes: pinnedRoutes(saved.routes, pin, fresh),
+        ...pinned,
+      });
+      if (saved === current) await client.reconnect(current.id);
+    } else if (upgrade) {
+      updateRemoteMachine(upgrade.id, {
+        name: invite.host,
         url,
         token: invite.token,
-        routes: wss,
+        routes: pinnedRoutes([...upgrade.routes, ...wss], pin, fresh),
+        unverified: undefined,
+        machineId: hello?.machineId,
+        host: hello?.host,
+        ...pinned,
       });
-      iroh = offered;
-    } catch {
-      iroh = undefined;
-    }
+    } else
+      addRemoteMachine({
+        url,
+        routes: pinnedRoutes(wss, pin, fresh),
+        token: invite.token,
+        role: hello?.role === "admin" ? "admin" : "guest",
+        machineId: hello?.machineId,
+        host: hello?.host,
+        platform: hello?.platform,
+        capabilities: hello?.capabilities,
+        ...pinned,
+      });
+    return done(hello, invite.host);
   }
-  const routed = (routes) =>
-    iroh ? withInviteRoutes(routes, { routes: [iroh] }) : routes;
-  // An iroh route goes first, so the machine is tried (and kept) over iroh.
-  hello ??= await client.tryMachine(
-    current
-      ? { ...current, routes: routed(current.routes) }
-      : { id: "invite", url, token: invite.token, routes: routed(wss) },
-  );
-  if (current) {
-    if (iroh)
-      updateRemoteMachine(current.id, { routes: routed(current.routes) });
-    await client.reconnect(current.id);
-  } else if (renewed)
-    updateRemoteMachine(renewed.id, {
-      token: invite.token,
-      ...(iroh ? { routes: routed(renewed.routes) } : {}),
+
+  if (saved) {
+    // Fail closed: only the node a checked hello pinned.
+    const pin = saved.pinnedIrohNodeId;
+    const trusted = pin ? irohNodes(saved.routes).includes(pin) : false;
+    if (!trusted) {
+      if (!offered && !irohNodes(saved.routes).length) throw wssError;
+      const why = String(wssError?.message ?? wssError);
+      throw new Error(
+        `Couldn't check this invite with ${invite.host} at its public address (${why}). ` +
+          "Buzz uses a machine's private link only after checking it over the public address. " +
+          "Ask the machine's owner for a fresh invite while its public route is on, or remove this machine and add it again.",
+      );
+    }
+    const fresh = offered?.nodeId === pin ? offered : undefined;
+    const routes = pinnedRoutes(
+      saved.routes.filter((r) => r.type === "iroh"),
+      pin,
+      fresh,
+    );
+    hello = await client.tryMachine(
+      saved === current
+        ? { ...current, routes }
+        : { id: "invite", url, token: invite.token, routes },
+    );
+    updateRemoteMachine(saved.id, {
+      ...(saved === renewed ? { token: invite.token } : {}),
+      routes: pinnedRoutes(saved.routes, pin, fresh),
     });
-  else
-    addRemoteMachine({
-      url,
-      ...(iroh ? { routes: routed(wss) } : {}),
+    if (saved === current) await client.reconnect(current.id);
+    return done(hello, invite.host);
+  }
+
+  // Not saved, and the public address didn't answer: only the invite's own
+  // node, as an unverified machine of its own.
+  if (!offered) throw wssError;
+  const same = current ?? unverifiedForNode(machines, offered.nodeId);
+  hello = await client.tryMachine(
+    same?.token === invite.token
+      ? { ...same, routes: [offered] }
+      : { id: "invite", url: "", token: invite.token, routes: [offered] },
+  );
+  if (same) {
+    updateRemoteMachine(same.id, {
       token: invite.token,
-      role: hello?.role === "admin" ? "admin" : "guest",
-      machineId: hello?.machineId,
-      host: hello?.host,
+      routes: withInviteRoutes(same.routes, { routes: [offered] }),
+    });
+    if (same === current) await client.reconnect(same.id);
+  } else
+    addRemoteMachine({
+      name: unverifiedMachineName(offered),
+      url: "",
+      routes: [offered],
+      token: invite.token,
+      role: "guest",
       platform: hello?.platform,
       capabilities: hello?.capabilities,
+      unverified: true,
     });
-  if (messageId) setInviteDecision(messageId, "accepted");
-  // A new machine reached over the invite's own node: its name is unchecked.
-  return {
-    hello,
-    name: connectedMachineName(invite, hello, saved ? undefined : iroh),
-  };
+  return done(hello, connectedMachineName(invite, hello, offered));
 }
 
 function findChannel(session, channelId) {

@@ -59,6 +59,12 @@ export type RemoteMachine = Readonly<{
   capabilities?: RemoteMachineCapabilities;
   publicGuestUrl?: string | null;
   lastSeen?: number;
+  /** The iroh node a `hello` over this machine's TLS-checked wss URL named
+   * (`irohNodeId`): the only node an invite's iroh route may point it at. */
+  pinnedIrohNodeId?: string;
+  /** Added over an invite's iroh route alone, with no TLS-checked name: what
+   * its `hello` says (name, machine id, role) is only its own claim. */
+  unverified?: true;
 }>;
 
 export type RemoteMachineStatus = Readonly<{
@@ -379,6 +385,12 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
     typeof item.lastSeen === "number" && Number.isFinite(item.lastSeen)
       ? item.lastSeen
       : undefined;
+  const pinnedIrohNodeId =
+    typeof item.pinnedIrohNodeId === "string" &&
+    /^[0-9a-f]{64}$/i.test(item.pinnedIrohNodeId.trim())
+      ? item.pinnedIrohNodeId.trim().toLowerCase()
+      : undefined;
+  const unverified = item.unverified === true;
   return Object.freeze({
     id,
     ...(machineId ? { machineId } : {}),
@@ -394,6 +406,8 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
     ...(capabilities ? { capabilities } : {}),
     ...(publicGuestUrl !== undefined ? { publicGuestUrl } : {}),
     ...(lastSeen !== undefined ? { lastSeen } : {}),
+    ...(pinnedIrohNodeId ? { pinnedIrohNodeId } : {}),
+    ...(unverified ? { unverified: true as const } : {}),
   });
 }
 
@@ -876,6 +890,8 @@ export function addRemoteMachine(input: {
   capabilities?: RemoteMachineCapabilities;
   publicGuestUrl?: string | null;
   lastSeen?: number;
+  pinnedIrohNodeId?: string;
+  unverified?: true;
 }): RemoteMachine {
   const existing = [...readMachinesFromStorage()];
   const cleanUrl = input.url?.trim() ?? "";
@@ -899,6 +915,8 @@ export function addRemoteMachine(input: {
     capabilities: input.capabilities,
     publicGuestUrl: input.publicGuestUrl,
     lastSeen: input.lastSeen,
+    pinnedIrohNodeId: input.pinnedIrohNodeId,
+    unverified: input.unverified,
   });
   if (!machine?.routes.length)
     throw new Error("Invalid remote machine configuration.");
@@ -1882,28 +1900,33 @@ function recordProbe(
   activeRoute: MachineRouteType,
 ) {
   const now = Date.now();
+  // An unverified machine's identity is only its own claim: it never takes a
+  // machine id (nor binds keys or folds cards by one), a name or a role.
+  const claimed = readMachinesFromStorage().find((m) => m.id === id)?.unverified
+    ? undefined
+    : result;
   const updated = updateRemoteMachine(id, {
-    ...(result.machineId ? { machineId: result.machineId } : {}),
+    ...(claimed?.machineId ? { machineId: claimed.machineId } : {}),
     ...(result.platform ? { platform: result.platform } : {}),
-    ...(result.host ? { host: result.host } : {}),
-    ...(result.role ? { role: result.role } : {}),
+    ...(claimed?.host ? { host: claimed.host } : {}),
+    ...(claimed?.role ? { role: claimed.role } : {}),
     ...(result.runtimes ? { runtimes: result.runtimes } : {}),
     ...(result.capabilities ? { capabilities: result.capabilities } : {}),
-    ...(result.publicGuestUrl !== undefined
-      ? { publicGuestUrl: result.publicGuestUrl }
+    ...(claimed && claimed.publicGuestUrl !== undefined
+      ? { publicGuestUrl: claimed.publicGuestUrl }
       : {}),
     lastSeen: now,
   });
   if (!updated) return;
-  if (result.machineId && result.machinePubkey) {
+  if (claimed?.machineId && claimed.machinePubkey) {
     bindMachineKey(
-      result.machineId,
-      result.machinePubkey,
-      result.agents.map((a) => a.pubkey),
+      claimed.machineId,
+      claimed.machinePubkey,
+      claimed.agents.map((a) => a.pubkey),
     );
   }
-  if (result.machineId) {
-    consolidateDiscoveredDuplicates(id, result.machineId);
+  if (claimed?.machineId) {
+    consolidateDiscoveredDuplicates(id, claimed.machineId);
   }
   mergeAgentMachines(
     id,
