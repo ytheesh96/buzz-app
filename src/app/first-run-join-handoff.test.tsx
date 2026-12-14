@@ -15,6 +15,7 @@ import type { EventTemplate } from "nostr-tools";
 import { App } from "./App";
 import { createServices, type AppServices } from "./services";
 import { firstRunCredential } from "../bundled/builderlab/oauth/first-run";
+import { parseInviteLink } from "../features/communities/invite-link";
 import type { JoinPolicy } from "../features/communities/join-policy";
 import type { RelayEvent } from "../features/relay/events";
 import {
@@ -435,6 +436,63 @@ it("Back closes a join opened over a page and Forward restores its address witho
   await waitFor(() =>
     expect(current.navigation.snapshot().status).toBe("opened"),
   );
+});
+
+it("a fresh invite with a private route for a saved community saves the route and opens it, without a re-join", async () => {
+  // Native code: knows the saved communities the page reports, and routes
+  // only those (relay_route.rs).
+  const saved: string[] = [];
+  const routes: unknown[] = [];
+  const fixture = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    const input = args as { communities?: string[]; community?: string };
+    if (command === "credential_pairing_communities") {
+      saved.splice(0, saved.length, ...(input.communities ?? []));
+      return undefined;
+    }
+    if (command === "relay_iroh_route_set") {
+      if (!saved.includes(input.community ?? ""))
+        throw new Error("A relay route needs a community saved in Buzz.");
+      routes.push(args);
+      return null;
+    }
+    return fixture?.(command, args);
+  });
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const current = await onRestoredCommunity(user);
+  await waitFor(() => expect(saved).toEqual([relayA]));
+  const page = current.navigation.snapshot().entry;
+  const sent = requests.length;
+  // A placeholder gateway address (base64url JSON EndpointAddr).
+  const endpointAddr = btoa(
+    JSON.stringify({ id: "ab".repeat(32), addrs: [{ Ip: "192.0.2.1:4433" }] }),
+  )
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  const invite = parseInviteLink(
+    `buzz://join?relay=wss%3A%2F%2Frelay-a.example&code=v2.fresh&iroh=${endpointAddr}`,
+  );
+  if (!invite) throw new Error("the invite link did not parse");
+  expect(invite.iroh).toBe(endpointAddr);
+  act(() => current.invites.open(invite, member.pubkey));
+  await waitFor(() =>
+    expect(routes).toEqual([{ community: relayA, endpointAddr }]),
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  // No join dialog, no claim, and still one community.
+  expect(joinDialog()).toBeNull();
+  expect(requests.slice(sent).map((r) => r.path)).not.toContain(
+    "/api/invites/claim",
+  );
+  expect(current.communities.snapshot()).toMatchObject({
+    memberships: [{ id: relayA }],
+    selected: relayA,
+  });
+  expect(current.navigation.snapshot().entry.target.join).toBeUndefined();
+  expect(current.navigation.snapshot().entry.target).toMatchObject(page.target);
 });
 
 it("an explicitly closed join stays closed through Back and Forward", async () => {

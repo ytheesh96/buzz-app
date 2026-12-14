@@ -290,11 +290,13 @@ export function createServices() {
     },
     // The join dialog is a visit over the current one, so Back closes it and
     // Forward reopens it. With no code to claim, an existing membership just
-    // opens its community.
+    // opens its community; so does a fresh invite carrying a private iroh
+    // route, whose route was saved when the link was read (no re-join).
     open(invite: JoinRequest, viewer: string) {
       const { memberships } = communities.snapshot();
       const id = resolveCommunity(invite.community).id;
-      if (invite.code || !memberships.some((m) => m.id === id)) {
+      const saved = memberships.some((m) => m.id === id);
+      if (!saved || (invite.code && !invite.iroh)) {
         openJoin(viewer, {
           viewer,
           community: resolveCommunity(invite.community).url,
