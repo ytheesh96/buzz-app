@@ -25,6 +25,8 @@
     "allow-iroh-tunnel-endpoint",
     "allow-iroh-tunnel-disconnect",
     "allow-iroh-tunnel-path",
+    "allow-relay-iroh-route",
+    "allow-relay-iroh-route-set",
     "allow-local-buzz-host-status",
     "allow-local-buzz-host-up",
     "allow-local-buzz-host-down",

@@ -75,6 +75,13 @@ impl Net {
             Host::Ipv6(ip) if (self.allowed)(ip.into()) => {}
             Host::Ipv4(_) | Host::Ipv6(_) => return Err(REFUSED.into()),
             Host::Domain(name) => {
+                if let Some(tunnel) = crate::relay_route::tunnel(name, port).await {
+                    // The community's own iroh route; TLS still names the host.
+                    return builder
+                        .resolve(name, tunnel)
+                        .build()
+                        .map_err(|_| "Admin network client is unavailable".into());
+                }
                 // reqwest's timeouts start only after this lookup.
                 let answers =
                     tokio::time::timeout(LOOKUP_TIMEOUT, self.resolver.lookup(name, port))

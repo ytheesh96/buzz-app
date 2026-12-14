@@ -67,7 +67,7 @@ pub(crate) fn expiry(value: &str) -> Result<i64, &'static str> {
         .map_err(|_| "invalid-expiry")
 }
 pub(crate) fn client() -> Result<Client, &'static str> {
-    let builder = Client::builder()
+    let builder = crate::relay_route::http(Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DEADLINE)
         .connect_timeout(Duration::from_secs(10));

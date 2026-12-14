@@ -81,7 +81,7 @@ fn advertised(origin: &Url, document: &serde_json::Value) -> Result<Url, String>
     Ok(url)
 }
 pub(super) async fn discover(origin: &Url) -> Result<Url, String> {
-    let client = reqwest::Client::builder()
+    let client = crate::relay_route::http(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8))
         .build()
@@ -114,12 +114,7 @@ pub(super) async fn connect(relay: &Url, limit: Duration) -> Result<Socket, Stri
         .max_frame_size(Some(256 * 1024));
     tokio::time::timeout(
         limit,
-        tokio_tungstenite::connect_async_tls_with_config(
-            relay.as_str(),
-            Some(config),
-            false,
-            Some(tls_connector()?),
-        ),
+        crate::relay_route::websocket(relay.as_str(), Some(config), false, Some(tls_connector()?)),
     )
     .await
     .map_err(|_| "Pairing connection timed out. Check your connection and try again.")?
