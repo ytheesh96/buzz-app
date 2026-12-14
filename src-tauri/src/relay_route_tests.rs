@@ -518,10 +518,7 @@ async fn hosts_without_a_route_never_touch_iroh() {
         routed: false,
         last: None,
     };
-    assert_eq!(
-        routes.path("https://other.example.org").await,
-        Ok(unrouted)
-    );
+    assert_eq!(routes.path("https://other.example.org").await, Ok(unrouted));
     assert!(routes.path("not a url").await.is_err());
 }
 
