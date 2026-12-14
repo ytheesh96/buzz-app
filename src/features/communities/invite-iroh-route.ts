@@ -9,10 +9,11 @@ import { resolveCommunity } from "./destination";
  * reached; the URL, TLS name and certificate check stay on the relay's name,
  * and iroh's handshake proves the gateway owns the node id.
  *
- * Reading a link saves nothing. A route is offered only when the person
- * accepts: joining the community ({@link offerInviteIrohRoute}, which waits
- * here, in memory, until native code knows the community is saved), or, for a
- * community already saved, confirming {@link askIrohRouteChange}'s dialog.
+ * Reading a link saves nothing, and neither does joining by itself: the
+ * person is asked first, both on a first join ({@link offerInviteIrohRoute})
+ * and for a community already saved ({@link askIrohRouteChange}). A route
+ * confirmed on a first join waits here, in memory, until native code knows
+ * the community is saved.
  *
  * Address refresh (out of scope here): an app that is connected could re-read
  * the gateway's current address and call {@link saveIrohRoute} again; until
@@ -98,22 +99,43 @@ export async function saveIrohRoute(
 }
 
 /**
- * Remembers the route of an invite the person accepted by joining
- * `community`, and tries to save it now. Native code routes only a saved
- * community, so until it knows the join saved it, the route waits for
- * {@link saveOfferedIrohRoutes}. Call only on an accepted join.
+ * Asks the person, who just joined `community` with an invite carrying a
+ * private route, whether to use that route. Nothing is saved until
+ * {@link confirmIrohRouteChange}; a later ask replaces this one. Call only
+ * on an accepted join.
  */
 export function offerInviteIrohRoute(community: string, endpointAddr: string) {
   const relay = relayOf(community);
-  if (!relay || !isTauri() || !readIrohEndpointAddr(endpointAddr)) return;
-  const { host, url } = relay;
+  const addr = readIrohEndpointAddr(endpointAddr);
+  if (!relay || !isTauri() || !addr) return;
+  asking++;
+  emitAsked(
+    Object.freeze({
+      community: relay.url,
+      host: relay.host,
+      endpointAddr: addr,
+      change: "join",
+    }),
+  );
+}
+
+/**
+ * Remembers a first-join route the person confirmed and tries to save it now.
+ * Native code routes only a saved community, so until it knows the join saved
+ * it, the route waits for {@link saveOfferedIrohRoutes}.
+ */
+async function acceptJoinIrohRoute(
+  community: string,
+  host: string,
+  endpointAddr: string,
+): Promise<boolean> {
   offered.delete(host);
-  offered.set(host, Object.freeze({ community: url, addr: endpointAddr }));
+  offered.set(host, Object.freeze({ community, addr: endpointAddr }));
   while (offered.size > MAX_PENDING)
     offered.delete(offered.keys().next().value as string);
-  void saveIrohRoute(url, endpointAddr).then((saved) => {
-    if (saved && offered.get(host)?.addr === endpointAddr) offered.delete(host);
-  });
+  const saved = await saveIrohRoute(community, endpointAddr);
+  if (saved && offered.get(host)?.addr === endpointAddr) offered.delete(host);
+  return saved;
 }
 
 /** Whether two community IDs or URLs name the same relay. */
@@ -139,16 +161,17 @@ export async function saveOfferedIrohRoutes(saved: readonly string[]) {
 }
 
 /**
- * A route an invite offers for a community already saved here, waiting for
- * the person's answer. `change` says what saving it does: add a route, give
- * the saved node a fresh address, or replace the saved node with another
- * (the private address changes).
+ * A route an invite offers, waiting for the person's answer. `change` says
+ * what saving it does: use the route of a community just joined, or, for a
+ * community already saved here, add a route, give the saved node a fresh
+ * address, or replace the saved node with another (the private address
+ * changes).
  */
 export type IrohRouteChange = Readonly<{
   community: string;
   host: string;
   endpointAddr: string;
-  change: "add" | "refresh" | "replace";
+  change: "join" | "add" | "refresh" | "replace";
 }>;
 
 let asked: IrohRouteChange | undefined;
@@ -202,11 +225,15 @@ export async function askIrohRouteChange(
   );
 }
 
-/** Saves the asked route (the person confirmed); false when native refused. */
+/** Saves the asked route (the person confirmed); false when native refused
+ * (a first join's route then waits until its community is saved). */
 export async function confirmIrohRouteChange(): Promise<boolean> {
   const change = asked;
   dismissIrohRouteChange();
-  return change ? saveIrohRoute(change.community, change.endpointAddr) : false;
+  if (!change) return false;
+  return change.change === "join"
+    ? acceptJoinIrohRoute(change.community, change.host, change.endpointAddr)
+    : saveIrohRoute(change.community, change.endpointAddr);
 }
 
 /** The person declined (or closed the dialog): nothing is saved. */

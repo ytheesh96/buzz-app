@@ -84,6 +84,7 @@ it("saves an offered route only once its community is saved", async () => {
     if (!saved.has(args.community)) throw new Error("not saved");
   });
   offerInviteIrohRoute("https://relay.example", ADDR);
+  expect(await confirmIrohRouteChange()).toBe(false);
   await saveOfferedIrohRoutes(["https://other.example"]);
   saved.add("https://relay.example");
   await saveOfferedIrohRoutes(["https://relay.example"]);
@@ -95,6 +96,30 @@ it("saves an offered route only once its community is saved", async () => {
   const calls = tauri.invoke.mock.calls.length;
   await saveOfferedIrohRoutes(["https://relay.example"]);
   expect(tauri.invoke.mock.calls.length).toBe(calls);
+});
+
+it("a first join asks before saving its route, and a declined one saves nothing", async () => {
+  tauri.invoke.mockResolvedValue(null);
+  offerInviteIrohRoute("https://relay.example", ADDR);
+  expect(irohRouteChanges.snapshot()).toEqual({
+    community: "https://relay.example",
+    host: "relay.example",
+    endpointAddr: ADDR,
+    change: "join",
+  });
+  expect(tauri.invoke).not.toHaveBeenCalled();
+  dismissIrohRouteChange();
+  expect(irohRouteChanges.snapshot()).toBeUndefined();
+  // Declined: nothing waits for the community to be saved either.
+  await saveOfferedIrohRoutes(["https://relay.example"]);
+  expect(tauri.invoke).not.toHaveBeenCalled();
+
+  offerInviteIrohRoute("https://relay.example", ADDR);
+  expect(await confirmIrohRouteChange()).toBe(true);
+  expect(tauri.invoke).toHaveBeenCalledWith("relay_iroh_route_set", {
+    community: "https://relay.example",
+    endpointAddr: ADDR,
+  });
 });
 
 const NEW_NODE = encode({

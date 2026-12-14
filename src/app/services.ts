@@ -359,7 +359,8 @@ export function createServices() {
     complete(target: OpenTarget, joined: string | undefined) {
       const join = target.join;
       if (!join) return;
-      // The person joined: the invite's route applies, to its own community.
+      // The person joined: they are asked whether to use the invite's route,
+      // for its own community.
       const route = joinRoutes.get(join.visit);
       joinRoutes.delete(join.visit);
       if (joined && route && sameRelay(route.community, joined))

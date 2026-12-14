@@ -1373,7 +1373,7 @@ export function Welcome({
         : unreachable();
     }
     if (!admission) return;
-    // Joining the link's community accepts its private route too.
+    // Joining the link's community asks whether to use its private route.
     const route = linkRoute.current;
     if (route && sameRelay(route.community, found.url))
       offerInviteIrohRoute(found.url, route.iroh);
