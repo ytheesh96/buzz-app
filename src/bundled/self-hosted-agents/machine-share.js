@@ -154,6 +154,7 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
           token: created.token,
           label: created.record?.label,
           ownerPubkey: recipient,
+          routes: created.routes,
         });
         await sendInviteDm(session(), recipient, message, signal);
         return { id: created.record?.id, sent: true };

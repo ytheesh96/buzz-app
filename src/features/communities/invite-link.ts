@@ -1,8 +1,12 @@
 import { enteredRelayOrigin, resolveCommunity } from "./destination";
+import { readIrohEndpointAddr } from "./invite-iroh-route";
 
 export type InviteLink = Readonly<{
   community: string;
   code: string;
+  /** The relay's private iroh route, from a `buzz://join` link's optional
+   * `iroh` parameter; a malformed one is dropped, not the invite. */
+  iroh?: string;
 }>;
 
 /** Parse a relay invite (`buzz://join`) or a code-less community link
@@ -40,7 +44,13 @@ export function parseInviteLink(input: string): InviteLink | null {
       (receipts.length === 1 && !receipts[0])
     )
       return null;
-    return { community, code: codes[0] };
+    const iroh = url.searchParams.getAll("iroh");
+    const route = iroh.length === 1 ? readIrohEndpointAddr(iroh[0]) : undefined;
+    // Reading saves nothing: the route is offered only when the person
+    // accepts the join, or confirms it for a community saved already.
+    return route
+      ? { community, code: codes[0], iroh: route }
+      : { community, code: codes[0] };
   } catch {
     return null;
   }

@@ -15,6 +15,7 @@ import type { EventTemplate } from "nostr-tools";
 import { App } from "./App";
 import { createServices, type AppServices } from "./services";
 import { firstRunCredential } from "../bundled/builderlab/oauth/first-run";
+import { parseInviteLink } from "../features/communities/invite-link";
 import type { JoinPolicy } from "../features/communities/join-policy";
 import type { RelayEvent } from "../features/relay/events";
 import {
@@ -434,6 +435,153 @@ it("Back closes a join opened over a page and Forward restores its address witho
   ).toHaveValue(relayB);
   await waitFor(() =>
     expect(current.navigation.snapshot().status).toBe("opened"),
+  );
+});
+
+/** Native routes: knows the saved communities the page reports, and routes
+ * only those (relay_route.rs). `current` is what relay_iroh_route answers. */
+function nativeRoutes(current: unknown = null) {
+  const saved: string[] = [];
+  const routes: unknown[] = [];
+  const fixture = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    const input = args as { communities?: string[]; community?: string };
+    if (command === "credential_pairing_communities") {
+      saved.splice(0, saved.length, ...(input.communities ?? []));
+      return undefined;
+    }
+    if (command === "relay_iroh_route") return current;
+    if (command === "relay_iroh_route_set") {
+      if (!saved.includes(input.community ?? ""))
+        throw new Error("A relay route needs a community saved in Buzz.");
+      routes.push(args);
+      return null;
+    }
+    return fixture?.(command, args);
+  });
+  return { saved, routes };
+}
+/** A placeholder gateway address (base64url JSON EndpointAddr). */
+const endpointAddr = (id: string) =>
+  btoa(
+    JSON.stringify({ id, addrs: [{ Relay: "https://iroh-relay.example./" }] }),
+  )
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+const routedInvite = (relay: string, addr: string) =>
+  parseInviteLink(
+    `buzz://join?relay=${encodeURIComponent(relay)}&code=v2.fresh&iroh=${addr}`,
+  );
+
+it("a fresh invite with a private route for a saved community asks before saving it, without a re-join", async () => {
+  const { saved, routes } = nativeRoutes();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const current = await onRestoredCommunity(user);
+  await waitFor(() => expect(saved).toEqual([relayA]));
+  const page = current.navigation.snapshot().entry;
+  const sent = requests.length;
+  const addr = endpointAddr("ab".repeat(32));
+  const invite = routedInvite("wss://relay-a.example", addr);
+  if (!invite) throw new Error("the invite link did not parse");
+  expect(invite.iroh).toBe(addr);
+  // Reading the link saved nothing.
+  expect(routes).toEqual([]);
+  act(() => current.invites.open(invite, member.pubkey));
+  const ask = await screen.findByRole("alertdialog", {
+    name: "Use the private link for relay-a.example?",
+  });
+  expect(routes).toEqual([]);
+  await user.click(
+    within(ask).getByRole("button", { name: "Use private link" }),
+  );
+  await waitFor(() =>
+    expect(routes).toEqual([{ community: relayA, endpointAddr: addr }]),
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  // No join dialog, no claim, and still one community.
+  expect(joinDialog()).toBeNull();
+  expect(requests.slice(sent).map((r) => r.path)).not.toContain(
+    "/api/invites/claim",
+  );
+  expect(current.communities.snapshot()).toMatchObject({
+    memberships: [{ id: relayA }],
+    selected: relayA,
+  });
+  expect(current.navigation.snapshot().entry.target.join).toBeUndefined();
+  expect(current.navigation.snapshot().entry.target).toMatchObject(page.target);
+});
+
+it("an invite with another node for a saved community warns that the private address will change, and Keep saves nothing", async () => {
+  const savedAddr = endpointAddr("cd".repeat(32));
+  const { saved, routes } = nativeRoutes({
+    type: "iroh",
+    nodeId: "cd".repeat(32),
+    endpointAddr: savedAddr,
+  });
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const current = await onRestoredCommunity(user);
+  await waitFor(() => expect(saved).toEqual([relayA]));
+  const invite = routedInvite(
+    "wss://relay-a.example",
+    endpointAddr("ab".repeat(32)),
+  );
+  if (!invite) throw new Error("the invite link did not parse");
+  act(() => current.invites.open(invite, member.pubkey));
+  const ask = await screen.findByRole("alertdialog", {
+    name: "Change the private address for relay-a.example?",
+  });
+  expect(ask).toHaveTextContent("The private address will change");
+  await user.click(
+    within(ask).getByRole("button", { name: "Keep current address" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(routes).toEqual([]);
+});
+
+it("an invite's private route is saved only when its join finishes, never when the join is closed", async () => {
+  const { saved, routes } = nativeRoutes();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const current = await onRestoredCommunity(user);
+  await waitFor(() => expect(saved).toEqual([relayA]));
+  const addr = endpointAddr("ab".repeat(32));
+  // Closed: the route goes with the opening.
+  act(() =>
+    current.invites.open(
+      { community: relayB, code: "", iroh: endpointAddr("ef".repeat(32)) },
+      member.pubkey,
+    ),
+  );
+  const closing = await screen.findByRole("dialog", {
+    name: "Join a community",
+  });
+  await user.click(within(closing).getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(joinDialog()).toBeNull());
+  // Joined: the route applies once the community is saved.
+  act(() =>
+    current.invites.open(
+      { community: relayB, code: "", submitted: true, iroh: addr },
+      member.pubkey,
+    ),
+  );
+  const joining = await screen.findByRole("dialog", {
+    name: "Join a community",
+  });
+  await waitFor(() =>
+    expect(within(joining).getByText(relayB)).toBeInTheDocument(),
+  );
+  expect(routes).toEqual([]);
+  await user.click(within(joining).getByRole("button", { name: "Continue" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Publish profile & open" }),
+  );
+  await waitFor(() =>
+    expect(routes).toEqual([{ community: relayB, endpointAddr: addr }]),
   );
 });
 

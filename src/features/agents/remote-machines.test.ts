@@ -19,6 +19,7 @@ import {
   DISCOVERY_FRESHNESS_MS,
   LEGACY_TOKEN_KEY,
   LEGACY_URL_KEY,
+  REMOTE_AGENT_HOSTS_KEY,
   REMOTE_MACHINES_KEY,
   activeMachineIdSnapshot,
   addRemoteMachine,
@@ -27,6 +28,7 @@ import {
   formatPlatformLabel,
   isInsecureDowngrade,
   machineForAgent,
+  machineHasBoundSigners,
   mergeAgentMachines,
   mergeDiscoveredMachine,
   parseMachineInput,
@@ -389,6 +391,91 @@ describe("remote-machines", () => {
       bb22: "other",
       ff00: "other",
     });
+  });
+
+  it("never lets an unverified machine hold an agent; a checked machine always takes it", () => {
+    const fake = addRemoteMachine({
+      id: "fake",
+      url: "wss://fake.example.org",
+      token: "bhg_0000000000000000",
+      role: "admin",
+      unverified: true,
+    });
+    const real = addRemoteMachine({
+      id: "real",
+      url: "wss://real.example.org",
+      token: "bhg_1111111111111111",
+      role: "guest",
+    });
+    // Neither a list nor an explicit placement gives it an agent.
+    mergeAgentMachines(fake.id, ["aa11"]);
+    setAgentMachine("bb22", fake.id);
+    expect(agentHostMapSnapshot()).toEqual({});
+
+    // One it held (from an older build) goes to any checked machine, and it
+    // drops the rest on its next list.
+    localStorage.setItem(
+      REMOTE_AGENT_HOSTS_KEY,
+      JSON.stringify({ aa11: "fake", cc33: "fake" }),
+    );
+    resetRemoteMachinesCache();
+    mergeAgentMachines(real.id, ["aa11"]);
+    expect(agentHostMapSnapshot()).toEqual({ aa11: "real", cc33: "fake" });
+    mergeAgentMachines(fake.id, ["aa11", "cc33"]);
+    expect(agentHostMapSnapshot()).toEqual({ aa11: "real" });
+  });
+
+  it("a probe of an unverified machine takes no identity, keys, cards or agents from it", async () => {
+    const hostUuid = "host-uuid-claimed";
+    const machineKey = "b".repeat(64);
+    // The real machine's discovered card, with the id the fake one claims.
+    addRemoteMachine({
+      id: hostUuid,
+      name: "friend-box",
+      url: "wss://friend.example.org/_buzz-host",
+      source: "discovered",
+    });
+    addRemoteMachine({
+      id: "fake",
+      name: "Unverified machine (node efefefef…)",
+      url: "wss://fake.example.org/_buzz-host",
+      token: "bhg_0000000000000000",
+      role: "guest",
+      unverified: true,
+    });
+    FakeWebSocket.handler = (ws, msg) => {
+      if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });
+      if (msg.method === "hello")
+        ws.reply(msg.id, {
+          machineId: hostUuid,
+          machinePubkey: machineKey,
+          host: "friend-box",
+          role: "admin",
+          platform: "linux",
+        });
+      if (msg.method === "list")
+        ws.reply(msg.id, { agents: [{ pubkey: "aa11" }] });
+    };
+    await refreshRemoteMachine("fake");
+
+    const fake = remoteMachinesSnapshot().find((m) => m.id === "fake");
+    expect(fake).toMatchObject({ role: "guest", platform: "linux" });
+    expect(fake?.machineId).toBeUndefined();
+    expect(fake?.host).toBeUndefined();
+    expect(machineHasBoundSigners(hostUuid)).toBe(false);
+    // The discovered card wasn't folded into it.
+    expect(remoteMachinesSnapshot().some((m) => m.id === hostUuid)).toBe(true);
+    expect(agentHostMapSnapshot()).toEqual({});
+    expect(remoteMachineStatusesSnapshot().fake).toMatchObject({
+      state: "online",
+      agentCount: 1,
+    });
+
+    // Checked (a later wss-verified invite clears the flag): it claims them.
+    updateRemoteMachine("fake", { unverified: undefined });
+    await refreshRemoteMachine("fake");
+    expect(agentHostMapSnapshot()).toEqual({ aa11: "fake" });
+    expect(machineHasBoundSigners(hostUuid)).toBe(true);
   });
 
   it("changes a tokened card's routes only for a status signed by the machine's own key", async () => {

@@ -6,9 +6,16 @@ import {
   TOKEN_RE,
   extractHost,
   normalizeWsUrl,
+  parseInviteRoutes,
 } from "./invite.js";
 
-export function formatInviteMessage({ url, token, label, ownerPubkey }) {
+export function formatInviteMessage({
+  url,
+  token,
+  label,
+  ownerPubkey,
+  routes,
+}) {
   const cleanUrl = normalizeWsUrl(url);
   if (!cleanUrl)
     throw new Error("Guest invite requires a valid wss:// server URL.");
@@ -29,6 +36,14 @@ export function formatInviteMessage({ url, token, label, ownerPubkey }) {
       throw new Error("ownerPubkey must be a 64-character hex pubkey.");
     payload.ownerPubkey = cleanPubkey;
   }
+  // The machine's own iroh route (from `tokens.create`), so the guest's app
+  // reaches it without the public URL. Old apps ignore the field.
+  const irohRoute = parseInviteRoutes(routes, cleanUrl)[0];
+  if (irohRoute)
+    payload.routes = [
+      { type: "iroh", endpointAddr: irohRoute.endpointAddr },
+      { type: "wss", url: cleanUrl },
+    ];
   return [
     `Self-hosted Agents invite — connect to hosted agents on \`${host}\``,
     "",

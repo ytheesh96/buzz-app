@@ -8,6 +8,7 @@ import {
   setPairingPrompt,
   type PairRequest,
 } from "./service";
+import { saveOfferedIrohRoutes } from "../communities/invite-iroh-route";
 
 /** Asks the person to approve a command-line tool acting as them. Native
  * code declines a community not saved here without asking. */
@@ -24,7 +25,12 @@ export function PairingPrompt({
   const deny = useRef<HTMLButtonElement>(null);
   const saved = communities.join("\n");
   useEffect(() => {
-    void setPairingCommunities(saved ? saved.split("\n") : [], active);
+    const list = saved ? saved.split("\n") : [];
+    // Native code routes only saved communities: save invite routes after.
+    void setPairingCommunities(list, active).then(
+      () => saveOfferedIrohRoutes(list),
+      () => {},
+    );
   }, [saved, active]);
   // Native asks only while a prompt listens. This one is mounted only in the
   // app shell, so behind sign-in, setup or restoring screens native refuses.

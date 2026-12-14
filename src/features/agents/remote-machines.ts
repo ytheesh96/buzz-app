@@ -59,6 +59,12 @@ export type RemoteMachine = Readonly<{
   capabilities?: RemoteMachineCapabilities;
   publicGuestUrl?: string | null;
   lastSeen?: number;
+  /** The iroh node a `hello` over this machine's TLS-checked wss URL named
+   * (`irohNodeId`): the only node an invite's iroh route may point it at. */
+  pinnedIrohNodeId?: string;
+  /** Added over an invite's iroh route alone, with no TLS-checked name: what
+   * its `hello` says (name, machine id, role) is only its own claim. */
+  unverified?: true | undefined;
 }>;
 
 export type RemoteMachineStatus = Readonly<{
@@ -379,6 +385,12 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
     typeof item.lastSeen === "number" && Number.isFinite(item.lastSeen)
       ? item.lastSeen
       : undefined;
+  const pinnedIrohNodeId =
+    typeof item.pinnedIrohNodeId === "string" &&
+    /^[0-9a-f]{64}$/i.test(item.pinnedIrohNodeId.trim())
+      ? item.pinnedIrohNodeId.trim().toLowerCase()
+      : undefined;
+  const unverified = item.unverified === true;
   return Object.freeze({
     id,
     ...(machineId ? { machineId } : {}),
@@ -394,6 +406,8 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
     ...(capabilities ? { capabilities } : {}),
     ...(publicGuestUrl !== undefined ? { publicGuestUrl } : {}),
     ...(lastSeen !== undefined ? { lastSeen } : {}),
+    ...(pinnedIrohNodeId ? { pinnedIrohNodeId } : {}),
+    ...(unverified ? { unverified: true as const } : {}),
   });
 }
 
@@ -876,6 +890,8 @@ export function addRemoteMachine(input: {
   capabilities?: RemoteMachineCapabilities;
   publicGuestUrl?: string | null;
   lastSeen?: number;
+  pinnedIrohNodeId?: string;
+  unverified?: true;
 }): RemoteMachine {
   const existing = [...readMachinesFromStorage()];
   const cleanUrl = input.url?.trim() ?? "";
@@ -899,6 +915,8 @@ export function addRemoteMachine(input: {
     capabilities: input.capabilities,
     publicGuestUrl: input.publicGuestUrl,
     lastSeen: input.lastSeen,
+    pinnedIrohNodeId: input.pinnedIrohNodeId,
+    unverified: input.unverified,
   });
   if (!machine?.routes.length)
     throw new Error("Invalid remote machine configuration.");
@@ -1405,15 +1423,19 @@ export function setAgentMachine(pubkey: string, machineId: string): void {
   const cleanPubkey = pubkey.trim().toLowerCase();
   const cleanId = machineId.trim();
   if (!cleanPubkey || !cleanId) return;
+  // Only a checked machine holds an agent (see `mergeAgentMachines`).
+  if (readMachinesFromStorage().find((m) => m.id === cleanId)?.unverified)
+    return;
   const current = readAgentHostsFromStorage();
   if (current[cleanPubkey] === cleanId) return;
   writeAgentHostsToStorage({ ...current, [cleanPubkey]: cleanId });
 }
 
 /** How much a machine's claim to an agent counts: the owner's own (admin)
- * machines first, then ones whose role isn't known yet, then guest machines. */
+ * machines first, then ones whose role isn't known yet, then guest machines.
+ * An unverified machine's claim counts for nothing against a checked one. */
 function agentClaimRank(machine: RemoteMachine | undefined): number {
-  if (!machine) return -1;
+  if (!machine || machine.unverified) return -1;
   if (machine.role === "admin") return 2;
   if (machine.role === "guest") return 0;
   return 1;
@@ -1424,7 +1446,9 @@ function agentClaimRank(machine: RemoteMachine | undefined): number {
  * lists, but it can't take an agent from another saved machine that still
  * lists it, unless this one ranks higher (see `agentClaimRank`): an admin
  * machine takes it from a guest one. Otherwise any machine, a guest one included, could route
- * another machine's agent to itself by listing its pubkey.
+ * another machine's agent to itself by listing its pubkey. An unverified
+ * machine (only an unchecked iroh route vouches for it) claims none, and
+ * drops any it held.
  */
 export function mergeAgentMachines(
   machineId: string,
@@ -1435,10 +1459,13 @@ export function mergeAgentMachines(
   const current = readAgentHostsFromStorage();
   const machines = readMachinesFromStorage();
   const byId = new Map(machines.map((m) => [m.id, m] as const));
-  const claimantRank = agentClaimRank(byId.get(cleanId));
+  const claimant = byId.get(cleanId);
+  const claimantRank = agentClaimRank(claimant);
   const next: Record<string, string> = {};
   const owned = new Set(
-    pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
+    claimant?.unverified
+      ? []
+      : pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
   );
   for (const [pubkey, existingId] of Object.entries(current)) {
     if (existingId === cleanId && !owned.has(pubkey)) continue;
@@ -1882,28 +1909,33 @@ function recordProbe(
   activeRoute: MachineRouteType,
 ) {
   const now = Date.now();
+  // An unverified machine's identity is only its own claim: it never takes a
+  // machine id (nor binds keys or folds cards by one), a name or a role.
+  const claimed = readMachinesFromStorage().find((m) => m.id === id)?.unverified
+    ? undefined
+    : result;
   const updated = updateRemoteMachine(id, {
-    ...(result.machineId ? { machineId: result.machineId } : {}),
+    ...(claimed?.machineId ? { machineId: claimed.machineId } : {}),
     ...(result.platform ? { platform: result.platform } : {}),
-    ...(result.host ? { host: result.host } : {}),
-    ...(result.role ? { role: result.role } : {}),
+    ...(claimed?.host ? { host: claimed.host } : {}),
+    ...(claimed?.role ? { role: claimed.role } : {}),
     ...(result.runtimes ? { runtimes: result.runtimes } : {}),
     ...(result.capabilities ? { capabilities: result.capabilities } : {}),
-    ...(result.publicGuestUrl !== undefined
-      ? { publicGuestUrl: result.publicGuestUrl }
+    ...(claimed && claimed.publicGuestUrl !== undefined
+      ? { publicGuestUrl: claimed.publicGuestUrl }
       : {}),
     lastSeen: now,
   });
   if (!updated) return;
-  if (result.machineId && result.machinePubkey) {
+  if (claimed?.machineId && claimed.machinePubkey) {
     bindMachineKey(
-      result.machineId,
-      result.machinePubkey,
-      result.agents.map((a) => a.pubkey),
+      claimed.machineId,
+      claimed.machinePubkey,
+      claimed.agents.map((a) => a.pubkey),
     );
   }
-  if (result.machineId) {
-    consolidateDiscoveredDuplicates(id, result.machineId);
+  if (claimed?.machineId) {
+    consolidateDiscoveredDuplicates(id, claimed.machineId);
   }
   mergeAgentMachines(
     id,

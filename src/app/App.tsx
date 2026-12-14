@@ -24,6 +24,7 @@ import { ModalWindowDragProvider } from "../shared/design-system/ui/ModalWindowD
 import { modalWindowDragHandlers } from "./shell/title-bar";
 import { isTauri } from "@tauri-apps/api/core";
 import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
+import { IrohRouteConfirm } from "../features/communities/IrohRouteConfirm";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
@@ -1002,6 +1003,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           active={client.selected}
         />
       )}
+      {isTauri() && <IrohRouteConfirm />}
       <ChannelNavigationProvider relay={services.relay}>
         <AppShell
           sidebarAvailable={sidebarAvailable}
