@@ -10,6 +10,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 const RELAY: &str = "relay.example.org";
 
+thread_local! {
+    /// Relays [`routed`] treats as routed on this thread (`route_for_test`).
+    pub(crate) static ROUTED_FOR_TEST: std::cell::RefCell<Vec<String>> = Default::default();
+}
+
 /// What the front door saw on one connection: TLS server name and head.
 type Seen = (Option<String>, String);
 
@@ -590,4 +595,25 @@ fn launch_routes_apply_for_this_run_without_being_saved() {
     let reloaded = Routes::new(None, ROUTED_PORT, DIAL_TIMEOUT);
     reloaded.read(file);
     assert_eq!(reloaded.get("https://relay.example.org").unwrap(), None);
+}
+
+#[test]
+fn routed_is_by_host_name_only() {
+    let routes = routes(ROUTED_PORT);
+    route(
+        routes,
+        RELAY,
+        EndpointAddr::new(iroh::SecretKey::generate().public()),
+    );
+    for relay in [
+        "wss://relay.example.org",
+        "wss://Relay.Example.Org./",
+        "https://relay.example.org",
+        "wss://relay.example.org:8447/_buzz-host",
+    ] {
+        assert!(routes.routed(relay), "{relay}");
+    }
+    for relay in ["wss://other.example.org", "wss://127.0.0.1", "not a url"] {
+        assert!(!routes.routed(relay), "{relay}");
+    }
 }

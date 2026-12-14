@@ -225,6 +225,21 @@ impl Routes {
             .map(|host| host.route.clone()))
     }
 
+    /// Whether the relay at `relay` (a `wss://` or `https://` URL) has a
+    /// route, whatever its port or the route's current state. The renderer
+    /// can't dial iroh, so such a relay's live socket is always native.
+    fn routed(&self, relay: &str) -> bool {
+        let Ok(url) = url::Url::parse(relay.trim()) else {
+            return false;
+        };
+        match url.host() {
+            Some(url::Host::Domain(name)) => {
+                self.hosts.lock().unwrap().contains_key(&normalize(name))
+            }
+            _ => false,
+        }
+    }
+
     /// Sets or, with no address, removes the route for a community origin.
     fn set(
         &self,
@@ -523,6 +538,23 @@ pub(crate) async fn websocket<R: IntoClientRequest + Unpin>(
             connector,
         )
         .await
+}
+
+/// Whether `relay` (a community URL) has an iroh route, saved or from
+/// [`ENV`]. Its live socket must be native: the renderer can't dial iroh.
+pub(crate) fn routed(relay: &str) -> bool {
+    #[cfg(test)]
+    if tests::ROUTED_FOR_TEST.with(|routed| routed.borrow().iter().any(|r| r == relay)) {
+        return true;
+    }
+    Routes::global().routed(relay)
+}
+
+/// Makes [`routed`] answer yes for `relay` on this thread, for tests whose
+/// loopback relay can't carry a real route.
+#[cfg(test)]
+pub(crate) fn route_for_test(relay: &str) {
+    tests::ROUTED_FOR_TEST.with(|routed| routed.borrow_mut().push(relay.to_owned()));
 }
 
 /// The loopback address carrying `name:port` over iroh, for a client that
