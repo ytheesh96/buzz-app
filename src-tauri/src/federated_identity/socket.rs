@@ -371,7 +371,7 @@ async fn upgrade(
         .max_frame_size(Some(1024 * 1024));
     let (socket, _) = tokio::select! {
         _ = cancel.cancelled() => return Err("Federated session changed".into()),
-        result = tokio::time::timeout(Duration::from_secs(30), crate::relay_route::websocket(request, Some(config), false, connector())) => match result.map_err(|_| "Native socket timed out")? {
+        result = tokio::time::timeout(Duration::from_secs(30), crate::relay_route::live_websocket(request, Some(config), false, connector())) => match result.map_err(|_| "Native socket timed out")? {
             Ok(connection) => connection,
             Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
                 // NIP-FI's fixed refusal classes: 401 wants fresh evidence,

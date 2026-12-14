@@ -19,6 +19,11 @@
 //! With `HTTPS_PROXY` (or `ALL_PROXY`) set, reqwest connects to the proxy and
 //! never resolves the relay host itself, so routes are bypassed for HTTP.
 //!
+//! For the status UI, a routed host remembers which way its live socket
+//! connected and, separately, which way its other connections (HTTP, relay
+//! admin, pairing) went. Realtime traffic rides the live socket, so its path
+//! is the one reported; the others count only while there is no live socket.
+//!
 //! Every connection to a routed host logs which way it went, on stderr with a
 //! `[relay-route]` prefix: `via iroh` (and the iroh path) or `via DNS` (and
 //! why). Hosts without a route log nothing.
@@ -97,8 +102,40 @@ struct Host {
 struct State {
     tunnel: Option<Arc<RawTunnel>>,
     retry_at: Option<Instant>,
-    /// Which way the host's last connection went, for the status UI.
-    last: Option<LinkPath>,
+    /// Which way the latest live socket connected; `None` before one, or
+    /// after one failed to connect. The status UI's main signal.
+    socket: Option<LinkPath>,
+    /// Which way the last other connection (HTTP, relay admin, pairing) went;
+    /// the status UI's signal while there is no live socket.
+    request: Option<LinkPath>,
+}
+
+impl State {
+    fn backing_off(&self) -> bool {
+        self.retry_at.is_some_and(|at| at > Instant::now())
+    }
+
+    /// The way to report: the live socket's, else the other connections'.
+    /// A stream through the tunnel that failed since counts at once, rather
+    /// than when the next connection notices it.
+    fn link(&self) -> Option<LinkPath> {
+        self.socket.or(match self.request {
+            Some(LinkPath::Iroh) if self.tunnel.as_ref().is_some_and(|t| t.failed()) => {
+                Some(LinkPath::Dns)
+            }
+            other => other,
+        })
+    }
+}
+
+/// What a connection to a relay host is for, which decides where its path is
+/// recorded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// A community's live socket (realtime), recorded once it connects.
+    Live,
+    /// Anything else: HTTP, relay admin, pairing.
+    Request,
 }
 
 /// Which way a connection to a routed host went.
@@ -116,7 +153,8 @@ pub(crate) enum LinkPath {
 pub(crate) struct ConnectionPath {
     /// Whether the relay host has a route (saved or from [`ENV`]).
     routed: bool,
-    /// The way its last connection went; `None` before one, or without a route.
+    /// The way it connects now: its live socket's, else its last other
+    /// connection's. `None` before one, or without a route.
     last: Option<LinkPath>,
 }
 
@@ -246,21 +284,23 @@ impl Routes {
             .map(|host| host.route.clone()))
     }
 
-    /// Whether the community origin's host has a route, and which way its
-    /// last connection went.
-    async fn path(&self, origin: &str) -> Result<ConnectionPath, String> {
-        let name = origin_host(origin)?;
-        let host = self.hosts.lock().unwrap().get(&name).cloned();
-        Ok(match host {
+    /// Whether the community origin's host has a route, and which way it
+    /// connects now. An address a route can't cover (another port, an IP,
+    /// a path, not a URL) has none.
+    async fn path(&self, origin: &str) -> ConnectionPath {
+        let host = origin_host(origin)
+            .ok()
+            .and_then(|name| self.hosts.lock().unwrap().get(&name).cloned());
+        match host {
             Some(host) => ConnectionPath {
                 routed: true,
-                last: host.state.lock().await.last,
+                last: host.state.lock().await.link(),
             },
             None => ConnectionPath {
                 routed: false,
                 last: None,
             },
-        })
+        }
     }
 
     /// Whether the relay at `relay` (a `wss://` or `https://` URL) has a
@@ -332,7 +372,7 @@ impl Routes {
     /// connect as usual: no route, another port, or the gateway unreachable.
     /// The host's state is only held to pick the tunnel, never across a dial,
     /// so other requests to the host don't queue behind one.
-    async fn tunnel(&self, name: &str, port: u16) -> Option<SocketAddr> {
+    async fn tunnel(&self, name: &str, port: u16, kind: Use) -> Option<SocketAddr> {
         if port != self.port {
             return None;
         }
@@ -347,7 +387,10 @@ impl Routes {
                     "{LOG} {name}: connection via DNS (iroh retried in {}s)",
                     wait.as_secs() + 1
                 );
-                state.last = Some(LinkPath::Dns);
+                // A live socket is recorded once it connects.
+                if kind == Use::Request {
+                    state.request = Some(LinkPath::Dns);
+                }
                 return None;
             }
             if state.tunnel.is_none() {
@@ -379,7 +422,15 @@ impl Routes {
                     host.route.node_id(),
                     tunnel.path()
                 );
-                host.state.lock().await.last = Some(LinkPath::Iroh);
+                if kind == Use::Request {
+                    let mut state = host.state.lock().await;
+                    // A back-off that landed while connecting wins: the
+                    // tunnel failed meanwhile, and the next connection falls
+                    // back.
+                    if !state.backing_off() {
+                        state.request = Some(LinkPath::Iroh);
+                    }
+                }
                 Some(tunnel.local_addr())
             }
             Err(error) => {
@@ -397,7 +448,7 @@ impl Routes {
             RETRY_AFTER.as_secs()
         );
         state.retry_at = Some(Instant::now() + RETRY_AFTER);
-        state.last = Some(LinkPath::Dns);
+        state.request = Some(LinkPath::Dns);
         // Already acted on: the retry starts clean.
         if let Some(tunnel) = &state.tunnel {
             tunnel.take_failure();
@@ -413,8 +464,17 @@ impl Routes {
         }
     }
 
+    /// Records which way a live socket to `name` connected, or `None` when it
+    /// failed to connect. Hosts without a route record nothing.
+    async fn live_socket(&self, name: &str, path: Option<LinkPath>) {
+        let host = self.hosts.lock().unwrap().get(&normalize(name)).cloned();
+        if let Some(host) = host {
+            host.state.lock().await.socket = path;
+        }
+    }
+
     async fn resolve(&self, name: &str) -> std::io::Result<Vec<SocketAddr>> {
-        if let Some(local) = self.tunnel(name, self.port).await {
+        if let Some(local) = self.tunnel(name, self.port, Use::Request).await {
             return Ok(vec![local]);
         }
         // Port 0: the connector fills in the URL's port, as for the default resolver.
@@ -427,27 +487,33 @@ impl Routes {
         config: Option<WebSocketConfig>,
         disable_nagle: bool,
         connector: Option<Connector>,
+        kind: Use,
     ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
         let uri = request.uri();
+        let name = uri.host().unwrap_or_default().to_owned();
         let port = uri.port_u16().or(match uri.scheme_str() {
             Some("wss") => Some(443),
             Some("ws") => Some(80),
             _ => None,
         });
         let local = match (uri.host(), port) {
-            (Some(name), Some(port)) => self.tunnel(name, port).await,
+            (Some(name), Some(port)) => self.tunnel(name, port, kind).await,
             _ => None,
         };
         let Some(local) = local else {
-            return tokio_tungstenite::connect_async_tls_with_config(
+            let connected = tokio_tungstenite::connect_async_tls_with_config(
                 request,
                 config,
                 disable_nagle,
                 connector,
             )
             .await;
+            if kind == Use::Live {
+                let path = connected.is_ok().then_some(LinkPath::Dns);
+                self.live_socket(&name, path).await;
+            }
+            return connected;
         };
-        let name = uri.host().unwrap_or_default().to_owned();
         // The request keeps its URL: Host, SNI and the certificate check stay
         // on the relay's name.
         let connected = async {
@@ -465,6 +531,10 @@ impl Routes {
             if !matches!(error, tungstenite::Error::Http(_)) {
                 self.failed(&name, &error.to_string()).await;
             }
+        }
+        if kind == Use::Live {
+            let path = connected.is_ok().then_some(LinkPath::Iroh);
+            self.live_socket(&name, path).await;
         }
         connected
     }
@@ -565,6 +635,7 @@ pub(crate) fn http(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
 
 /// The relay client factory for WebSockets: `connect_async_tls_with_config`,
 /// with the TCP connection made over the host's iroh route when it has one.
+/// For a community's live socket, use [`live_websocket`].
 pub(crate) async fn websocket<R: IntoClientRequest + Unpin>(
     request: R,
     config: Option<WebSocketConfig>,
@@ -577,6 +648,26 @@ pub(crate) async fn websocket<R: IntoClientRequest + Unpin>(
             config,
             disable_nagle,
             connector,
+            Use::Request,
+        )
+        .await
+}
+
+/// [`websocket`] for a community's live socket: the status UI reports the
+/// way it connected over the way other connections went.
+pub(crate) async fn live_websocket<R: IntoClientRequest + Unpin>(
+    request: R,
+    config: Option<WebSocketConfig>,
+    disable_nagle: bool,
+    connector: Option<Connector>,
+) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
+    Routes::global()
+        .websocket(
+            request.into_client_request()?,
+            config,
+            disable_nagle,
+            connector,
+            Use::Live,
         )
         .await
 }
@@ -601,7 +692,7 @@ pub(crate) fn route_for_test(relay: &str) {
 /// The loopback address carrying `name:port` over iroh, for a client that
 /// pins its own resolution; `None` to resolve as usual.
 pub(crate) async fn tunnel(name: &str, port: u16) -> Option<SocketAddr> {
-    Routes::global().tunnel(name, port).await
+    Routes::global().tunnel(name, port, Use::Request).await
 }
 
 /// The community's iroh route, if it has one.
@@ -610,11 +701,12 @@ pub(crate) fn relay_iroh_route(community: String) -> Result<Option<Route>, Strin
     Routes::global().get(&community)
 }
 
-/// Whether the community's relay has an iroh route and which way its last
-/// connection went (`iroh` or `dns`), so the UI shows the path in use rather
-/// than only whether a route is saved.
+/// Whether the community's relay has an iroh route and which way it connects
+/// now (`iroh` or `dns`), so the UI shows the path in use rather than only
+/// whether a route is saved. An address no route can cover reports
+/// `routed: false`.
 #[tauri::command]
-pub(crate) async fn relay_connection_path(community: String) -> Result<ConnectionPath, String> {
+pub(crate) async fn relay_connection_path(community: String) -> ConnectionPath {
     Routes::global().path(&community).await
 }
 

@@ -7,8 +7,8 @@ const online = (activeRoute?: "iroh" | "wss") =>
 
 it.each([
   ["iroh", "Private link"],
-  ["wss", "Public internet"],
-] as const)("an online machine over %s is on the %s", (route, label) => {
+  ["wss", "Direct address"],
+] as const)("an online machine over %s is on its %s", (route, label) => {
   expect(machineLinkLabel({}, online(route))).toBe(label);
 });
 
@@ -19,9 +19,12 @@ it("says nothing until a check connects", () => {
   expect(machineLinkLabel({}, online())).toBeUndefined();
 });
 
-it("an unverified machine is unverified whichever way it connects", () => {
+it("marks an unverified machine's path, and says nothing while it is offline", () => {
   expect(machineLinkLabel({ unverified: true }, online("iroh"))).toBe(
-    "Unverified",
+    "Private link (unverified)",
   );
-  expect(machineLinkLabel({ unverified: true }, undefined)).toBe("Unverified");
+  expect(machineLinkLabel({ unverified: true }, undefined)).toBeUndefined();
+  expect(
+    machineLinkLabel({ unverified: true }, { state: "offline" }),
+  ).toBeUndefined();
 });

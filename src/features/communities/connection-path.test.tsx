@@ -21,7 +21,19 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  setVisibility("visible");
 });
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => state,
+  });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+const lineText = () =>
+  screen.queryByTestId("community-connection-status")?.textContent;
 
 it.each([
   [{ routed: false, last: null }, "public", "Connection: Public internet"],
@@ -51,10 +63,67 @@ it("says nothing when native code can't tell", async () => {
   expect(await communityLink(COMMUNITY)).toBeUndefined();
 });
 
-it("is always the public internet outside the desktop app", async () => {
+it("says nothing outside the desktop app", async () => {
   tauri.isTauri.mockReturnValue(false);
-  expect(await communityLink(COMMUNITY)).toBe("public");
+  expect(await communityLink(COMMUNITY)).toBeUndefined();
   expect(tauri.invoke).not.toHaveBeenCalled();
+});
+
+it("stops polling on unmount", async () => {
+  vi.useFakeTimers();
+  tauri.invoke.mockResolvedValue({ routed: true, last: "iroh" });
+  const { unmount } = render(<CommunityConnectionStatus address={COMMUNITY} />);
+  await act(async () => {});
+  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+  unmount();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("resets the line when the address changes", async () => {
+  vi.useFakeTimers();
+  tauri.invoke.mockResolvedValue({ routed: true, last: "iroh" });
+  const { rerender } = render(
+    <CommunityConnectionStatus address={COMMUNITY} />,
+  );
+  await act(async () => {});
+  expect(lineText()).toBe("Connection: Private link");
+
+  // The other community's answer hasn't come back: nothing, not the old line.
+  let answer: (path: unknown) => void = () => {};
+  tauri.invoke.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  rerender(<CommunityConnectionStatus address="wss://other.example.org" />);
+  await act(async () => {});
+  expect(lineText()).toBeUndefined();
+  expect(tauri.invoke).toHaveBeenLastCalledWith("relay_connection_path", {
+    community: "wss://other.example.org",
+  });
+
+  await act(async () => answer({ routed: false, last: null }));
+  expect(lineText()).toBe("Connection: Public internet");
+});
+
+it("pauses polling while the window is hidden", async () => {
+  vi.useFakeTimers();
+  tauri.invoke.mockResolvedValue({ routed: true, last: "iroh" });
+  render(<CommunityConnectionStatus address={COMMUNITY} />);
+  await act(async () => {});
+  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+
+  act(() => setVisibility("hidden"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15000);
+  });
+  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+
+  // Back in view, the overdue read runs at once.
+  tauri.invoke.mockResolvedValue({ routed: true, last: "dns" });
+  await act(async () => setVisibility("visible"));
+  expect(tauri.invoke).toHaveBeenCalledTimes(2);
+  expect(lineText()).toBe(
+    "Private link saved, not in use (using public internet)",
+  );
 });
 
 it("shows the path in use and follows a fallback", async () => {

@@ -1,12 +1,13 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { visibleInterval } from "../../shared/visible-interval";
 
 /**
  * Which way the app reaches a community's relay: through its private iroh
  * route ("private link") or the public internet. Native code records the way
  * each connection to a routed relay host actually went
  * (`relay_connection_path`), so a saved route that fell back to DNS shows as
- * not in use.
+ * not in use. An address no route can cover reads as the public internet.
  */
 export type CommunityLink =
   | "private"
@@ -21,12 +22,14 @@ type NativePath = Readonly<{
   last?: unknown;
 }>;
 
-/** Reads the community's link; `undefined` when native code can't say. */
+/**
+ * Reads the community's link; `undefined` when native code can't say,
+ * including in the web build, which has none.
+ */
 export async function communityLink(
   address: string,
 ): Promise<CommunityLink | undefined> {
-  // The web build has no iroh: every connection is a regular one.
-  if (!isTauri()) return "public";
+  if (!isTauri()) return undefined;
   const path = await invoke<NativePath>("relay_connection_path", {
     community: address,
   }).catch(() => undefined);
@@ -52,7 +55,10 @@ export function communityLinkLabel(link: CommunityLink): string {
 
 const REFRESH_MS = 5000;
 
-/** The community's link, re-read while mounted so a fallback shows up. */
+/**
+ * The community's link, re-read while mounted and the window is visible, so
+ * a fallback shows up.
+ */
 export function useCommunityLink(address: string): CommunityLink | undefined {
   const [link, setLink] = useState<CommunityLink>();
   useEffect(() => {
@@ -63,10 +69,10 @@ export function useCommunityLink(address: string): CommunityLink | undefined {
         if (alive) setLink(next);
       });
     read();
-    const timer = window.setInterval(read, REFRESH_MS);
+    const stop = visibleInterval(read, REFRESH_MS);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      stop();
     };
   }, [address]);
   return link;

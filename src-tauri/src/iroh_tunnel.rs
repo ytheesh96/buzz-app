@@ -592,6 +592,16 @@ impl RawTunnel {
         .map(drop)
     }
 
+    /// Whether a stream failed before the gateway answered since the last
+    /// [`RawTunnel::take_failure`], without taking it.
+    pub(crate) fn failed(&self) -> bool {
+        self.shared
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Takes the reason a stream last failed before the gateway answered, if
     /// one did since the last call.
     pub(crate) fn take_failure(&self) -> Option<String> {
