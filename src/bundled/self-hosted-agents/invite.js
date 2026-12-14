@@ -2,6 +2,7 @@
 // saved accept/decline decisions, the automatic Accept & Connect overlay and
 // the inline DM card. Sending them is invite-send.js's.
 
+import { MachineRpcError } from "../../features/agents/machine-connection";
 import {
   addRemoteMachine,
   remoteMachinesSnapshot,
@@ -215,6 +216,25 @@ const irohNodes = (routes) =>
 const offeredIroh = (invite) =>
   invite?.routes?.find((route) => route.type === "iroh");
 
+/**
+ * The iroh node a saved machine trusts: the one a TLS-checked hello pinned,
+ * else (no pin) the one node its iroh routes name. Invites always pin the node
+ * they keep, so an unpinned route came from a trusted source (the pairing
+ * link, the local buzz-host, the Machines page). An unverified machine trusts
+ * none.
+ */
+export function trustedIrohNode(machine) {
+  if (!machine || machine.unverified) return undefined;
+  if (machine.pinnedIrohNodeId) return machine.pinnedIrohNodeId;
+  const nodes = [...new Set(irohNodes(machine.routes))];
+  return nodes.length === 1 ? nodes[0] : undefined;
+}
+
+/** An error buzz-host itself answered with (a refused token, say): the
+ * machine is up at its checked address, so nothing else is tried. */
+const answeredError = (error) =>
+  error instanceof MachineRpcError || error?.name === "MachineRpcError";
+
 /** The saved machine added over this node's iroh route alone (unverified), if any. */
 const unverifiedForNode = (machines, nodeId) =>
   nodeId
@@ -266,6 +286,14 @@ export function connectedMachineName(invite, hello, iroh) {
   return `Unverified machine (${nodeLabel(iroh)}, via private link)${says}`;
 }
 
+/** The DM card's line for an invite whose machine is saved here. */
+export function configuredInviteNote(invite, machine) {
+  const node = machine?.unverified ? irohNodes(machine.routes)[0] : undefined;
+  return node
+    ? `Connected to an unverified machine (${nodeLabel({ nodeId: node })}, via private link).`
+    : `Connected to ${invite.host}.`;
+}
+
 /** `routes` without iroh routes to nodes other than `pin`, with `fresh` (an
  * address for `pin`) first. */
 function pinnedRoutes(routes, pin, fresh) {
@@ -284,8 +312,10 @@ function pinnedRoutes(routes, pin, fresh) {
  * an iroh route is kept only for the node that `hello` names (`irohNodeId`),
  * and only once it was dialled; that node is pinned on the machine, and every
  * saved route to another node is dropped. When the wss URL can't be reached:
- * a saved machine uses only its pinned node, and a new machine is saved as
- * its own unverified entry, keyed by node id, never by the URL it claims.
+ * a saved machine uses only its trusted node (`trustedIrohNode`), and a new
+ * machine is saved as its own unverified entry, keyed by node id, never by the
+ * URL it claims. When the machine answers there and refuses the invite (its
+ * token, say), that is the answer: nothing is saved and no iroh route is tried.
  * `name` is what to call the machine.
  */
 export async function acceptInvite(client, invite, messageId) {
@@ -317,14 +347,18 @@ export async function acceptInvite(client, invite, messageId) {
       routes: wss,
     });
   } catch (error) {
+    if (answeredError(error)) throw error;
     wssError = error;
   }
 
   if (hello) {
-    // Checked: the real machine named its own node (or none, on older hosts).
-    const pin = helloIrohNodeId(hello);
+    // Checked: the real machine named its own node (or none, on older hosts,
+    // or while its tunnel restarts: a saved machine then keeps the node it
+    // trusts, and only routes to other nodes go).
+    const named = helloIrohNodeId(hello);
+    const pin = named ?? trustedIrohNode(saved);
     let fresh;
-    if (offered && offered.nodeId === pin) {
+    if (named && offered?.nodeId === named) {
       try {
         await client.tryMachine({
           id: "invite",
@@ -339,7 +373,7 @@ export async function acceptInvite(client, invite, messageId) {
     }
     const pinned = { pinnedIrohNodeId: pin };
     // A machine first added over that same node, unverified, is this one.
-    const upgrade = saved ? undefined : unverifiedForNode(machines, pin);
+    const upgrade = saved ? undefined : unverifiedForNode(machines, named);
     if (saved) {
       updateRemoteMachine(saved.id, {
         ...(saved === renewed ? { token: invite.token } : {}),
@@ -354,6 +388,7 @@ export async function acceptInvite(client, invite, messageId) {
         token: invite.token,
         routes: pinnedRoutes([...upgrade.routes, ...wss], pin, fresh),
         unverified: undefined,
+        role: hello?.role === "admin" ? "admin" : "guest",
         machineId: hello?.machineId,
         host: hello?.host,
         ...pinned,
@@ -374,8 +409,8 @@ export async function acceptInvite(client, invite, messageId) {
   }
 
   if (saved) {
-    // Fail closed: only the node a checked hello pinned.
-    const pin = saved.pinnedIrohNodeId;
+    // Fail closed: only the node the machine trusts.
+    const pin = trustedIrohNode(saved);
     const trusted = pin ? irohNodes(saved.routes).includes(pin) : false;
     if (!trusted) {
       if (!offered && !irohNodes(saved.routes).length) throw wssError;
@@ -915,7 +950,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         viewer &&
         invite.ownerPubkey.toLowerCase() !== viewer.toLowerCase(),
     );
-    const configuredNow = isAlreadyConfigured(invite);
+    const configured = configuredMachine(invite);
+    const configuredNow = Boolean(configured);
 
     const handleAccept = async () => {
       if (busy) return;
@@ -1018,7 +1054,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                     Note,
                     null,
                     configuredNow
-                      ? `Connected to ${invite.host}.`
+                      ? configuredInviteNote(invite, configured)
                       : `${senderName} invited you to run agents on the machine ${invite.host}.`,
                   ),
                   okNote && h(Note, null, okNote),

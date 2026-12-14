@@ -64,7 +64,7 @@ export type RemoteMachine = Readonly<{
   pinnedIrohNodeId?: string;
   /** Added over an invite's iroh route alone, with no TLS-checked name: what
    * its `hello` says (name, machine id, role) is only its own claim. */
-  unverified?: true;
+  unverified?: true | undefined;
 }>;
 
 export type RemoteMachineStatus = Readonly<{
@@ -1423,15 +1423,19 @@ export function setAgentMachine(pubkey: string, machineId: string): void {
   const cleanPubkey = pubkey.trim().toLowerCase();
   const cleanId = machineId.trim();
   if (!cleanPubkey || !cleanId) return;
+  // Only a checked machine holds an agent (see `mergeAgentMachines`).
+  if (readMachinesFromStorage().find((m) => m.id === cleanId)?.unverified)
+    return;
   const current = readAgentHostsFromStorage();
   if (current[cleanPubkey] === cleanId) return;
   writeAgentHostsToStorage({ ...current, [cleanPubkey]: cleanId });
 }
 
 /** How much a machine's claim to an agent counts: the owner's own (admin)
- * machines first, then ones whose role isn't known yet, then guest machines. */
+ * machines first, then ones whose role isn't known yet, then guest machines.
+ * An unverified machine's claim counts for nothing against a checked one. */
 function agentClaimRank(machine: RemoteMachine | undefined): number {
-  if (!machine) return -1;
+  if (!machine || machine.unverified) return -1;
   if (machine.role === "admin") return 2;
   if (machine.role === "guest") return 0;
   return 1;
@@ -1442,7 +1446,9 @@ function agentClaimRank(machine: RemoteMachine | undefined): number {
  * lists, but it can't take an agent from another saved machine that still
  * lists it, unless this one ranks higher (see `agentClaimRank`): an admin
  * machine takes it from a guest one. Otherwise any machine, a guest one included, could route
- * another machine's agent to itself by listing its pubkey.
+ * another machine's agent to itself by listing its pubkey. An unverified
+ * machine (only an unchecked iroh route vouches for it) claims none, and
+ * drops any it held.
  */
 export function mergeAgentMachines(
   machineId: string,
@@ -1453,10 +1459,13 @@ export function mergeAgentMachines(
   const current = readAgentHostsFromStorage();
   const machines = readMachinesFromStorage();
   const byId = new Map(machines.map((m) => [m.id, m] as const));
-  const claimantRank = agentClaimRank(byId.get(cleanId));
+  const claimant = byId.get(cleanId);
+  const claimantRank = agentClaimRank(claimant);
   const next: Record<string, string> = {};
   const owned = new Set(
-    pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
+    claimant?.unverified
+      ? []
+      : pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
   );
   for (const [pubkey, existingId] of Object.entries(current)) {
     if (existingId === cleanId && !owned.has(pubkey)) continue;

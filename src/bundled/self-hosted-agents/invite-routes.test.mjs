@@ -2,12 +2,15 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
+import { MachineRpcError } from "../../features/agents/machine-connection";
 import {
   addRemoteMachine,
   remoteMachinesSnapshot,
 } from "../../features/agents/remote-machines";
 import {
   acceptInvite,
+  configuredInviteNote,
+  configuredMachine,
   isAlreadyConfigured,
   parseInviteMessage,
 } from "./invite.js";
@@ -101,8 +104,10 @@ function fakeClient({ wss, nodes = {} }) {
   };
 }
 const WSS = { type: "wss", url: URL };
+// What buzz-host answers a token it never issued: an error reply, so the
+// machine is up.
 const unauthorized = () => {
-  throw new Error("unauthorized");
+  throw new MachineRpcError("Invalid or revoked access token");
 };
 const down = () => {
   throw new Error("connection refused");
@@ -186,14 +191,32 @@ function savedMachine(routes, extra = {}) {
   return remoteMachinesSnapshot()[0];
 }
 
+test("a forged invite whose real address refuses its token saves nothing and never dials the attacker", async (t) => {
+  installStorage(t);
+  const client = fakeClient({
+    wss: unauthorized,
+    nodes: { [OTHER]: () => ({ role: "admin", host: "friend-box" }) },
+  });
+  await assert.rejects(
+    acceptInvite(client, routed([ATTACKER], BAD_TOKEN)),
+    /Invalid or revoked access token/,
+  );
+  assert.deepEqual(remoteMachinesSnapshot(), []);
+  assert.deepEqual(
+    client.tried.map((x) => x.routes),
+    [[WSS]],
+  );
+});
+
 test("a poisoned invite, then the real one: the real token never goes to the attacker's node", async (t) => {
   installStorage(t);
   const client = fakeClient({
-    // The real machine knows only the real token.
+    // The real address doesn't answer the victim for the forged invite (the
+    // attacker blocks it, say); later it answers the real token.
     wss: (token) =>
       token === TOKEN
         ? { role: "guest", host: "friend-box", irohNodeId: NODE }
-        : unauthorized(),
+        : down(),
     nodes: {
       [OTHER]: () => ({
         role: "admin",
@@ -267,12 +290,32 @@ test("a wss-checked renewal drops saved iroh routes to nodes the hello doesn't n
   assert.deepEqual(after.routes, [IROH, WSS]);
   assert.equal(after.pinnedIrohNodeId, NODE);
 
-  // A hello naming no node drops them all and unpins.
-  client = fakeClient({ wss: () => ({}) });
+  // A hello naming another node drops the pinned one and pins that.
+  client = fakeClient({ wss: () => ({ irohNodeId: OTHER }) });
   await acceptInvite(client, routed([], OLD_TOKEN));
   [after] = remoteMachinesSnapshot();
   assert.deepEqual(after.routes, [WSS]);
-  assert.equal(after.pinnedIrohNodeId, undefined);
+  assert.equal(after.pinnedIrohNodeId, OTHER);
+});
+
+test("a checked hello that names no node keeps the pinned route; only other nodes go", async (t) => {
+  // The host's tunnel may be restarting: its hello omits irohNodeId.
+  installStorage(t);
+  savedMachine([ATTACKER, IROH, WSS], { pinnedIrohNodeId: NODE });
+  const client = fakeClient({
+    wss: () => ({ role: "guest" }),
+    nodes: { [NODE]: () => ({}), [OTHER]: () => ({}) },
+  });
+  await acceptInvite(client, routed([ATTACKER]));
+  const [after] = remoteMachinesSnapshot();
+  assert.equal(after.token, TOKEN);
+  assert.deepEqual(after.routes, [IROH, WSS]);
+  assert.equal(after.pinnedIrohNodeId, NODE);
+  // Nothing but the checked address was dialled.
+  assert.deepEqual(
+    client.tried.map((x) => x.routes),
+    [[WSS]],
+  );
 });
 
 test("wss down: a saved machine takes a fresh address for its pinned node only", async (t) => {
@@ -305,7 +348,7 @@ test("wss down: a saved machine takes a fresh address for its pinned node only",
   client.tried.length = 0;
   await assert.rejects(
     acceptInvite(client, routed([ATTACKER], BAD_TOKEN)),
-    /unauthorized/,
+    /Invalid or revoked access token/,
   );
   assert.equal(
     client.tried.some((x) => x.routes.some((r) => r.nodeId === OTHER)),
@@ -316,21 +359,59 @@ test("wss down: a saved machine takes a fresh address for its pinned node only",
   assert.deepEqual(after.routes, [fresh, WSS]);
 });
 
-test("wss down and no pinned node: a saved machine fails closed, saying what to do", async (t) => {
+test("wss down and no trusted node: a saved machine fails closed, saying what to do", async (t) => {
+  for (const routes of [
+    // No iroh route of its own.
+    [WSS],
+    // Unpinned routes to two nodes: neither is trusted.
+    [ATTACKER, IROH, WSS],
+  ]) {
+    installStorage(t);
+    const before = savedMachine(routes);
+    const client = fakeClient({
+      wss: down,
+      nodes: { [NODE]: () => ({}), [OTHER]: () => ({}) },
+    });
+    await assert.rejects(acceptInvite(client, routed([IROH])), (error) => {
+      assert.match(error.message, /connection refused/);
+      assert.match(error.message, /fresh invite while its public route is on/);
+      assert.match(error.message, /remove this machine and add it again/);
+      return true;
+    });
+    assert.deepEqual(
+      client.tried.map((x) => x.routes),
+      [[WSS]],
+    );
+    assert.deepEqual(remoteMachinesSnapshot(), [before]);
+  }
+});
+
+test("wss down: an iroh route from the pairing link or local host counts as pinned", async (t) => {
+  // Saved by the pairing link / local buzz-host: one node, no pin.
   installStorage(t);
-  const before = savedMachine([IROH, WSS]);
-  const client = fakeClient({ wss: down, nodes: { [NODE]: () => ({}) } });
-  await assert.rejects(acceptInvite(client, routed([IROH])), (error) => {
-    assert.match(error.message, /connection refused/);
-    assert.match(error.message, /fresh invite while its public route is on/);
-    assert.match(error.message, /remove this machine and add it again/);
-    return true;
+  savedMachine([IROH, WSS]);
+  const fresh = {
+    type: "iroh",
+    nodeId: NODE,
+    endpointAddr: encode({ id: NODE, addrs: [{ Ip: "192.0.2.10:4433" }] }),
+  };
+  const client = fakeClient({
+    wss: down,
+    nodes: { [NODE]: () => ({ role: "guest" }), [OTHER]: () => ({}) },
   });
+  await acceptInvite(client, routed([fresh]));
+  const [after] = remoteMachinesSnapshot();
+  assert.equal(after.token, TOKEN);
+  assert.deepEqual(after.routes, [fresh, WSS]);
   assert.deepEqual(
     client.tried.map((x) => x.routes),
-    [[WSS]],
+    [[WSS], [fresh]],
   );
-  assert.deepEqual(remoteMachinesSnapshot(), [before]);
+  // And a checked hello that names no node keeps it too.
+  const checked = fakeClient({ wss: () => ({ role: "guest" }) });
+  await acceptInvite(checked, routed([]));
+  assert.deepEqual(remoteMachinesSnapshot()[0].routes, [fresh, WSS]);
+  assert.equal(remoteMachinesSnapshot()[0].pinnedIrohNodeId, NODE);
 });
 
 test("a machine first added unverified becomes the checked machine once wss names its node", async (t) => {
@@ -344,15 +425,22 @@ test("a machine first added unverified becomes the checked machine once wss name
   // Again while still down: the same entry, not a second one.
   await acceptInvite(client, routed([IROH]));
   assert.equal(remoteMachinesSnapshot().length, 1);
+  // The DM card doesn't call it the friend's machine.
+  assert.equal(
+    configuredInviteNote(routed([IROH]), configuredMachine(routed([IROH]))),
+    `Connected to an unverified machine (node ${NODE.slice(0, 8)}…, via private link).`,
+  );
 
   const checked = fakeClient({
-    wss: () => ({ role: "guest", host: "studio", irohNodeId: NODE }),
+    wss: () => ({ role: "admin", host: "studio", irohNodeId: NODE }),
     nodes: { [NODE]: () => ({ role: "guest" }) },
   });
   const { name } = await acceptInvite(checked, routed([IROH]));
   const machines = remoteMachinesSnapshot();
   assert.equal(machines.length, 1);
   assert.equal(machines[0].unverified, undefined);
+  // Its role is the checked hello's, not the one it had unverified.
+  assert.equal(machines[0].role, "admin");
   assert.equal(machines[0].url, URL);
   assert.deepEqual(machines[0].routes, [IROH, WSS]);
   assert.equal(machines[0].pinnedIrohNodeId, NODE);
@@ -364,4 +452,12 @@ test("without a route, the checked name as before", async (t) => {
   const client = fakeClient({ wss: () => ({ role: "guest", host: "studio" }) });
   const plain = await acceptInvite(client, routed(undefined));
   assert.equal(plain.name, "machine.example");
+});
+
+test("the DM card names a checked machine by its address", () => {
+  const invite = routed([IROH]);
+  assert.equal(
+    configuredInviteNote(invite, { routes: [IROH, WSS] }),
+    "Connected to machine.example.",
+  );
 });

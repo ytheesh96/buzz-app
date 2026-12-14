@@ -238,3 +238,51 @@ it("accepts a passive invite with Self-hosted Agents", async () => {
   );
   expect(decisions["invite-1"]?.status).toBe("accepted");
 });
+
+it("calls an invite's unverified machine unverified, not the friend's host", async () => {
+  const node = "cd".repeat(32);
+  const endpointAddr = btoa(
+    JSON.stringify({ id: node, addrs: [{ Ip: "192.0.2.7:4433" }] }),
+  )
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  const iroh = { type: "iroh" as const, nodeId: node, endpointAddr };
+  const token = "bhg_0123456789abcdef";
+  // Saved over the invite's iroh route alone: only that route vouches for it.
+  addRemoteMachine({
+    name: `Unverified machine (node ${node.slice(0, 8)}…)`,
+    url: "",
+    token,
+    role: "guest",
+    routes: [iroh],
+    unverified: true,
+  });
+  const content = [
+    "Self-hosted Agents invite",
+    "",
+    "```buzz-host-invite",
+    JSON.stringify({
+      v: 1,
+      url: "wss://omarchy.example.org/_buzz-host",
+      token,
+      routes: [iroh],
+    }),
+    "```",
+  ].join("\n");
+  await mountPlugin(corePlugin, {
+    withRelay: true,
+    invite: {
+      id: "invite-2",
+      channelId: "dm-1",
+      authorId: "ab".repeat(32),
+      content,
+    },
+  });
+  expect(
+    await screen.findByText(
+      `Connected to an unverified machine (node ${node.slice(0, 8)}…, via private link).`,
+    ),
+  ).toBeVisible();
+  expect(screen.queryByText(/Connected to omarchy\.example\.org/)).toBeNull();
+});
