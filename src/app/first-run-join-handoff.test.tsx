@@ -562,7 +562,47 @@ it("an invite's private route is saved only when its join finishes, never when t
   });
   await user.click(within(closing).getByRole("button", { name: "Back" }));
   await waitFor(() => expect(joinDialog()).toBeNull());
-  // Joined: the route applies once the community is saved.
+  // Joined: the person is asked, focus starts on Not now (a repeated Enter
+  // after "Publish profile & open" doesn't accept), and the route applies
+  // once the community is saved.
+  const ask = await joinWithRoute(user, current, addr, routes);
+  await waitFor(() =>
+    expect(within(ask).getByRole("button", { name: "Not now" })).toHaveFocus(),
+  );
+  await user.click(within(ask).getByRole("button", { name: "Use it" }));
+  await waitFor(() =>
+    expect(routes).toEqual([{ community: relayB, endpointAddr: addr }]),
+  );
+});
+
+it("a first join whose private route is declined saves no route", async () => {
+  const { saved, routes } = nativeRoutes();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const current = await onRestoredCommunity(user);
+  await waitFor(() => expect(saved).toEqual([relayA]));
+  const ask = await joinWithRoute(
+    user,
+    current,
+    endpointAddr("ab".repeat(32)),
+    routes,
+  );
+  await user.click(within(ask).getByRole("button", { name: "Not now" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await waitFor(() => expect(saved).toContain(relayB));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(routes).toEqual([]);
+});
+
+/** Joins relayB with an invite carrying `addr`; returns the route question,
+ * asked before anything is saved. */
+async function joinWithRoute(
+  user: ReturnType<typeof userEvent.setup>,
+  current: Awaited<ReturnType<typeof onRestoredCommunity>>,
+  addr: string,
+  routes: unknown[],
+) {
   act(() =>
     current.invites.open(
       { community: relayB, code: "", submitted: true, iroh: addr },
@@ -580,10 +620,12 @@ it("an invite's private route is saved only when its join finishes, never when t
   await user.click(
     await screen.findByRole("button", { name: "Publish profile & open" }),
   );
-  await waitFor(() =>
-    expect(routes).toEqual([{ community: relayB, endpointAddr: addr }]),
-  );
-});
+  const ask = await screen.findByRole("alertdialog", {
+    name: "This invite includes a private address for relay-b.example. Use it?",
+  });
+  expect(routes).toEqual([]);
+  return ask;
+}
 
 it("an explicitly closed join stays closed through Back and Forward", async () => {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
