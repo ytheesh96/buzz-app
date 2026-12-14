@@ -562,12 +562,14 @@ it("an invite's private route is saved only when its join finishes, never when t
   });
   await user.click(within(closing).getByRole("button", { name: "Back" }));
   await waitFor(() => expect(joinDialog()).toBeNull());
-  // Joined: the person is asked, "Use it" is the default, and the route
-  // applies once the community is saved.
+  // Joined: the person is asked, focus starts on Not now (a repeated Enter
+  // after "Publish profile & open" doesn't accept), and the route applies
+  // once the community is saved.
   const ask = await joinWithRoute(user, current, addr, routes);
-  const use = within(ask).getByRole("button", { name: "Use it" });
-  await waitFor(() => expect(use).toHaveFocus());
-  await user.click(use);
+  await waitFor(() =>
+    expect(within(ask).getByRole("button", { name: "Not now" })).toHaveFocus(),
+  );
+  await user.click(within(ask).getByRole("button", { name: "Use it" }));
   await waitFor(() =>
     expect(routes).toEqual([{ community: relayB, endpointAddr: addr }]),
   );

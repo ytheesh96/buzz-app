@@ -43,6 +43,10 @@ import {
   type JoinRequest,
 } from "../communities/invite-intent";
 import { bindDeepLinks } from "../navigation/deep-links";
+import {
+  irohRouteChanges,
+  resetOfferedIrohRoutes,
+} from "../communities/invite-iroh-route";
 import { createNavigationController } from "../navigation/controller";
 import { createMemoryHistory } from "../navigation/history";
 import {
@@ -5387,6 +5391,69 @@ it.each(["launches Buzz", "arrives on the landing"])(
     }
   },
 );
+
+it("a first-run join with a link carrying a private route asks about it only once the join finishes: not on the profile step, not after a failed publish", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  resetOfferedIrohRoutes();
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  relay.policy = invitePolicy;
+  relay.publish = false;
+  // A placeholder gateway address (base64url JSON EndpointAddr).
+  const addr = btoa(
+    JSON.stringify({
+      id: "ab".repeat(32),
+      addrs: [{ Relay: "https://iroh-relay.example./" }],
+    }),
+  )
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  const { signedIn, connect } = heldSignIn();
+  const { links } = firstRunWithLinks({ connect, servers: hostingServers });
+  const user = userEvent.setup();
+  const routeSaves = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === "relay_iroh_route_set");
+  try {
+    await screen.findByRole("button", { name: SIGN_IN });
+    links.arrive(`${osInvite(relay.origin)}&iroh=${addr}`);
+    await invitedHeading("relay.example.com:8443");
+    await user.click(screen.getByRole("button", { name: SIGN_IN }));
+    await act(async () => signedIn.resolve(credential));
+    await screen.findByRole("heading", { name: "Join community" });
+    await consent(user);
+    await user.click(screen.getByRole("button", { name: "Join" }));
+    // Admitted, but the join isn't finished: backing out from here must leave
+    // no question behind.
+    await screen.findByRole("heading", { name: "Set up your profile" });
+    expect(irohRouteChanges.snapshot()).toBeUndefined();
+    await completeRequiredProfile(user);
+    // The publish failed, so the join didn't finish: still no question.
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Community request failed (500)",
+    );
+    expect(irohRouteChanges.snapshot()).toBeUndefined();
+    expect(routeSaves()).toEqual([]);
+    relay.publish = true;
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByText("Signed in");
+    await waitFor(() =>
+      expect(irohRouteChanges.snapshot()).toMatchObject({
+        community: relay.origin,
+        endpointAddr: addr,
+        change: "join",
+        joined: true,
+      }),
+    );
+    expect(routeSaves()).toEqual([]);
+  } finally {
+    signedIn.resolve(credential);
+    resetOfferedIrohRoutes();
+  }
+});
 
 it("a link that launched Buzz waits for the saved identity: first run takes it only once none is found", async () => {
   const relay = landingRelay(design);

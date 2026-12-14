@@ -1297,6 +1297,10 @@ export function Welcome({
     if (!(await complete(step, publish))) return;
     if (step.admission)
       await reads.current?.saveCommunity(step.found.url).catch(() => {});
+    // Only a join that finished asks about the link's private route: one
+    // backed out of, or failed, never asks for a community it didn't join.
+    if (step.admission && step.iroh)
+      void offerInviteIrohRoute(step.found.url, step.iroh);
     leave();
   };
   const finishAdmitted = async (step: ProfileStepState) => {
@@ -1373,11 +1377,17 @@ export function Welcome({
         : unreachable();
     }
     if (!admission) return;
-    // Joining the link's community asks whether to use its private route.
+    // Joining the link's community asks whether to use its private route,
+    // once the join finishes (`finishJoin`).
     const route = linkRoute.current;
-    if (route && sameRelay(route.community, found.url))
-      offerInviteIrohRoute(found.url, route.iroh);
-    const step = { found, read: admission.found, admission };
+    const step = {
+      found,
+      read: admission.found,
+      admission,
+      ...(route && sameRelay(route.community, found.url)
+        ? { iroh: route.iroh }
+        : {}),
+    };
     // Existing relay profiles are preserved; only a missing profile needs setup.
     if (!admission.found.exists) return setProfileStep(step);
     await finishAdmitted(step);
@@ -2329,6 +2339,8 @@ type ProfileStepState = {
   read: Admission["found"];
   /** The join's admission; absent for a restored community, whose membership is saved already. */
   admission?: Admission;
+  /** The private route the join's link offers, asked about once it finishes. */
+  iroh?: string;
 };
 
 /**

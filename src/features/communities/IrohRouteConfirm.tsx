@@ -1,11 +1,23 @@
 import { useRef, useSyncExternalStore } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
+import { showHostToast } from "../../shared/design-system/ui/Toast";
 import {
   confirmIrohRouteChange,
-  dismissIrohRouteChange,
+  declineIrohRouteChange,
   irohRouteChanges,
+  type IrohRouteChange,
 } from "./invite-iroh-route";
+
+/** Saves the confirmed route; a native refusal says so instead of failing
+ * silently (nothing waits to be saved then). */
+async function confirm(change: IrohRouteChange) {
+  if (!(await confirmIrohRouteChange()))
+    showHostToast(
+      `Couldn’t save the private address for ${change.host}. Buzz keeps using its current address.`,
+      "error",
+    );
+}
 
 const DESCRIPTIONS = {
   join: "Buzz will reach this community through it instead of its public address. Choose Not now to keep using the public address.",
@@ -26,7 +38,7 @@ export function IrohRouteConfirm() {
     irohRouteChanges.subscribe,
     irohRouteChanges.snapshot,
   );
-  const use = useRef<HTMLButtonElement>(null);
+  const notNow = useRef<HTMLButtonElement>(null);
   if (!change) return null;
   const replace = change.change === "replace";
   const join = change.change === "join";
@@ -40,18 +52,19 @@ export function IrohRouteConfirm() {
             : `Use the private link for ${change.host}?`
       }
       description={DESCRIPTIONS[change.change]}
-      // A first join defaults to using the invite's address.
-      initialFocus={join ? use : undefined}
-      onClose={dismissIrohRouteChange}
+      // Right after "Publish profile & open", a repeated Enter must not
+      // accept: focus starts on Not now, though Use it stays the visual
+      // default.
+      initialFocus={join ? notNow : undefined}
+      onClose={declineIrohRouteChange}
       actions={
         <>
-          <Button onClick={dismissIrohRouteChange}>
+          <Button ref={notNow} onClick={declineIrohRouteChange}>
             {replace ? "Keep current address" : "Not now"}
           </Button>
           <Button
-            ref={use}
             variant={replace ? "destructive" : "prominent"}
-            onClick={() => void confirmIrohRouteChange()}
+            onClick={() => void confirm(change)}
           >
             {replace ? "Change address" : join ? "Use it" : "Use private link"}
           </Button>

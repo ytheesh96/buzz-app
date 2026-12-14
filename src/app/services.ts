@@ -364,7 +364,7 @@ export function createServices() {
       const route = joinRoutes.get(join.visit);
       joinRoutes.delete(join.visit);
       if (joined && route && sameRelay(route.community, joined))
-        offerInviteIrohRoute(joined, route.iroh);
+        void offerInviteIrohRoute(joined, route.iroh);
       // What each opening offers now: its edited address, else its original.
       const offers = (visit: string, community?: string) =>
         !!joined &&

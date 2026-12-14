@@ -83,38 +83,80 @@ const offered = new Map<
   Readonly<{ community: string; addr: string }>
 >();
 
+/** Native code's refusal for a community it doesn't know is saved yet
+ * (`saved_community` in relay_route.rs): a first join's route waits then. */
+const NOT_SAVED_YET = "A relay route needs a community saved in Buzz.";
+
+/** Saves `community`'s iroh route natively: `waiting` when native code
+ * doesn't know the community is saved yet, `refused` for any other refusal
+ * (such as an address that breaks the relay policy). */
+async function storeIrohRoute(
+  community: string,
+  endpointAddr: string,
+): Promise<"saved" | "waiting" | "refused"> {
+  if (!isTauri()) return "refused";
+  try {
+    await invoke("relay_iroh_route_set", { community, endpointAddr });
+    return "saved";
+  } catch (error) {
+    return String(error) === NOT_SAVED_YET ||
+      (error instanceof Error && error.message === NOT_SAVED_YET)
+      ? "waiting"
+      : "refused";
+  }
+}
+
 /** Saves `community`'s iroh route natively; false when native code refuses
  * (the community isn't saved yet, or the address breaks the relay policy). */
 export async function saveIrohRoute(
   community: string,
   endpointAddr: string,
 ): Promise<boolean> {
-  if (!isTauri()) return false;
+  return (await storeIrohRoute(community, endpointAddr)) === "saved";
+}
+
+/** The node id of the iroh route saved for `community`, lowercase;
+ * `undefined` when there is none or it can't be read. */
+async function savedIrohNodeId(community: string) {
   try {
-    await invoke("relay_iroh_route_set", { community, endpointAddr });
-    return true;
+    const route = await invoke<{ type?: unknown; nodeId?: unknown } | null>(
+      "relay_iroh_route",
+      { community },
+    );
+    if (route?.type === "iroh" && typeof route.nodeId === "string")
+      return route.nodeId.toLowerCase();
   } catch {
-    return false;
+    // Unknown: ask as for a new route.
   }
+  return undefined;
 }
 
 /**
  * Asks the person, who just joined `community` with an invite carrying a
  * private route, whether to use that route. Nothing is saved until
  * {@link confirmIrohRouteChange}; a later ask replaces this one. Call only
- * on an accepted join.
+ * once the join finished. Native routes outlive leaving a community, so a
+ * re-join can find one saved: the same node needs no question, another node
+ * gets the "change the private address" warning.
  */
-export function offerInviteIrohRoute(community: string, endpointAddr: string) {
+export async function offerInviteIrohRoute(
+  community: string,
+  endpointAddr: string,
+) {
   const relay = relayOf(community);
   const addr = readIrohEndpointAddr(endpointAddr);
-  if (!relay || !isTauri() || !addr) return;
-  asking++;
+  const nodeId = irohEndpointNodeId(addr);
+  if (!relay || !isTauri() || !addr || !nodeId) return;
+  const ask = ++asking;
+  const saved = await savedIrohNodeId(relay.url);
+  if (ask !== asking || saved === nodeId) return;
   emitAsked(
     Object.freeze({
       community: relay.url,
       host: relay.host,
       endpointAddr: addr,
-      change: "join",
+      change: saved ? "replace" : "join",
+      joined: true,
     }),
   );
 }
@@ -122,7 +164,8 @@ export function offerInviteIrohRoute(community: string, endpointAddr: string) {
 /**
  * Remembers a first-join route the person confirmed and tries to save it now.
  * Native code routes only a saved community, so until it knows the join saved
- * it, the route waits for {@link saveOfferedIrohRoutes}.
+ * it, the route waits for {@link saveOfferedIrohRoutes}. False when native
+ * code refused the route itself: then nothing waits.
  */
 async function acceptJoinIrohRoute(
   community: string,
@@ -133,9 +176,10 @@ async function acceptJoinIrohRoute(
   offered.set(host, Object.freeze({ community, addr: endpointAddr }));
   while (offered.size > MAX_PENDING)
     offered.delete(offered.keys().next().value as string);
-  const saved = await saveIrohRoute(community, endpointAddr);
-  if (saved && offered.get(host)?.addr === endpointAddr) offered.delete(host);
-  return saved;
+  const result = await storeIrohRoute(community, endpointAddr);
+  if (result !== "waiting" && offered.get(host)?.addr === endpointAddr)
+    offered.delete(host);
+  return result !== "refused";
 }
 
 /** Whether two community IDs or URLs name the same relay. */
@@ -172,6 +216,9 @@ export type IrohRouteChange = Readonly<{
   host: string;
   endpointAddr: string;
   change: "join" | "add" | "refresh" | "replace";
+  /** Asked after a join: a confirmed route may wait until native code
+   * knows the community is saved. */
+  joined?: boolean;
 }>;
 
 let asked: IrohRouteChange | undefined;
@@ -203,17 +250,7 @@ export async function askIrohRouteChange(
   const nodeId = irohEndpointNodeId(endpointAddr);
   if (!relay || !nodeId || !isTauri()) return;
   const ask = ++asking;
-  let saved: string | undefined;
-  try {
-    const route = await invoke<{ type?: unknown; nodeId?: unknown } | null>(
-      "relay_iroh_route",
-      { community: relay.url },
-    );
-    if (route?.type === "iroh" && typeof route.nodeId === "string")
-      saved = route.nodeId.toLowerCase();
-  } catch {
-    // Unknown: ask as for a new route.
-  }
+  const saved = await savedIrohNodeId(relay.url);
   if (ask !== asking) return;
   emitAsked(
     Object.freeze({
@@ -225,18 +262,32 @@ export async function askIrohRouteChange(
   );
 }
 
-/** Saves the asked route (the person confirmed); false when native refused
- * (a first join's route then waits until its community is saved). */
+/** Saves the asked route (the person confirmed); false when native code
+ * refused it, and nothing waits to be saved. A route asked after a join may
+ * instead wait until its community is saved. */
 export async function confirmIrohRouteChange(): Promise<boolean> {
   const change = asked;
   dismissIrohRouteChange();
   if (!change) return false;
-  return change.change === "join"
-    ? acceptJoinIrohRoute(change.community, change.host, change.endpointAddr)
-    : saveIrohRoute(change.community, change.endpointAddr);
+  if (change.joined)
+    return acceptJoinIrohRoute(
+      change.community,
+      change.host,
+      change.endpointAddr,
+    );
+  // This answer replaces any earlier first-join route waiting for the host.
+  offered.delete(change.host);
+  return saveIrohRoute(change.community, change.endpointAddr);
 }
 
-/** The person declined (or closed the dialog): nothing is saved. */
+/** The person declined (or closed the dialog): nothing is saved, and an
+ * earlier confirmed route still waiting for the same relay won't be either. */
+export function declineIrohRouteChange() {
+  if (asked) offered.delete(asked.host);
+  dismissIrohRouteChange();
+}
+
+/** Closes the question without an answer: nothing is saved. */
 export function dismissIrohRouteChange() {
   asking++;
   if (asked) emitAsked(undefined);
