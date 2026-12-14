@@ -248,6 +248,13 @@ async fn a_routed_host_goes_through_the_gateway_with_its_own_name() {
     let (sni, head) = seen.recv().await.unwrap();
     assert_eq!(sni.as_deref(), Some(RELAY));
     assert!(head.contains(&format!("\r\nhost: {RELAY}\r\n")), "{head}");
+    assert_eq!(
+        routes.path(&format!("https://{RELAY}")).await,
+        ConnectionPath {
+            routed: true,
+            last: Some(LinkPath::Iroh)
+        }
+    );
 
     // WebSocket: same name, same certificate check, over the pooled connection.
     let (mut socket, _) = routes
@@ -374,8 +381,8 @@ async fn a_stalled_dial_still_falls_back_within_the_dial_timeout() {
     // past the dial timeout (2 s here): each falls back to DNS.
     let started = Instant::now();
     let (first, second) = tokio::join!(
-        routes.tunnel("localhost", port),
-        routes.tunnel("localhost", port)
+        routes.tunnel("localhost", port, Use::Request),
+        routes.tunnel("localhost", port, Use::Request)
     );
     assert_eq!((first, second), (None, None));
     let elapsed = started.elapsed();
@@ -407,14 +414,27 @@ async fn a_gateway_that_cannot_reach_the_relay_falls_back_to_dns() {
         .await
         .is_err());
     assert_eq!(streams.load(Ordering::SeqCst), 1);
-    assert_eq!(http.tunnel(RELAY, ROUTED_PORT).await, None);
+    // The failed stream shows at once, before a connection notices it.
+    assert_eq!(
+        http.path(&format!("https://{RELAY}")).await.last,
+        Some(LinkPath::Dns)
+    );
+    assert_eq!(http.tunnel(RELAY, ROUTED_PORT, Use::Request).await, None);
     assert_eq!(streams.load(Ordering::SeqCst), 1);
+    // The UI sees the fallback, not just the saved route.
+    assert_eq!(
+        http.path(&format!("wss://{RELAY}/")).await,
+        ConnectionPath {
+            routed: true,
+            last: Some(LinkPath::Dns)
+        }
+    );
 
     // WebSocket: the same, falling back to the DNS server.
     let ws = routes(port);
     route(ws, "localhost", gateway_addr);
     let connect = || {
-        ws.websocket(
+        ws.live_websocket(
             format!("ws://localhost:{port}/ws")
                 .into_client_request()
                 .unwrap(),
@@ -425,9 +445,211 @@ async fn a_gateway_that_cannot_reach_the_relay_falls_back_to_dns() {
     };
     assert!(connect().await.is_err());
     assert_eq!(streams.load(Ordering::SeqCst), 2);
-    let (_socket, response) = connect().await.unwrap();
+    let (_socket, response, _live) = connect().await.unwrap();
     assert_eq!(response.status(), 101);
     assert_eq!(streams.load(Ordering::SeqCst), 2);
+    assert_eq!(ws.path("https://localhost").await.last, Some(LinkPath::Dns));
+    gateway.close().await;
+}
+
+/// A gateway that reaches the `dns_server` on `localhost:<port>`, and routes
+/// for `localhost` on that port through it.
+async fn routed_localhost() -> (u16, &'static Routes, Endpoint) {
+    let port = dns_server().await;
+    let (gateway, gateway_addr, _) = gateway((Ipv4Addr::LOCALHOST, port).into()).await;
+    let routes = routes(port);
+    route(routes, "localhost", gateway_addr);
+    (port, routes, gateway)
+}
+
+/// An open live socket to `localhost:<port>` and its count; the count lasts
+/// as long as the handle.
+async fn live_socket(routes: &Routes, port: u16) -> (impl Sized, LiveSocket) {
+    let (socket, response, live) = routes
+        .live_websocket(
+            format!("ws://localhost:{port}/ws")
+                .into_client_request()
+                .unwrap(),
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 101);
+    (socket, live)
+}
+
+async fn last(routes: &Routes) -> Option<LinkPath> {
+    routes.path("https://localhost").await.last
+}
+
+#[tokio::test]
+async fn a_live_socket_on_dns_is_reported_over_a_later_tunnelled_request() {
+    let (port, routes, gateway) = routed_localhost().await;
+    let host = routes.hosts.lock().unwrap()["localhost"].clone();
+    // The gateway was down at launch: the host is backed off, so the live
+    // socket connects through DNS and stays there.
+    host.state.lock().await.retry_at = Some(Instant::now() + RETRY_AFTER);
+    let on_dns = live_socket(routes, port).await;
+    // The back-off ends and an HTTP request tunnels.
+    host.state.lock().await.retry_at = None;
+    assert!(routes
+        .tunnel("localhost", port, Use::Request)
+        .await
+        .is_some());
+    assert_eq!(host.state.lock().await.request, Some(LinkPath::Iroh));
+    // Realtime is still on the public internet, and the UI says so.
+    assert_eq!(last(routes).await, Some(LinkPath::Dns));
+
+    // A second live socket over iroh doesn't hide the one still on DNS.
+    let on_iroh = live_socket(routes, port).await;
+    assert_eq!(last(routes).await, Some(LinkPath::Dns));
+    // Once the DNS one ends, every open one is on iroh; the iroh one's
+    // count survives the other ending.
+    drop(on_dns);
+    assert_eq!(last(routes).await, Some(LinkPath::Iroh));
+    assert_eq!(
+        routes.live.lock().unwrap()["localhost"],
+        Live { iroh: 1, dns: 0 }
+    );
+    drop(on_iroh);
+    assert!(routes.live.lock().unwrap().is_empty());
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn one_failed_request_does_not_hide_a_live_socket_on_iroh() {
+    let (port, routes, gateway) = routed_localhost().await;
+    let live = live_socket(routes, port).await;
+    // An HTTP stream through the tunnel fails: the host backs off, and the
+    // next request goes through DNS.
+    routes.failed("localhost", "stream ended").await;
+    assert_eq!(routes.tunnel("localhost", port, Use::Request).await, None);
+    // The live socket is still on iroh, and the UI says so.
+    assert_eq!(last(routes).await, Some(LinkPath::Iroh));
+    // Once it ends, the requests' way is reported.
+    drop(live);
+    assert_eq!(last(routes).await, Some(LinkPath::Dns));
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn a_live_socket_stops_counting_when_it_drops() {
+    let (port, routes, gateway) = routed_localhost().await;
+    let first = live_socket(routes, port).await;
+    let second = live_socket(routes, port).await;
+    assert_eq!(last(routes).await, Some(LinkPath::Iroh));
+    // One of two ending leaves the other counted.
+    drop(first);
+    assert_eq!(last(routes).await, Some(LinkPath::Iroh));
+    // With none open and no other connection, there's nothing to report:
+    // no "Private link" without a live socket.
+    drop(second);
+    assert_eq!(last(routes).await, None);
+    assert!(routes.live.lock().unwrap().is_empty());
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn a_connect_that_is_cancelled_times_out_or_fails_counts_nothing() {
+    // A relay that accepts the connection and never answers the upgrade,
+    // reached through the gateway.
+    let stalled = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = stalled.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((tcp, _)) = stalled.accept().await {
+            held.push(tcp);
+        }
+    });
+    let (gateway, gateway_addr, streams) = gateway((Ipv4Addr::LOCALHOST, port).into()).await;
+    let routes = routes(port);
+    route(routes, "localhost", gateway_addr);
+    let connect = || {
+        routes.live_websocket(
+            format!("ws://localhost:{port}/ws")
+                .into_client_request()
+                .unwrap(),
+            None,
+            false,
+            None,
+        )
+    };
+
+    // Timed out, as the socket's 30 s limit does.
+    assert!(tokio::time::timeout(Duration::from_secs(2), connect())
+        .await
+        .is_err());
+    // Cancelled, as the socket's `select!` on its stop token does.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let cancel = stop.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cancel.cancel();
+    });
+    tokio::select! {
+        _ = stop.cancelled() => {}
+        _ = connect() => panic!("the stalled relay answered"),
+    }
+    // They went through the tunnel, and neither left a count.
+    assert!(streams.load(Ordering::SeqCst) >= 1);
+    assert!(routes.live.lock().unwrap().is_empty());
+    assert_eq!(last(routes).await, None);
+
+    // Refused: the plain server answers anything but `/ws` with `200`.
+    let dns_port = dns_server().await;
+    let dns = Box::leak(Box::new(Routes::new(
+        Some(RelayMode::Disabled),
+        dns_port,
+        Duration::from_secs(2),
+    )));
+    route(
+        dns,
+        "localhost",
+        routes.hosts.lock().unwrap()["localhost"].addr.clone(),
+    );
+    dns.hosts.lock().unwrap()["localhost"]
+        .state
+        .lock()
+        .await
+        .retry_at = Some(Instant::now() + RETRY_AFTER);
+    assert!(dns
+        .live_websocket(
+            format!("ws://localhost:{dns_port}/refused")
+                .into_client_request()
+                .unwrap(),
+            None,
+            false,
+            None,
+        )
+        .await
+        .is_err());
+    assert!(dns.live.lock().unwrap().is_empty());
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn a_live_socket_on_another_port_is_not_counted() {
+    let (_, routes, gateway) = routed_localhost().await;
+    // Same name, another port: not the routed origin, so it goes through DNS
+    // and doesn't count toward the route's path.
+    let other = dns_server().await;
+    let (_socket, response, live) = routes
+        .live_websocket(
+            format!("ws://localhost:{other}/ws")
+                .into_client_request()
+                .unwrap(),
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 101);
+    assert!(routes.live.lock().unwrap().is_empty());
+    assert_eq!(last(routes).await, None);
+    drop(live);
     gateway.close().await;
 }
 
@@ -490,9 +712,30 @@ async fn hosts_without_a_route_never_touch_iroh() {
             .unwrap()
             .collect::<Vec<_>>()
     );
-    assert_eq!(routes.tunnel("localhost", port).await, None);
+    assert_eq!(routes.tunnel("localhost", port, Use::Request).await, None);
     // Nothing started an iroh endpoint.
     assert!(routes.endpoint.get().is_none());
+    // Routed but never used; and a host without a route.
+    let unused = ConnectionPath {
+        routed: true,
+        last: None,
+    };
+    assert_eq!(routes.path(&format!("https://{RELAY}")).await, unused);
+    let unrouted = ConnectionPath {
+        routed: false,
+        last: None,
+    };
+    assert_eq!(routes.path("https://other.example.org").await, unrouted);
+    // Addresses no route can cover have none, rather than an error.
+    for address in [
+        "not a url",
+        &format!("https://{RELAY}:8443"),
+        &format!("ws://{RELAY}"),
+        "wss://127.0.0.1",
+        &format!("https://{RELAY}/path"),
+    ] {
+        assert_eq!(routes.path(address).await, unrouted, "{address}");
+    }
 }
 
 #[test]

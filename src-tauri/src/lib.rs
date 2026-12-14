@@ -823,6 +823,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         iroh_tunnel::iroh_tunnel_path,
         relay_route::relay_iroh_route,
         relay_route::relay_iroh_route_set,
+        relay_route::relay_connection_path,
         local_buzz_host::local_buzz_host_status,
         local_buzz_host::local_buzz_host_up,
         local_buzz_host::local_buzz_host_down,

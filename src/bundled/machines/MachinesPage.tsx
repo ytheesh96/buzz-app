@@ -88,6 +88,7 @@ import {
   useMachineView,
   type MachineView,
 } from "./MachineInspector";
+import { machineLinkLabel } from "./machine-link";
 import styles from "./MachinesMap.module.css";
 
 const THIS_COMPUTER = "this-computer";
@@ -271,6 +272,7 @@ function MachineNode({
   const state = edgeState(status);
   const offline = status?.state === "offline";
   const Icon = thisComputer ? LaptopIcon : offline ? CloudOffIcon : MonitorIcon;
+  const link = thisComputer ? undefined : machineLinkLabel(machine, status);
   return (
     <>
       <SurfaceButton
@@ -288,7 +290,8 @@ function MachineNode({
         aria-pressed={selected}
         aria-label={`${machine.name}${thisComputer ? ", this computer" : ""}, ${
           thisComputer ? "hosting on" : EDGE_LABELS[state]
-        }`}
+        }${link ? `, ${link}` : ""}`}
+        title={link ? `Connection: ${link}` : undefined}
         data-this={thisComputer ? "" : undefined}
         data-dim={offline && !thisComputer ? "" : undefined}
         onClick={onSelect}
