@@ -652,7 +652,8 @@ jobs:
           done
 
   # A catch-up whose build-macos got no runner (GitHub cancels it with zero
-  # steps after ~15 min, "not acquired by Runner") queues the next catch-up
+  # steps after ~15 min, "not acquired by Runner"; the needs context then
+  # reports its result as 'abandoned', not 'cancelled') queues the next catch-up
   # right away instead of waiting for the schedule, up to 8 runs in a row
   # (about 2 hours of tries). A macOS build that got a runner and then failed
   # or hit timeout-minutes (which also reports "cancelled") is not retried: the
@@ -661,7 +662,7 @@ jobs:
     needs: [version, build-macos]
     if: >-
       !cancelled() && needs.version.outputs.mode == 'mac-catch-up' &&
-      needs.build-macos.result == 'cancelled' &&
+      contains(fromJSON('["abandoned","cancelled","failure"]'), needs.build-macos.result) &&
       (github.event_name == 'schedule' || github.ref == 'refs/heads/patched')
     runs-on: ubuntu-latest
     permissions:
