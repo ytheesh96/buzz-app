@@ -5059,7 +5059,8 @@ export class AgentsService extends Service implements Agents {
     channelLevel?: string,
   ) {
     if (channelLevel !== undefined) {
-      const binding = this.remoteStop(pubkey, conversation);
+      const binding =
+        this.remoteStop(pubkey, conversation) ?? this.hostedStop(pubkey);
       const channels = binding?.session.channels;
       const summary =
         channels?.list().channels.find((item) => item.id === channelLevel) ??
@@ -5076,6 +5077,21 @@ export class AgentsService extends Service implements Agents {
       !!this.types().find((entry) => entry.key === agent?.type)?.remote
         ?.interrupt || !!this.remoteStop(pubkey, conversation)
     );
+  }
+  /** A hosted agent's binding when its provider can stop a DM's top-level
+   * turn, the DM's one conversation on its host. */
+  private hostedStop(pubkey: string) {
+    const agent = this.state.agents.find(
+      (entry) =>
+        entry.pubkey === pubkey &&
+        entry.place === "hosted" &&
+        !entry.unfinished,
+    );
+    if (!agent) return undefined;
+    const remote = this.types().find(
+      (entry) => entry.key === agent.type,
+    )?.remote;
+    return remote?.interruptDm ? this.bindingOf(agent) : undefined;
   }
   /** The live session through which the owner can ask the device running
    * `pubkey` to stop it: the conversation's own, when it sends control
@@ -5165,8 +5181,22 @@ export class AgentsService extends Service implements Agents {
     if (elsewhere) return this.interruptElsewhere(pubkey, elsewhere, place);
     const { agent, remote, binding } = this.hosted(pubkey);
     const { channelId, threadRootId } = place;
-    if (!remote.interrupt || threadRootId === null)
-      throw new Error("This agent can't be stopped here");
+    // A top-level turn stops only in a DM, its one conversation; elsewhere
+    // it would name no thread.
+    if (threadRootId === null) {
+      if (
+        !remote.interruptDm ||
+        !this.interruptible(pubkey, conversation, channelId)
+      )
+        throw new Error("This agent can't be stopped here");
+      return remote.interruptDm({
+        pubkey,
+        community: agent.relay,
+        channelId,
+        signal: binding.controller.signal,
+      });
+    }
+    if (!remote.interrupt) throw new Error("This agent can't be stopped here");
     return remote.interrupt({
       pubkey,
       community: agent.relay,

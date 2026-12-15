@@ -1390,6 +1390,16 @@ export type RemoteAgentType = Readonly<{
       signal: AbortSignal;
     }>,
   ): Promise<boolean>;
+  /** Stops its top-level turn in a DM, the DM's one conversation. False
+   * when nothing there was running. Without it, those turns offer no Stop. */
+  interruptDm?(
+    input: Readonly<{
+      pubkey: string;
+      community: string;
+      channelId: string;
+      signal: AbortSignal;
+    }>,
+  ): Promise<boolean>;
   /** Reads and replaces the instructions its provider holds for the agent,
    * so a plugin can edit them as a local agent's are. `set` rejects what the
    * provider refuses, such as instructions too long. Without it, its
