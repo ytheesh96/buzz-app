@@ -1390,9 +1390,11 @@ export type RemoteAgentType = Readonly<{
       signal: AbortSignal;
     }>,
   ): Promise<boolean>;
-  /** Stops its top-level turn in a DM, the DM's one conversation. False
-   * when nothing there was running. Without it, those turns offer no Stop. */
-  interruptDm?(
+  /** Stops its turn at a channel's top level, which names no thread: in a
+   * DM or Solo chat the conversation's one session, elsewhere a turn its
+   * provider runs for the whole channel. False when nothing there was
+   * running. Without it, those turns offer no Stop. */
+  interruptChannel?(
     input: Readonly<{
       pubkey: string;
       community: string;
@@ -2083,8 +2085,9 @@ export type Agents = {
    * the agent activity of the conversation's own session, and must be proven
    * the owner's there: its telemetry reached that session, or the owner's
    * agent list in that community has it elsewhere. A turn confirmed at the
-   * top level of the `channelLevel` channel stops only the second way, and
-   * only in a DM: elsewhere a rootless stop reaches every thread. */
+   * top level of the `channelLevel` channel names no thread: a hosted
+   * agent's provider must stop it there, and another device stops it only
+   * when it runs nowhere else in the channel. */
   interruptible(
     agent: AgentKey,
     conversation?: RelaySession["agentActivity"],
@@ -2173,7 +2176,7 @@ export type Agents = {
    * provider, or by asking the device running it. True once the turn was
    * told to stop, which may end a little later; false when nothing there was
    * running. Rejects when the agent's device doesn't answer. A null
-   * `threadRootId` is a turn confirmed at a DM's top level. */
+   * `threadRootId` is a turn confirmed at the channel's top level. */
   interrupt(
     agent: AgentKey,
     place: Readonly<{ channelId: string; threadRootId: string | null }>,

@@ -5058,40 +5058,20 @@ export class AgentsService extends Service implements Agents {
     conversation?: RelaySession["agentActivity"],
     channelLevel?: string,
   ) {
-    if (channelLevel !== undefined) {
-      const binding =
-        this.remoteStop(pubkey, conversation) ?? this.hostedStop(pubkey);
-      const channels = binding?.session.channels;
-      const summary =
-        channels?.list().channels.find((item) => item.id === channelLevel) ??
-        channels?.get?.(channelLevel);
-      return summary?.channelType === "dm";
-    }
     const agent = this.state.agents.find(
       (entry) =>
         entry.pubkey === pubkey &&
         entry.place === "hosted" &&
         !entry.unfinished,
     );
-    return (
-      !!this.types().find((entry) => entry.key === agent?.type)?.remote
-        ?.interrupt || !!this.remoteStop(pubkey, conversation)
-    );
-  }
-  /** A hosted agent's binding when its provider can stop a DM's top-level
-   * turn, the DM's one conversation on its host. */
-  private hostedStop(pubkey: string) {
-    const agent = this.state.agents.find(
-      (entry) =>
-        entry.pubkey === pubkey &&
-        entry.place === "hosted" &&
-        !entry.unfinished,
-    );
-    if (!agent) return undefined;
     const remote = this.types().find(
-      (entry) => entry.key === agent.type,
+      (entry) => entry.key === agent?.type,
     )?.remote;
-    return remote?.interruptDm ? this.bindingOf(agent) : undefined;
+    return (
+      !!(channelLevel === undefined
+        ? remote?.interrupt
+        : remote?.interruptChannel) || !!this.remoteStop(pubkey, conversation)
+    );
   }
   /** The live session through which the owner can ask the device running
    * `pubkey` to stop it: the conversation's own, when it sends control
@@ -5181,15 +5161,10 @@ export class AgentsService extends Service implements Agents {
     if (elsewhere) return this.interruptElsewhere(pubkey, elsewhere, place);
     const { agent, remote, binding } = this.hosted(pubkey);
     const { channelId, threadRootId } = place;
-    // A top-level turn stops only in a DM, its one conversation; elsewhere
-    // it would name no thread.
     if (threadRootId === null) {
-      if (
-        !remote.interruptDm ||
-        !this.interruptible(pubkey, conversation, channelId)
-      )
+      if (!remote.interruptChannel)
         throw new Error("This agent can't be stopped here");
-      return remote.interruptDm({
+      return remote.interruptChannel({
         pubkey,
         community: agent.relay,
         channelId,
@@ -5207,9 +5182,10 @@ export class AgentsService extends Service implements Agents {
   }
 
   /** Asks the device running the owner's agent to stop its turn in `place`.
-   * A DM is one conversation on every host, so it names no thread. Anywhere
-   * else a stop with no thread would reach the agent's turns in every
-   * thread, so a top-level turn there isn't stopped. A Solo
+   * A DM is one conversation on every host, so it names no thread. A
+   * top-level turn anywhere else names no thread either: its device stops
+   * the agent's turns in the channel when they all run in one place, and
+   * answers `ambiguous_target`, stopping nothing, when they don't. A Solo
    * chat keeps its thread: a host may run its threads as separate sessions,
    * and maps the thread to its one conversation when it doesn't. */
   private async interruptElsewhere(
@@ -5223,8 +5199,6 @@ export class AgentsService extends Service implements Agents {
     const relay = this.bound.get(binding.origin)?.relay;
     const { channelId, threadRootId: root } = place;
     const dm = !!(await ownerReads(relay, pubkey)?.channel(channelId))?.dm;
-    if (root === null && !dm)
-      throw new Error("This agent can't be stopped here");
     const name =
       this.state.agents.find((entry) => entry.pubkey === pubkey)?.name ??
       binding.session.profiles.snapshot().get(pubkey)?.name ??
@@ -5245,7 +5219,9 @@ export class AgentsService extends Service implements Agents {
     }
     if (status === "ambiguous_target")
       throw new Error(
-        "Its device runs a version too old to stop one thread. Update it there.",
+        root === null && !dm
+          ? `${name} is working in more than one place here. Stop it in its thread.`
+          : "Its device runs a version too old to stop one thread. Update it there.",
       );
     return status === "sent";
   }

@@ -16,8 +16,8 @@ export type WorkStop = {
 type Scope = {
   channelId: string;
   messageId: string;
-  /** null: the turn is confirmed to run at the channel's top level, which
-   * only a DM's agent elsewhere can be stopped at. */
+  /** null: the turn is confirmed to run at the channel's top level, so its
+   * Stop names no thread. */
   threadRootId?: string | null | undefined;
 };
 type Activity = RelaySession["agentActivity"];
@@ -72,8 +72,8 @@ export function workStop(
   };
 }
 
-/** The root a request's Stop names: null when its agent elsewhere runs the
- * live turn at the channel's top level, so only a DM offers Stop there. */
+/** The root a request's Stop names: null when its agent runs the live turn
+ * at the channel's top level, by its telemetry. */
 export function requestStopRoot(
   work: Pick<RequestWork, "agent" | "lifecycle" | "turns">,
   records: Parameters<typeof activityTranscript>[0],
@@ -137,8 +137,8 @@ export function conversationWorkStops(
     snapshot.status === "listening"
       ? activityTranscript(snapshot.records, { agent, channelId }).turns
       : [];
-  // A turn confirmed at the channel's top level (null) may stop there, as in
-  // a DM; one of unknown scope names nowhere to stop.
+  // A turn confirmed at the channel's top level (null) stops there, naming
+  // no thread; one of unknown scope names nowhere to stop.
   const roots = new Set(
     turns.flatMap((turn) =>
       !turn.endedAt &&
@@ -156,9 +156,9 @@ export function conversationWorkStops(
         : [],
     ),
   );
-  // An owner's agent on another device: the thread it types in is one it
-  // works in, even when its telemetry doesn't reach here. Typing outside a
-  // thread names no thread to stop. Hosted agents stop by their telemetry.
+  // An owner's agent on another device: where it types is where it works,
+  // even when its telemetry doesn't reach here, its thread or the channel's
+  // top level. Hosted agents stop by their telemetry.
   const elsewhere = agents
     ?.snapshot?.()
     ?.agents.some(
@@ -169,10 +169,9 @@ export function conversationWorkStops(
       if (
         entry.pubkey === agent &&
         entry.channelId === channelId &&
-        entry.threadRootId &&
         (!threadRootId || entry.threadRootId === threadRootId)
       )
-        roots.add(entry.threadRootId);
+        roots.add(entry.threadRootId ?? null);
   return [...roots].flatMap((root) => {
     const control = workStop(
       { agent, lifecycle: false, working: true, state: "working" },

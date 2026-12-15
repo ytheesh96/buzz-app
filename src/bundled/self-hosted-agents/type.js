@@ -1115,9 +1115,9 @@ export function createType({
         );
         return !!r.cancelled;
       },
-      // Buzz's Stop for a DM's top-level turn: no thread root names the DM's
-      // one conversation.
-      async interruptDm({ pubkey, channelId, signal }) {
+      // Buzz's Stop for a top-level turn: no thread root names the channel's
+      // own session, a DM's or Solo chat's one conversation.
+      async interruptChannel({ pubkey, channelId, signal }) {
         const r = await client.call(
           "interrupt",
           { pubkey, channelId, threadRootId: null },

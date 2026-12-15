@@ -1027,7 +1027,7 @@ test("remote.attention: the app's hosted check-ins read and save the agent's rec
   assert.equal(calls[1].method, "attention.change");
 });
 
-test("remote.interruptDm stops a DM's top-level turn: interrupt with no thread root", async () => {
+test("remote.interruptChannel stops a top-level turn: interrupt with no thread root", async () => {
   const { createType } = await import("./type.js");
   const r = await renderer();
   const calls = [];
@@ -1063,7 +1063,7 @@ test("remote.interruptDm stops a DM's top-level turn: interrupt with no thread r
   const signal = new AbortController().signal;
   const pubkey = "d".repeat(64);
   assert.equal(
-    await registered.remote.interruptDm({
+    await registered.remote.interruptChannel({
       pubkey,
       community: "wss://r",
       channelId: "dm",

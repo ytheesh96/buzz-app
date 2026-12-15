@@ -17367,8 +17367,7 @@ it("offers Stop for a finished hosted agent whose provider can stop its turns", 
   });
   await service.create({ type: "example/cloud", name: "Sky" });
   expect(service.interruptible(hostedKey)).toBe(true);
-  // Its provider stops a thread, not a channel's top level, unless it can
-  // stop a DM's.
+  // Its provider stops a thread, not a channel's top level.
   expect(service.interruptible(hostedKey, undefined, dm)).toBe(false);
   // A local agent has no provider to ask.
   await service.create({ type: "example/echo", name: "Echo" });
@@ -17433,38 +17432,34 @@ it("has a hosted agent's provider stop its turn in one conversation", async () =
   ).resolves.toBe(true);
 });
 
-it("stops a hosted agent's top-level DM turn when its provider can", async () => {
+it("stops a hosted agent's top-level turn in any chat when its provider can", async () => {
   const { service, plugin } = await setup();
   const { type, remote } = cloud();
   const interrupt = vi.fn(async (_: unknown) => true);
-  const interruptDm = vi.fn(async (_: unknown) => true);
+  const interruptChannel = vi.fn(async (_: unknown) => true);
   plugin.agents.register({
     ...type,
-    remote: { ...remote, interrupt, interruptDm },
+    remote: { ...remote, interrupt, interruptChannel },
   });
   await service.create({ type: "example/cloud", name: "Sky" });
-  // A DM is one conversation on its host, so its top level stops.
-  expect(service.interruptible(hostedKey, undefined, dm)).toBe(true);
-  await expect(
-    service.interrupt(hostedKey, { channelId: dm, threadRootId: null }),
-  ).resolves.toBe(true);
-  expect(interruptDm).toHaveBeenLastCalledWith({
-    pubkey: hostedKey,
-    community: "wss://relay.example.test",
-    channelId: dm,
-    signal: expect.any(AbortSignal),
-  });
+  // A DM, a group DM, a Solo chat or a channel: its provider maps the
+  // channel's top level to the session that runs there.
+  for (const channelId of [dm, groupDm, "solo-chat", channel]) {
+    expect(service.interruptible(hostedKey, undefined, channelId)).toBe(true);
+    await expect(
+      service.interrupt(hostedKey, { channelId, threadRootId: null }),
+    ).resolves.toBe(true);
+    expect(interruptChannel).toHaveBeenLastCalledWith({
+      pubkey: hostedKey,
+      community: "wss://relay.example.test",
+      channelId,
+      signal: expect.any(AbortSignal),
+    });
+  }
   expect(interrupt).not.toHaveBeenCalled();
-  // Elsewhere a top-level stop names no thread.
-  const calls = interruptDm.mock.calls.length;
-  expect(service.interruptible(hostedKey, undefined, channel)).toBe(false);
-  await expect(
-    service.interrupt(hostedKey, { channelId: channel, threadRootId: null }),
-  ).rejects.toThrow("This agent can't be stopped here");
-  expect(interruptDm).toHaveBeenCalledTimes(calls);
 });
 
-it("refuses a hosted agent's top-level DM stop when its provider stops only threads", async () => {
+it("refuses a hosted agent's top-level stop when its provider stops only threads", async () => {
   const { service, plugin } = await setup();
   const { type, remote } = cloud();
   const interrupt = vi.fn(async (_: unknown) => true);
@@ -17680,27 +17675,28 @@ it("stops an agent on another of the owner's devices by asking that device", asy
     { channelId: dm },
     expect.any(AbortSignal),
   );
-  // A turn confirmed at a DM's top level stops there.
-  expect(service.interruptible(sibling, here, dm)).toBe(true);
-  await expect(
-    service.interrupt(sibling, { channelId: dm, threadRootId: null }, here),
-  ).resolves.toBe(true);
-  expect(cancelTurn).toHaveBeenLastCalledWith(
-    sibling,
-    { channelId: dm },
-    expect.any(AbortSignal),
-  );
-  // Elsewhere a stop with no thread would reach every thread's turn.
-  const calls = cancelTurn.mock.calls.length;
-  expect(service.interruptible(sibling, here, channel)).toBe(false);
+  // A turn confirmed at a chat's top level stops there, naming no thread:
+  // a DM, a group DM, or a channel such as a Solo chat.
+  for (const channelId of [dm, groupDm, channel]) {
+    expect(service.interruptible(sibling, here, channelId)).toBe(true);
+    await expect(
+      service.interrupt(sibling, { channelId, threadRootId: null }, here),
+    ).resolves.toBe(true);
+    expect(cancelTurn).toHaveBeenLastCalledWith(
+      sibling,
+      { channelId },
+      expect.any(AbortSignal),
+    );
+  }
+  // Its device stops nothing when the agent also works in a thread there.
+  cancelTurn.mockResolvedValueOnce("ambiguous_target");
   await expect(
     service.interrupt(
       sibling,
       { channelId: channel, threadRootId: null },
       here,
     ),
-  ).rejects.toThrow("This agent can't be stopped here");
-  expect(cancelTurn).toHaveBeenCalledTimes(calls);
+  ).rejects.toThrow("Far is working in more than one place here");
   cancelTurn.mockResolvedValueOnce("ambiguous_target");
   await expect(service.interrupt(sibling, thread, here)).rejects.toThrow(
     "too old to stop one thread",

@@ -493,6 +493,34 @@ it("stops an agent typing in a thread when it can be stopped from here, without 
   );
 });
 
+it("stops an agent typing at the channel's top level, naming no thread, without its telemetry", async () => {
+  const f = fixture();
+  const user = userEvent.setup();
+  const interrupt = vi.fn(async () => true);
+  const roster = { agents: [{ pubkey: agent, place: "elsewhere" }] };
+  const elsewhere = {
+    subscribe: () => () => {},
+    snapshot: () => roster,
+    interruptible: () => true,
+    interrupt,
+  } as unknown as Agents;
+  f.update([{ pubkey: agent, channelId: "channel" }]);
+  render(
+    <AgentsContext.Provider value={elsewhere}>
+      <TypingIndicator session={f.session} channelId="channel" />
+    </AgentsContext.Provider>,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Activity: Agent working" }),
+  );
+  await user.click(screen.getByRole("button", { name: /^Stop Agent/ }));
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith(
+    agent,
+    { channelId: "channel", threadRootId: null },
+    expect.anything(),
+  );
+});
+
 it("stops a turn confirmed at the channel's top level, and offers nothing for one of unknown scope", async () => {
   const f = fixture();
   const user = userEvent.setup();
@@ -500,7 +528,7 @@ it("stops a turn confirmed at the channel's top level, and offers nothing for on
   const remote = {
     subscribe: () => () => {},
     snapshot: () => undefined,
-    // Only a stop frame reaches a top level, as of a DM: here "channel".
+    // Stop at a top level asks for it by the channel: here "channel".
     interruptible: (_: string, __: unknown, channelLevel?: string) =>
       channelLevel === "channel",
     interrupt,
