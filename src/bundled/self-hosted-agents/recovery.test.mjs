@@ -1026,3 +1026,56 @@ test("remote.attention: the app's hosted check-ins read and save the agent's rec
   });
   assert.equal(calls[1].method, "attention.change");
 });
+
+test("remote.interruptChannel stops a top-level turn: interrupt with no thread root", async () => {
+  const { createType } = await import("./type.js");
+  const r = await renderer();
+  const calls = [];
+  const client = {
+    async call(method, params = {}, options = {}) {
+      calls.push({ method, params, options });
+      return { cancelled: true };
+    },
+    snapshot: () => ({ status: "ready", session: { role: "admin" } }),
+    subscribe: () => () => {},
+    sessionFor: () => null,
+    machineFor: () => undefined,
+  };
+  let registered;
+  const ctx = {
+    reflect: { get: () => undefined },
+    agents: {
+      register(type) {
+        registered ??= type;
+      },
+    },
+  };
+  createType({
+    React: r.React,
+    client,
+    ctx,
+    uiKit: uiKitOf(r.React),
+    invalidateCatalog() {},
+    ActivityTab: () => null,
+    hostedModels: {},
+    hostedSessions: {},
+  });
+  const signal = new AbortController().signal;
+  const pubkey = "d".repeat(64);
+  assert.equal(
+    await registered.remote.interruptChannel({
+      pubkey,
+      community: "wss://r",
+      channelId: "dm",
+      signal,
+    }),
+    true,
+  );
+  assert.equal(calls[0].method, "interrupt");
+  assert.deepEqual(calls[0].params, {
+    pubkey,
+    channelId: "dm",
+    threadRootId: null,
+  });
+  assert.equal(calls[0].options.signal, signal);
+});
