@@ -9,7 +9,11 @@ const tauri = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => tauri);
 
 import { CommunityConnectionStatus } from "./CommunityConnectionStatus";
-import { communityLink, communityLinkLabel } from "./connection-path";
+import {
+  communityLink,
+  communityLinkLabel,
+  deviceNodeId,
+} from "./connection-path";
 
 const COMMUNITY = "wss://relay.example.org";
 
@@ -32,6 +36,12 @@ function setVisibility(state: DocumentVisibilityState) {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
+/** relay_connection_path reads (the device id is read once, separately). */
+const pathCalls = () =>
+  tauri.invoke.mock.calls.filter(
+    ([command]) => command === "relay_connection_path",
+  ).length;
+
 const lineText = () =>
   screen.queryByTestId("community-connection-status")?.textContent;
 
@@ -47,6 +57,11 @@ it.each([
     { routed: true, last: null },
     "saved",
     "Private link saved, not connected yet",
+  ],
+  [
+    { routed: true, last: "dns", waitingApproval: true },
+    "waiting",
+    "Private link: waiting for the community's owner to approve this device (using public internet meanwhile)",
   ],
 ])("reads %j as %s", async (path, link, label) => {
   tauri.invoke.mockResolvedValue(path);
@@ -74,11 +89,11 @@ it("stops polling on unmount", async () => {
   tauri.invoke.mockResolvedValue({ routed: true, last: "iroh" });
   const { unmount } = render(<CommunityConnectionStatus address={COMMUNITY} />);
   await act(async () => {});
-  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+  expect(pathCalls()).toBe(1);
   unmount();
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(15000);
-  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+  expect(pathCalls()).toBe(1);
 });
 
 it("resets the line when the address changes", async () => {
@@ -109,18 +124,18 @@ it("pauses polling while the window is hidden", async () => {
   tauri.invoke.mockResolvedValue({ routed: true, last: "iroh" });
   render(<CommunityConnectionStatus address={COMMUNITY} />);
   await act(async () => {});
-  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+  expect(pathCalls()).toBe(1);
 
   act(() => setVisibility("hidden"));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(15000);
   });
-  expect(tauri.invoke).toHaveBeenCalledTimes(1);
+  expect(pathCalls()).toBe(1);
 
   // Back in view, the overdue read runs at once.
   tauri.invoke.mockResolvedValue({ routed: true, last: "dns" });
   await act(async () => setVisibility("visible"));
-  expect(tauri.invoke).toHaveBeenCalledTimes(2);
+  expect(pathCalls()).toBe(2);
   expect(lineText()).toBe(
     "Private link saved, not in use (using public internet)",
   );
@@ -148,4 +163,49 @@ it("renders nothing until it knows", async () => {
   render(<CommunityConnectionStatus address={COMMUNITY} />);
   await act(async () => {});
   expect(screen.queryByTestId("community-connection-status")).toBeNull();
+});
+
+const DEVICE = `ab12cd34${"5".repeat(56)}`;
+
+it("shows this device's code with a private link, and asks to send it while waiting", async () => {
+  let path: unknown = { routed: true, last: "dns", waitingApproval: true };
+  tauri.invoke.mockImplementation(async (command: string) =>
+    command === "relay_iroh_device_id" ? DEVICE : path,
+  );
+  vi.useFakeTimers();
+  render(<CommunityConnectionStatus address={COMMUNITY} />);
+  await act(async () => {});
+  expect(screen.getByTestId("community-connection-status").dataset.link).toBe(
+    "waiting",
+  );
+  expect(screen.getByTestId("community-device-code").textContent).toBe(
+    "This device: ab12cd34. Send this code to the owner so they can approve it.",
+  );
+
+  // Approved: the private link is in use; the code stays for reference.
+  path = { routed: true, last: "iroh", waitingApproval: false };
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  expect(lineText()).toBe("Connection: Private link");
+  expect(screen.getByTestId("community-device-code").textContent).toBe(
+    "This device: ab12cd34",
+  );
+
+  // No route: no code.
+  path = { routed: false, last: null, waitingApproval: false };
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  expect(screen.queryByTestId("community-device-code")).toBeNull();
+});
+
+it("reads the device id only when it is one", async () => {
+  tauri.invoke.mockResolvedValue("not-an-id");
+  expect(await deviceNodeId()).toBeUndefined();
+  tauri.invoke.mockResolvedValue(DEVICE);
+  expect(await deviceNodeId()).toBe(DEVICE);
+  expect(tauri.invoke).toHaveBeenLastCalledWith("relay_iroh_device_id");
+  tauri.isTauri.mockReturnValue(false);
+  expect(await deviceNodeId()).toBeUndefined();
 });

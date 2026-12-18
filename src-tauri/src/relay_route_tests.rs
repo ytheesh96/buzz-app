@@ -252,7 +252,8 @@ async fn a_routed_host_goes_through_the_gateway_with_its_own_name() {
         routes.path(&format!("https://{RELAY}")).await,
         ConnectionPath {
             routed: true,
-            last: Some(LinkPath::Iroh)
+            last: Some(LinkPath::Iroh),
+            waiting_approval: false,
         }
     );
 
@@ -426,7 +427,8 @@ async fn a_gateway_that_cannot_reach_the_relay_falls_back_to_dns() {
         http.path(&format!("wss://{RELAY}/")).await,
         ConnectionPath {
             routed: true,
-            last: Some(LinkPath::Dns)
+            last: Some(LinkPath::Dns),
+            waiting_approval: false,
         }
     );
 
@@ -719,11 +721,13 @@ async fn hosts_without_a_route_never_touch_iroh() {
     let unused = ConnectionPath {
         routed: true,
         last: None,
+        waiting_approval: false,
     };
     assert_eq!(routes.path(&format!("https://{RELAY}")).await, unused);
     let unrouted = ConnectionPath {
         routed: false,
         last: None,
+        waiting_approval: false,
     };
     assert_eq!(routes.path("https://other.example.org").await, unrouted);
     // Addresses no route can cover have none, rather than an error.
@@ -859,4 +863,125 @@ fn routed_is_by_host_name_only() {
     for relay in ["wss://other.example.org", "wss://127.0.0.1", "not a url"] {
         assert!(!routes.routed(relay), "{relay}");
     }
+}
+
+/// A gateway that refuses every node id, as buzz-host's does for a device
+/// its owner hasn't approved: it closes the connection with code 3.
+async fn refusing_gateway() -> (Endpoint, EndpointAddr) {
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![iroh_tunnel::GATEWAY_ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let mut addr = EndpointAddr::new(endpoint.id());
+    addr.addrs
+        .extend(endpoint.bound_sockets().into_iter().map(TransportAddr::Ip));
+    let accepting = endpoint.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            if let Ok(conn) = incoming.await {
+                conn.close(iroh_tunnel::GATEWAY_NOT_ALLOWED.into(), b"not allowed");
+            }
+        }
+    });
+    (endpoint, addr)
+}
+
+#[tokio::test]
+async fn a_gateway_that_refuses_this_device_reports_waiting_for_approval() {
+    let (_gateway, gateway_addr) = refusing_gateway().await;
+    let port = dns_server().await;
+    let routes = routes(port);
+    route(routes, "localhost", gateway_addr);
+    assert!(
+        !routes
+            .path(&format!("https://localhost:{port}"))
+            .await
+            .waiting_approval
+    );
+
+    // The connection falls back to DNS, as for any gateway failure.
+    let body = reqwest::Client::builder()
+        .dns_resolver(Resolver(routes))
+        .build()
+        .unwrap()
+        .get(format!("http://localhost:{port}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "dns");
+
+    // ...and the route reports why: this device isn't approved yet.
+    let host = routes
+        .hosts
+        .lock()
+        .unwrap()
+        .get("localhost")
+        .cloned()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let refused = host
+            .state
+            .lock()
+            .await
+            .tunnel
+            .as_ref()
+            .is_some_and(|t| t.refused());
+        if refused {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never saw the refusal");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn the_device_key_is_created_once_and_kept() {
+    let dir = std::env::temp_dir().join(format!(
+        "buzz-relay-route-key-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join(KEY_FILE);
+
+    let first = Routes::new(Some(RelayMode::Disabled), 443, DIAL_TIMEOUT);
+    *first.key_file.lock().unwrap() = Some(file.clone());
+    let id = first.device_key().expect("created").public();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "the key is private");
+    }
+    // A later launch (a new Routes) gets the same node id.
+    let second = Routes::new(Some(RelayMode::Disabled), 443, DIAL_TIMEOUT);
+    *second.key_file.lock().unwrap() = Some(file.clone());
+    assert_eq!(second.device_key().unwrap().public(), id);
+    // Without a key file (before `load`), there is no fixed identity.
+    assert!(Routes::new(None, 443, DIAL_TIMEOUT).device_key().is_none());
+    // A damaged key is an error, never silently replaced.
+    std::fs::write(&file, b"short").unwrap();
+    assert!(iroh_tunnel::load_or_create_device_key(&file).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_endpoint_uses_the_device_key() {
+    let dir = std::env::temp_dir().join(format!("buzz-relay-route-ep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let routes = routes(443);
+    *routes.key_file.lock().unwrap() = Some(dir.join(KEY_FILE));
+    let endpoint = routes.endpoint().await.unwrap();
+    assert_eq!(endpoint.id(), routes.device_key().unwrap().public());
+    endpoint.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

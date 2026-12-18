@@ -55,6 +55,7 @@ import {
   useMachineServices,
 } from "./machine-services";
 import { MachineShareDialog, personStatus } from "./MachineShareDialog";
+import { MachineDevices } from "./MachineDevices";
 import { MachineCardUpdate } from "./MachineUpdate";
 import {
   type MachineUpdate,
@@ -543,6 +544,15 @@ export function MachineInspector({
           Open agents
         </Button>
       </Section>
+
+      {!guest && (
+        <MachineDevices
+          machineId={machine.id}
+          client={client}
+          online={online}
+          section={Section}
+        />
+      )}
 
       {!guest && (
         <MachineSectionsSlot

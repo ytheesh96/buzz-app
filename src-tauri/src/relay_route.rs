@@ -65,6 +65,9 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// After a failed dial, DNS is used without trying iroh for this long.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const FILE: &str = "relay-iroh-routes.json";
+/// This install's iroh key (32 raw bytes, 0600) in the app data directory:
+/// one node id per install, so a gateway's owner approves the device once.
+const KEY_FILE: &str = "iroh-device.key";
 /// Launch-time routes, not saved: `<relay host>=<endpointAddr>[@<alpn>]`,
 /// comma-separated. The address is the gateway's base64url `EndpointAddr`.
 const ENV: &str = "BUZZ_RELAY_IROH_ROUTES";
@@ -214,11 +217,18 @@ pub(crate) struct ConnectionPath {
     /// The way it connects now: its open live sockets', else its last other
     /// connection's. `None` before one, or without a route.
     last: Option<LinkPath>,
+    /// The gateway refused this device: its owner hasn't approved it yet.
+    #[serde(rename = "waitingApproval")]
+    waiting_approval: bool,
 }
 
 /// Relay hosts with an iroh route, and their tunnels.
 pub(crate) struct Routes {
     file: Mutex<Option<PathBuf>>,
+    /// Where this install's iroh key lives; `None` (tests, or before [`load`])
+    /// gives a new node id each launch.
+    key_file: Mutex<Option<PathBuf>>,
+    key: OnceLock<Option<iroh::SecretKey>>,
     hosts: Mutex<HashMap<String, Arc<Host>>>,
     live: LiveSockets,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
@@ -232,6 +242,8 @@ impl Routes {
     fn new(relay_mode: Option<RelayMode>, port: u16, dial_timeout: Duration) -> Self {
         Self {
             file: Mutex::default(),
+            key_file: Mutex::default(),
+            key: OnceLock::new(),
             hosts: Mutex::default(),
             live: LiveSockets::default(),
             endpoint: tokio::sync::OnceCell::new(),
@@ -352,20 +364,24 @@ impl Routes {
             return ConnectionPath {
                 routed: false,
                 last: None,
+                waiting_approval: false,
             };
         };
         let host = self.hosts.lock().unwrap().get(&name).cloned();
         match host {
             Some(host) => {
                 let live = self.live.lock().unwrap().get(&name).copied();
+                let state = host.state.lock().await;
                 ConnectionPath {
                     routed: true,
-                    last: host.state.lock().await.link(live.unwrap_or_default()),
+                    last: state.link(live.unwrap_or_default()),
+                    waiting_approval: state.tunnel.as_ref().is_some_and(|t| t.refused()),
                 }
             }
             None => ConnectionPath {
                 routed: false,
                 last: None,
+                waiting_approval: false,
             },
         }
     }
@@ -426,13 +442,30 @@ impl Routes {
                     Some(mode) => mode.clone(),
                     None => iroh_tunnel::relay_policy()?.relay_mode(),
                 };
-                let endpoint = iroh_tunnel::bind_endpoint(mode).await?;
-                // A new id each launch: a gateway allowlist can't pin it yet.
+                let endpoint = iroh_tunnel::bind_endpoint_with_key(mode, self.device_key()).await?;
                 eprintln!("{LOG} this app's iroh node id: {}", endpoint.id());
                 Ok::<_, String>(endpoint)
             })
             .await
             .cloned()
+    }
+
+    /// This install's iroh key, loaded (or created) once from `key_file`. On
+    /// an error the endpoint gets a new id for this launch, which a gateway
+    /// with an allowlist won't know.
+    fn device_key(&self) -> Option<iroh::SecretKey> {
+        self.key
+            .get_or_init(|| {
+                let file = self.key_file.lock().unwrap().clone()?;
+                match iroh_tunnel::load_or_create_device_key(&file) {
+                    Ok(key) => Some(key),
+                    Err(error) => {
+                        eprintln!("{LOG} {error}; using a new iroh node id for this launch");
+                        None
+                    }
+                }
+            })
+            .clone()
     }
 
     /// The loopback address that carries `name:port` over iroh, or `None` to
@@ -743,6 +776,7 @@ impl reqwest::dns::Resolve for Resolver {
 /// Reads the saved routes from the app data directory, once at startup.
 pub(crate) fn load(app_data: &Path) {
     let routes = Routes::global();
+    *routes.key_file.lock().unwrap() = Some(app_data.join(KEY_FILE));
     routes.read(app_data.join(FILE));
     if let Ok(raw) = std::env::var(ENV) {
         routes.launch_routes(&raw);
@@ -837,6 +871,16 @@ pub(crate) fn relay_iroh_route(community: String) -> Result<Option<Route>, Strin
 #[tauri::command]
 pub(crate) async fn relay_connection_path(community: String) -> ConnectionPath {
     Routes::global().path(&community).await
+}
+
+/// This install's iroh node id, the one a gateway's owner approves (the app
+/// shows its first 8 characters as the device code). `None` when the key
+/// can't be loaded or created.
+#[tauri::command]
+pub(crate) fn relay_iroh_device_id() -> Option<String> {
+    Routes::global()
+        .device_key()
+        .map(|key| key.public().to_string())
 }
 
 /// Sets the community's iroh route (a gateway's base64url `EndpointAddr`), or
