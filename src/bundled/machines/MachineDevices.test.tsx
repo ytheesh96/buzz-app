@@ -118,7 +118,13 @@ it("parses the host's list and drops malformed entries", () => {
   );
   expect(parsed?.mode).toBe("log");
   expect(parsed?.pending).toEqual([
-    { nodeId: PHONE, code: "cc33dd44", firstSeen: 0, lastSeen: 0, refused: 2 },
+    {
+      nodeId: PHONE,
+      code: "cc33-dd44-1111",
+      firstSeen: 0,
+      lastSeen: 0,
+      refused: 2,
+    },
   ]);
   expect(parsed?.devices[0]?.label).toBe("Laptop");
   expect(parseGatewayDevices({ gateway: { mode: "weird" } })).toBeUndefined();
@@ -142,17 +148,17 @@ it("lists waiting and approved devices, and approves one with a name", async () 
     expect.objectContaining({ machineId: "m1" }),
   );
   expect(screen.getByTestId("this-device").textContent).toBe(
-    "This device: aa11bb22",
+    "This device: aa11-bb22-0000",
   );
   const pending = screen.getByTestId("pending-device");
-  expect(pending.textContent).toContain("cc33dd44");
+  expect(pending.textContent).toContain("cc33-dd44-1111");
   expect(pending.textContent).toContain("3 attempts");
   expect(screen.getByTestId("approved-device").textContent).toContain("Laptop");
 
   fireEvent.click(
-    screen.getByRole("button", { name: "Approve device cc33dd44" }),
+    screen.getByRole("button", { name: "Approve device cc33-dd44-1111" }),
   );
-  fireEvent.change(screen.getByLabelText("Name for device cc33dd44"), {
+  fireEvent.change(screen.getByLabelText("Name for device cc33-dd44-1111"), {
     target: { value: "  Phone " },
   });
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
@@ -226,7 +232,7 @@ it("marks this device and offers to approve it before it connects", async () => 
   );
   await waitFor(() =>
     expect(screen.getByTestId("this-device").textContent).toBe(
-      "This device: aa11bb22 · approved",
+      "This device: aa11-bb22-0000 · approved",
     ),
   );
 });
@@ -271,4 +277,85 @@ it("shows nothing for a guest, an older host, a machine without a gateway, or of
   await act(async () => {});
   expect(offline.call).not.toHaveBeenCalled();
   expect(container.textContent).toBe("");
+});
+
+it("shows the full id on hover and copy, and warns when two waiting devices share a code", async () => {
+  const twin = `cc33dd441111${"9".repeat(52)}`;
+  const { client } = fakeClient(
+    listing({
+      pending: [
+        { nodeId: PHONE, firstSeen: NOW - 600, lastSeen: NOW - 60, refused: 3 },
+        { nodeId: twin, firstSeen: NOW - 500, lastSeen: NOW - 50, refused: 1 },
+      ],
+    }),
+  );
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  render(
+    <MachineDevices machineId="m1" client={client} online section={Section} />,
+  );
+  const rows = await screen.findAllByTestId("pending-device");
+  expect(rows).toHaveLength(2);
+  expect(screen.getAllByTestId("shared-code")).toHaveLength(2);
+  expect(screen.getAllByTestId("shared-code")[0]?.textContent).toContain(PHONE);
+  expect(screen.getAllByTitle(PHONE)[0]?.textContent).toBe("cc33-dd44-1111");
+  expect(screen.getByTitle(THIS).textContent).toBe("aa11-bb22-0000");
+  fireEvent.click(
+    screen.getAllByRole("button", {
+      name: "Copy the full id of device cc33-dd44-1111",
+    })[0] as HTMLElement,
+  );
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(PHONE));
+});
+
+it("keeps the last list and an open form when a refresh fails", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { call, client } = fakeClient(listing());
+    render(
+      <MachineDevices
+        machineId="m1"
+        client={client}
+        online
+        section={Section}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Approve device cc33-dd44-1111",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Name for device cc33-dd44-1111"), {
+      target: { value: "Phone" },
+    });
+    call.mockImplementationOnce(async () => {
+      throw new Error("connection lost");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.getByTestId("devices-stale").textContent).toMatch(
+      /Couldn't refresh/,
+    );
+    expect(
+      (
+        screen.getByLabelText(
+          "Name for device cc33-dd44-1111",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("Phone");
+    expect(screen.getByTestId("approved-device").textContent).toContain(
+      "Laptop",
+    );
+    // The next good read clears the note.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.queryByTestId("devices-stale")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -6,14 +6,19 @@ import {
   deviceCode,
   useDeviceNodeId,
 } from "../../features/communities/connection-path";
+import { writeClipboardText } from "../../shared/clipboard";
+import { useCopyFeedback } from "../../shared/CopyFeedback";
+import { CheckIcon, CopyIcon } from "../../shared/design-system/icons";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { Button } from "../../shared/design-system/ui/Button";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
   type ApprovedDevice,
   type DeviceActions,
   modeLine,
   type PendingDevice,
+  sharedCodes,
   showDevices,
   useGatewayDevices,
 } from "./machine-devices";
@@ -26,6 +31,32 @@ const errorText = (error: unknown) =>
 
 function seen(lastSeen: number | null) {
   return lastSeen ? `last used ${relativeTimestamp(lastSeen)}` : "not used yet";
+}
+
+/** A device code; the full node id on hover and from its copy button. */
+function DeviceCode({ code, nodeId }: { code: string; nodeId: string }) {
+  const { copied, copy, status } = useCopyFeedback({ reportsRefusal: true });
+  return (
+    <span className="inline-flex items-center gap-1 align-middle">
+      <span className="font-mono" title={nodeId}>
+        {code}
+      </span>
+      <IconButton
+        size="xs"
+        variant="ghost"
+        aria-label={`Copy the full id of device ${code}`}
+        icon={
+          copied ? (
+            <CheckIcon size={14} aria-hidden="true" />
+          ) : (
+            <CopyIcon size={14} aria-hidden="true" />
+          )
+        }
+        onClick={() => void copy(() => writeClipboardText(nodeId))}
+      />
+      {status}
+    </span>
+  );
 }
 
 /** A name field with a confirm and a cancel button. */
@@ -87,10 +118,13 @@ function NameForm({
 function PendingRow({
   device,
   thisDevice,
+  sharedCode,
   actions,
 }: {
   device: PendingDevice;
   thisDevice: boolean;
+  /** Another waiting device shows the same code. */
+  sharedCode: boolean;
   actions: DeviceActions;
 }) {
   const [approving, setApproving] = useState(false);
@@ -98,11 +132,16 @@ function PendingRow({
     <li className="grid gap-1 text-caption" data-testid="pending-device">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1">
-          <span className="font-mono">{device.code}</span>
+          <DeviceCode code={device.code} nodeId={device.nodeId} />
           {thisDevice && " (this device)"}
           <span className="block text-subtle">
             {`First tried ${relativeTimestamp(device.firstSeen)} · last ${relativeTimestamp(device.lastSeen)} · ${device.refused} ${device.refused === 1 ? "attempt" : "attempts"}`}
           </span>
+          {sharedCode && (
+            <span className="block text-warning" data-testid="shared-code">
+              {`Another waiting device shows the same code. Compare the full id before approving: ${device.nodeId}`}
+            </span>
+          )}
         </span>
         {!approving && (
           <Button
@@ -147,7 +186,7 @@ function ApprovedRow({
           <span className="truncate">{name}</span>
           {thisDevice && <span className="text-subtle"> (this device)</span>}
           <span className="block text-subtle">
-            <span className="font-mono">{device.code}</span>
+            <DeviceCode code={device.code} nodeId={device.nodeId} />
             {`${device.added ? ` · approved ${device.added}` : ""} · ${seen(device.lastSeen)}`}
           </span>
         </span>
@@ -256,7 +295,11 @@ export function MachineDevices({
   online: boolean;
   section: SectionComponent;
 }) {
-  const { state, actions } = useGatewayDevices(machineId, client, online);
+  const { state, stale, actions } = useGatewayDevices(
+    machineId,
+    client,
+    online,
+  );
   // This app's own node id, to mark it in the lists and offer to approve it.
   const thisNodeId = useDeviceNodeId();
   if (!state || !actions || !showDevices(state)) return null;
@@ -265,14 +308,29 @@ export function MachineDevices({
   const pendingHere =
     !!thisNodeId && state.pending.some((p) => p.nodeId === thisNodeId);
   const code = thisNodeId ? deviceCode(thisNodeId) : undefined;
+  const shared = sharedCodes(state.pending);
   return (
     <Section title="Devices">
       <p className="m-0 text-caption text-subtle" data-testid="devices-mode">
         {modeLine(state.mode)}
       </p>
-      {code && (
+      {stale && (
+        <p
+          className="m-0 text-caption text-warning"
+          data-testid="devices-stale"
+        >
+          Couldn't refresh the list; showing the last one.
+        </p>
+      )}
+      {code && thisNodeId && (
         <p className="m-0 text-caption" data-testid="this-device">
-          {`This device: ${code}${approvedHere ? " · approved" : pendingHere ? " · waiting for approval" : ""}`}
+          {"This device: "}
+          <DeviceCode code={code} nodeId={thisNodeId} />
+          {approvedHere
+            ? " · approved"
+            : pendingHere
+              ? " · waiting for approval"
+              : ""}
         </p>
       )}
       {thisNodeId && !approvedHere && !pendingHere && (
@@ -293,6 +351,7 @@ export function MachineDevices({
                 key={device.nodeId}
                 device={device}
                 thisDevice={device.nodeId === thisNodeId}
+                sharedCode={shared.has(device.code)}
                 actions={actions}
               />
             ))}

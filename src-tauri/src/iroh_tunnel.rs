@@ -270,35 +270,78 @@ pub(crate) fn not_allowed(error: &ConnectionError) -> bool {
 }
 
 /// Loads this install's iroh key from `path` (32 raw bytes), creating it
-/// (mode 0600, written to a temp file and renamed) when it doesn't exist. A
-/// file of the wrong size is an error rather than silently replaced: the
-/// key is what the owner approved.
+/// (mode 0600, written to a temp file and renamed) when it doesn't exist.
+/// A key file that group or others can read is made private (chmod 0600)
+/// before it is used, and refused if that fails. A file of the wrong size
+/// is moved aside (kept as `<name>.corrupt-<unix secs>`, never deleted) and
+/// a new key is created: the device then needs approving again.
 pub(crate) fn load_or_create_device_key(path: &Path) -> Result<SecretKey, String> {
     match std::fs::read(path) {
         Ok(bytes) => {
-            let bytes: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-                format!(
-                    "{} must hold 32 bytes, found {}",
-                    path.display(),
-                    bytes.len()
-                )
-            })?;
-            Ok(SecretKey::from_bytes(&bytes))
+            make_private(path)?;
+            match <[u8; 32]>::try_from(bytes.as_slice()) {
+                Ok(bytes) => Ok(SecretKey::from_bytes(&bytes)),
+                Err(_) => {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let mut aside = path.as_os_str().to_owned();
+                    aside.push(format!(".corrupt-{secs}"));
+                    std::fs::rename(path, &aside)
+                        .map_err(|e| format!("Could not move aside {}: {e}", path.display()))?;
+                    eprintln!(
+                        "[relay-route] the device key file was damaged: kept it aside and made a new key (approve this device again)"
+                    );
+                    create_device_key(path)
+                }
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut bytes = [0u8; 32];
-            getrandom::fill(&mut bytes).map_err(|e| format!("Could not create a key: {e}"))?;
-            write_private(path, &bytes)?;
-            // Another instance may have raced us: use what is on disk.
-            let stored = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let stored: [u8; 32] = stored
-                .as_slice()
-                .try_into()
-                .map_err(|_| format!("{} must hold 32 bytes", path.display()))?;
-            Ok(SecretKey::from_bytes(&stored))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_device_key(path),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+/// Make an existing key file 0600 if group or others can access it.
+fn make_private(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+                |e| {
+                    format!(
+                    "{} is accessible by group/others (mode {:o}) and can't be made private: {e}",
+                    path.display(),
+                    mode & 0o777
+                )
+                },
+            )?;
+            eprintln!(
+                "[relay-route] made the device key private (it was mode {:o})",
+                mode & 0o777
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn create_device_key(path: &Path) -> Result<SecretKey, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("Could not create a key: {e}"))?;
+    write_private(path, &bytes)?;
+    // Another instance may have raced us: use what is on disk.
+    let stored = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let stored: [u8; 32] = stored
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{} must hold 32 bytes", path.display()))?;
+    Ok(SecretKey::from_bytes(&stored))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {

@@ -60,8 +60,13 @@ it.each([
   ],
   [
     { routed: true, last: "dns", waitingApproval: true },
-    "waiting",
+    "waiting-public",
     "Private link: waiting for the community's owner to approve this device (using public internet meanwhile)",
+  ],
+  [
+    { routed: true, last: null, waitingApproval: true },
+    "waiting",
+    "Private link: waiting for the community's owner to approve this device. It can't connect until they do.",
   ],
 ])("reads %j as %s", async (path, link, label) => {
   tauri.invoke.mockResolvedValue(path);
@@ -165,7 +170,7 @@ it("renders nothing until it knows", async () => {
   expect(screen.queryByTestId("community-connection-status")).toBeNull();
 });
 
-const DEVICE = `ab12cd34${"5".repeat(56)}`;
+const DEVICE = `ab12cd34ef56${"5".repeat(52)}`;
 
 it("shows this device's code with a private link, and asks to send it while waiting", async () => {
   let path: unknown = { routed: true, last: "dns", waitingApproval: true };
@@ -176,10 +181,10 @@ it("shows this device's code with a private link, and asks to send it while wait
   render(<CommunityConnectionStatus address={COMMUNITY} />);
   await act(async () => {});
   expect(screen.getByTestId("community-connection-status").dataset.link).toBe(
-    "waiting",
+    "waiting-public",
   );
   expect(screen.getByTestId("community-device-code").textContent).toBe(
-    "This device: ab12cd34. Send this code to the owner so they can approve it.",
+    "This device: ab12-cd34-ef56. Send this code to the owner so they can approve it.",
   );
 
   // Approved: the private link is in use; the code stays for reference.
@@ -189,7 +194,7 @@ it("shows this device's code with a private link, and asks to send it while wait
   });
   expect(lineText()).toBe("Connection: Private link");
   expect(screen.getByTestId("community-device-code").textContent).toBe(
-    "This device: ab12cd34",
+    "This device: ab12-cd34-ef56",
   );
 
   // No route: no code.

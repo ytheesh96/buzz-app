@@ -966,11 +966,59 @@ fn the_device_key_is_created_once_and_kept() {
     let second = Routes::new(Some(RelayMode::Disabled), 443, DIAL_TIMEOUT);
     *second.key_file.lock().unwrap() = Some(file.clone());
     assert_eq!(second.device_key().unwrap().public(), id);
-    // Without a key file (before `load`), there is no fixed identity.
-    assert!(Routes::new(None, 443, DIAL_TIMEOUT).device_key().is_none());
-    // A damaged key is an error, never silently replaced.
+    // Without a key file (before `load`) there is none yet, and that isn't
+    // cached: once the path is set, the next use loads it.
+    let early = Routes::new(None, 443, DIAL_TIMEOUT);
+    assert!(early.device_key().is_none());
+    *early.key_file.lock().unwrap() = Some(file.clone());
+    assert_eq!(early.device_key().unwrap().public(), id);
+    // A group/other-readable key is made private before it is used.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            iroh_tunnel::load_or_create_device_key(&file)
+                .unwrap()
+                .public(),
+            id
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // A damaged key is moved aside (kept) and a new one is made.
     std::fs::write(&file, b"short").unwrap();
-    assert!(iroh_tunnel::load_or_create_device_key(&file).is_err());
+    let fresh = iroh_tunnel::load_or_create_device_key(&file)
+        .unwrap()
+        .public();
+    assert_ne!(fresh, id);
+    assert_eq!(std::fs::read(&file).unwrap().len(), 32);
+    let kept: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{KEY_FILE}.corrupt-"))
+        })
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read(kept[0].path()).unwrap(), b"short");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_unloadable_key_still_reports_the_id_the_endpoint_uses() {
+    let dir = std::env::temp_dir().join(format!("buzz-relay-route-badkey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // A directory where the key file should be: reading it fails every time.
+    std::fs::create_dir_all(dir.join(KEY_FILE)).unwrap();
+    let routes = routes(443);
+    *routes.key_file.lock().unwrap() = Some(dir.join(KEY_FILE));
+    assert!(routes.device_key().is_none());
+    let endpoint = routes.endpoint().await.unwrap();
+    assert_eq!(routes.device_key().map(|k| k.public()), Some(endpoint.id()));
+    endpoint.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

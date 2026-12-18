@@ -4,6 +4,7 @@
 // it (the same as `buzz-host devices` at a shell); guests and older hosts get
 // an error, and the page then shows nothing.
 import { useCallback, useEffect, useState } from "react";
+import { deviceCode } from "../../features/communities/connection-path";
 import { visibleInterval } from "../../shared/visible-interval";
 import type { MachineClient } from "./machine-services";
 
@@ -69,14 +70,14 @@ export function parseGatewayDevices(raw: unknown): GatewayDevices | undefined {
     mode: mode as GatewayMode,
     devices: list(r.devices).map((d) => ({
       nodeId: d.nodeId as string,
-      code: (d.nodeId as string).slice(0, 8),
+      code: deviceCode(d.nodeId as string),
       label: typeof d.label === "string" ? d.label : "",
       added: typeof d.added === "string" ? d.added : null,
       lastSeen: typeof d.lastSeen === "number" ? seconds(d.lastSeen) : null,
     })),
     pending: list(r.pending).map((p) => ({
       nodeId: p.nodeId as string,
-      code: (p.nodeId as string).slice(0, 8),
+      code: deviceCode(p.nodeId as string),
       firstSeen: seconds(p.firstSeen),
       lastSeen: seconds(p.lastSeen),
       refused: seconds(p.refused),
@@ -112,10 +113,20 @@ export type DeviceActions = Readonly<{
   rename(device: string, label: string): Promise<void>;
 }>;
 
+/** Pending devices whose displayed code another pending device also shows. */
+export function sharedCodes(pending: readonly PendingDevice[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const p of pending) (seen.has(p.code) ? shared : seen).add(p.code);
+  return shared;
+}
+
 /**
  * The machine's devices, re-read while shown and the window is visible (new
- * devices appear as they try to connect), plus the owner's actions. An error
- * from the list (a guest, an older buzz-host) leaves `state` undefined.
+ * devices appear as they try to connect), plus the owner's actions. Only
+ * enable it for a host that advertises `capabilities.gatewayDevices`. If the
+ * first read fails `state` stays undefined; a later failed read keeps the
+ * last list and sets `stale`, so the section (and any open form) stays.
  */
 export function useGatewayDevices(
   machineId: string,
@@ -123,9 +134,11 @@ export function useGatewayDevices(
   enabled: boolean,
 ): Readonly<{
   state: GatewayDevices | undefined;
+  stale: boolean;
   actions: DeviceActions | undefined;
 }> {
   const [state, setState] = useState<GatewayDevices>();
+  const [stale, setStale] = useState(false);
   const read = useCallback(
     async (signal?: AbortSignal) => {
       if (!client) return;
@@ -136,12 +149,16 @@ export function useGatewayDevices(
           { machineId, ...(signal ? { signal } : {}) },
         )
         .catch(() => undefined);
-      if (!signal?.aborted) setState(parseGatewayDevices(raw));
+      if (signal?.aborted) return;
+      const next = parseGatewayDevices(raw);
+      setStale(!next);
+      if (next) setState(next);
     },
     [client, machineId],
   );
   useEffect(() => {
     setState(undefined);
+    setStale(false);
     if (!enabled || !client) return;
     const controller = new AbortController();
     void read(controller.signal);
@@ -171,5 +188,5 @@ export function useGatewayDevices(
           act("gateway.devices.rename", { device, label }),
       }
     : undefined;
-  return { state, actions };
+  return { state, stale, actions };
 }

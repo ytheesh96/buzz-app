@@ -13,13 +13,14 @@ export function CommunityConnectionStatus({ address }: { address: string }) {
   const link = useCommunityLink(address);
   const code = useDeviceCode();
   if (!link) return null;
+  const waiting = link === "waiting" || link === "waiting-public";
   return (
     <>
       <p
-        className={`m-0 text-body-sm ${link === "waiting" ? "text-warning" : "text-muted"}`}
+        className={`m-0 text-body-sm ${waiting ? "text-warning" : "text-muted"}`}
         data-testid="community-connection-status"
         data-link={link}
-        role={link === "waiting" ? "status" : undefined}
+        role={waiting ? "status" : undefined}
       >
         {communityLinkLabel(link)}
       </p>
@@ -28,7 +29,7 @@ export function CommunityConnectionStatus({ address }: { address: string }) {
           className="m-0 text-body-sm text-muted"
           data-testid="community-device-code"
         >
-          {link === "waiting"
+          {waiting
             ? `This device: ${code}. Send this code to the owner so they can approve it.`
             : `This device: ${code}`}
         </p>

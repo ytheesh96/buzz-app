@@ -228,7 +228,10 @@ pub(crate) struct Routes {
     /// Where this install's iroh key lives; `None` (tests, or before [`load`])
     /// gives a new node id each launch.
     key_file: Mutex<Option<PathBuf>>,
-    key: OnceLock<Option<iroh::SecretKey>>,
+    /// The key once loaded (or, after a failed load, the one the endpoint
+    /// was bound with). Not cached while it can't be loaded, so the next use
+    /// retries.
+    key: Mutex<Option<iroh::SecretKey>>,
     hosts: Mutex<HashMap<String, Arc<Host>>>,
     live: LiveSockets,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
@@ -243,7 +246,7 @@ impl Routes {
         Self {
             file: Mutex::default(),
             key_file: Mutex::default(),
-            key: OnceLock::new(),
+            key: Mutex::default(),
             hosts: Mutex::default(),
             live: LiveSockets::default(),
             endpoint: tokio::sync::OnceCell::new(),
@@ -442,7 +445,19 @@ impl Routes {
                     Some(mode) => mode.clone(),
                     None => iroh_tunnel::relay_policy()?.relay_mode(),
                 };
-                let endpoint = iroh_tunnel::bind_endpoint_with_key(mode, self.device_key()).await?;
+                // A key that can't be loaded gets a new one for this launch,
+                // remembered so the app reports the id the endpoint uses.
+                let key = match self.device_key() {
+                    Some(key) => key,
+                    None => {
+                        let mut bytes = [0u8; 32];
+                        getrandom::fill(&mut bytes)
+                            .map_err(|e| format!("Could not create a key: {e}"))?;
+                        let key = iroh::SecretKey::from_bytes(&bytes);
+                        self.key.lock().unwrap().get_or_insert(key).clone()
+                    }
+                };
+                let endpoint = iroh_tunnel::bind_endpoint_with_key(mode, Some(key)).await?;
                 eprintln!("{LOG} this app's iroh node id: {}", endpoint.id());
                 Ok::<_, String>(endpoint)
             })
@@ -450,22 +465,20 @@ impl Routes {
             .cloned()
     }
 
-    /// This install's iroh key, loaded (or created) once from `key_file`. On
-    /// an error the endpoint gets a new id for this launch, which a gateway
-    /// with an allowlist won't know.
+    /// This install's iroh key, loaded (or created) from `key_file` and then
+    /// kept. `None` before the path is set or while loading fails; the next
+    /// use tries again (until the endpoint is bound, which then fixes the id
+    /// for this launch, one a gateway with an allowlist won't know).
     fn device_key(&self) -> Option<iroh::SecretKey> {
-        self.key
-            .get_or_init(|| {
-                let file = self.key_file.lock().unwrap().clone()?;
-                match iroh_tunnel::load_or_create_device_key(&file) {
-                    Ok(key) => Some(key),
-                    Err(error) => {
-                        eprintln!("{LOG} {error}; using a new iroh node id for this launch");
-                        None
-                    }
-                }
-            })
-            .clone()
+        let mut key = self.key.lock().unwrap();
+        if key.is_none() {
+            let file = self.key_file.lock().unwrap().clone()?;
+            match iroh_tunnel::load_or_create_device_key(&file) {
+                Ok(loaded) => *key = Some(loaded),
+                Err(error) => eprintln!("{LOG} {error}; will try again on next use"),
+            }
+        }
+        key.clone()
     }
 
     /// The loopback address that carries `name:port` over iroh, or `None` to
@@ -874,7 +887,7 @@ pub(crate) async fn relay_connection_path(community: String) -> ConnectionPath {
 }
 
 /// This install's iroh node id, the one a gateway's owner approves (the app
-/// shows its first 8 characters as the device code). `None` when the key
+/// shows its first 12 characters as the device code). `None` when the key
 /// can't be loaded or created.
 #[tauri::command]
 pub(crate) fn relay_iroh_device_id() -> Option<String> {
