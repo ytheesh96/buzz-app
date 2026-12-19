@@ -232,6 +232,9 @@ pub(crate) struct Routes {
     /// was bound with). Not cached while it can't be loaded, so the next use
     /// retries.
     key: Mutex<Option<iroh::SecretKey>>,
+    /// The hello sent to each gateway ([`device_hello`]); `None` (tests, or
+    /// before [`load`]) sends none.
+    hello: Mutex<Option<Vec<u8>>>,
     hosts: Mutex<HashMap<String, Arc<Host>>>,
     live: LiveSockets,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
@@ -247,6 +250,7 @@ impl Routes {
             file: Mutex::default(),
             key_file: Mutex::default(),
             key: Mutex::default(),
+            hello: Mutex::default(),
             hosts: Mutex::default(),
             live: LiveSockets::default(),
             endpoint: tokio::sync::OnceCell::new(),
@@ -514,7 +518,16 @@ impl Routes {
                 }
                 .await;
                 match started {
-                    Ok(tunnel) => state.tunnel = Some(Arc::new(tunnel)),
+                    Ok(tunnel) => {
+                        // Say what this device is, so a gateway owner sees more
+                        // than a code (once per tunnel; not with a test route).
+                        if host.alpn == iroh_tunnel::GATEWAY_ALPN {
+                            if let Some(body) = self.hello.lock().unwrap().clone() {
+                                tunnel.hello(body);
+                            }
+                        }
+                        state.tunnel = Some(Arc::new(tunnel));
+                    }
                     Err(error) => {
                         drop(state);
                         self.back_off(&host, name, &error).await;
@@ -786,10 +799,90 @@ impl reqwest::dns::Resolve for Resolver {
     }
 }
 
+/// Longest computer name put in a hello, in characters (the gateway keeps 64
+/// for the whole description).
+const MAX_COMPUTER_NAME: usize = 48;
+
+/// The hello this device sends a gateway: `{"description": "<computer name>
+/// — <OS>", "app": "<version>"}`, so the gateway's owner can tell which
+/// waiting device is which. The computer name is the one the OS shows
+/// (macOS: Sharing's Computer Name; elsewhere the host name without its
+/// domain); without one, just the OS.
+pub(crate) fn device_hello(computer_name: Option<&str>, os: &str, app_version: &str) -> Vec<u8> {
+    let name: String = computer_name
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_COMPUTER_NAME)
+        .collect();
+    let name = name.trim();
+    let description = if name.is_empty() {
+        os.to_owned()
+    } else {
+        format!("{name} — {os}")
+    };
+    serde_json::to_vec(&serde_json::json!({ "description": description, "app": app_version }))
+        .unwrap_or_default()
+}
+
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+/// The name this computer goes by, as its OS shows it.
+fn computer_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let named = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .filter(|name| !name.is_empty());
+        if named.is_some() {
+            return named;
+        }
+    }
+    #[cfg(windows)]
+    {
+        return std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty());
+    }
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let host = String::from_utf8_lossy(&buf[..end]).into_owned();
+        // `name.local`, `name.example.com`: the first label is the name.
+        let short = host.split('.').next().unwrap_or_default().trim().to_owned();
+        (!short.is_empty()).then_some(short)
+    }
+}
+
 /// Reads the saved routes from the app data directory, once at startup.
-pub(crate) fn load(app_data: &Path) {
+pub(crate) fn load(app_data: &Path, app_version: &str) {
     let routes = Routes::global();
     *routes.key_file.lock().unwrap() = Some(app_data.join(KEY_FILE));
+    // In the background: on macOS the name comes from a short `scutil` run.
+    let version = app_version.to_owned();
+    std::thread::spawn(move || {
+        let hello = device_hello(computer_name().as_deref(), os_name(), &version);
+        *Routes::global().hello.lock().unwrap() = Some(hello);
+    });
     routes.read(app_data.join(FILE));
     if let Ok(raw) = std::env::var(ENV) {
         routes.launch_routes(&raw);

@@ -1332,8 +1332,16 @@ export function mergeDiscoveredMachine(
     ...(input.platform !== undefined ? { platform: input.platform } : {}),
     ...(input.host !== undefined ? { host: input.host } : {}),
     ...(input.runtimes !== undefined ? { runtimes: input.runtimes } : {}),
+    // Merged, not replaced: a discovery status names fewer capabilities than
+    // hello does (older hosts announce only desktop/docker), and dropping
+    // the rest (gatewayDevices, fs) hid those sections until the next hello.
     ...(input.capabilities !== undefined
-      ? { capabilities: input.capabilities }
+      ? {
+          capabilities: Object.freeze({
+            ...existing.capabilities,
+            ...input.capabilities,
+          }),
+        }
       : {}),
     ...(input.publicGuestUrl !== undefined
       ? { publicGuestUrl: input.publicGuestUrl }

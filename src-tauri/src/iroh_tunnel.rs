@@ -26,6 +26,13 @@ pub const ALPN: &[u8] = b"buzz-host/ws/1";
 /// ALPN of a buzz-host iroh gateway (`buzz-host-iroh gateway --alpn
 /// buzz-gateway/tls/1`): raw bytes to the relay's TLS front door.
 pub const GATEWAY_ALPN: &[u8] = b"buzz-gateway/tls/1";
+/// ALPN of a gateway's device hello (buzz-host's `HELLO_ALPN`): one
+/// unidirectional stream with `{"description": .., "app": ..}`, so the owner
+/// sees what a waiting device is next to its code. Gateways that predate it
+/// refuse the ALPN; that is ignored.
+pub const HELLO_ALPN: &[u8] = b"buzz-gateway/hello/1";
+/// How long a hello may take, dial included.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 const RELAYS_ENV: &str = "BUZZ_MESH_IROH_RELAYS";
 const MAX_ENDPOINT_ADDR_LEN: usize = 64 * 1024;
@@ -262,6 +269,30 @@ pub(crate) async fn bind_endpoint_with_key(
 /// The close code a buzz-host gateway sends a node id it hasn't approved
 /// (`ERR_NOT_ALLOWED` in buzz-host's iroh-bridge).
 pub(crate) const GATEWAY_NOT_ALLOWED: u32 = 3;
+
+/// Tells the gateway at `addr` what this device is (`body`, a small JSON
+/// object): a connection on [`HELLO_ALPN`], one unidirectional stream, then
+/// wait for the gateway to close. Display text only on the gateway's side.
+pub(crate) async fn send_hello(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    body: &[u8],
+) -> Result<(), String> {
+    tokio::time::timeout(HELLO_TIMEOUT, async {
+        let conn = endpoint
+            .connect(addr, HELLO_ALPN)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut send = conn.open_uni().await.map_err(|e| e.to_string())?;
+        send.write_all(body).await.map_err(|e| e.to_string())?;
+        send.finish().map_err(|e| e.to_string())?;
+        // The gateway closes once it has read the stream.
+        conn.closed().await;
+        Ok(())
+    })
+    .await
+    .map_err(|_| "timed out".to_owned())?
+}
 
 /// Whether `error` is a gateway refusing this node id.
 pub(crate) fn not_allowed(error: &ConnectionError) -> bool {
@@ -713,6 +744,17 @@ impl RawTunnel {
     /// The loopback address to connect to instead of the remote host.
     pub(crate) fn local_addr(&self) -> SocketAddr {
         SocketAddr::from((Ipv4Addr::LOCALHOST, self.port))
+    }
+
+    /// Sends the gateway this device's hello ([`send_hello`]) in the
+    /// background; a failure (an older gateway, say) is only logged.
+    pub(crate) fn hello(&self, body: Vec<u8>) {
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            if let Err(error) = send_hello(&shared.endpoint, shared.addr.clone(), &body).await {
+                eprintln!("Iroh raw tunnel: device hello not sent ({error})");
+            }
+        });
     }
 
     /// How the pooled connection carries data now, e.g. `direct 12 ms`,

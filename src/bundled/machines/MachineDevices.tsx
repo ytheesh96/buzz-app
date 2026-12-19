@@ -1,7 +1,13 @@
 // The machine detail view's Devices section: who may use this machine's
 // private link (its iroh gateway). Owner only; state and wire calls live in
 // machine-devices.ts.
-import { type ComponentType, type ReactNode, useState } from "react";
+import {
+  type ComponentType,
+  Fragment,
+  type ReactNode,
+  useId,
+  useState,
+} from "react";
 import {
   deviceCode,
   useDeviceNodeId,
@@ -10,28 +16,31 @@ import { writeClipboardText } from "../../shared/clipboard";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
 import { CheckIcon, CopyIcon } from "../../shared/design-system/icons";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
   type ApprovedDevice,
   type DeviceActions,
+  MAX_DEVICE_NAME,
+  modeLabel,
   modeLine,
   type PendingDevice,
   sharedCodes,
   showDevices,
+  suggestedName,
   useGatewayDevices,
 } from "./machine-devices";
 import type { MachineClient } from "./machine-services";
+import styles from "./MachinesMap.module.css";
 
 type SectionComponent = ComponentType<{ title: string; children: ReactNode }>;
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-function seen(lastSeen: number | null) {
-  return lastSeen ? `last used ${relativeTimestamp(lastSeen)}` : "not used yet";
-}
+const attempts = (n: number) => `${n} ${n === 1 ? "attempt" : "attempts"}`;
 
 /** A device code; the full node id on hover and from its copy button. */
 function DeviceCode({ code, nodeId }: { code: string; nodeId: string }) {
@@ -59,23 +68,44 @@ function DeviceCode({ code, nodeId }: { code: string; nodeId: string }) {
   );
 }
 
-/** A name field with a confirm and a cancel button. */
+/** ` · a · b` after a device code; each part wraps as a whole. */
+function Details({ items, title }: { items: string[]; title?: string }) {
+  return (
+    <span {...(title ? { title } : {})}>
+      {items.map((item) => (
+        <Fragment key={item}>
+          {" "}
+          <span className="whitespace-nowrap">{`· ${item}`}</span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/** "This device": computed here from this app's own key, never from the host. */
+const ThisDeviceBadge = () => <Badge tone="success">This device</Badge>;
+
+/** A visibly labeled name field with a confirm and a cancel button. */
 function NameForm({
   label,
   initial,
   submit,
+  submitLabel,
   onSubmit,
   onCancel,
 }: {
   label: string;
   initial: string;
   submit: string;
+  /** The submit button's accessible name, when `submit` alone is ambiguous. */
+  submitLabel?: string;
   onSubmit(name: string): Promise<void>;
   onCancel(): void;
 }) {
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const id = useId();
   return (
     <form
       className="grid gap-1"
@@ -89,17 +119,26 @@ function NameForm({
         });
       }}
     >
+      <label htmlFor={id} className="text-caption text-subtle">
+        {label}
+      </label>
       <div className="flex items-center gap-2">
         <Input
-          aria-label={label}
-          placeholder="Name, such as Work laptop"
+          id={id}
+          placeholder="Such as Work laptop"
           controlSize="sm"
-          maxLength={60}
+          maxLength={MAX_DEVICE_NAME}
           value={name}
           autoFocus
           onChange={(event) => setName(event.target.value)}
         />
-        <Button size="sm" variant="prominent" type="submit" loading={busy}>
+        <Button
+          size="sm"
+          variant="prominent"
+          type="submit"
+          loading={busy}
+          {...(submitLabel ? { "aria-label": submitLabel } : {})}
+        >
           {submit}
         </Button>
         <Button size="sm" variant="subtle" type="button" onClick={onCancel}>
@@ -125,38 +164,61 @@ function PendingRow({
   thisDevice: boolean;
   /** Another waiting device shows the same code. */
   sharedCode: boolean;
-  actions: DeviceActions;
+  actions: DeviceActions | undefined;
 }) {
   const [approving, setApproving] = useState(false);
+  // What the device says it is (untrusted, display only), else its code.
+  const title = device.description ?? "Unnamed device";
+  const details = [
+    `seen ${relativeTimestamp(device.lastSeen)}`,
+    ...(device.app ? [`app ${device.app}`] : []),
+  ];
+  // Attempts are the caller's to inflate, so they stay out of the way.
+  const history = [
+    `First seen ${relativeTimestamp(device.firstSeen)}`,
+    ...(device.refused > 0 ? [attempts(device.refused)] : []),
+  ].join(" · ");
   return (
     <li className="grid gap-1 text-caption" data-testid="pending-device">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1">
-          <DeviceCode code={device.code} nodeId={device.nodeId} />
-          {thisDevice && " (this device)"}
-          <span className="block text-subtle">
-            {`First tried ${relativeTimestamp(device.firstSeen)} · last ${relativeTimestamp(device.lastSeen)} · ${device.refused} ${device.refused === 1 ? "attempt" : "attempts"}`}
+        <span className="grid min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              className={`truncate ${device.description ? "" : "text-subtle"}`}
+              title={
+                device.description
+                  ? `${device.description} (as the device describes itself)`
+                  : "This device's app is too old to say what it is"
+              }
+            >
+              {title}
+            </span>
+            {thisDevice && <ThisDeviceBadge />}
+          </span>
+          <span className="text-subtle">
+            <DeviceCode code={device.code} nodeId={device.nodeId} />
+            <Details items={details} title={history} />
           </span>
           {sharedCode && (
-            <span className="block text-warning" data-testid="shared-code">
+            <span className="text-warning" data-testid="shared-code">
               {`Another waiting device shows the same code. Compare the full id before approving: ${device.nodeId}`}
             </span>
           )}
         </span>
-        {!approving && (
+        {actions && !approving && (
           <Button
             size="sm"
-            aria-label={`Approve device ${device.code}`}
+            aria-label={`Approve ${device.description ? `${device.description} (${device.code})` : `device ${device.code}`}`}
             onClick={() => setApproving(true)}
           >
             Approve…
           </Button>
         )}
       </div>
-      {approving && (
+      {actions && approving && (
         <NameForm
           label={`Name for device ${device.code}`}
-          initial={thisDevice ? "This device" : ""}
+          initial={suggestedName(device) || (thisDevice ? "This device" : "")}
           submit="Approve"
           onSubmit={(name) => actions.approve(device.nodeId, name)}
           onCancel={() => setApproving(false)}
@@ -173,24 +235,36 @@ function ApprovedRow({
 }: {
   device: ApprovedDevice;
   thisDevice: boolean;
-  actions: DeviceActions;
+  actions: DeviceActions | undefined;
 }) {
   const [mode, setMode] = useState<"idle" | "rename" | "remove">("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const name = device.label || "Unnamed device";
+  const details = [
+    device.lastSeen
+      ? `used ${relativeTimestamp(device.lastSeen)}`
+      : "not used yet",
+  ];
   return (
     <li className="grid gap-1 text-caption" data-testid="approved-device">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1">
-          <span className="truncate">{name}</span>
-          {thisDevice && <span className="text-subtle"> (this device)</span>}
-          <span className="block text-subtle">
+        <span className="grid min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className={`truncate ${device.label ? "" : "text-subtle"}`}>
+              {name}
+            </span>
+            {thisDevice && <ThisDeviceBadge />}
+          </span>
+          <span className="text-subtle">
             <DeviceCode code={device.code} nodeId={device.nodeId} />
-            {`${device.added ? ` · approved ${device.added}` : ""} · ${seen(device.lastSeen)}`}
+            <Details
+              items={details}
+              {...(device.added ? { title: `Approved ${device.added}` } : {})}
+            />
           </span>
         </span>
-        {mode === "idle" && (
+        {actions && mode === "idle" && (
           <>
             <Button
               size="sm"
@@ -211,7 +285,7 @@ function ApprovedRow({
           </>
         )}
       </div>
-      {mode === "rename" && (
+      {actions && mode === "rename" && (
         <NameForm
           label={`New name for ${name}`}
           initial={device.label}
@@ -220,7 +294,7 @@ function ApprovedRow({
           onCancel={() => setMode("idle")}
         />
       )}
-      {mode === "remove" && (
+      {actions && mode === "remove" && (
         <div className="grid gap-1">
           <p className="m-0 text-caption">
             {`Remove ${name}? It can't use the private link anymore${thisDevice ? ", including this device" : ""}. It stays a member of the community.`}
@@ -256,122 +330,179 @@ function ApprovedRow({
   );
 }
 
-/** Approve this device before it has tried to connect (by its full node id). */
-function ApproveThisDevice({
+/** This app's device when it's in neither list: approve it before it connects. */
+function ThisDevice({
   nodeId,
   actions,
 }: {
   nodeId: string;
-  actions: DeviceActions;
+  actions: DeviceActions | undefined;
 }) {
   const [open, setOpen] = useState(false);
-  return open ? (
-    <NameForm
-      label="Name for this device"
-      initial="This device"
-      submit="Approve"
-      onSubmit={(name) => actions.approve(nodeId, name)}
-      onCancel={() => setOpen(false)}
-    />
-  ) : (
-    <Button size="sm" variant="subtle" onClick={() => setOpen(true)}>
-      Approve this device…
-    </Button>
+  return (
+    <div className="grid gap-1 text-caption" data-testid="this-device">
+      <div className="flex items-center gap-2">
+        <span className="grid min-w-0 flex-1">
+          <span className="flex items-center gap-2">
+            This device
+            <Badge>Not approved</Badge>
+          </span>
+          <span className="text-subtle">
+            <DeviceCode code={deviceCode(nodeId)} nodeId={nodeId} />
+            <Details items={["hasn't used the private link yet"]} />
+          </span>
+        </span>
+        {actions && !open && (
+          <Button
+            size="sm"
+            aria-label="Approve this device…"
+            onClick={() => setOpen(true)}
+          >
+            Approve…
+          </Button>
+        )}
+      </div>
+      {actions && open && (
+        <NameForm
+          label="Name for this device"
+          initial="This device"
+          submit="Approve"
+          onSubmit={(name) => actions.approve(nodeId, name)}
+          onCancel={() => setOpen(false)}
+        />
+      )}
+    </div>
   );
 }
 
+function Heading({ children }: { children: ReactNode }) {
+  return <h4 className="m-0 mt-2 text-caption font-medium">{children}</h4>;
+}
+
 /**
- * The owner's Devices section for a machine that runs (or will run) the
- * private link; nothing for guests, older hosts, or a machine without one.
+ * The owner's Devices section for a machine whose buzz-host has the Devices
+ * list (`supported`). It stays once shown: while the machine is offline or a
+ * refresh fails it keeps the last list and says so, and a first read that
+ * fails shows the error and a Retry button. Nothing for a machine that has no
+ * private link and no approvals.
  */
 export function MachineDevices({
   machineId,
   client,
   online,
+  supported,
   section: Section,
 }: {
   machineId: string;
   client: MachineClient | undefined;
   online: boolean;
+  /** The host advertises `capabilities.gatewayDevices` (owner, recent buzz-host). */
+  supported: boolean;
   section: SectionComponent;
 }) {
-  const { state, stale, actions } = useGatewayDevices(
+  const { state, error, reload, actions } = useGatewayDevices(
     machineId,
     client,
-    online,
+    supported && online,
   );
   // This app's own node id, to mark it in the lists and offer to approve it.
   const thisNodeId = useDeviceNodeId();
-  if (!state || !actions || !showDevices(state)) return null;
-  const approvedHere =
-    !!thisNodeId && state.devices.some((d) => d.nodeId === thisNodeId);
-  const pendingHere =
-    !!thisNodeId && state.pending.some((p) => p.nodeId === thisNodeId);
-  const code = thisNodeId ? deviceCode(thisNodeId) : undefined;
+  if (!supported) return null;
+  if (!state) {
+    if (!error || !online) return null;
+    return (
+      <Section title="Devices">
+        <p role="alert" className="m-0 text-caption text-danger">
+          {`Couldn't load the devices: ${error}`}
+        </p>
+        <div>
+          <Button size="sm" variant="subtle" onClick={reload}>
+            Try again
+          </Button>
+        </div>
+      </Section>
+    );
+  }
+  if (!showDevices(state)) return null;
+  const live = online ? actions : undefined;
+  const listed =
+    !!thisNodeId &&
+    (state.devices.some((d) => d.nodeId === thisNodeId) ||
+      state.pending.some((p) => p.nodeId === thisNodeId));
   const shared = sharedCodes(state.pending);
+  const empty = state.pending.length === 0 && state.devices.length === 0;
   return (
     <Section title="Devices">
+      {/* The inspector's label/value row (MachineInspector's Row). */}
+      <span className={`${styles.row} text-caption`}>
+        <span>Access</span>
+        <span>{modeLabel(state.mode)}</span>
+      </span>
       <p className="m-0 text-caption text-subtle" data-testid="devices-mode">
         {modeLine(state.mode)}
       </p>
-      {stale && (
+      {(error || !online) && (
         <p
           className="m-0 text-caption text-warning"
           data-testid="devices-stale"
         >
-          Couldn't refresh the list; showing the last one.
+          {!online
+            ? "Can't reach this machine; showing the last list."
+            : `Couldn't refresh (${error}); showing the last list.`}
         </p>
       )}
-      {code && thisNodeId && (
-        <p className="m-0 text-caption" data-testid="this-device">
-          {"This device: "}
-          <DeviceCode code={code} nodeId={thisNodeId} />
-          {approvedHere
-            ? " · approved"
-            : pendingHere
-              ? " · waiting for approval"
-              : ""}
+      {thisNodeId && !listed && (
+        <ThisDevice nodeId={thisNodeId} actions={live} />
+      )}
+      {empty ? (
+        <p
+          className="m-0 mt-2 text-caption text-subtle"
+          data-testid="devices-empty"
+        >
+          No devices yet. A device shows up here when it tries to use the
+          private link.
         </p>
-      )}
-      {thisNodeId && !approvedHere && !pendingHere && (
-        <ApproveThisDevice nodeId={thisNodeId} actions={actions} />
-      )}
-      {state.pending.length > 0 && (
-        <>
-          <h4 className="m-0 mt-2 text-caption font-medium">
-            Waiting for approval
-          </h4>
-          <p className="m-0 text-caption text-subtle">
-            Approve only a code someone gave you: anyone with an invite can show
-            up here.
-          </p>
-          <ul className="m-0 grid list-none gap-2 p-0">
-            {state.pending.map((device) => (
-              <PendingRow
-                key={device.nodeId}
-                device={device}
-                thisDevice={device.nodeId === thisNodeId}
-                sharedCode={shared.has(device.code)}
-                actions={actions}
-              />
-            ))}
-          </ul>
-        </>
-      )}
-      <h4 className="m-0 mt-2 text-caption font-medium">Approved</h4>
-      {state.devices.length === 0 ? (
-        <p className="m-0 text-caption text-subtle">No approved devices yet.</p>
       ) : (
-        <ul className="m-0 grid list-none gap-2 p-0">
-          {state.devices.map((device) => (
-            <ApprovedRow
-              key={device.nodeId}
-              device={device}
-              thisDevice={device.nodeId === thisNodeId}
-              actions={actions}
-            />
-          ))}
-        </ul>
+        <>
+          {state.pending.length > 0 && (
+            <>
+              <Heading>{`Waiting for approval (${state.pending.length})`}</Heading>
+              <p className="m-0 text-caption text-subtle">
+                Names come from the devices themselves. Approve only a device
+                you expect, and check its code: anyone with an invite can show
+                up here.
+              </p>
+              <ul className="m-0 grid list-none gap-2 p-0">
+                {state.pending.map((device) => (
+                  <PendingRow
+                    key={device.nodeId}
+                    device={device}
+                    thisDevice={device.nodeId === thisNodeId}
+                    sharedCode={shared.has(device.code)}
+                    actions={live}
+                  />
+                ))}
+              </ul>
+            </>
+          )}
+          <Heading>{`Approved (${state.devices.length})`}</Heading>
+          {state.devices.length === 0 ? (
+            <p className="m-0 text-caption text-subtle">
+              No approved devices yet.
+            </p>
+          ) : (
+            <ul className="m-0 grid list-none gap-2 p-0">
+              {state.devices.map((device) => (
+                <ApprovedRow
+                  key={device.nodeId}
+                  device={device}
+                  thisDevice={device.nodeId === thisNodeId}
+                  actions={live}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </Section>
   );

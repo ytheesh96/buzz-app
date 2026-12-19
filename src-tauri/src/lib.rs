@@ -1309,7 +1309,7 @@ pub fn run() {
                 }
             }
             if let Ok(app_data) = app.path().app_data_dir() {
-                relay_route::load(&app_data);
+                relay_route::load(&app_data, &app.package_info().version.to_string());
             }
             // Only app-owned storage is created; a development build keeps its agents
             // in the installed app's (`legacy_identifier::agents`). Preview uses the

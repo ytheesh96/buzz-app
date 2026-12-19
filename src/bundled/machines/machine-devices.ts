@@ -1,8 +1,8 @@
 // The Machines page's Devices list: devices approved to use a machine's iroh
 // gateway (the private link to the community relay it runs), and the ones
 // waiting for approval. buzz-host's owner-only `gateway.devices.*` RPCs back
-// it (the same as `buzz-host devices` at a shell); guests and older hosts get
-// an error, and the page then shows nothing.
+// it (the same as `buzz-host devices` at a shell). Only shown for hosts that
+// advertise `capabilities.gatewayDevices`; a failed read shows an error.
 import { useCallback, useEffect, useState } from "react";
 import { deviceCode } from "../../features/communities/connection-path";
 import { visibleInterval } from "../../shared/visible-interval";
@@ -28,6 +28,14 @@ export type PendingDevice = Readonly<{
   lastSeen: number;
   /** Connections the gateway refused (in log-only mode: would have). */
   refused: number;
+  /**
+   * What the device says it is ("Work laptop — macOS"), from its hello to
+   * the gateway; absent for apps that predate it. Untrusted display text:
+   * cleaned again here, never used to decide anything.
+   */
+  description?: string;
+  /** Its app version, from the same hello. */
+  app?: string;
 }>;
 
 export type GatewayDevices = Readonly<{
@@ -47,6 +55,40 @@ const record = (value: unknown) =>
   value && typeof value === "object"
     ? (value as Record<string, unknown>)
     : undefined;
+/** Longest description and app version kept (the host sends at most 64 / 32). */
+const MAX_DESCRIPTION = 64;
+const MAX_APP = 32;
+/** The longest name the host accepts for a device. */
+export const MAX_DEVICE_NAME = 60;
+
+/**
+ * `value` as one short line of display text, or "": control, line-separator
+ * and format/bidi characters become spaces (so one name can't pose as
+ * another or break the layout), whitespace collapses, and it is cut to `max`.
+ */
+export function untrustedText(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  return [
+    ...value
+      .slice(0, max * 4)
+      .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ]
+    .slice(0, max)
+    .join("")
+    .trim();
+}
+
+/** The name an Approve form starts with: what the device said, as a valid name. */
+export function suggestedName(device: PendingDevice): string {
+  return [...(device.description ?? "").replaceAll("#", " ")]
+    .slice(0, MAX_DEVICE_NAME)
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const seconds = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.floor(value)
@@ -75,13 +117,19 @@ export function parseGatewayDevices(raw: unknown): GatewayDevices | undefined {
       added: typeof d.added === "string" ? d.added : null,
       lastSeen: typeof d.lastSeen === "number" ? seconds(d.lastSeen) : null,
     })),
-    pending: list(r.pending).map((p) => ({
-      nodeId: p.nodeId as string,
-      code: deviceCode(p.nodeId as string),
-      firstSeen: seconds(p.firstSeen),
-      lastSeen: seconds(p.lastSeen),
-      refused: seconds(p.refused),
-    })),
+    pending: list(r.pending).map((p) => {
+      const description = untrustedText(p.description, MAX_DESCRIPTION);
+      const app = untrustedText(p.app, MAX_APP);
+      return {
+        nodeId: p.nodeId as string,
+        code: deviceCode(p.nodeId as string),
+        firstSeen: seconds(p.firstSeen),
+        lastSeen: seconds(p.lastSeen),
+        refused: seconds(p.refused),
+        ...(description ? { description } : {}),
+        ...(description && app ? { app } : {}),
+      };
+    }),
   };
 }
 
@@ -92,12 +140,26 @@ export const showDevices = (state: GatewayDevices | undefined) =>
     state.devices.length > 0 ||
     state.pending.length > 0);
 
+/** The mode as a short value for the section's Access row. */
+export function modeLabel(mode: GatewayMode): string {
+  switch (mode) {
+    case "enforce":
+      return "Approved devices only";
+    case "log":
+      return "Trial: everyone still gets in";
+    case "off":
+      return "Open: approvals not used yet";
+    case "not-installed":
+      return "No private link yet";
+  }
+}
+
 export function modeLine(mode: GatewayMode): string {
   switch (mode) {
     case "enforce":
       return "Only approved devices can use this machine's private link.";
     case "log":
-      return "Trial mode: every device still gets in, and devices that aren't approved are listed below.";
+      return "Devices that aren't approved are listed below. They still get in until enforcement is turned on.";
     case "off":
       return "The private link lets in any device that has its address. Approvals take effect once the owner turns the list on.";
     case "not-installed":
@@ -122,11 +184,12 @@ export function sharedCodes(pending: readonly PendingDevice[]): Set<string> {
 }
 
 /**
- * The machine's devices, re-read while shown and the window is visible (new
- * devices appear as they try to connect), plus the owner's actions. Only
- * enable it for a host that advertises `capabilities.gatewayDevices`. If the
- * first read fails `state` stays undefined; a later failed read keeps the
- * last list and sets `stale`, so the section (and any open form) stays.
+ * The machine's devices, re-read every few seconds while `enabled` (the host
+ * advertises `capabilities.gatewayDevices` and is online) and the window is
+ * visible, plus the owner's actions. The last list is kept when `enabled`
+ * turns off or a read fails, so the section never blinks out: `error` is the
+ * last read's failure (with no list yet, the first read failed). Only a
+ * different machine or client starts over.
  */
 export function useGatewayDevices(
   machineId: string,
@@ -134,31 +197,48 @@ export function useGatewayDevices(
   enabled: boolean,
 ): Readonly<{
   state: GatewayDevices | undefined;
-  stale: boolean;
+  error: string | undefined;
+  /** Read again now (the Retry button). */
+  reload(): void;
   actions: DeviceActions | undefined;
 }> {
   const [state, setState] = useState<GatewayDevices>();
-  const [stale, setStale] = useState(false);
+  const [error, setError] = useState<string>();
   const read = useCallback(
     async (signal?: AbortSignal) => {
       if (!client) return;
-      const raw = await client
-        .call(
+      let raw: unknown;
+      let failure: string | undefined;
+      try {
+        raw = await client.call(
           "gateway.devices.list",
           {},
           { machineId, ...(signal ? { signal } : {}) },
-        )
-        .catch(() => undefined);
+        );
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+      }
       if (signal?.aborted) return;
-      const next = parseGatewayDevices(raw);
-      setStale(!next);
+      const next = failure === undefined ? parseGatewayDevices(raw) : undefined;
+      setError(
+        next
+          ? undefined
+          : (failure ?? "The machine sent a list Buzz can't read."),
+      );
       if (next) setState(next);
     },
     [client, machineId],
   );
+  // A different machine or client: forget the last one's list.
   useEffect(() => {
+    void machineId;
+    void client;
     setState(undefined);
-    setStale(false);
+    setError(undefined);
+  }, [client, machineId]);
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    void nonce;
     if (!enabled || !client) return;
     const controller = new AbortController();
     void read(controller.signal);
@@ -170,7 +250,8 @@ export function useGatewayDevices(
       controller.abort();
       stop();
     };
-  }, [client, enabled, read]);
+  }, [client, enabled, read, nonce]);
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
   const act = useCallback(
     async (method: string, params: Record<string, unknown>) => {
       if (!client) return;
@@ -188,5 +269,5 @@ export function useGatewayDevices(
           act("gateway.devices.rename", { device, label }),
       }
     : undefined;
-  return { state, stale, actions };
+  return { state, error, reload, actions };
 }

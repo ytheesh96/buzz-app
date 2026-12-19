@@ -1033,3 +1033,81 @@ async fn the_endpoint_uses_the_device_key() {
     endpoint.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn a_refused_device_tells_the_gateway_what_it_is() {
+    // A gateway that refuses on GATEWAY_ALPN and reads hellos on HELLO_ALPN.
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![
+            iroh_tunnel::GATEWAY_ALPN.to_vec(),
+            iroh_tunnel::HELLO_ALPN.to_vec(),
+        ])
+        .bind()
+        .await
+        .unwrap();
+    let mut gateway_addr = EndpointAddr::new(endpoint.id());
+    gateway_addr
+        .addrs
+        .extend(endpoint.bound_sockets().into_iter().map(TransportAddr::Ip));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(iroh::EndpointId, Vec<u8>)>();
+    let accepting = endpoint.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            let Ok(conn) = incoming.await else { continue };
+            if conn.alpn() == iroh_tunnel::HELLO_ALPN {
+                let mut recv = conn.accept_uni().await.unwrap();
+                let body = recv.read_to_end(1024).await.unwrap();
+                let _ = tx.send((conn.remote_id(), body));
+            }
+            conn.close(iroh_tunnel::GATEWAY_NOT_ALLOWED.into(), b"not allowed");
+        }
+    });
+    let port = dns_server().await;
+    let routes = routes(port);
+    *routes.hello.lock().unwrap() = Some(device_hello(Some("Desk"), "Linux", "1.2.3"));
+    route(routes, "localhost", gateway_addr);
+    let _ = reqwest::Client::builder()
+        .dns_resolver(Resolver(routes))
+        .build()
+        .unwrap()
+        .get(format!("http://localhost:{port}/"))
+        .send()
+        .await;
+    let (from, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("no hello")
+        .unwrap();
+    assert_eq!(from, routes.endpoint().await.unwrap().id());
+    let hello: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        hello,
+        serde_json::json!({ "description": "Desk — Linux", "app": "1.2.3" })
+    );
+}
+
+#[test]
+fn the_hello_names_the_computer_and_os_cleanly() {
+    let parse = |b: Vec<u8>| serde_json::from_slice::<serde_json::Value>(&b).unwrap();
+    assert_eq!(
+        parse(device_hello(Some("  Work\n laptop "), "macOS", "1.0.18"))["description"],
+        "Work laptop — macOS"
+    );
+    assert_eq!(
+        parse(device_hello(None, "Linux", "1"))["description"],
+        "Linux"
+    );
+    assert_eq!(
+        parse(device_hello(Some(" \t"), "Linux", "1"))["description"],
+        "Linux"
+    );
+    let long = "n".repeat(200);
+    let described = parse(device_hello(Some(&long), "Linux", "1"));
+    assert_eq!(
+        described["description"].as_str().unwrap(),
+        format!("{} — Linux", "n".repeat(MAX_COMPUTER_NAME))
+    );
+}
