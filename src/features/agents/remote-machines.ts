@@ -40,6 +40,9 @@ export type RemoteMachineCapabilities = Readonly<{
    * `fs.write`/`fs.mkdir`/`fs.rename`/`fs.delete`. Older hosts omit it, so
    * absence is not proof the capability is missing. */
   fsWrite?: boolean;
+  /** buzz-host lets its owner list and approve iroh gateway devices over
+   * `gateway.devices.*`. Older hosts omit it and don't have those methods. */
+  gatewayDevices?: boolean;
 }>;
 
 export type RemoteMachine = Readonly<{
@@ -299,11 +302,14 @@ function normalizeCapabilities(
   const docker = typeof item.docker === "boolean" ? item.docker : undefined;
   const fs = typeof item.fs === "boolean" ? item.fs : undefined;
   const fsWrite = typeof item.fsWrite === "boolean" ? item.fsWrite : undefined;
+  const gatewayDevices =
+    typeof item.gatewayDevices === "boolean" ? item.gatewayDevices : undefined;
   if (
     desktop === undefined &&
     docker === undefined &&
     fs === undefined &&
-    fsWrite === undefined
+    fsWrite === undefined &&
+    gatewayDevices === undefined
   )
     return undefined;
   return Object.freeze({
@@ -311,6 +317,7 @@ function normalizeCapabilities(
     ...(docker !== undefined ? { docker } : {}),
     ...(fs !== undefined ? { fs } : {}),
     ...(fsWrite !== undefined ? { fsWrite } : {}),
+    ...(gatewayDevices !== undefined ? { gatewayDevices } : {}),
   });
 }
 

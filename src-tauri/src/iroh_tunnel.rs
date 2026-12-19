@@ -10,12 +10,14 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use iroh::endpoint::{presets, Connection};
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr};
+use iroh::endpoint::{presets, Connection, ConnectionError, VarInt};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -237,11 +239,143 @@ impl Drop for Tunnel {
 
 /// A dial-only endpoint: no discovery, relays per the local policy.
 pub(crate) async fn bind_endpoint(relay_mode: RelayMode) -> Result<Endpoint, String> {
-    Endpoint::builder(presets::Minimal)
-        .relay_mode(relay_mode)
+    bind_endpoint_with_key(relay_mode, None).await
+}
+
+/// [`bind_endpoint`] with a fixed identity, so the node id stays the same
+/// across launches (a gateway allowlist pins it); `None` makes a new one.
+pub(crate) async fn bind_endpoint_with_key(
+    relay_mode: RelayMode,
+    secret_key: Option<SecretKey>,
+) -> Result<Endpoint, String> {
+    let builder = Endpoint::builder(presets::Minimal).relay_mode(relay_mode);
+    let builder = match secret_key {
+        Some(key) => builder.secret_key(key),
+        None => builder,
+    };
+    builder
         .bind()
         .await
         .map_err(|e| format!("Could not start Iroh endpoint: {e}"))
+}
+
+/// The close code a buzz-host gateway sends a node id it hasn't approved
+/// (`ERR_NOT_ALLOWED` in buzz-host's iroh-bridge).
+pub(crate) const GATEWAY_NOT_ALLOWED: u32 = 3;
+
+/// Whether `error` is a gateway refusing this node id.
+pub(crate) fn not_allowed(error: &ConnectionError) -> bool {
+    matches!(error, ConnectionError::ApplicationClosed(close)
+        if close.error_code == VarInt::from_u32(GATEWAY_NOT_ALLOWED))
+}
+
+/// Loads this install's iroh key from `path` (32 raw bytes), creating it
+/// (mode 0600, written to a temp file and renamed) when it doesn't exist.
+/// A key file that group or others can read is made private (chmod 0600)
+/// before it is used, and refused if that fails. A file of the wrong size
+/// is moved aside (kept as `<name>.corrupt-<unix secs>`, never deleted) and
+/// a new key is created: the device then needs approving again.
+pub(crate) fn load_or_create_device_key(path: &Path) -> Result<SecretKey, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            make_private(path)?;
+            match <[u8; 32]>::try_from(bytes.as_slice()) {
+                Ok(bytes) => Ok(SecretKey::from_bytes(&bytes)),
+                Err(_) => {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let mut aside = path.as_os_str().to_owned();
+                    aside.push(format!(".corrupt-{secs}"));
+                    std::fs::rename(path, &aside)
+                        .map_err(|e| format!("Could not move aside {}: {e}", path.display()))?;
+                    eprintln!(
+                        "[relay-route] the device key file was damaged: kept it aside and made a new key (approve this device again)"
+                    );
+                    create_device_key(path)
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_device_key(path),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Make an existing key file 0600 if group or others can access it.
+fn make_private(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+                |e| {
+                    format!(
+                    "{} is accessible by group/others (mode {:o}) and can't be made private: {e}",
+                    path.display(),
+                    mode & 0o777
+                )
+                },
+            )?;
+            eprintln!(
+                "[relay-route] made the device key private (it was mode {:o})",
+                mode & 0o777
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn create_device_key(path: &Path) -> Result<SecretKey, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("Could not create a key: {e}"))?;
+    write_private(path, &bytes)?;
+    // Another instance may have raced us: use what is on disk.
+    let stored = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let stored: [u8; 32] = stored
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{} must hold 32 bytes", path.display()))?;
+    Ok(SecretKey::from_bytes(&stored))
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut nonce = [0u8; 4];
+    let _ = getrandom::fill(&mut nonce);
+    let tmp = path.with_extension(format!(
+        "tmp.{}.{:02x}{:02x}{:02x}{:02x}",
+        std::process::id(),
+        nonce[0],
+        nonce[1],
+        nonce[2],
+        nonce[3]
+    ));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
 impl Tunnel {
@@ -433,8 +567,11 @@ async fn open_stream(
         let machine = machines.get(machine_id).ok_or("Unknown machine")?;
         (machine.addr.clone(), machine.connection.clone())
     };
-    open_pooled(&shared.endpoint, &addr, ALPN, &slot, DIAL_TIMEOUT).await
+    open_pooled(&shared.endpoint, &addr, ALPN, &slot, DIAL_TIMEOUT, None).await
 }
+
+/// Called with every connection a pool dials, before it's used.
+type OnDial<'a> = Option<&'a (dyn Fn(&Connection) + Sync)>;
 
 /// Opens a bi-stream on `slot`'s pooled connection to `addr`, dialing (once
 /// more if the pooled connection turns out to be dead) as needed.
@@ -444,10 +581,11 @@ async fn open_pooled(
     alpn: &[u8],
     slot: &ConnectionSlot,
     dial_timeout: Duration,
+    on_dial: OnDial<'_>,
 ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), String> {
     let mut slot = slot.lock().await;
     for _ in 0..2 {
-        let conn = pooled(endpoint, addr, alpn, &mut slot, dial_timeout).await?;
+        let conn = pooled(endpoint, addr, alpn, &mut slot, dial_timeout, on_dial).await?;
         match conn.open_bi().await {
             Ok(stream) => return Ok(stream),
             Err(_) => *slot = None,
@@ -463,6 +601,7 @@ async fn pooled(
     alpn: &[u8],
     slot: &mut Option<Connection>,
     dial_timeout: Duration,
+    on_dial: OnDial<'_>,
 ) -> Result<Connection, String> {
     if let Some(conn) = slot.as_ref().filter(|c| c.close_reason().is_none()) {
         return Ok(conn.clone());
@@ -471,6 +610,9 @@ async fn pooled(
         .await
         .map_err(|_| "Timed out connecting over Iroh".to_owned())?
         .map_err(|e| format!("Could not connect over Iroh: {e}"))?;
+    if let Some(on_dial) = on_dial {
+        on_dial(&conn);
+    }
     Ok(slot.insert(conn).clone())
 }
 
@@ -485,9 +627,30 @@ struct RawShared {
     /// Why a stream last ended before the gateway sent anything back, such as
     /// a gateway that is up but can't reach what it forwards to.
     failure: Mutex<Option<String>>,
+    /// The gateway closed our last connection because it hasn't approved
+    /// this node id; cleared once a stream gets an answer.
+    refused: AtomicBool,
 }
 
 impl RawShared {
+    /// Watches a newly dialed connection for the gateway's "not approved" close.
+    fn watch(self: &Arc<Self>, conn: &Connection) {
+        let shared = Arc::downgrade(self);
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            let error = conn.closed().await;
+            if not_allowed(&error) {
+                if let Some(shared) = shared.upgrade() {
+                    eprintln!(
+                        "Iroh raw tunnel: the gateway hasn't approved this device (node id {})",
+                        shared.endpoint.id()
+                    );
+                    shared.refused.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+
     fn fail(&self, reason: String) {
         eprintln!("Iroh raw tunnel stream failed: {reason}");
         self.failure
@@ -537,6 +700,7 @@ impl RawTunnel {
             connection: ConnectionSlot::default(),
             dial_timeout,
             failure: Mutex::default(),
+            refused: AtomicBool::new(false),
         });
         let accept = tokio::spawn(raw_accept_loop(listener, shared.clone()));
         Ok(Self {
@@ -576,6 +740,7 @@ impl RawTunnel {
     /// in progress counts against the same timeout.
     pub(crate) async fn connect(&self) -> Result<(), String> {
         let shared = &self.shared;
+        let watch = |conn: &Connection| shared.watch(conn);
         tokio::time::timeout(shared.dial_timeout, async {
             let mut slot = shared.connection.lock().await;
             pooled(
@@ -584,12 +749,19 @@ impl RawTunnel {
                 &shared.alpn,
                 &mut slot,
                 shared.dial_timeout,
+                Some(&watch),
             )
             .await
         })
         .await
         .map_err(|_| "Timed out connecting over Iroh".to_owned())?
         .map(drop)
+    }
+
+    /// Whether the gateway refused this node id on the last connection (it
+    /// hasn't approved this device yet). Cleared when a stream gets an answer.
+    pub(crate) fn refused(&self) -> bool {
+        self.shared.refused.load(Ordering::Relaxed)
     }
 
     /// Whether a stream failed before the gateway answered since the last
@@ -633,6 +805,7 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Answered<R> {
             match &polled {
                 std::task::Poll::Ready(Ok(())) if buf.filled().len() > before => {
                     self.answered = true;
+                    self.shared.refused.store(false, Ordering::Relaxed);
                 }
                 std::task::Poll::Ready(Ok(())) => {
                     self.answered = true;
@@ -673,12 +846,14 @@ async fn raw_serve(mut socket: TcpStream, shared: Arc<RawShared>) {
     if !matches!(socket.peek(&mut [0]).await, Ok(1..)) {
         return;
     }
+    let watch = |conn: &Connection| shared.watch(conn);
     let (send, recv) = match open_pooled(
         &shared.endpoint,
         &shared.addr,
         &shared.alpn,
         &shared.connection,
         shared.dial_timeout,
+        Some(&watch),
     )
     .await
     {
