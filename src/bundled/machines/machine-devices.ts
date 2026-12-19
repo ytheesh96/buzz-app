@@ -64,7 +64,9 @@ export const MAX_DEVICE_NAME = 60;
 /**
  * `value` as one short line of display text, or "": control, line-separator
  * and format/bidi characters become spaces (so one name can't pose as
- * another or break the layout), whitespace collapses, and it is cut to `max`.
+ * another or break the layout), runs of combining marks are cut to two (so
+ * stacked marks can't draw over other rows), whitespace collapses, and it is
+ * cut to `max`.
  */
 export function untrustedText(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
@@ -72,12 +74,52 @@ export function untrustedText(value: unknown, max: number): string {
     ...value
       .slice(0, max * 4)
       .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")
+      .replace(/(\p{M}{2})\p{M}+/gu, "$1")
       .replace(/\s+/g, " ")
       .trim(),
   ]
     .slice(0, max)
     .join("")
     .trim();
+}
+
+/** `text` folded for comparing names: compatibility forms, case, spacing. */
+const fold = (text: string) =>
+  text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
+ * Whether a device's description claims to be this device. Only this app
+ * can say which device is this one (from its own key), so such a
+ * description is dropped rather than shown.
+ */
+const claimsThisDevice = (description: string) =>
+  fold(description).includes("this device");
+
+/**
+ * Waiting devices whose description copies a name the owner might trust:
+ * an approved device's name ("approved") or another waiting device's
+ * description ("waiting"). Such a name is flagged and not suggested.
+ */
+export function nameClashes(
+  state: GatewayDevices,
+): Map<string, "approved" | "waiting"> {
+  const approved = new Set(
+    state.devices.map((d) => fold(d.label)).filter(Boolean),
+  );
+  const counts = new Map<string, number>();
+  for (const p of state.pending)
+    if (p.description) {
+      const key = fold(p.description);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  const clashes = new Map<string, "approved" | "waiting">();
+  for (const p of state.pending) {
+    if (!p.description) continue;
+    const key = fold(p.description);
+    if (approved.has(key)) clashes.set(p.nodeId, "approved");
+    else if ((counts.get(key) ?? 0) > 1) clashes.set(p.nodeId, "waiting");
+  }
+  return clashes;
 }
 
 /** The name an Approve form starts with: what the device said, as a valid name. */
@@ -118,7 +160,8 @@ export function parseGatewayDevices(raw: unknown): GatewayDevices | undefined {
       lastSeen: typeof d.lastSeen === "number" ? seconds(d.lastSeen) : null,
     })),
     pending: list(r.pending).map((p) => {
-      const description = untrustedText(p.description, MAX_DESCRIPTION);
+      const said = untrustedText(p.description, MAX_DESCRIPTION);
+      const description = claimsThisDevice(said) ? "" : said;
       const app = untrustedText(p.app, MAX_APP);
       return {
         nodeId: p.nodeId as string,
@@ -159,12 +202,28 @@ export function modeLine(mode: GatewayMode): string {
     case "enforce":
       return "Only approved devices can use this machine's private link.";
     case "log":
-      return "Devices that aren't approved are listed below. They still get in until enforcement is turned on.";
+      return "Devices that aren't approved are listed below. They still get in until you switch to approved devices only.";
     case "off":
       return "The private link lets in any device that has its address. Approvals take effect once the owner turns the list on.";
     case "not-installed":
       return "This machine has no private link yet. Approvals are kept for when it does.";
   }
+}
+
+/**
+ * A failed read in plain words: a timeout or a lost connection says the
+ * machine didn't answer; anything else is the machine's own message.
+ */
+export function readFailure(error: string, machineName: string): string {
+  if (/time[ds]? ?out|timeout/i.test(error))
+    return `${machineName} didn't answer. Try again.`;
+  if (
+    /clos(ed|ing)|disconnect|not connected|connection|unreachable|offline|network|refused|reset|abort/i.test(
+      error,
+    )
+  )
+    return `Lost the connection to ${machineName}. Try again.`;
+  return error;
 }
 
 const REFRESH_MS = 10_000;

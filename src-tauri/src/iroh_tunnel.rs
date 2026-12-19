@@ -746,15 +746,14 @@ impl RawTunnel {
         SocketAddr::from((Ipv4Addr::LOCALHOST, self.port))
     }
 
-    /// Sends the gateway this device's hello ([`send_hello`]) in the
-    /// background; a failure (an older gateway, say) is only logged.
-    pub(crate) fn hello(&self, body: Vec<u8>) {
+    /// Sends the gateway this device's hello ([`send_hello`]) when awaited;
+    /// the caller decides what a failure (an older gateway, say) means.
+    pub(crate) fn hello(
+        &self,
+        body: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
         let shared = self.shared.clone();
-        tokio::spawn(async move {
-            if let Err(error) = send_hello(&shared.endpoint, shared.addr.clone(), &body).await {
-                eprintln!("Iroh raw tunnel: device hello not sent ({error})");
-            }
-        });
+        async move { send_hello(&shared.endpoint, shared.addr.clone(), &body).await }
     }
 
     /// How the pooled connection carries data now, e.g. `direct 12 ms`,

@@ -19,7 +19,9 @@ vi.mock("@tauri-apps/api/core", () => tauri);
 import { MachineDevices } from "./MachineDevices";
 import {
   modeLine,
+  nameClashes,
   parseGatewayDevices,
+  readFailure,
   showDevices,
   suggestedName,
   untrustedText,
@@ -147,6 +149,7 @@ it("lists waiting and approved devices, and approves one with a name", async () 
   render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online
       supported
@@ -194,6 +197,7 @@ it("removes after a confirmation, and shows a host error", async () => {
   render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online
       supported
@@ -236,6 +240,7 @@ it("marks this device and offers to approve it before it connects", async () => 
   render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online
       supported
@@ -256,8 +261,15 @@ it("marks this device and offers to approve it before it connects", async () => 
       { machineId: "m1" },
     ),
   );
-  // Approved: it's marked in the list instead of offered.
-  await waitFor(() => expect(screen.queryByTestId("this-device")).toBeNull());
+  // Approved: marked in the list, and the line says so with no button.
+  await waitFor(() =>
+    expect(screen.getByTestId("this-device").textContent).toContain(
+      "· approved",
+    ),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Approve this device…" }),
+  ).toBeNull();
   const mine = screen
     .getAllByTestId("approved-device")
     .find((row) => row.textContent?.includes("aa11-bb22-0000"));
@@ -269,6 +281,7 @@ it("shows nothing for an older host, a machine without a gateway, or offline bef
   const { container, rerender } = render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={older.client}
       online
       supported={false}
@@ -285,6 +298,7 @@ it("shows nothing for an older host, a machine without a gateway, or offline bef
   rerender(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={none.client}
       online
       supported
@@ -298,6 +312,7 @@ it("shows nothing for an older host, a machine without a gateway, or offline bef
   rerender(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={offline.client}
       online={false}
       supported
@@ -321,6 +336,7 @@ it("shows why the first read failed, with a retry, instead of hiding", async () 
   render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={{ call } as MachineClient}
       online
       supported
@@ -328,7 +344,7 @@ it("shows why the first read failed, with a retry, instead of hiding", async () 
     />,
   );
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Couldn't load the devices: Method \"gateway.devices.list\" is only for this machine's owner",
+    "Couldn't load the devices. Method \"gateway.devices.list\" is only for this machine's owner",
   );
   fail = false;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -341,6 +357,7 @@ it("keeps the list when the machine goes offline, without actions", async () => 
   const { rerender } = render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online
       supported
@@ -351,6 +368,7 @@ it("keeps the list when the machine goes offline, without actions", async () => 
   rerender(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online={false}
       supported
@@ -393,6 +411,7 @@ it("leads with what a waiting device says it is, marks this device, and suggests
   render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online
       supported
@@ -405,8 +424,14 @@ it("leads with what a waiting device says it is, marks this device, and suggests
   expect(mine?.textContent).toContain("aa11-bb22-0000");
   expect(mine?.textContent).toContain("app 1.0.18");
   expect(mine?.textContent).not.toContain("attempt");
-  // Already listed: no separate "This device" row.
-  expect(screen.queryByTestId("this-device")).toBeNull();
+  // Already listed: the line says it's waiting, with no second button.
+  const line = screen.getByTestId("this-device");
+  expect(line.textContent).toContain("This device: aa11-bb22-0000");
+  expect(line.textContent).toContain("waiting for approval");
+  expect(line.textContent).toContain("type and system");
+  expect(
+    screen.queryByRole("button", { name: "Approve this device…" }),
+  ).toBeNull();
   expect(other?.textContent).toContain("Desk#1 PC");
   expect(other?.textContent).not.toContain("This device");
   fireEvent.click(
@@ -488,6 +513,7 @@ it("shows the full id on hover and copy, and warns when two waiting devices shar
   render(
     <MachineDevices
       machineId="m1"
+      machineName="Test box"
       client={client}
       online
       supported
@@ -515,6 +541,7 @@ it("keeps the last list and an open form when a refresh fails", async () => {
     render(
       <MachineDevices
         machineId="m1"
+        machineName="Test box"
         client={client}
         online
         supported
@@ -535,9 +562,11 @@ it("keeps the last list and an open form when a refresh fails", async () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(screen.getByTestId("devices-stale").textContent).toBe(
-      "Couldn't refresh (connection lost); showing the last list.",
+    const stale = screen.getByTestId("devices-stale");
+    expect(stale.textContent).toBe(
+      "Couldn't refresh: Lost the connection to Test box. Try again. Showing the last list.",
     );
+    expect(stale.getAttribute("title")).toBe("connection lost");
     expect(
       (
         screen.getByLabelText(
@@ -556,4 +585,98 @@ it("keeps the last list and an open form when a refresh fails", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("drops a description that claims to be this device, and flags copied names", async () => {
+  const TWIN = `aa00bb00${"3".repeat(56)}`;
+  const { client } = fakeClient(
+    listing({
+      pending: [
+        // Claims to be this device (any case, compatibility forms).
+        {
+          nodeId: PHONE,
+          firstSeen: 1,
+          lastSeen: NOW,
+          refused: 1,
+          description: "\uff34his  DEVICE \u2014 macOS",
+        },
+        // Copies the approved "Laptop".
+        {
+          nodeId: TWIN,
+          firstSeen: 1,
+          lastSeen: NOW,
+          refused: 1,
+          description: " laptop ",
+        },
+        // Two waiting devices with the same name.
+        {
+          nodeId: `0101${"4".repeat(60)}`,
+          firstSeen: 1,
+          lastSeen: NOW,
+          refused: 1,
+          description: "Desk PC",
+        },
+        {
+          nodeId: `0202${"5".repeat(60)}`,
+          firstSeen: 1,
+          lastSeen: NOW,
+          refused: 1,
+          description: "desk pc",
+        },
+      ],
+    }),
+  );
+  render(
+    <MachineDevices
+      machineId="m1"
+      machineName="Test box"
+      client={client}
+      online
+      supported
+      section={Section}
+    />,
+  );
+  const rows = await screen.findAllByTestId("pending-device");
+  expect(rows[0]?.textContent).toContain("Unnamed device");
+  expect(rows[0]?.textContent).not.toMatch(/this device/i);
+  const clashes = screen.getAllByTestId("name-clash");
+  expect(clashes).toHaveLength(3);
+  expect(rows[1]?.textContent).toMatch(
+    /An approved device already has this name/,
+  );
+  expect(rows[2]?.textContent).toMatch(
+    /Another waiting device uses the same name/,
+  );
+  // A copied name isn't suggested.
+  fireEvent.click(screen.getByRole("button", { name: /^Approve laptop/ }));
+  expect(
+    (screen.getByLabelText(/^Name for device aa00/) as HTMLInputElement).value,
+  ).toBe("");
+  // The real "This device" line is still there, from this app's own key.
+  expect(screen.getByTestId("this-device").textContent).toContain(
+    "This device: aa11-bb22-0000",
+  );
+  expect(nameClashes({ mode: "log", devices: [], pending: [] }).size).toBe(0);
+});
+
+it("says a timeout or a lost connection in plain words", () => {
+  expect(
+    readFailure('Method "gateway.devices.list" timed out', "Test box"),
+  ).toBe("Test box didn't answer. Try again.");
+  expect(readFailure("Host request timed out", "Test box")).toBe(
+    "Test box didn't answer. Try again.",
+  );
+  expect(readFailure("WebSocket closed", "Test box")).toBe(
+    "Lost the connection to Test box. Try again.",
+  );
+  expect(readFailure("A device name can't contain #", "Test box")).toBe(
+    "A device name can't contain #",
+  );
+});
+
+it("cuts runs of combining marks and keeps the wording plain", () => {
+  expect(untrustedText(`a${"\u0301".repeat(60)}b`, 64)).toBe("a\u0301\u0301b");
+  expect(modeLine("log")).toContain(
+    "until you switch to approved devices only",
+  );
 });

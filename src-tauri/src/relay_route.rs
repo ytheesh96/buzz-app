@@ -103,6 +103,33 @@ struct Host {
     /// Set from `ENV` for this run only: never written to the file.
     launch_only: bool,
     state: tokio::sync::Mutex<State>,
+    /// Whether this device's hello reached the gateway (only for
+    /// `GATEWAY_ALPN` routes); see [`Routes::send_hello`].
+    hello: Arc<Mutex<HelloState>>,
+}
+
+/// The hello to one gateway: resent until one is delivered, and again after
+/// a back-off (the gateway may have refused or forgotten this device).
+#[derive(Default)]
+struct HelloState {
+    delivered: bool,
+    sending: bool,
+    /// Not before this: after a failure (growing), or after a delivery.
+    next_at: Option<Instant>,
+    failures: u32,
+}
+
+/// After a delivered hello, the earliest one is sent again (after a
+/// back-off), so a refused device doesn't send one per retry.
+const HELLO_RESEND_AFTER: Duration = Duration::from_secs(10 * 60);
+/// The longest wait between failed hellos (an older gateway refuses every
+/// one); the wait starts at [`RETRY_AFTER`] and doubles.
+const HELLO_MAX_RETRY: Duration = Duration::from_secs(30 * 60);
+
+fn hello_retry_after(failures: u32) -> Duration {
+    RETRY_AFTER
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(HELLO_MAX_RETRY)
 }
 
 #[derive(Default)]
@@ -232,9 +259,9 @@ pub(crate) struct Routes {
     /// was bound with). Not cached while it can't be loaded, so the next use
     /// retries.
     key: Mutex<Option<iroh::SecretKey>>,
-    /// The hello sent to each gateway ([`device_hello`]); `None` (tests, or
-    /// before [`load`]) sends none.
-    hello: Mutex<Option<Vec<u8>>>,
+    /// This app's version for the hello to each gateway ([`device_hello`]);
+    /// `None` (tests, or before [`load`]) sends none.
+    app_version: Mutex<Option<String>>,
     hosts: Mutex<HashMap<String, Arc<Host>>>,
     live: LiveSockets,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
@@ -250,7 +277,7 @@ impl Routes {
             file: Mutex::default(),
             key_file: Mutex::default(),
             key: Mutex::default(),
-            hello: Mutex::default(),
+            app_version: Mutex::default(),
             hosts: Mutex::default(),
             live: LiveSockets::default(),
             endpoint: tokio::sync::OnceCell::new(),
@@ -518,16 +545,7 @@ impl Routes {
                 }
                 .await;
                 match started {
-                    Ok(tunnel) => {
-                        // Say what this device is, so a gateway owner sees more
-                        // than a code (once per tunnel; not with a test route).
-                        if host.alpn == iroh_tunnel::GATEWAY_ALPN {
-                            if let Some(body) = self.hello.lock().unwrap().clone() {
-                                tunnel.hello(body);
-                            }
-                        }
-                        state.tunnel = Some(Arc::new(tunnel));
-                    }
+                    Ok(tunnel) => state.tunnel = Some(Arc::new(tunnel)),
                     Err(error) => {
                         drop(state);
                         self.back_off(&host, name, &error).await;
@@ -537,6 +555,7 @@ impl Routes {
             }
             state.tunnel.clone().expect("started above")
         };
+        self.send_hello(&host, &tunnel);
         let checked = match tunnel.take_failure() {
             Some(failure) => Err(failure),
             None => tunnel.connect().await,
@@ -566,8 +585,59 @@ impl Routes {
         }
     }
 
+    /// Tells `host`'s gateway what this device is, so its owner sees more
+    /// than a code, in the background: unless one was delivered since the
+    /// last back-off, one is in flight, or the last failure's wait isn't
+    /// over. Not with a test route (`ALPN`), nor before [`load`].
+    fn send_hello(&self, host: &Arc<Host>, tunnel: &RawTunnel) {
+        if host.alpn != iroh_tunnel::GATEWAY_ALPN {
+            return;
+        }
+        let Some(version) = self.app_version.lock().unwrap().clone() else {
+            return;
+        };
+        {
+            let mut hello = host.hello.lock().unwrap();
+            if hello.delivered
+                || hello.sending
+                || hello.next_at.is_some_and(|at| Instant::now() < at)
+            {
+                return;
+            }
+            hello.sending = true;
+        }
+        let send = tunnel.hello(device_hello(device_kind(), os_label(), &version));
+        let state = host.hello.clone();
+        let gateway = host.route.node_id().to_owned();
+        tokio::spawn(async move {
+            let result = send.await;
+            let mut hello = state.lock().unwrap();
+            hello.sending = false;
+            match result {
+                Ok(()) => {
+                    hello.delivered = true;
+                    hello.failures = 0;
+                    hello.next_at = Some(Instant::now() + HELLO_RESEND_AFTER);
+                }
+                Err(error) => {
+                    hello.failures = hello.failures.saturating_add(1);
+                    let wait = hello_retry_after(hello.failures);
+                    hello.next_at = Some(Instant::now() + wait);
+                    eprintln!(
+                        "{LOG} gateway {gateway}: device hello not sent ({error}); retried in {}s",
+                        wait.as_secs()
+                    );
+                }
+            }
+        });
+    }
+
     /// Sends `host` through DNS for [`RETRY_AFTER`].
     async fn back_off(&self, host: &Host, name: &str, error: &str) {
+        // The gateway may have refused (or forgotten) this device: say what
+        // it is again on a later try (not sooner than HELLO_RESEND_AFTER after
+        // the last delivered one).
+        host.hello.lock().unwrap().delivered = false;
         let mut state = host.state.lock().await;
         eprintln!(
             "{LOG} {name}: connection via DNS (iroh failed: {error}; retried in {}s)",
@@ -743,6 +813,7 @@ fn host(route: &Route) -> Result<Host, String> {
         alpn,
         launch_only: false,
         state: tokio::sync::Mutex::default(),
+        hello: Arc::default(),
     })
 }
 
@@ -799,90 +870,81 @@ impl reqwest::dns::Resolve for Resolver {
     }
 }
 
-/// Longest computer name put in a hello, in characters (the gateway keeps 64
-/// for the whole description).
-const MAX_COMPUTER_NAME: usize = 48;
+/// Longest OS name put in a hello, in characters.
+const MAX_OS_LABEL: usize = 32;
 
-/// The hello this device sends a gateway: `{"description": "<computer name>
-/// — <OS>", "app": "<version>"}`, so the gateway's owner can tell which
-/// waiting device is which. The computer name is the one the OS shows
-/// (macOS: Sharing's Computer Name; elsewhere the host name without its
-/// domain); without one, just the OS.
-pub(crate) fn device_hello(computer_name: Option<&str>, os: &str, app_version: &str) -> Vec<u8> {
-    let name: String = computer_name
+/// The hello this device sends a gateway: `{"description": "<kind> — <OS>",
+/// "app": "<version>"}`, e.g. "Mac (Apple silicon) — macOS", so the
+/// gateway's owner can tell waiting devices apart (with their codes). Never
+/// the computer's or user's name: it often names a person, and the hello
+/// goes to every gateway, including other people's communities.
+pub(crate) fn device_hello(kind: &str, os: &str, app_version: &str) -> Vec<u8> {
+    let os = one_line(os, MAX_OS_LABEL);
+    let description = if os.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{kind} — {os}")
+    };
+    serde_json::to_vec(&serde_json::json!({ "description": description, "app": app_version }))
         .unwrap_or_default()
-        .chars()
+}
+
+/// `text` on one line: controls become spaces, whitespace collapses, cut to
+/// `max` characters.
+fn one_line(text: &str, max: usize) -> String {
+    text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(MAX_COMPUTER_NAME)
-        .collect();
-    let name = name.trim();
-    let description = if name.is_empty() {
-        os.to_owned()
-    } else {
-        format!("{name} — {os}")
-    };
-    serde_json::to_vec(&serde_json::json!({ "description": description, "app": app_version }))
-        .unwrap_or_default()
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
-fn os_name() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "macOS",
-        "linux" => "Linux",
-        "windows" => "Windows",
-        other => other,
+/// What kind of computer this is, from the build target alone.
+fn device_kind() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "Mac (Apple silicon)",
+        ("macos", _) => "Mac (Intel)",
+        ("windows", _) => "Windows PC",
+        ("linux", _) => "Linux PC",
+        _ => "Computer",
     }
 }
 
-/// The name this computer goes by, as its OS shows it.
-fn computer_name() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let named = std::process::Command::new("/usr/sbin/scutil")
-            .args(["--get", "ComputerName"])
-            .output()
+/// The OS, by name: on Linux the distribution ("Arch Linux"), read once.
+fn os_label() -> &'static str {
+    static LABEL: OnceLock<String> = OnceLock::new();
+    LABEL.get_or_init(|| match std::env::consts::OS {
+        "macos" => "macOS".into(),
+        "windows" => "Windows".into(),
+        "linux" => std::fs::read_to_string("/etc/os-release")
             .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-            .filter(|name| !name.is_empty());
-        if named.is_some() {
-            return named;
-        }
-    }
-    #[cfg(windows)]
-    {
-        return std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty());
-    }
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
-        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-            return None;
-        }
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        let host = String::from_utf8_lossy(&buf[..end]).into_owned();
-        // `name.local`, `name.example.com`: the first label is the name.
-        let short = host.split('.').next().unwrap_or_default().trim().to_owned();
-        (!short.is_empty()).then_some(short)
-    }
+            .and_then(|text| os_release_name(&text))
+            .unwrap_or_else(|| "Linux".into()),
+        other => other.into(),
+    })
+}
+
+/// `NAME` from an os-release file ("Arch Linux", "Ubuntu").
+pub(crate) fn os_release_name(text: &str) -> Option<String> {
+    let value = text.lines().find_map(|line| line.strip_prefix("NAME="))?;
+    let name = one_line(
+        value.trim().trim_matches(|c| c == '"' || c == '\''),
+        MAX_OS_LABEL,
+    );
+    (!name.is_empty()).then_some(name)
 }
 
 /// Reads the saved routes from the app data directory, once at startup.
 pub(crate) fn load(app_data: &Path, app_version: &str) {
     let routes = Routes::global();
     *routes.key_file.lock().unwrap() = Some(app_data.join(KEY_FILE));
-    // In the background: on macOS the name comes from a short `scutil` run.
-    let version = app_version.to_owned();
-    std::thread::spawn(move || {
-        let hello = device_hello(computer_name().as_deref(), os_name(), &version);
-        *Routes::global().hello.lock().unwrap() = Some(hello);
-    });
+    *routes.app_version.lock().unwrap() = Some(app_version.to_owned());
     routes.read(app_data.join(FILE));
     if let Ok(raw) = std::env::var(ENV) {
         routes.launch_routes(&raw);

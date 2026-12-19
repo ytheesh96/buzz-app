@@ -26,7 +26,9 @@ import {
   MAX_DEVICE_NAME,
   modeLabel,
   modeLine,
+  nameClashes,
   type PendingDevice,
+  readFailure,
   sharedCodes,
   showDevices,
   suggestedName,
@@ -158,12 +160,15 @@ function PendingRow({
   device,
   thisDevice,
   sharedCode,
+  clash,
   actions,
 }: {
   device: PendingDevice;
   thisDevice: boolean;
   /** Another waiting device shows the same code. */
   sharedCode: boolean;
+  /** Its name copies an approved device's or another waiting device's. */
+  clash: "approved" | "waiting" | undefined;
   actions: DeviceActions | undefined;
 }) {
   const [approving, setApproving] = useState(false);
@@ -184,7 +189,7 @@ function PendingRow({
         <span className="grid min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
             <span
-              className={`truncate ${device.description ? "" : "text-subtle"}`}
+              className={`truncate overflow-hidden ${device.description ? "" : "text-subtle"}`}
               title={
                 device.description
                   ? `${device.description} (as the device describes itself)`
@@ -199,6 +204,13 @@ function PendingRow({
             <DeviceCode code={device.code} nodeId={device.nodeId} />
             <Details items={details} title={history} />
           </span>
+          {clash && (
+            <span className="text-warning" data-testid="name-clash">
+              {clash === "approved"
+                ? "An approved device already has this name. This may be a different device using it: check the code before approving."
+                : "Another waiting device uses the same name. Check the codes before approving."}
+            </span>
+          )}
           {sharedCode && (
             <span className="text-warning" data-testid="shared-code">
               {`Another waiting device shows the same code. Compare the full id before approving: ${device.nodeId}`}
@@ -218,7 +230,10 @@ function PendingRow({
       {actions && approving && (
         <NameForm
           label={`Name for device ${device.code}`}
-          initial={suggestedName(device) || (thisDevice ? "This device" : "")}
+          initial={
+            (clash ? "" : suggestedName(device)) ||
+            (thisDevice ? "This device" : "")
+          }
           submit="Approve"
           onSubmit={(name) => actions.approve(device.nodeId, name)}
           onCancel={() => setApproving(false)}
@@ -330,29 +345,45 @@ function ApprovedRow({
   );
 }
 
-/** This app's device when it's in neither list: approve it before it connects. */
+/**
+ * "This device: <code>", from this app's own key (never from the host or a
+ * device's description), so the owner always has their own code to compare
+ * against; with an Approve button while it's in neither list.
+ */
 function ThisDevice({
   nodeId,
+  status,
   actions,
 }: {
   nodeId: string;
+  status: "approved" | "waiting" | "unlisted";
   actions: DeviceActions | undefined;
 }) {
   const [open, setOpen] = useState(false);
+  const unlisted = status === "unlisted";
   return (
     <div className="grid gap-1 text-caption" data-testid="this-device">
       <div className="flex items-center gap-2">
         <span className="grid min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            This device
-            <Badge>Not approved</Badge>
+          <span>
+            {"This device: "}
+            <DeviceCode code={deviceCode(nodeId)} nodeId={nodeId} />
+            <Details
+              items={[
+                status === "approved"
+                  ? "approved"
+                  : status === "waiting"
+                    ? "waiting for approval"
+                    : "not approved",
+              ]}
+            />
           </span>
           <span className="text-subtle">
-            <DeviceCode code={deviceCode(nodeId)} nodeId={nodeId} />
-            <Details items={["hasn't used the private link yet"]} />
+            A machine's owner sees this device's type and system (such as Mac,
+            macOS) and its code, not its name.
           </span>
         </span>
-        {actions && !open && (
+        {actions && unlisted && !open && (
           <Button
             size="sm"
             aria-label="Approve this device…"
@@ -362,7 +393,7 @@ function ThisDevice({
           </Button>
         )}
       </div>
-      {actions && open && (
+      {actions && unlisted && open && (
         <NameForm
           label="Name for this device"
           initial="This device"
@@ -388,12 +419,15 @@ function Heading({ children }: { children: ReactNode }) {
  */
 export function MachineDevices({
   machineId,
+  machineName,
   client,
   online,
   supported,
   section: Section,
 }: {
   machineId: string;
+  /** The machine's name, for plain-words errors. */
+  machineName: string;
   client: MachineClient | undefined;
   online: boolean;
   /** The host advertises `capabilities.gatewayDevices` (owner, recent buzz-host). */
@@ -412,8 +446,8 @@ export function MachineDevices({
     if (!error || !online) return null;
     return (
       <Section title="Devices">
-        <p role="alert" className="m-0 text-caption text-danger">
-          {`Couldn't load the devices: ${error}`}
+        <p role="alert" className="m-0 text-caption text-danger" title={error}>
+          {`Couldn't load the devices. ${readFailure(error, machineName)}`}
         </p>
         <div>
           <Button size="sm" variant="subtle" onClick={reload}>
@@ -425,11 +459,13 @@ export function MachineDevices({
   }
   if (!showDevices(state)) return null;
   const live = online ? actions : undefined;
-  const listed =
-    !!thisNodeId &&
-    (state.devices.some((d) => d.nodeId === thisNodeId) ||
-      state.pending.some((p) => p.nodeId === thisNodeId));
+  const thisStatus = state.devices.some((d) => d.nodeId === thisNodeId)
+    ? "approved"
+    : state.pending.some((p) => p.nodeId === thisNodeId)
+      ? "waiting"
+      : "unlisted";
   const shared = sharedCodes(state.pending);
+  const clashes = nameClashes(state);
   const empty = state.pending.length === 0 && state.devices.length === 0;
   return (
     <Section title="Devices">
@@ -445,14 +481,15 @@ export function MachineDevices({
         <p
           className="m-0 text-caption text-warning"
           data-testid="devices-stale"
+          {...(online && error ? { title: error } : {})}
         >
-          {!online
+          {!online || !error
             ? "Can't reach this machine; showing the last list."
-            : `Couldn't refresh (${error}); showing the last list.`}
+            : `Couldn't refresh: ${readFailure(error, machineName)} Showing the last list.`}
         </p>
       )}
-      {thisNodeId && !listed && (
-        <ThisDevice nodeId={thisNodeId} actions={live} />
+      {thisNodeId && (
+        <ThisDevice nodeId={thisNodeId} status={thisStatus} actions={live} />
       )}
       {empty ? (
         <p
@@ -469,8 +506,8 @@ export function MachineDevices({
               <Heading>{`Waiting for approval (${state.pending.length})`}</Heading>
               <p className="m-0 text-caption text-subtle">
                 Names come from the devices themselves. Approve only a device
-                you expect, and check its code: anyone with an invite can show
-                up here.
+                you expect, and check its code: anyone who has this machine's
+                address can show up here.
               </p>
               <ul className="m-0 grid list-none gap-2 p-0">
                 {state.pending.map((device) => (
@@ -479,6 +516,7 @@ export function MachineDevices({
                     device={device}
                     thisDevice={device.nodeId === thisNodeId}
                     sharedCode={shared.has(device.code)}
+                    clash={clashes.get(device.nodeId)}
                     actions={live}
                   />
                 ))}

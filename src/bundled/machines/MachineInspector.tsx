@@ -548,6 +548,7 @@ export function MachineInspector({
       {!guest && (
         <MachineDevices
           machineId={machine.id}
+          machineName={machine.name}
           client={client}
           online={online}
           // Only hosts that advertise the gateway.devices.* methods.
