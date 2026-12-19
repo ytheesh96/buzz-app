@@ -1123,13 +1123,19 @@ async fn a_refused_device_tells_the_gateway_what_it_is() {
     })
     .await
     .expect("hello marked delivered");
-    localhost(routes).state.lock().await.retry_at = None;
+    // A back-off (the refusal, say) marks it for resending, but not sooner
+    // than HELLO_RESEND_AFTER after the delivered one.
+    let host = localhost(routes);
+    routes.back_off(&host, "localhost", "refused").await;
+    assert!(!state.lock().unwrap().delivered);
+    host.state.lock().await.retry_at = None;
     get_through(routes, port).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(rx.try_recv().is_err(), "resent too soon");
-    // Once that wait is over, the back-off means it is said again.
+    // Once that wait is over, it is said again.
     state.lock().unwrap().next_at = None;
-    localhost(routes).state.lock().await.retry_at = None;
+    routes.back_off(&host, "localhost", "refused").await;
+    host.state.lock().await.retry_at = None;
     get_through(routes, port).await;
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
