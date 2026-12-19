@@ -1037,7 +1037,7 @@ async fn the_endpoint_uses_the_device_key() {
 
 /// A gateway that refuses every node id on GATEWAY_ALPN and, when
 /// `hellos` is set, reads hellos on HELLO_ALPN (an older one doesn't).
-async fn refusing_gateway(
+async fn hello_gateway(
     hellos: bool,
 ) -> (
     EndpointAddr,
@@ -1085,13 +1085,17 @@ async fn get_through(routes: &'static Routes, port: u16) {
         .await;
 }
 
+fn localhost(routes: &Routes) -> Arc<Host> {
+    routes.hosts.lock().unwrap()["localhost"].clone()
+}
+
 fn host_hello(routes: &Routes) -> Arc<Mutex<HelloState>> {
-    routes.hosts.lock().unwrap()["localhost"].hello.clone()
+    localhost(routes).hello.clone()
 }
 
 #[tokio::test]
 async fn a_refused_device_tells_the_gateway_what_it_is() {
-    let (gateway_addr, mut rx) = refusing_gateway(true).await;
+    let (gateway_addr, mut rx) = hello_gateway(true).await;
     let port = dns_server().await;
     let routes = routes(port);
     *routes.app_version.lock().unwrap() = Some("1.2.3".into());
@@ -1119,21 +1123,13 @@ async fn a_refused_device_tells_the_gateway_what_it_is() {
     })
     .await
     .expect("hello marked delivered");
-    routes.hosts.lock().unwrap()["localhost"]
-        .state
-        .lock()
-        .await
-        .retry_at = None;
+    localhost(routes).state.lock().await.retry_at = None;
     get_through(routes, port).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(rx.try_recv().is_err(), "resent too soon");
     // Once that wait is over, the back-off means it is said again.
     state.lock().unwrap().next_at = None;
-    routes.hosts.lock().unwrap()["localhost"]
-        .state
-        .lock()
-        .await
-        .retry_at = None;
+    localhost(routes).state.lock().await.retry_at = None;
     get_through(routes, port).await;
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
@@ -1144,7 +1140,7 @@ async fn a_refused_device_tells_the_gateway_what_it_is() {
 #[tokio::test]
 async fn a_hello_that_fails_is_retried_later() {
     // An older gateway: no hello ALPN.
-    let (gateway_addr, _rx) = refusing_gateway(false).await;
+    let (gateway_addr, _rx) = hello_gateway(false).await;
     let port = dns_server().await;
     let routes = routes(port);
     *routes.app_version.lock().unwrap() = Some("1".into());
