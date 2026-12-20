@@ -117,7 +117,7 @@ export async function saveIrohRoute(
 
 /** The node id of the iroh route saved for `community`, lowercase;
  * `undefined` when there is none or it can't be read. */
-async function savedIrohNodeId(community: string) {
+export async function savedIrohNodeId(community: string) {
   try {
     const route = await invoke<{ type?: unknown; nodeId?: unknown } | null>(
       "relay_iroh_route",
@@ -180,6 +180,34 @@ async function acceptJoinIrohRoute(
   if (result !== "waiting" && offered.get(host)?.addr === endpointAddr)
     offered.delete(host);
   return result !== "refused";
+}
+
+/**
+ * Saves the route of a pairing link once the gateway's owner confirmed this
+ * device and the gateway proved it knows the link's secret
+ * (device-pairing.ts): the person agreed to pair before anything was dialed
+ * and both screens showed the same code. A community that already has a
+ * route to another node still gets the "change the private address" warning
+ * ({@link askIrohRouteChange}) instead of a silent replace. Like a confirmed
+ * first-join route, a new one waits until native code knows the community is
+ * saved.
+ */
+export async function acceptPairedIrohRoute(
+  community: string,
+  endpointAddr: string,
+): Promise<"saved" | "asked" | "refused"> {
+  const relay = relayOf(community);
+  const addr = readIrohEndpointAddr(endpointAddr);
+  const nodeId = irohEndpointNodeId(addr);
+  if (!relay || !isTauri() || !addr || !nodeId) return "refused";
+  const saved = await savedIrohNodeId(relay.url);
+  if (saved && saved !== nodeId) {
+    await askIrohRouteChange(relay.url, addr);
+    return "asked";
+  }
+  return (await acceptJoinIrohRoute(relay.url, relay.host, addr))
+    ? "saved"
+    : "refused";
 }
 
 /** Whether two community IDs or URLs name the same relay. */

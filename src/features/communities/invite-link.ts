@@ -7,7 +7,13 @@ export type InviteLink = Readonly<{
   /** The relay's private iroh route, from a `buzz://join` link's optional
    * `iroh` parameter; a malformed one is dropped, not the invite. */
   iroh?: string;
+  /** A one-time secret for pairing this device with the gateway that `iroh`
+   * names (`pair`, 32 bytes base64url; only with `iroh`). The owner made the
+   * link on a device of theirs and confirms a code both screens show. */
+  pair?: string;
 }>;
+
+const PAIR_SECRET = /^[A-Za-z0-9_-]{43}$/;
 
 /** Parse a relay invite (`buzz://join`) or a code-less community link
  * (`buzz://connect`, `buzz://add-community`) without treating its URL as
@@ -48,8 +54,18 @@ export function parseInviteLink(input: string): InviteLink | null {
     const route = iroh.length === 1 ? readIrohEndpointAddr(iroh[0]) : undefined;
     // Reading saves nothing: the route is offered only when the person
     // accepts the join, or confirms it for a community saved already.
+    const pair = url.searchParams.getAll("pair");
+    const secret =
+      route && pair.length === 1 && PAIR_SECRET.test(pair[0] ?? "")
+        ? pair[0]
+        : undefined;
     return route
-      ? { community, code: codes[0], iroh: route }
+      ? {
+          community,
+          code: codes[0],
+          iroh: route,
+          ...(secret ? { pair: secret } : {}),
+        }
       : { community, code: codes[0] };
   } catch {
     return null;

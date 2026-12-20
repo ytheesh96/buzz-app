@@ -200,6 +200,7 @@ fn route(routes: &Routes, name: &str, addr: EndpointAddr) {
             alpn: iroh_tunnel::GATEWAY_ALPN,
             launch_only: false,
             state: tokio::sync::Mutex::default(),
+            hello: Arc::default(),
         }),
     );
 }
@@ -1032,4 +1033,181 @@ async fn the_endpoint_uses_the_device_key() {
     assert_eq!(endpoint.id(), routes.device_key().unwrap().public());
     endpoint.close().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A gateway that refuses every node id on GATEWAY_ALPN and, when
+/// `hellos` is set, reads hellos on HELLO_ALPN (an older one doesn't).
+async fn hello_gateway(
+    hellos: bool,
+) -> (
+    EndpointAddr,
+    tokio::sync::mpsc::UnboundedReceiver<(iroh::EndpointId, Vec<u8>)>,
+) {
+    let mut alpns = vec![iroh_tunnel::GATEWAY_ALPN.to_vec()];
+    if hellos {
+        alpns.push(iroh_tunnel::HELLO_ALPN.to_vec());
+    }
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(alpns)
+        .bind()
+        .await
+        .unwrap();
+    let mut gateway_addr = EndpointAddr::new(endpoint.id());
+    gateway_addr
+        .addrs
+        .extend(endpoint.bound_sockets().into_iter().map(TransportAddr::Ip));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(iroh::EndpointId, Vec<u8>)>();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let Ok(conn) = incoming.await else { continue };
+            if conn.alpn() == iroh_tunnel::HELLO_ALPN {
+                let mut recv = conn.accept_uni().await.unwrap();
+                let body = recv.read_to_end(1024).await.unwrap();
+                let _ = tx.send((conn.remote_id(), body));
+                // buzz-host's close once it has read a hello.
+                conn.close(0u32.into(), b"thanks");
+                continue;
+            }
+            conn.close(iroh_tunnel::GATEWAY_NOT_ALLOWED.into(), b"not allowed");
+        }
+    });
+    (gateway_addr, rx)
+}
+
+async fn get_through(routes: &'static Routes, port: u16) {
+    let _ = reqwest::Client::builder()
+        .dns_resolver(Resolver(routes))
+        .build()
+        .unwrap()
+        .get(format!("http://localhost:{port}/"))
+        .send()
+        .await;
+}
+
+fn localhost(routes: &Routes) -> Arc<Host> {
+    routes.hosts.lock().unwrap()["localhost"].clone()
+}
+
+fn host_hello(routes: &Routes) -> Arc<Mutex<HelloState>> {
+    localhost(routes).hello.clone()
+}
+
+#[tokio::test]
+async fn a_refused_device_tells_the_gateway_what_it_is() {
+    let (gateway_addr, mut rx) = hello_gateway(true).await;
+    let port = dns_server().await;
+    let routes = routes(port);
+    *routes.app_version.lock().unwrap() = Some("1.2.3".into());
+    route(routes, "localhost", gateway_addr);
+    get_through(routes, port).await;
+    let (from, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("no hello")
+        .unwrap();
+    assert_eq!(from, routes.endpoint().await.unwrap().id());
+    let hello: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        hello,
+        serde_json::json!({
+            "description": format!("{} — {}", device_kind(), os_label()),
+            "app": "1.2.3",
+        })
+    );
+    // Delivered: not sent again on the next try, even after the back-off.
+    let state = host_hello(routes);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !state.lock().unwrap().delivered {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("hello marked delivered");
+    // A back-off (the refusal, say) marks it for resending, but not sooner
+    // than HELLO_RESEND_AFTER after the delivered one.
+    let host = localhost(routes);
+    routes.back_off(&host, "localhost", "refused").await;
+    assert!(!state.lock().unwrap().delivered);
+    host.state.lock().await.retry_at = None;
+    get_through(routes, port).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rx.try_recv().is_err(), "resent too soon");
+    // Once that wait is over, it is said again.
+    state.lock().unwrap().next_at = None;
+    routes.back_off(&host, "localhost", "refused").await;
+    host.state.lock().await.retry_at = None;
+    get_through(routes, port).await;
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("hello sent again after a back-off")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_hello_that_fails_is_retried_later() {
+    // An older gateway: no hello ALPN.
+    let (gateway_addr, _rx) = hello_gateway(false).await;
+    let port = dns_server().await;
+    let routes = routes(port);
+    *routes.app_version.lock().unwrap() = Some("1".into());
+    route(routes, "localhost", gateway_addr);
+    get_through(routes, port).await;
+    let state = host_hello(routes);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while state.lock().unwrap().failures == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("hello failed");
+    let hello = state.lock().unwrap();
+    assert!(!hello.delivered && !hello.sending);
+    assert!(hello.next_at.is_some_and(|at| at > Instant::now()));
+}
+
+#[test]
+fn failed_hellos_wait_longer_each_time_up_to_a_cap() {
+    assert_eq!(hello_retry_after(1), RETRY_AFTER);
+    assert_eq!(hello_retry_after(2), RETRY_AFTER * 2);
+    assert_eq!(hello_retry_after(3), RETRY_AFTER * 4);
+    assert_eq!(hello_retry_after(40), HELLO_MAX_RETRY);
+}
+
+#[test]
+fn the_hello_says_only_the_kind_of_device_and_os() {
+    let parse = |b: Vec<u8>| serde_json::from_slice::<serde_json::Value>(&b).unwrap();
+    assert_eq!(
+        parse(device_hello("Mac (Apple silicon)", "macOS", "1.0.18")),
+        serde_json::json!({ "description": "Mac (Apple silicon) — macOS", "app": "1.0.18" })
+    );
+    assert_eq!(
+        parse(device_hello("Linux PC", " \t", "1"))["description"],
+        "Linux PC"
+    );
+    let long = "n".repeat(200);
+    assert_eq!(
+        parse(device_hello("Linux PC", &long, "1"))["description"]
+            .as_str()
+            .unwrap(),
+        format!("Linux PC — {}", "n".repeat(MAX_OS_LABEL))
+    );
+    // Nothing from the user's own naming: only the build target.
+    assert!([
+        "Mac (Apple silicon)",
+        "Mac (Intel)",
+        "Windows PC",
+        "Linux PC",
+        "Computer"
+    ]
+    .contains(&device_kind()));
+    assert_eq!(
+        os_release_name("ID=arch\nNAME=\"Arch Linux\"\nPRETTY_NAME=\"Arch Linux\"\n").as_deref(),
+        Some("Arch Linux")
+    );
+    assert_eq!(os_release_name("NAME=Ubuntu\n").as_deref(), Some("Ubuntu"));
+    assert_eq!(os_release_name("PRETTY_NAME=x\n"), None);
+    assert_eq!(os_release_name("NAME=\"\"\n"), None);
 }

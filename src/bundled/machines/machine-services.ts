@@ -2,6 +2,7 @@
 // buzz-host client (agents per machine) and its agent type's `machineSharing`
 // adapter (who a machine is shared with). The page draws everything; the
 // plugin owns the wire calls, the same split as an agent's `shareAccess`.
+import type { CommunityReader } from "../../features/communities/service";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   refreshRemoteMachine,
@@ -98,6 +99,8 @@ export type MachineClient = Readonly<{
 export type MachineServices = Readonly<{
   sharing?: MachineSharing | undefined;
   client?: MachineClient | undefined;
+  /** The app's communities, for the invite in a device pairing link. */
+  communities?: CommunityReader | undefined;
 }>;
 
 let services: MachineServices = Object.freeze({});

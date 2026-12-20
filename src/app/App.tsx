@@ -25,6 +25,7 @@ import { modalWindowDragHandlers } from "./shell/title-bar";
 import { isTauri } from "@tauri-apps/api/core";
 import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
 import { IrohRouteConfirm } from "../features/communities/IrohRouteConfirm";
+import { DevicePairingPrompt } from "../features/communities/DevicePairingPrompt";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
@@ -113,6 +114,7 @@ export function App({ services }: { services: AppServices }) {
         value={isTauri() ? modalWindowDragHandlers : undefined}
       >
         <LaunchWindowControls />
+        {isTauri() && <DevicePairingPrompt />}
         {services.identity ? (
           <Welcome
             identity={services.identity}

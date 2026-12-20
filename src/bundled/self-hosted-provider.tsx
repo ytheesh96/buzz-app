@@ -111,6 +111,10 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
         communityReader: ctx.reflect.get("communityReader"),
       };
       ctx.effect(() => startRemoteMachineDiscovery(sources));
+      // The communities a device pairing link can invite to (Add a device).
+      const { communityReader } = sources;
+      if (communityReader)
+        ctx.effect(() => provideMachineService("communities", communityReader));
       // "Host on this computer": starts in the background only while it is on.
       ctx.effect(() => startLocalBuzzHost(sources));
       // The plugin's buzz-host client, for each machine's agents.

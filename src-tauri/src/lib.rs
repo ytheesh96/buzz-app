@@ -825,6 +825,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_route::relay_iroh_route_set,
         relay_route::relay_connection_path,
         relay_route::relay_iroh_device_id,
+        relay_route::relay_iroh_pair,
         local_buzz_host::local_buzz_host_status,
         local_buzz_host::local_buzz_host_up,
         local_buzz_host::local_buzz_host_down,
@@ -1309,7 +1310,7 @@ pub fn run() {
                 }
             }
             if let Ok(app_data) = app.path().app_data_dir() {
-                relay_route::load(&app_data);
+                relay_route::load(&app_data, &app.package_info().version.to_string());
             }
             // Only app-owned storage is created; a development build keeps its agents
             // in the installed app's (`legacy_identifier::agents`). Preview uses the

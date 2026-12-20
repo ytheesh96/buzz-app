@@ -226,6 +226,33 @@ describe("remote-machines", () => {
     expect(merged?.url).toBe("");
   });
 
+  it("keeps capabilities a discovery status doesn't name (gatewayDevices from hello)", () => {
+    const machineId = "11111111-2222-4333-8444-666666666666";
+    const first = mergeDiscoveredMachine({
+      machineId,
+      name: "Remote",
+      routes: [{ type: "iroh", nodeId: "node-2" }],
+      capabilities: { desktop: true, docker: false },
+    });
+    // What hello reports (the probe path replaces the whole set).
+    updateRemoteMachine(first?.id ?? "", {
+      capabilities: { desktop: true, fs: true, gatewayDevices: true },
+    });
+    // The next status, from a host that announces only desktop/docker.
+    const merged = mergeDiscoveredMachine({
+      machineId,
+      name: "Remote",
+      routes: [{ type: "iroh", nodeId: "node-2" }],
+      capabilities: { desktop: false, docker: true },
+    });
+    expect(merged?.capabilities).toEqual({
+      desktop: false,
+      docker: true,
+      fs: true,
+      gatewayDevices: true,
+    });
+  });
+
   it("derives readable machine names and platform labels", () => {
     expect(deriveMachineName("wss://mac-mini.example.org/_buzz-host")).toBe(
       "Mac Mini",

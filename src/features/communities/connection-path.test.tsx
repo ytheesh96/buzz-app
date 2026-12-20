@@ -186,6 +186,10 @@ it("shows this device's code with a private link, and asks to send it while wait
   expect(screen.getByTestId("community-device-code").textContent).toBe(
     "This device: ab12-cd34-ef56. Send this code to the owner so they can approve it.",
   );
+  // A guest is told what the link's owner sees, as the owner is.
+  expect(screen.getByTestId("community-device-note").textContent).toMatch(
+    /type and system .* not its name/,
+  );
 
   // Approved: the private link is in use; the code stays for reference.
   path = { routed: true, last: "iroh", waitingApproval: false };
@@ -203,6 +207,7 @@ it("shows this device's code with a private link, and asks to send it while wait
     await vi.advanceTimersByTimeAsync(5000);
   });
   expect(screen.queryByTestId("community-device-code")).toBeNull();
+  expect(screen.queryByTestId("community-device-note")).toBeNull();
 });
 
 it("reads the device id only when it is one", async () => {
