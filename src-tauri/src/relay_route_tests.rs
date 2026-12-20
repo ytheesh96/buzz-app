@@ -1068,6 +1068,9 @@ async fn hello_gateway(
                 let mut recv = conn.accept_uni().await.unwrap();
                 let body = recv.read_to_end(1024).await.unwrap();
                 let _ = tx.send((conn.remote_id(), body));
+                // buzz-host's close once it has read a hello.
+                conn.close(0u32.into(), b"thanks");
+                continue;
             }
             conn.close(iroh_tunnel::GATEWAY_NOT_ALLOWED.into(), b"not allowed");
         }
