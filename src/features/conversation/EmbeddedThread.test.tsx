@@ -14,10 +14,14 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { EmbeddedChat, EmbeddedThread } from "./EmbeddedThread";
-import { ConversationChannel } from "./Conversation";
+import {
+  EmbeddedChat,
+  EmbeddedConversation,
+  EmbeddedThread,
+} from "./EmbeddedThread";
+import { ConversationChannel, ConversationThread } from "./Conversation";
 import type { Context } from "@deepseek-ai/cordis";
-import type { ComponentProps } from "react";
+import { memo, type ComponentProps } from "react";
 import { createAgentLibrary } from "../agents/library";
 import type { MessageRowProps } from "../messages/MessageRow";
 import type { PanelProps, RegisteredPanel } from "../panels/service";
@@ -59,9 +63,9 @@ vi.mock("../messages/MessageRow", () => ({
 }));
 const composers = vi.hoisted(() => [] as { threadRootId?: string }[]);
 vi.mock("../messages/MessageComposer", () => ({
-  MessageComposer: (props: { threadRootId?: string }) => {
+  MessageComposer: (props: { threadRootId?: string; channelName: string }) => {
     composers.push(props);
-    return <section aria-label="Composer" />;
+    return <section aria-label="Composer">{props.channelName}</section>;
   },
 }));
 vi.mock("../messages/MediaReviewViewer", () => ({
@@ -139,7 +143,7 @@ function fixture(
   };
   const viewer = "a".repeat(64);
   const profiles = new Map();
-  const channels = {
+  let channels = {
     channels: [
       { id: "c", name: "Channel", channelType, members: [viewer], creator },
       { id: "d", name: "Other", channelType, members: [viewer] },
@@ -156,6 +160,7 @@ function fixture(
     leaveChannel: vi.fn(),
     setChannelActive: vi.fn(),
   };
+  const listListeners = new Set<() => void>();
   const outbox = {
     subscribe: () => () => {},
     observeSend: () => () => {},
@@ -174,7 +179,12 @@ function fixture(
       dispose() {},
     }),
     channels: {
-      subscribeList: () => () => {},
+      subscribeList: (fn: () => void) => {
+        listListeners.add(fn);
+        return () => {
+          listListeners.delete(fn);
+        };
+      },
       list: () => channels,
       window: () => ({ rows: [], status: "ready" }),
       ensure: () => () => {},
@@ -221,6 +231,17 @@ function fixture(
     outbox,
     listeners,
     panelProps: () => captured,
+    /** Replaces the list and every summary, as each message does. */
+    publishList(change: { id: string; name: string }) {
+      act(() => {
+        channels = {
+          channels: channels.channels.map((item) =>
+            item.id === change.id ? { ...item, ...change } : { ...item },
+          ),
+        };
+        for (const fn of listListeners) fn();
+      });
+    },
     removePanels() {
       act(() => {
         panels = [];
@@ -337,6 +358,25 @@ it("selecting a channel supplies its readers without remounting the page below",
   expect(screen.getByLabelText("Page state")).toBe(input);
 });
 
+it("a hosted thread shows its listed channel name unless its page names it", () => {
+  const h = fixture();
+  const { channelName, messageId, ...props } = h.props;
+  const page = (name?: string) => (
+    <EmbeddedConversation {...props} channelName={name} threadId={messageId}>
+      {() => <ConversationThread messageId={messageId} />}
+    </EmbeddedConversation>
+  );
+  const view = render(page());
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Channel$/);
+  h.publishList({ id: "d", name: "Other channel" });
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Channel$/);
+  h.publishList({ id: "c", name: "Renamed" });
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Renamed$/);
+  view.rerender(page(channelName));
+  h.publishList({ id: "c", name: "Another name" });
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Channel$/);
+});
+
 it("offers recovery for a failed edit left in the outbox", () => {
   const h = fixture("stream", [
     {
@@ -417,4 +457,38 @@ it("Chat posts where it shows: in the thread it names, else at the top level", (
   expect(screen.getByText("No messages yet")).toBeInTheDocument();
   expect(screen.getByLabelText("Composer")).toBeInTheDocument();
   expect(composers.at(-1)?.threadRootId).toBeUndefined();
+});
+
+it("removes the link action from an embedded reader when its panel becomes unavailable", () => {
+  const h = fixture();
+  // Like a plugin context, every service read returns a new proxy.
+  const host = new Proxy(h.props.host, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      return value && typeof value === "object" ? new Proxy(value, {}) : value;
+    },
+  });
+  const PanelAction = memo(function PanelAction({
+    onOpenLink,
+    canOpenLink,
+  }: Pick<ConversationInteractions, "onOpenLink" | "canOpenLink">) {
+    return canOpenLink?.("fixture:one") ? (
+      <button type="button" onClick={() => onOpenLink("fixture:one")}>
+        Open profile
+      </button>
+    ) : null;
+  });
+  const mount = () => (
+    <ConversationHost {...h.props} host={host} threadId={h.props.messageId}>
+      {({ onOpenLink, canOpenLink }) => (
+        <PanelAction onOpenLink={onOpenLink} canOpenLink={canOpenLink} />
+      )}
+    </ConversationHost>
+  );
+  const view = render(mount());
+  expect(screen.getByRole("button", { name: "Open profile" })).toBeVisible();
+  view.rerender(mount());
+  expect(screen.getByRole("button", { name: "Open profile" })).toBeVisible();
+  h.removePanels();
+  expect(screen.queryByRole("button", { name: "Open profile" })).toBeNull();
 });

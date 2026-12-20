@@ -27,7 +27,9 @@ import type { ChannelDetails } from "../../features/relay/channel-details-protoc
 import { createSoloRegionFixture } from "../../features/channel-navigation/solo-navigation-testing";
 import { PrimarySidebar } from "./sidebar-section-testing";
 import type { OpenTarget } from "../../features/navigation/targets";
+import { Context } from "@deepseek-ai/cordis";
 import { NewMenu } from "./NewMenu";
+import { CommandsService } from "../../features/commands/service";
 import type { SidebarPreferences } from "../../features/relay/sidebar-preferences";
 import type {
   RegisteredSidebarRestriction,
@@ -790,7 +792,7 @@ it("keeps new Solo chats available when project creation is unavailable", async 
 
 it("renders one contributed region heading with no built-in creation action", async () => {
   const h = createSoloRegionFixture(viewer);
-  await h.register({ title: "Nexus", component: () => null });
+  await h.register({ title: "Example region", component: () => null });
   const target = conversationTarget(h.scope, "owned");
   const view = render(
     <ToastProvider>
@@ -801,7 +803,7 @@ it("renders one contributed region heading with no built-in creation action", as
   );
   try {
     expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.getAllByText("Nexus")).toHaveLength(1);
+    expect(screen.getAllByText("Example region")).toHaveLength(1);
     // Headings carry no creation of their own; the New menu owns it.
     expect(
       screen.queryByRole("button", { name: "Create" }),
@@ -815,7 +817,7 @@ it("renders one contributed region heading with no built-in creation action", as
 it("omits a contributed create action whose menu fails", async () => {
   const h = createSoloRegionFixture(viewer);
   await h.register({
-    title: "Nexus",
+    title: "Example region",
     component: () => null,
     actions: () => [
       {
@@ -841,7 +843,7 @@ it("omits a contributed create action whose menu fails", async () => {
     </ToastProvider>,
   );
   try {
-    expect(screen.getAllByText("Nexus")).toHaveLength(1);
+    expect(screen.getAllByText("Example region")).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: "Create" }),
     ).not.toBeInTheDocument();
@@ -886,10 +888,10 @@ it("shows a region channel group with its Team row", async () => {
           controls="source-tasks"
           disclosureLabel="Toggle Source tasks"
           onToggle={() => setExpanded(!expanded)}
-          onNewTask={create}
+          headerCreateAction={{ label: "Log call", onActivate: create }}
           headerLeading={{
-            icon: <span>Lead</span>,
-            label: "Open Lead",
+            icon: <span>Summary</span>,
+            label: "Open summary",
             onActivate() {},
           }}
           rowControls={[
@@ -908,7 +910,7 @@ it("shows a region channel group with its Team row", async () => {
       </>
     );
   }
-  const source = await h.register({ title: "Nexus", component: Body });
+  const source = await h.register({ title: "Example region", component: Body });
   expect(source.handle.teamRowChannelGroups).toBe(true);
   let rows: ReturnType<SidebarRows["snapshot"]> = [];
   const rowListeners = new Set<() => void>();
@@ -967,7 +969,7 @@ it("shows a region channel group with its Team row", async () => {
     expect(screen.getAllByText("Source")).toHaveLength(1);
     // The row keeps a plain caret: the region's leading action stays there.
     expect(
-      screen.queryByRole("button", { name: "Open Lead" }),
+      screen.queryByRole("button", { name: "Open summary" }),
     ).not.toBeInTheDocument();
     const disclosure = screen.getByRole("button", {
       name: "Toggle Source tasks",
@@ -978,7 +980,7 @@ it("shows a region channel group with its Team row", async () => {
     expect(draft).not.toBeVisible();
     await user.click(disclosure);
     await user.click(
-      screen.getByRole("button", { name: "New task in Source" }),
+      screen.getByRole("button", { name: "Log call in Source" }),
     );
     expect(create).toHaveBeenCalledOnce();
 
@@ -990,7 +992,7 @@ it("shows a region channel group with its Team row", async () => {
       view.container.querySelector('[data-solo-channel-group="source"]'),
     ).toContainElement(screen.getByRole("textbox", { name: "Task draft" }));
     expect(
-      screen.getByRole("button", { name: "Open Lead" }),
+      screen.getByRole("button", { name: "Open summary" }),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Move tasks" }));
     expect(group()).toContainElement(
@@ -1000,7 +1002,7 @@ it("shows a region channel group with its Team row", async () => {
     // Focus in the group's controls returns to the row when they leave it.
     const controls = [
       "Toggle Source tasks",
-      "New task in Source",
+      "Log call in Source",
       "Open status: Source",
     ];
     for (const name of controls) {
@@ -1138,7 +1140,7 @@ it("shows a channel group's row controls after its Team row's name, in order", a
       </>
     );
   }
-  const source = await h.register({ title: "Nexus", component: Body });
+  const source = await h.register({ title: "Example region", component: Body });
   expect(source.handle.teamRowControls).toBe(true);
   const view = render(
     <ToastProvider>
@@ -1204,6 +1206,37 @@ it("shows a channel group's row controls after its Team row's name, in order", a
     await act(() => setControls?.("open"));
     expect(status()).toHaveAttribute("aria-current", "page");
     expect(notes()).not.toHaveAttribute("aria-current");
+    expect(row()).not.toHaveAttribute("aria-current");
+
+    // Selecting the channel row itself marks only the row as current while its
+    // controls stay unselected.
+    await act(() => setControls?.("rest"));
+    view.rerender(
+      <ToastProvider>
+        <PrimarySidebar
+          relay={h.relay}
+          navigator={h.navigator}
+          target={conversationTarget(h.scope, "source")}
+        >
+          {null}
+        </PrimarySidebar>
+      </ToastProvider>,
+    );
+    expect(row()).toHaveAttribute("aria-current", "page");
+    expect(status()).not.toHaveAttribute("aria-current");
+    view.rerender(
+      <ToastProvider>
+        <PrimarySidebar
+          relay={h.relay}
+          navigator={h.navigator}
+          target={conversationTarget(h.scope, "chat")}
+        >
+          {null}
+        </PrimarySidebar>
+      </ToastProvider>,
+    );
+    expect(row()).not.toHaveAttribute("aria-current");
+    await act(() => setControls?.("open"));
 
     // The row's Actions menu leads with the menu items the controls give.
     await openActions();
@@ -1257,6 +1290,147 @@ it("shows a channel group's row controls after its Team row's name, in order", a
   }
 });
 
+it("omits disclosure and body on a non-expandable Team-row channel group while keeping row controls and focus safety", async () => {
+  const h = createSoloRegionFixture(viewer);
+  h.session.channelWrites = { ...h.session.channelWrites, available: true };
+  h.roster(
+    [
+      ...h.session.channels.list().channels,
+      {
+        id: "source",
+        name: "Source",
+        channelType: "stream",
+        members: [viewer],
+      },
+    ],
+    "ready",
+  );
+  const create = vi.fn();
+  const toggle = vi.fn();
+  const openContact = vi.fn();
+  let setExpandable: ((value: boolean) => void) | undefined;
+  let seenMarker: boolean | undefined;
+  function Body({ ui }: SoloRegionProps) {
+    const [expandable, changeExpandable] = useState(false);
+    setExpandable = changeExpandable;
+    seenMarker = ui.channelGroupExpandable;
+    const Group = ui.ChannelGroup;
+    if (!Group) return null;
+    return (
+      <Group
+        channelId="source"
+        placement="team-row"
+        expandable={expandable}
+        expanded
+        onSelect={() => {}}
+        controls="source-cases"
+        disclosureLabel="Toggle Source cases"
+        onToggle={toggle}
+        headerCreateAction={{ label: "Log call", onActivate: create }}
+        rowControls={[
+          {
+            id: "contact",
+            icon: <span />,
+            text: "Contact",
+            label: "Open contact: Source",
+            onActivate: openContact,
+          },
+        ]}
+      >
+        <input aria-label="Case note" />
+      </Group>
+    );
+  }
+  await h.register({ title: "CRM region", component: Body });
+  const view = render(
+    <ToastProvider>
+      <PrimarySidebar
+        relay={h.relay}
+        navigator={h.navigator}
+        target={conversationTarget(h.scope, "chat")}
+      >
+        {null}
+      </PrimarySidebar>
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  const row = () =>
+    view.container.querySelector<HTMLElement>(
+      'button[data-channel-id="source"]',
+    );
+  try {
+    await waitFor(
+      () =>
+        expect(
+          screen.getByRole("button", { name: "Log call in Source" }),
+        ).toBeInTheDocument(),
+      { timeout: SIDEBAR_REVEAL_BUDGET_MS * 2 },
+    );
+    expect(seenMarker).toBe(true);
+    // Even with expanded={true}, expandable={false} omits disclosure and body.
+    expect(
+      screen.queryByRole("button", { name: "Toggle Source cases" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Case note" }),
+    ).not.toBeInTheDocument();
+    expect(toggle).not.toHaveBeenCalled();
+
+    // Row click, create action, and row controls still work.
+    await user.click(
+      screen.getByRole("button", { name: "Log call in Source" }),
+    );
+    expect(create).toHaveBeenCalledOnce();
+    await user.click(
+      screen.getByRole("button", { name: "Open contact: Source" }),
+    );
+    expect(openContact).toHaveBeenCalledOnce();
+    await user.click(row() as HTMLElement);
+    await waitFor(() =>
+      expect(h.navigator.snapshot().entry.target).toEqual(
+        conversationTarget(h.scope, "source"),
+      ),
+    );
+
+    // Becoming expandable mounts disclosure and body; flipping back while
+    // focus is on the disclosure or in the body returns focus to the Team row.
+    await act(() => setExpandable?.(true));
+    const disclosure = screen.getByRole("button", {
+      name: "Toggle Source cases",
+    });
+    expect(screen.getByRole("textbox", { name: "Case note" })).toBeVisible();
+    disclosure.focus();
+    expect(disclosure).toHaveFocus();
+    await act(() => setExpandable?.(false));
+    expect(
+      screen.queryByRole("button", { name: "Toggle Source cases" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Case note" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => expect(row()).toHaveFocus());
+
+    await act(() => setExpandable?.(true));
+    const note = screen.getByRole("textbox", { name: "Case note" });
+    note.focus();
+    expect(note).toHaveFocus();
+    await act(() => setExpandable?.(false));
+    await waitFor(() => expect(row()).toHaveFocus());
+
+    // Focus on a surviving control (the create action) stays where it is.
+    await act(() => setExpandable?.(true));
+    const createButton = screen.getByRole("button", {
+      name: "Log call in Source",
+    });
+    createButton.focus();
+    await act(() => setExpandable?.(false));
+    expect(createButton).toHaveFocus();
+  } finally {
+    view.unmount();
+    await h.dispose();
+  }
+});
+
 it("collapses contributed Solo rows while leaving the single ordinary chat in Solo", async () => {
   const h = createSoloRegionFixture(viewer);
   h.roster(
@@ -1265,7 +1439,7 @@ it("collapses contributed Solo rows while leaving the single ordinary chat in So
       .channels.map((channel) => ({ ...channel, cached: true })),
   );
   await h.register({
-    title: "Nexus",
+    title: "Example region",
     component: ({ ui }) => (
       <ui.Conversation channelId="owned">
         {(c) => <c.Link label={c.name} />}
@@ -1796,7 +1970,10 @@ it("shows a disabled region's chat in Solo while leaving its saved filing dorman
     await user.keyboard("{Shift>}{F10}{/Shift}");
     const menu = await screen.findByRole("menu", { name: "Actions for Owned" });
     expect(
-      within(menu).queryByRole("menuitem", { name: "Move to…" }),
+      within(menu).getByRole("menuitem", { name: "Chat settings" }),
+    ).toBeVisible();
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Move to" }),
     ).toBeNull();
     expect(preferences.queries.snapshot().data?.assignments.owned).toBe(
       "personal",
@@ -2042,10 +2219,24 @@ it("gives an independent source native workspace controls while preserving Solo,
         throw new Error("Independent source must not receive chat composition");
       return (
         <>
-          <Workspace id="work" onNewTask={() => newWorkspaceTask("work")}>
+          <Workspace
+            id="work"
+            headerCreateAction={{
+              label: "New doc",
+              onActivate: () => newWorkspaceTask("work"),
+            }}
+            contentLabel="docs"
+          >
             <button type="button">Work item</button>
           </Workspace>
-          <Workspace id="mixed" onNewTask={() => newWorkspaceTask("mixed")}>
+          <Workspace
+            id="mixed"
+            headerCreateAction={{
+              label: "New doc",
+              onActivate: () => newWorkspaceTask("mixed"),
+            }}
+            contentLabel="docs"
+          >
             <button type="button">Mixed item</button>
           </Workspace>
           <ui.Conversation channelId="owned">
@@ -2130,7 +2321,7 @@ it("gives an independent source native workspace controls while preserving Solo,
 
     // Workspace disclosure inside Items stays independent of the unified Work section.
     await user.click(
-      within(items).getByRole("button", { name: "Hide tasks in Work" }),
+      within(items).getByRole("button", { name: "Hide docs in Work" }),
     );
     expect(
       within(items).queryByRole("button", { name: "Work item" }),
@@ -2160,7 +2351,7 @@ it("gives an independent source native workspace controls while preserving Solo,
     await user.click(within(items).getByRole("button", { name: "New item" }));
     expect(newItem).toHaveBeenCalledOnce();
     await user.click(
-      within(items).getByRole("button", { name: "New task in Mixed" }),
+      within(items).getByRole("button", { name: "New doc in Mixed" }),
     );
     expect(newWorkspaceTask).toHaveBeenCalledExactlyOnceWith("mixed");
   } finally {
@@ -2383,6 +2574,46 @@ it("keeps an ordinary chat editor and pending save through layout changes and ta
     release();
     view.unmount();
     preferences.dispose();
+    await h.dispose();
+  }
+});
+
+it("focuses an existing Solo draft directly when new.chat runs via commands", async () => {
+  const h = createSoloRegionFixture(viewer);
+  const root = new Context();
+  const commands = new CommandsService(root);
+  const draftTarget = soloDraftTarget(h.session.scope);
+  const navigator = {
+    ...h.navigator,
+    snapshot: () => ({
+      ...h.navigator.snapshot(),
+      entry: { id: "draft", target: draftTarget },
+    }),
+  };
+  const view = render(
+    <ToastProvider>
+      <NewMenu relay={h.relay} navigator={navigator} commands={commands} />
+      <div data-new-chat-prompt="">
+        <textarea aria-label="Solo draft" />
+      </div>
+    </ToastProvider>,
+  );
+  try {
+    const input = screen.getByRole("textbox", { name: "Solo draft" });
+    expect(document.activeElement).not.toBe(input);
+    expect(commands.ids()).toEqual(
+      expect.arrayContaining([
+        "new.chat",
+        "new.channel",
+        "new.dm",
+        "new.workspace",
+      ]),
+    );
+    expect(commands.run("new.chat")).toBe(true);
+    expect(document.activeElement).toBe(input);
+  } finally {
+    view.unmount();
+    await root.fiber.dispose();
     await h.dispose();
   }
 });

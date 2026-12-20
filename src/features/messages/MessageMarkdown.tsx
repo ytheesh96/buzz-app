@@ -16,6 +16,7 @@ import { MessageLink } from "../conversation/MessageLink";
 import { LinkMessageIdContext } from "../conversation/LinkLabelContext";
 import { remarkLinkForms } from "./link-forms";
 import { parseBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { labelText } from "./label-text";
 import { placeholder } from "./placeholder-characters";
@@ -84,6 +85,7 @@ import {
   recentResults,
   type PreparedMarkdown,
 } from "./markdown-preparation";
+import type { MediaSize } from "../relay/transport";
 
 type MarkdownNode = {
   type: string;
@@ -547,6 +549,7 @@ export function MessageMarkdown({
   directory = emptyReferenceDirectory,
   session,
   scope,
+  communityOrigin,
   extensions,
   media,
   onOpenLink,
@@ -560,8 +563,9 @@ export function MessageMarkdown({
   directory?: typeof emptyReferenceDirectory;
   session?: RelaySession | ComposerSession | undefined;
   scope?: string | undefined;
+  communityOrigin?: string | undefined;
   extensions?: ConversationExtensions | undefined;
-  media(url: string): string | undefined;
+  media(url: string, size?: MediaSize): string | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
@@ -591,6 +595,7 @@ export function MessageMarkdown({
         directory={directory}
         session={session}
         scope={scope}
+        communityOrigin={communityOrigin}
         extensions={extensions}
         media={media}
         onOpenLink={onOpenLink}
@@ -616,6 +621,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   directory = emptyReferenceDirectory,
   session,
   scope,
+  communityOrigin,
   extensions,
   media,
   onOpenLink,
@@ -672,6 +678,9 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     [sourceRow.mentionLabels],
   );
   const components = useMemo<MessageComponents>(() => {
+    const resolvedCommunityOrigin =
+      communityOrigin ??
+      splitPartition(scope ?? session?.scope ?? "")?.communityOrigin;
     const renderLink = (
       url: string,
       label?: string,
@@ -681,18 +690,27 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         source?: { url: string; occurrence: number } | undefined;
       },
     ) => {
-      const channel = channelForLink(url, directory.channels);
+      const channel = channelForLink(
+        url,
+        directory.channels,
+        resolvedCommunityOrigin,
+      );
       return (
         <MessageLink
           url={url}
           label={label}
-          directoryLabel={channelLinkLabel(url, directory.channels)}
+          directoryLabel={channelLinkLabel(
+            url,
+            directory.channels,
+            resolvedCommunityOrigin,
+          )}
           registry={extensions?.links}
           panels={extensions?.linkPanels}
           onOpenLink={onOpenLink}
           canOpenLink={canOpenLink}
           session={session}
           scope={scope}
+          communityOrigin={resolvedCommunityOrigin}
           interactive={interactive}
           channelPrivate={!!channel?.private}
           channelSolo={channel?.channelType === "solo"}
@@ -794,7 +812,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         );
         const href =
           target &&
-          (parseBuzzLink(target) ||
+          (parseBuzzLink(target, resolvedCommunityOrigin) ||
           profileKey(target) ||
           (interactive &&
             !/^(?:https?|buzz|nostr):/i.test(target) &&
@@ -877,6 +895,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     directory,
     session,
     scope,
+    communityOrigin,
     extensions,
     media,
     onOpenLink,

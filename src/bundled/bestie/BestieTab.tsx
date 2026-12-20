@@ -196,14 +196,14 @@ function useHostedInstructions(agents: FeatureAgents, agent: Agent) {
  * whose provider offers none. */
 function useHostedAttention(agents: FeatureAgents, agent: Agent) {
   const capable =
-    agent.place === "hosted" && !!agents.hostedAttention?.(agent.pubkey);
+    agent.place === "hosted" && !!agents.editHostedAttention?.(agent.pubkey);
   const [record, setRecord] = useState<
     HostedAttentionRecord | { error: string }
   >();
   // Only the latest read started shows: an earlier one ending later is old.
   const latest = useRef(0);
   const read = async (signal?: AbortSignal) => {
-    const hosted = agents.hostedAttention?.(agent.pubkey);
+    const hosted = agents.editHostedAttention?.(agent.pubkey);
     if (!hosted) return;
     const order = ++latest.current;
     try {

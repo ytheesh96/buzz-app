@@ -1,3 +1,9 @@
+import { selectProfiles } from "../../features/relay/profile-selection";
+import type { Profile } from "../../features/relay/contracts";
+
+const noAudienceSubscribe = () => () => {};
+const emptyProfilesMap: ReadonlyMap<string, Profile> = new Map();
+const emptyAudienceProfiles = () => emptyProfilesMap;
 import { useProfileGeneration } from "../../features/relay/react";
 import { TeamMentionAvatars } from "./TeamMentionAvatars";
 import {
@@ -26,6 +32,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
@@ -152,6 +159,24 @@ export function MentionPicker({
     search,
     model,
     open && !disabled && !!selectTeam,
+  );
+  // The closed agent menu only renders an avatar for a single recipient; when
+  // several are addressed, the composer's avatar strip follows them instead.
+  const triggerRecipient =
+    audience?.recipients.length === 1
+      ? (audience.recipients[0]?.pubkey ?? "")
+      : "";
+  const audienceSelection = useMemo(
+    () =>
+      triggerRecipient
+        ? selectProfiles(session.profiles, [triggerRecipient])
+        : undefined,
+    [session.profiles, triggerRecipient],
+  );
+  const audienceProfiles = useSyncExternalStore(
+    audienceSelection?.subscribe ?? noAudienceSubscribe,
+    audienceSelection?.snapshot ?? emptyAudienceProfiles,
+    audienceSelection?.snapshot ?? emptyAudienceProfiles,
   );
   const parentAdmission = !!channel && channel.channelType !== "solo";
   // A DM adds the agents tagged in it; its people stay references.
@@ -294,14 +319,24 @@ export function MentionPicker({
   // Underline with the same rule that ranks mentions.
   const matched = (label: string) =>
     search.trim() ? matchPerson(label, search)?.positions : undefined;
-  // The agent menu with nobody to pick and nothing typed: say why, and where
-  // agents come from.
-  const noAgents =
-    !!audience &&
-    !search.trim() &&
+  // Agent rows may still arrive: the agent list is loading, or the chooser
+  // waits on a read of it (inviting, or the hold of README section 6) that
+  // the combined status misses once native inventory is ready. Members and a
+  // roster have their own status text.
+  const agentsLoading = agents.status === "loading" || model.agentsPending;
+  const agentsFailed = agents.status === "error" || !!agents.error;
+  // No results is only known once nothing is pending and the agent read has
+  // not failed: Retry may still bring rows.
+  const empty =
     !!members &&
+    !model.pending &&
+    !agentsLoading &&
+    !agentsFailed &&
     !candidates.length &&
     !teams.choices.length;
+  // Local patch: the agent menu with nobody to pick and nothing typed: say
+  // why, and where agents come from.
+  const noAgents = !!audience && !search.trim() && empty;
   const teamRow = (team: (typeof teams.choices)[number]) => (
     <NavigationItem
       key={team.id}
@@ -385,7 +420,7 @@ export function MentionPicker({
                     id: person.pubkey,
                     name: person.name,
                     src: avatarMedia(
-                      profiles.get(person.pubkey)?.picture,
+                      audienceProfiles.get(person.pubkey)?.picture,
                       session.media,
                     ),
                     shape: "squircle",
@@ -480,15 +515,15 @@ export function MentionPicker({
                 </Button>
               </>
             )}
-            {agents.status === "loading" && !candidates.length && (
+            {agentsLoading && !candidates.length && (
               <p role="status">Loading agents…</p>
             )}
-            {(agents.status === "error" || !!agents.error) && (
+            {agentsFailed && (
               <Button
                 type="button"
                 onClick={() =>
                   void session.agentChoices.refresh(
-                    !!inviteAgents || teams.includeLegacy,
+                    model.includeLegacy || teams.includeLegacy,
                   )
                 }
               >
@@ -679,9 +714,7 @@ export function MentionPicker({
                   )}
                 </div>
               ) : (
-                members &&
-                !candidates.length &&
-                !teams.choices.length && (
+                empty && (
                   <p>
                     {audience
                       ? "No matching agents."

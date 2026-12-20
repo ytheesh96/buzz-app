@@ -20,9 +20,9 @@ import {
 } from "./features";
 
 /** What saving a feature needs. A caller of agents here only can leave out
- * `hostedInstructions` and `hostedAttention`. */
+ * `hostedInstructions` and `editHostedAttention`. */
 export type FeatureAgents = Pick<Agents, "save" | "types"> &
-  Partial<Pick<Agents, "hostedInstructions" | "hostedAttention">>;
+  Partial<Pick<Agents, "hostedInstructions" | "editHostedAttention">>;
 
 const REMOTE = "Not available with remote agents yet.";
 
@@ -49,7 +49,7 @@ export function cannotEdit(
     return agent.place === "hosted" &&
       feature &&
       (!feature.text || agents.hostedInstructions?.(agent.pubkey)) &&
-      (!feature.timer || agents.hostedAttention?.(agent.pubkey))
+      (!feature.timer || agents.editHostedAttention?.(agent.pubkey))
       ? undefined
       : REMOTE;
   // A type without `adopt` has no instructions, as `updateKind` says.
@@ -301,7 +301,7 @@ function saveAttention(
   { undo = false }: { undo?: boolean } = {},
 ) {
   if (agent.place === "hosted") {
-    const hosted = agents.hostedAttention?.(agent.pubkey);
+    const hosted = agents.editHostedAttention?.(agent.pubkey);
     if (!hosted) throw new Error(REMOTE);
     return hosted.set(
       attention,

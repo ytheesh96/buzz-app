@@ -109,7 +109,7 @@ function InboxPreviewCard({
   scope: NavigationScope;
   navigator: Navigation;
 }) {
-  const list = useChannelRoster(session.channels);
+  const list = useChannelRoster(session.channels, { asOf: true });
   const muted = useActivityMutes(session);
   // This page shows activity from every conversation: hear it at once.
   useEffect(() => session.foreground?.(), [session]);
@@ -329,7 +329,7 @@ function InboxPreviewCard({
   for (const item of unread) {
     if (channelOf(item.channelId)?.channelType === "dm") dms++;
     else if (item.mentioned && hasUnread(item.mention ?? item)) mentions++;
-    else if (item.thread) threads++;
+    else if (item.thread && !item.unfollowed) threads++;
   }
   const kinds = [
     mentions && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`,
@@ -359,7 +359,11 @@ function InboxPreviewCard({
       scope,
       channelId: item.channelId,
       messageId: item.messageId,
-      ...(item.rootId && { threadRootId: item.rootId }),
+      // A page may claim the thread, as it may a link to it.
+      ...(item.rootId && {
+        threadRootId: item.rootId,
+        messageLink: "thread" as const,
+      }),
     });
   };
   return (
