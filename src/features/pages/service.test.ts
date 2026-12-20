@@ -61,6 +61,7 @@ it("keeps a hidden page registered but never primary", async () => {
     ["forward", undefined, true],
   ]);
   await fiber.dispose();
+  await root.fiber.dispose();
 });
 
 it("accepts the thread-open opt-in only as a boolean beside a message link resolver", async () => {
