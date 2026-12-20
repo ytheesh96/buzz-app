@@ -18,7 +18,7 @@ use nostr::{
     key::{PublicKey as NostrPublicKey, SecretKey as NostrSecretKey},
     nips::nip44,
 };
-use secp256k1::{schnorr, Keypair, SecretKey, XOnlyPublicKey};
+use secp256k1::{schnorr, Keypair, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -73,10 +73,11 @@ pub(crate) fn sign_person_challenge(
 }
 
 /// Whether `sig` (hex) is `pubkey`'s (hex x-only) signature over `challenge`.
+#[cfg(test)]
 pub(crate) fn verify_person_sig(sig: &str, pubkey: &str, challenge: &[u8; 32]) -> bool {
     let (Ok(sig), Ok(key)) = (
         sig.parse::<schnorr::Signature>(),
-        pubkey.parse::<XOnlyPublicKey>(),
+        pubkey.parse::<secp256k1::XOnlyPublicKey>(),
     ) else {
         return false;
     };
