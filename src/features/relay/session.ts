@@ -2352,21 +2352,24 @@ export function createRelaySession(
     // Publication still reads the roster fresh (preflightMentions).
     const partners = dmPartners(channelId);
     const addressesPartnerOnly = pubkeys.every((key) => partners.includes(key));
-    const refresh = "Refresh channel membership before mentioning anyone";
+    // Local patch: plain-language errors (fork #86).
+    const refresh = "Couldn’t check who is in this channel. Try again.";
     if (
       closed ||
       !channels.canWrite(channelId) ||
       !channel?.members ||
       channel.archived
     )
-      throw new Error("Couldn’t check who is in this channel. Try again.");
+      throw new Error(refresh);
     // The stream returns on its own, so a waiting send can check again later.
     if (
       transport?.subscribe &&
       liveSnapshot.status !== "connected" &&
       !addressesPartnerOnly
     )
-      throw new PublishDeferred(refresh);
+      throw new PublishDeferred(
+        "Buzz is reconnecting, so it can’t check who is in this channel yet. Your message is kept; try again in a moment.",
+      );
     if (pubkeys.some((key) => !hasMember(channel.members, key)))
       throw new Error(
         "A selected recipient is no longer a channel member; remove them or refresh membership",

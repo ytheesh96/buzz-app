@@ -16,7 +16,7 @@
       "apiVersion": 1,
       "description": "Let a self-hosted agent hand self-contained tasks to Solo-chat workers on any of your self-hosted agents. Off for each agent until you turn it on.",
       "discovery": {
-        "category": "agent-tools",
+        "category": "agents",
         "tags": ["self-hosted", "remote"]
       }
     },
@@ -29,7 +29,7 @@
       "apiVersion": 1,
       "description": "In-app Viewport page, live remote desktop preview, and takeover controls for self-hosted agents.",
       "discovery": {
-        "category": "agent-tools",
+        "category": "agents",
         "tags": ["self-hosted", "remote"]
       }
     },

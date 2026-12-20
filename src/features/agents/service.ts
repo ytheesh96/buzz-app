@@ -2175,9 +2175,14 @@ export class AgentsService extends Service implements Agents {
         "A hosted agent type has provision, activate, profile and remove, and no run or timeoutMs",
       );
     const attention = remote?.attention;
+    // Local patch: a provider may offer the fork's get and set (buzz-host)
+    // in place of upstream's read.
+    const editable =
+      typeof attention?.get === "function" &&
+      typeof attention.set === "function";
     if (
       attention !== undefined &&
-      (typeof attention?.read !== "function" ||
+      ((typeof attention?.read !== "function" && !editable) ||
         [attention.session, attention.subscribe].some(
           (step) => step !== undefined && typeof step !== "function",
         ))

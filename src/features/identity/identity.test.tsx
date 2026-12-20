@@ -6799,7 +6799,7 @@ it("the kept community is removed once setup makes a key, and a launch with an i
   expect(keptCommunity()).toMatchObject({ community: relay.origin });
   await user.click(screen.getByRole("button", { name: SIGN_IN }));
   expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
+    await screen.findByRole("heading", { name: "Join community" }),
   ).toBeVisible();
   expect(identity.snapshot().status).toBe("ready");
   // Held in memory for Join, no longer across a quit.

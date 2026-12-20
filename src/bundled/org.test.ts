@@ -52,8 +52,9 @@ it("maps only Self-hosted Agents through its provider and ships categorized icon
     "local.buzz-host.viewport": ["## Getting started", "## What it adds"],
   };
   for (const { manifest } of orgPlugins) {
+    // Upstream folded "agent-tools" into "agents".
     expect(manifest.discovery?.category, `${manifest.id} category`).toBe(
-      manifest.id === "local.buzz-host" ? "agents" : "agent-tools",
+      "agents",
     );
     expect(bundledIcons.get(manifest.id), `${manifest.id} icon`).toBeTruthy();
     const [guide = ""] = (bundledReadmes.get(manifest.id) ?? "").split(

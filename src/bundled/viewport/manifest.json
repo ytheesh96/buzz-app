@@ -7,7 +7,7 @@
     "defaultEnabled": true
   },
   "discovery": {
-    "category": "agent-tools",
+    "category": "agents",
     "tags": ["desktop", "vnc", "self-hosted"]
   }
 }
