@@ -22,6 +22,7 @@ import { nativeIdentityEnabled } from "../identity/service";
 import { isTransientFailure, readErrorKind } from "../relay/errors";
 import { createJoinJournal, type PendingJoin } from "./join-journal";
 import { admitCommunity, completeJoin, type Current } from "./join";
+import { dropInvitePairing } from "./invite-pairing";
 import { consentAsked, type JoinPolicy } from "./join-policy";
 import { ACCOUNT_CONSENT, accountConsents } from "./account-consent";
 import {
@@ -213,6 +214,9 @@ export function CommunityDialog({
   }
   function leave() {
     abandon();
+    // A pairing held for the invite this dialog opened with ends with it.
+    dropInvitePairing(invite?.community);
+    if (destination) dropInvitePairing(destination.url);
     close();
   }
   useLayoutEffect(() => {

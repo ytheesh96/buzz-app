@@ -18,6 +18,7 @@ import {
   takeDevicePairing,
 } from "./device-pairing";
 import {
+  dropInvitePairing,
   type InvitePairingDeps,
   inviteClaimed,
   invitePairing,
@@ -249,6 +250,58 @@ it("the question comes from the pairing prompt and resolves on Pair or Not now",
   if (!plain) throw new Error("unreadable");
   takeDevicePairing({ ...plain, pair: "A".repeat(43) });
   expect(await askInvitePairing(COMMUNITY)).toBeUndefined();
+});
+
+it("another pairing link opened during the invite question doesn't take it over", async () => {
+  const asked = askInvitePairing(COMMUNITY);
+  const other = parseInviteLink(
+    `buzz://join?relay=wss://other.example&code=v2.x&iroh=${ADDR}&pair=${"A".repeat(43)}`,
+  );
+  if (!other) throw new Error("unreadable");
+  takeDevicePairing(other);
+  // Still the invite's question, about the invite's community.
+  expect(devicePairing.snapshot()).toEqual({
+    phase: "ask",
+    host: "relay.example",
+    invite: true,
+  });
+  declineDevicePairing();
+  expect(await asked).toBeUndefined();
+  expect(tauri.invoke).not.toHaveBeenCalled();
+  // That link wasn't used up: opening it again asks about it.
+  takeDevicePairing(other);
+  expect(devicePairing.snapshot()).toEqual({
+    phase: "ask",
+    host: "other.example",
+  });
+});
+
+it("a held invite pairing ends when another link for the community is opened or the join dialog closes", () => {
+  // A plain link for the same invite, then the join: nothing is armed.
+  open();
+  const plain = parseInviteLink(
+    "buzz://join?relay=wss://relay.example&code=v2.code",
+  );
+  if (!plain) throw new Error("unreadable");
+  takeDevicePairing(plain);
+  inviteClaimed(COMMUNITY, "v2.code", "joined");
+  expect(invitePairing.holds(COMMUNITY)).toBe(false);
+  // The join dialog closed without joining, then the same code is claimed.
+  open();
+  dropInvitePairing(COMMUNITY);
+  inviteClaimed(COMMUNITY, "v2.code", "joined");
+  expect(invitePairing.holds(COMMUNITY)).toBe(false);
+  // Another community's link or dialog leaves it alone.
+  open();
+  const elsewhere = parseInviteLink(
+    "buzz://join?relay=wss://other.example&code=v2.code",
+  );
+  if (!elsewhere) throw new Error("unreadable");
+  takeDevicePairing(elsewhere);
+  dropInvitePairing("https://other.example");
+  dropInvitePairing(undefined);
+  inviteClaimed(COMMUNITY, "v2.code", "joined");
+  expect(invitePairing.holds(COMMUNITY)).toBe(true);
 });
 
 it("doesn't pair if this account never shows up in the member list, or a list signed by another key", async () => {

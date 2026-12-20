@@ -58,6 +58,8 @@ export function SendToPerson({
   deps?: SendDeps | undefined;
 }) {
   const [members, setMembers] = useState<readonly string[]>();
+  /** Only the community's owner can send: other members' apps ignore it. */
+  const [owner, setOwner] = useState<boolean>();
   const [loadError, setLoadError] = useState<string>();
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string>();
@@ -68,13 +70,17 @@ export function SendToPerson({
     if (!session) return;
     const abort = new AbortController();
     setMembers(undefined);
+    setOwner(undefined);
     setLoadError(undefined);
     readRoster(session, abort.signal).then(
       (list) => {
-        if (!abort.signal.aborted)
-          setMembers(
-            (list ?? []).map((m) => m.pubkey).filter((pk) => pk !== viewer),
-          );
+        if (abort.signal.aborted) return;
+        setOwner(
+          (list ?? []).some((m) => m.pubkey === viewer && m.role === "owner"),
+        );
+        setMembers(
+          (list ?? []).map((m) => m.pubkey).filter((pk) => pk !== viewer),
+        );
       },
       (reason: unknown) => {
         if (!abort.signal.aborted) setLoadError(errorText(reason));
@@ -87,6 +93,12 @@ export function SendToPerson({
       <p className="m-0 text-caption text-subtle">
         Open the community in Buzz first: the offer goes to the person in a
         direct message there.
+      </p>
+    );
+  if (owner === false)
+    return (
+      <p className="m-0 text-caption text-subtle">
+        Only the community's owner can send a private connection offer.
       </p>
     );
   return (

@@ -265,6 +265,27 @@ it("the picker lists other members and sends to the one picked", async () => {
   expect(sent).toHaveLength(1);
 });
 
+it("only the community's owner is offered the picker: other members' apps ignore the offer", async () => {
+  const { client, calls } = fakeClient();
+  const { session } = fakeSession();
+  render(
+    <SendToPerson
+      machineId="m1"
+      client={client}
+      target={{ session, community: "https://relay.example", viewer: ALEX }}
+      deps={{ seal: async () => "AoYm".repeat(40) }}
+      onSent={vi.fn()}
+    />,
+  );
+  expect(
+    await screen.findByText(
+      "Only the community's owner can send a private connection offer.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Community members" })).toBeNull();
+  expect(calls).toHaveLength(0);
+});
+
 it("Send to a person is its own panel; Add a device stays link or QR only", async () => {
   const { client, calls } = fakeClient();
   const { session } = fakeSession();
