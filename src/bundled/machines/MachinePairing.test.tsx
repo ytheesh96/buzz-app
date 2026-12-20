@@ -34,7 +34,7 @@ const ADDR = btoa(
 const SECRET = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
 const OFFER = "38de6d2888e4df6b";
 
-function fakeHost() {
+function fakeHost({ cancelled = true } = {}) {
   let status: Record<string, unknown> = { state: "waiting" };
   const call = vi.fn(
     async (method: string, params?: Record<string, unknown>) => {
@@ -50,13 +50,16 @@ function fakeHost() {
         return status;
       }
       if (method === "gateway.pair.confirm") return { nodeId: params?.device };
-      if (method === "gateway.pair.cancel") return { cancelled: true };
+      if (method === "gateway.pair.cancel") return { cancelled };
       throw new Error(`Unknown method ${method}`);
     },
   );
   return {
     call,
     client: { call } as MachineClient,
+    end(state: "expired" | "unknown" | "confirmed") {
+      status = { state };
+    },
     claim(description?: string) {
       status = {
         state: "claimed",
@@ -145,6 +148,7 @@ it("reads a claim and keeps what the device says display-only", () => {
 it("pairs a device: QR and link, the same code, a name, Codes match", async () => {
   const host = fakeHost();
   const mintInvite = vi.fn(async () => "v2.code");
+  const revokeInvite = vi.fn(async () => {});
   const onPaired = vi.fn();
   render(
     <AddDevice
@@ -153,7 +157,7 @@ it("pairs a device: QR and link, the same code, a name, Codes match", async () =
       communities={[{ id: "https://relay.example", name: "Team" }]}
       onPaired={onPaired}
       onClose={() => {}}
-      deps={{ mintInvite }}
+      deps={{ mintInvite, revokeInvite }}
     />,
   );
   expect(await screen.findByAltText(/Scan this QR code/)).toBeTruthy();
@@ -162,7 +166,11 @@ it("pairs a device: QR and link, the same code, a name, Codes match", async () =
   const link = String((qr?.[1] as { value?: string } | undefined)?.value);
   expect(parseInviteLink(link)?.pair).toBe(SECRET);
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
-  expect(screen.getByText(/works once, for 10 minutes/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      /works once, for 10 minutes, and also invites the device to Team/,
+    ),
+  ).toBeTruthy();
 
   host.claim("Mac (Apple silicon) — macOS");
   expect(
@@ -173,6 +181,14 @@ it("pairs a device: QR and link, the same code, a name, Codes match", async () =
     "Name for this device",
   ) as HTMLInputElement;
   expect(name.value).toBe("Mac (Apple silicon) — macOS");
+  // The form appeared by itself: nothing is focused, and Enter doesn't confirm.
+  expect(document.activeElement).not.toBe(name);
+  fireEvent.keyDown(name, { key: "Enter" });
+  expect(host.call).not.toHaveBeenCalledWith(
+    "gateway.pair.confirm",
+    expect.anything(),
+    expect.anything(),
+  );
   fireEvent.change(name, { target: { value: " Sam's laptop " } });
   fireEvent.click(screen.getByRole("button", { name: "Codes match" }));
   await waitFor(() =>
@@ -187,17 +203,19 @@ it("pairs a device: QR and link, the same code, a name, Codes match", async () =
   ).toContain("private link now");
   expect(onPaired).toHaveBeenCalled();
   cleanup();
-  // A confirmed offer isn't cancelled on close.
+  // A confirmed offer isn't cancelled on close, and the device keeps its invite.
   expect(host.call).not.toHaveBeenCalledWith(
     "gateway.pair.cancel",
     expect.anything(),
     expect.anything(),
   );
+  expect(revokeInvite).not.toHaveBeenCalled();
 });
 
 it("cancels the link on close, and asks which community when there are several", async () => {
   const host = fakeHost();
   const onClose = vi.fn();
+  const revokeInvite = vi.fn(async () => {});
   render(
     <AddDevice
       machineId="m1"
@@ -208,7 +226,7 @@ it("cancels the link on close, and asks which community when there are several",
       ]}
       onPaired={() => {}}
       onClose={onClose}
-      deps={{ mintInvite: async () => "v2.code" }}
+      deps={{ mintInvite: async () => "v2.code", revokeInvite }}
     />,
   );
   expect(host.call).not.toHaveBeenCalled();
@@ -223,6 +241,35 @@ it("cancels the link on close, and asks which community when there are several",
       { machineId: "m1" },
     ),
   );
+  // The invite in the link goes with it.
+  expect(revokeInvite).toHaveBeenCalledWith("https://a.example", "v2.code");
+});
+
+it("revokes the link's invite when the link expires", async () => {
+  const host = fakeHost();
+  const revokeInvite = vi.fn(async () => {});
+  render(
+    <AddDevice
+      machineId="m1"
+      client={host.client}
+      communities={[{ id: "https://relay.example", name: "Team" }]}
+      onPaired={() => {}}
+      onClose={() => {}}
+      deps={{ mintInvite: async () => "v2.code", revokeInvite }}
+    />,
+  );
+  await screen.findByAltText(/Scan this QR code/);
+  host.end("expired");
+  expect(
+    (await screen.findByRole("alert", {}, { timeout: 4000 })).textContent,
+  ).toMatch(/link expired/);
+  await waitFor(() =>
+    expect(revokeInvite).toHaveBeenCalledWith(
+      "https://relay.example",
+      "v2.code",
+    ),
+  );
+  expect(revokeInvite).toHaveBeenCalledTimes(1);
 });
 
 it("withdraws the offer when the community won't make an invite", async () => {
@@ -238,6 +285,7 @@ it("withdraws the offer when the community won't make an invite", async () => {
         mintInvite: async () => {
           throw new Error("Not an admin.");
         },
+        revokeInvite: async () => {},
       }}
     />,
   );
@@ -249,4 +297,54 @@ it("withdraws the offer when the community won't make an invite", async () => {
     { offer: OFFER },
     { machineId: "m1" },
   );
+});
+
+it("a confirm whose reply was lost still finishes, and the device keeps its invite", async () => {
+  const host = fakeHost({ cancelled: false });
+  const revokeInvite = vi.fn(async () => {});
+  const onPaired = vi.fn();
+  render(
+    <AddDevice
+      machineId="m1"
+      client={host.client}
+      communities={[{ id: "https://relay.example", name: "Team" }]}
+      onPaired={onPaired}
+      onClose={() => {}}
+      deps={{ mintInvite: async () => "v2.code", revokeInvite }}
+    />,
+  );
+  await screen.findByAltText(/Scan this QR code/);
+  host.end("confirmed");
+  expect(
+    await screen.findByText(/was added/, {}, { timeout: 4000 }),
+  ).toBeTruthy();
+  expect(onPaired).toHaveBeenCalled();
+  cleanup();
+  expect(revokeInvite).not.toHaveBeenCalled();
+});
+
+it("keeps the invite when the machine says the offer was already confirmed", async () => {
+  const host = fakeHost({ cancelled: false });
+  const revokeInvite = vi.fn(async () => {});
+  render(
+    <AddDevice
+      machineId="m1"
+      client={host.client}
+      communities={[{ id: "https://relay.example", name: "Team" }]}
+      onPaired={() => {}}
+      onClose={() => {}}
+      deps={{ mintInvite: async () => "v2.code", revokeInvite }}
+    />,
+  );
+  await screen.findByAltText(/Scan this QR code/);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(host.call).toHaveBeenCalledWith(
+      "gateway.pair.cancel",
+      { offer: OFFER },
+      { machineId: "m1" },
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(revokeInvite).not.toHaveBeenCalled();
 });

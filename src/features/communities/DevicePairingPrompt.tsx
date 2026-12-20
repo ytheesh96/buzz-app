@@ -1,7 +1,12 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
-import { devicePairing, dismissDevicePairing } from "./device-pairing";
+import {
+  acceptDevicePairing,
+  declineDevicePairing,
+  devicePairing,
+  dismissDevicePairing,
+} from "./device-pairing";
 
 /** `123456` as `123 456`, read out digit by digit. */
 export function PairingDigits({ code }: { code: string }) {
@@ -20,7 +25,8 @@ export function PairingDigits({ code }: { code: string }) {
 }
 
 /**
- * On the new device: the code to compare while the owner confirms on their
+ * On the new device: whether to pair at all (nothing is dialed before the
+ * person agrees), then the code to compare while the owner confirms on their
  * device, then the result. Shown over first run and the app alike.
  */
 export function DevicePairingPrompt() {
@@ -28,7 +34,29 @@ export function DevicePairingPrompt() {
     devicePairing.subscribe,
     devicePairing.snapshot,
   );
+  const notNow = useRef<HTMLButtonElement>(null);
   if (!state) return null;
+  if (state.phase === "ask")
+    return (
+      <AlertDialog
+        title={`Pair this device with ${state.host}?`}
+        description={`This link pairs this device with a machine's private link, so Buzz can reach ${state.host} through it. Continue only if you asked for this link, and compare the code with the other device next.`}
+        // The link may open over another screen: a stray Enter must not
+        // agree, so focus starts on Not now.
+        initialFocus={notNow}
+        onClose={declineDevicePairing}
+        actions={
+          <>
+            <Button ref={notNow} onClick={declineDevicePairing}>
+              Not now
+            </Button>
+            <Button variant="prominent" onClick={acceptDevicePairing}>
+              Pair
+            </Button>
+          </>
+        }
+      />
+    );
   const close = (
     <Button
       variant={state.phase === "pairing" ? "subtle" : "prominent"}

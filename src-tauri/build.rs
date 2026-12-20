@@ -120,7 +120,6 @@ fn main() {
             "relay_iroh_route_set",
             "relay_connection_path",
             "relay_iroh_device_id",
-            "relay_iroh_pair_code",
             "relay_iroh_pair",
             "local_buzz_host_status",
             "local_buzz_host_up",

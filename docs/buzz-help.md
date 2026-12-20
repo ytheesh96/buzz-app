@@ -412,10 +412,11 @@ if that desktop app is up and running.
     and its worker tasks.
   - **Your devices** (Machines → a machine running the private link) lists
     the devices that may use it, with rename and remove. **Add a device**
-    shows a QR code and a link that work once for 10 minutes: open it on the
-    new device, check both screens show the same 6 digits, name the device
-    and choose **Codes match**. The new device joins the community and uses
-    the private link right away.
+    shows a QR code and a link that work once for 10 minutes (the link also
+    invites the device to the community; closing or cancelling withdraws
+    both): open it on the new device and choose **Pair**, check both screens
+    show the same 6 digits, name the device and choose **Codes match**. The
+    new device joins the community and uses the private link right away.
   - With a machine connected, the **Files** button in a conversation opens a
     tab beside its threads to browse and preview the machine's files. **Add
     folder…** and **Worktree location** offer **Browse

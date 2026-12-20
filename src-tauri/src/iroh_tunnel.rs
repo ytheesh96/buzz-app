@@ -307,8 +307,9 @@ pub(crate) fn hello_delivered(error: &ConnectionError) -> bool {
 }
 
 /// ALPN of pairing this device with a gateway (buzz-host's `PAIR_ALPN`): one
-/// bi-stream; this device sends `{offer, proof, description, app}`, the
-/// gateway answers with newline-separated `{"status": ...}` lines.
+/// bi-stream of newline-separated JSON. This device sends `{offer, proof,
+/// commit, description, app}`, the gateway its nonce, this device its nonce
+/// (`{reveal}`); then the gateway sends `{"status": ...}` lines.
 pub const PAIR_ALPN: &[u8] = b"buzz-gateway/pair/1";
 /// How long pairing may wait for the owner (an offer lives 10 minutes).
 const PAIR_TIMEOUT: Duration = Duration::from_secs(11 * 60);
@@ -318,20 +319,27 @@ const MAX_PAIR_LINE: usize = 256;
 const PAIR_PROOF_LABEL: &[u8] = b"buzz-gateway/pair/1 proof\0";
 const PAIR_CODE_LABEL: &[u8] = b"buzz-gateway/pair/1 code\0";
 const PAIR_OFFER_LABEL: &[u8] = b"buzz-gateway/pair/1 offer\0";
+const PAIR_COMMIT_LABEL: &[u8] = b"buzz-gateway/pair/1 commit\0";
+const PAIR_APPROVED_LABEL: &[u8] = b"buzz-gateway/pair/1 approved\0";
 
-fn pair_mac(
-    secret: &[u8; 32],
-    label: &[u8],
-    gateway: &iroh::EndpointId,
-    device: &iroh::EndpointId,
-) -> [u8; 32] {
+/// The gateway's refusal reasons the app knows; anything else is shown as a
+/// plain refusal, never as the gateway's text.
+const PAIR_REASONS: &[&str] = &["expired", "used", "cancelled", "wrong", "unknown", "busy"];
+
+fn pair_mac(secret: &[u8; 32], label: &[u8], parts: &[&[u8]]) -> hmac::Hmac<sha2::Sha256> {
     use hmac::{Hmac, KeyInit, Mac};
     let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(secret).expect("any key length");
     mac.update(label);
-    mac.update(gateway.as_bytes());
-    mac.update(device.as_bytes());
+    for part in parts {
+        mac.update(part);
+    }
+    mac
+}
+
+fn pair_mac_bytes(secret: &[u8; 32], label: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use hmac::Mac;
     let mut out = [0u8; 32];
-    out.copy_from_slice(&mac.finalize().into_bytes());
+    out.copy_from_slice(&pair_mac(secret, label, parts).finalize().into_bytes());
     out
 }
 
@@ -363,72 +371,257 @@ pub(crate) fn pair_proof(
     gateway: &iroh::EndpointId,
     device: &iroh::EndpointId,
 ) -> [u8; 32] {
-    pair_mac(secret, PAIR_PROOF_LABEL, gateway, device)
+    pair_mac_bytes(
+        secret,
+        PAIR_PROOF_LABEL,
+        &[gateway.as_bytes(), device.as_bytes()],
+    )
 }
 
-/// The 6 digits this device and the owner's screen both show. Another
-/// gateway (a forged address in the link) or another device gives others.
+/// This device's commitment to its nonce, sent before it sees the gateway's.
+pub(crate) fn pair_commit(device_nonce: &[u8; 32]) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(PAIR_COMMIT_LABEL);
+    hasher.update(device_nonce);
+    hasher.finalize().into()
+}
+
+/// The 6 digits this device and the owner's screen both show: from the
+/// secret, both node ids and both nonces. Each side's nonce is fixed before
+/// it sees the other's, so nobody in the middle can steer them.
 pub(crate) fn pair_code(
     secret: &[u8; 32],
     gateway: &iroh::EndpointId,
     device: &iroh::EndpointId,
+    gateway_nonce: &[u8; 32],
+    device_nonce: &[u8; 32],
 ) -> String {
-    let mac = pair_mac(secret, PAIR_CODE_LABEL, gateway, device);
+    let mac = pair_mac_bytes(
+        secret,
+        PAIR_CODE_LABEL,
+        &[
+            gateway.as_bytes(),
+            device.as_bytes(),
+            gateway_nonce,
+            device_nonce,
+        ],
+    );
     let mut first = [0u8; 8];
     first.copy_from_slice(&mac[..8]);
     format!("{:06}", u64::from_be_bytes(first) % 1_000_000)
 }
 
-/// Pairs this device with the gateway at `addr`: sends the request, then waits
-/// for the owner to confirm. `Ok(())` once the gateway says this device is
-/// in; otherwise the gateway's reason (`expired`, `used`, `cancelled`, ...)
-/// or the connection error.
+/// Whether `mac` (from the gateway's "approved") shows it knows the secret.
+pub(crate) fn pair_approval_ok(
+    secret: &[u8; 32],
+    gateway: &iroh::EndpointId,
+    device: &iroh::EndpointId,
+    gateway_nonce: &[u8; 32],
+    device_nonce: &[u8; 32],
+    mac: &[u8],
+) -> bool {
+    use hmac::Mac;
+    pair_mac(
+        secret,
+        PAIR_APPROVED_LABEL,
+        &[
+            gateway.as_bytes(),
+            device.as_bytes(),
+            gateway_nonce,
+            device_nonce,
+        ],
+    )
+    .verify_slice(mac)
+    .is_ok()
+}
+
+/// This device's nonce for each (offer, gateway), and the gateway's nonce
+/// once seen. Reopening a link reuses them: the gateway keeps the offer for
+/// this device and commitment and answers with the same nonce, and a node
+/// that answers differently the second time is refused.
+type PairNonces = Mutex<HashMap<(String, iroh::EndpointId), ([u8; 32], Option<[u8; 32]>)>>;
+
+fn pair_nonces() -> &'static PairNonces {
+    static NONCES: std::sync::OnceLock<PairNonces> = std::sync::OnceLock::new();
+    NONCES.get_or_init(Default::default)
+}
+
+/// `text` as one short printable line for the log.
+pub(crate) fn log_line(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .take(160)
+        .collect()
+}
+
+/// A known refusal reason, or `refused`.
+fn pair_reason(reason: &str) -> String {
+    PAIR_REASONS
+        .iter()
+        .find(|known| **known == reason)
+        .map_or_else(|| "refused".to_owned(), |known| (*known).to_owned())
+}
+
+/// A connection error during pairing: the gateway's close reason when it is
+/// a known refusal (a dial with no offer open is closed with `unknown`),
+/// otherwise `unreachable`. The full error goes to the log, cleaned.
+fn pair_connection_error(error: impl std::fmt::Display, close: Option<&ConnectionError>) -> String {
+    if let Some(ConnectionError::ApplicationClosed(c)) = close {
+        if let Ok(reason) = std::str::from_utf8(&c.reason) {
+            if PAIR_REASONS.contains(&reason) {
+                return reason.to_owned();
+            }
+        }
+    }
+    eprintln!(
+        "buzz-desktop: pairing connection failed: {}",
+        log_line(&error.to_string())
+    );
+    "unreachable".to_owned()
+}
+
+/// Pairs this device with the gateway at `addr`: request with a nonce
+/// commitment, the gateway's nonce, the reveal. `on_code` gets the 6 digits
+/// once the gateway holds the claim; then this waits for the owner to
+/// confirm. `Ok(())` once the gateway says this device is in and proves it
+/// knows the secret; otherwise a known reason (`expired`, `used`,
+/// `cancelled`, `wrong`, `unknown`, `busy`), `refused` or `unreachable`.
 pub(crate) async fn pair_with_gateway(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     secret: &[u8; 32],
     hello: &[u8],
+    on_code: impl Fn(String),
 ) -> Result<(), String> {
     let gateway = addr.id;
     let device = endpoint.id();
+    let offer = pair_offer_id(secret);
+    let key = (offer.clone(), gateway);
+    let device_nonce = {
+        let mut nonces = pair_nonces().lock().unwrap_or_else(|p| p.into_inner());
+        if nonces.len() > 64 {
+            nonces.clear();
+        }
+        nonces
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let mut nonce = [0u8; 32];
+                let _ = getrandom::fill(&mut nonce);
+                (nonce, None)
+            })
+            .0
+    };
     let mut request: serde_json::Value =
         serde_json::from_slice(hello).unwrap_or_else(|_| serde_json::json!({}));
-    request["offer"] = pair_offer_id(secret).into();
+    request["offer"] = offer.into();
     request["proof"] = URL_SAFE_NO_PAD
         .encode(pair_proof(secret, &gateway, &device))
         .into();
-    let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    request["commit"] = URL_SAFE_NO_PAD.encode(pair_commit(&device_nonce)).into();
+    let mut body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    body.push(b'\n');
     tokio::time::timeout(PAIR_TIMEOUT, async {
         let conn = endpoint
             .connect(addr, PAIR_ALPN)
             .await
-            .map_err(|e| e.to_string())?;
-        let (mut send, recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
-        send.write_all(&body).await.map_err(|e| e.to_string())?;
-        send.finish().map_err(|e| e.to_string())?;
+            .map_err(|e| pair_connection_error(e, None))?;
+        let failed = |e: &dyn std::fmt::Display| {
+            let close = conn.close_reason();
+            pair_connection_error(e, close.as_ref())
+        };
+        let (mut send, recv) = conn.open_bi().await.map_err(|e| failed(&e))?;
+        send.write_all(&body).await.map_err(|e| failed(&e))?;
         let mut lines = tokio::io::BufReader::new(recv.take(64 * MAX_PAIR_LINE as u64));
-        loop {
+        let mut gateway_nonce: Option<[u8; 32]> = None;
+        let mut code: Option<String> = None;
+        let result = loop {
             let mut line = String::new();
             let read = tokio::io::AsyncBufReadExt::read_line(&mut lines, &mut line)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| failed(&e))?;
             if read == 0 || line.len() > MAX_PAIR_LINE {
-                return Err("The gateway ended the pairing.".to_owned());
+                break Err(failed(&"the gateway ended the pairing"));
             }
-            let status: serde_json::Value =
-                serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
-            match status["status"].as_str() {
-                Some("waiting") => continue,
-                Some("approved") => {
-                    conn.close(0u32.into(), b"done");
-                    return Ok(());
+            let Ok(status) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                break Err("refused".to_owned());
+            };
+            match (status["status"].as_str(), gateway_nonce, code.as_ref()) {
+                (Some("nonce"), None, _) => {
+                    let Some(theirs) = status["nonce"]
+                        .as_str()
+                        .and_then(|n| URL_SAFE_NO_PAD.decode(n).ok())
+                        .and_then(|n| <[u8; 32]>::try_from(n).ok())
+                    else {
+                        break Err("refused".to_owned());
+                    };
+                    // A node that answered with another nonce before (on
+                    // this or a parallel attempt) is trying to draw a
+                    // second code. Read and record under one lock.
+                    {
+                        let mut nonces = pair_nonces().lock().unwrap_or_else(|p| p.into_inner());
+                        let before = nonces.get(&key).and_then(|(_, seen)| *seen);
+                        if before.is_some_and(|before| before != theirs) {
+                            break Err("wrong".to_owned());
+                        }
+                        nonces.insert(key.clone(), (device_nonce, Some(theirs)));
+                    }
+                    gateway_nonce = Some(theirs);
+                    let mut reveal = serde_json::json!({
+                        "reveal": URL_SAFE_NO_PAD.encode(device_nonce),
+                    })
+                    .to_string()
+                    .into_bytes();
+                    reveal.push(b'\n');
+                    send.write_all(&reveal).await.map_err(|e| failed(&e))?;
+                    let _ = send.finish();
                 }
-                _ => {
-                    conn.close(0u32.into(), b"done");
-                    return Err(status["reason"].as_str().unwrap_or("refused").to_owned());
+                (Some("waiting"), Some(theirs), None) => {
+                    let digits = pair_code(secret, &gateway, &device, &theirs, &device_nonce);
+                    on_code(digits.clone());
+                    code = Some(digits);
                 }
+                (Some("waiting"), Some(_), Some(_)) => {}
+                (Some("approved"), Some(theirs), Some(_)) => {
+                    let mac = status["mac"]
+                        .as_str()
+                        .and_then(|m| URL_SAFE_NO_PAD.decode(m).ok())
+                        .unwrap_or_default();
+                    break if pair_approval_ok(
+                        secret,
+                        &gateway,
+                        &device,
+                        &theirs,
+                        &device_nonce,
+                        &mac,
+                    ) {
+                        Ok(())
+                    } else {
+                        Err("wrong".to_owned())
+                    };
+                }
+                (Some("refused"), _, _) => {
+                    break Err(pair_reason(status["reason"].as_str().unwrap_or_default()));
+                }
+                // Out of order (say, "approved" before any code): not a
+                // gateway that follows the protocol.
+                _ => break Err("refused".to_owned()),
             }
+        };
+        conn.close(0u32.into(), b"done");
+        if result.is_ok() {
+            pair_nonces()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&key);
         }
+        result
     })
     .await
     .map_err(|_| "expired".to_owned())?
@@ -1192,27 +1385,67 @@ mod tests {
 
     /// The same vectors as buzz-host's gateway (iroh-bridge/src/pairing.rs)
     /// and server (gateway-pairing.test.mjs): all three derive the same
-    /// offer id, proof and code.
+    /// offer id, proof, commitment, code and approval MAC.
     #[test]
     fn pairing_matches_the_gateways_known_vectors() {
         let secret = [7u8; 32];
         let gateway = SecretKey::from_bytes(&[1u8; 32]).public();
         let device = SecretKey::from_bytes(&[2u8; 32]).public();
+        let (gateway_nonce, device_nonce) = ([4u8; 32], [5u8; 32]);
         assert_eq!(pair_offer_id(&secret), "38de6d2888e4df6b");
         assert_eq!(
             URL_SAFE_NO_PAD.encode(pair_proof(&secret, &gateway, &device)),
             "2HwHREUZQasTaxBZahZ-iFvmXO6qIG_NFNryVIiPWvc"
         );
-        assert_eq!(pair_code(&secret, &gateway, &device), "532231");
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(pair_commit(&device_nonce)),
+            "8zEDP-SoEdHp3_fJaOhxYAh6LCDJxIzXiTcdf7zTQVk"
+        );
+        assert_eq!(
+            pair_code(&secret, &gateway, &device, &gateway_nonce, &device_nonce),
+            "917783"
+        );
+        let mac = URL_SAFE_NO_PAD
+            .decode("-rYTxcBJd8xcEQsRxrnU8mYxRwIPloS8uM6v2wfQgeo")
+            .unwrap();
+        assert!(pair_approval_ok(
+            &secret,
+            &gateway,
+            &device,
+            &gateway_nonce,
+            &device_nonce,
+            &mac
+        ));
+        assert!(!pair_approval_ok(
+            &[8u8; 32],
+            &gateway,
+            &device,
+            &gateway_nonce,
+            &device_nonce,
+            &mac
+        ));
         assert_eq!(
             pair_secret("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"),
             Ok(secret)
         );
         assert!(pair_secret("short").is_err());
-        // Someone in the middle sees other digits.
+        // Another node or nonce gives other digits.
         let other = SecretKey::from_bytes(&[3u8; 32]).public();
-        assert_ne!(pair_code(&secret, &other, &device), "532231");
-        assert_ne!(pair_code(&secret, &gateway, &other), "532231");
+        assert_ne!(
+            pair_code(&secret, &other, &device, &gateway_nonce, &device_nonce),
+            "917783"
+        );
+        assert_ne!(
+            pair_code(&secret, &gateway, &other, &gateway_nonce, &device_nonce),
+            "917783"
+        );
+        assert_ne!(
+            pair_code(&secret, &gateway, &device, &device_nonce, &device_nonce),
+            "917783"
+        );
+        assert_eq!(pair_reason("expired"), "expired");
+        assert_eq!(pair_reason("Pay \u{202e} here"), "refused");
+        assert_eq!(log_line("a\nb\u{202e}c"), "a?b?c");
     }
 
     fn encode(addr: &EndpointAddr) -> String {
@@ -1435,6 +1668,195 @@ mod tests {
         tunnel.disconnect("known");
         let response = request(tunnel.port, &upgrade(target, Some("tauri://localhost"))).await;
         assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    }
+
+    /// How a fake pairing gateway behaves.
+    #[derive(Clone, Copy, PartialEq)]
+    enum FakeGateway {
+        /// Knows the secret: checks the proof and commitment, approves with a MAC.
+        Honest,
+        /// Only read the link: answers "approved" without a valid MAC.
+        Forged,
+        /// Refuses with text of its own choosing.
+        Chatty,
+        /// Sends a fresh nonce on every connection.
+        Regrinding,
+    }
+
+    /// A gateway stand-in on `PAIR_ALPN` that serves every pairing as `mode`.
+    async fn spawn_pair_gateway(secret: [u8; 32], mode: FakeGateway) -> (Endpoint, EndpointAddr) {
+        use hmac::Mac as _;
+        use tokio::io::AsyncBufReadExt as _;
+        let gateway = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .alpns(vec![PAIR_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let mut addr = EndpointAddr::new(gateway.id());
+        addr.addrs
+            .extend(gateway.bound_sockets().into_iter().map(TransportAddr::Ip));
+        let accepting = gateway.clone();
+        let gateway_id = gateway.id();
+        tokio::spawn(async move {
+            let mut round = 0u8;
+            while let Some(incoming) = accepting.accept().await {
+                let Ok(conn) = incoming.await else { continue };
+                round += 1;
+                let round = round;
+                tokio::spawn(async move {
+                    let device = conn.remote_id();
+                    let Ok((mut send, recv)) = conn.accept_bi().await else {
+                        return;
+                    };
+                    let mut lines = tokio::io::BufReader::new(recv).lines();
+                    let request: serde_json::Value =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    if mode == FakeGateway::Chatty {
+                        let line = "{\"status\":\"refused\",\"reason\":\"Visit evil.example\"}\n";
+                        send.write_all(line.as_bytes()).await.unwrap();
+                        let _ = send.finish();
+                        let _ = conn.closed().await;
+                        return;
+                    }
+                    if mode == FakeGateway::Honest {
+                        assert_eq!(
+                            request["proof"],
+                            URL_SAFE_NO_PAD.encode(pair_proof(&secret, &gateway_id, &device))
+                        );
+                    }
+                    let nonce = [if mode == FakeGateway::Regrinding {
+                        round
+                    } else {
+                        9
+                    }; 32];
+                    let line = format!(
+                        "{{\"status\":\"nonce\",\"nonce\":\"{}\"}}\n",
+                        URL_SAFE_NO_PAD.encode(nonce)
+                    );
+                    send.write_all(line.as_bytes()).await.unwrap();
+                    let reveal: serde_json::Value =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    let device_nonce: [u8; 32] = URL_SAFE_NO_PAD
+                        .decode(reveal["reveal"].as_str().unwrap())
+                        .unwrap()
+                        .try_into()
+                        .unwrap();
+                    assert_eq!(
+                        request["commit"],
+                        URL_SAFE_NO_PAD.encode(pair_commit(&device_nonce))
+                    );
+                    send.write_all(b"{\"status\":\"waiting\"}\n").await.unwrap();
+                    if mode == FakeGateway::Regrinding {
+                        // End the stream so the device tries again.
+                        let _ = send.finish();
+                        let _ = conn.closed().await;
+                        return;
+                    }
+                    let mac = match mode {
+                        FakeGateway::Honest => {
+                            let mut mac = [0u8; 32];
+                            mac.copy_from_slice(
+                                &pair_mac(
+                                    &secret,
+                                    PAIR_APPROVED_LABEL,
+                                    &[
+                                        gateway_id.as_bytes(),
+                                        device.as_bytes(),
+                                        &nonce,
+                                        &device_nonce,
+                                    ],
+                                )
+                                .finalize()
+                                .into_bytes(),
+                            );
+                            mac
+                        }
+                        _ => [0u8; 32],
+                    };
+                    let line = format!(
+                        "{{\"status\":\"approved\",\"mac\":\"{}\"}}\n",
+                        URL_SAFE_NO_PAD.encode(mac)
+                    );
+                    send.write_all(line.as_bytes()).await.unwrap();
+                    let _ = send.finish();
+                    let _ = conn.closed().await;
+                });
+            }
+        });
+        (gateway, addr)
+    }
+
+    async fn pair_device() -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pairs_with_a_gateway_that_knows_the_secret() {
+        let secret = [21u8; 32];
+        let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Honest).await;
+        let device = pair_device().await;
+        let codes = Arc::new(Mutex::new(Vec::new()));
+        let seen = codes.clone();
+        pair_with_gateway(
+            &device,
+            addr,
+            &secret,
+            b"{\"description\":\"Phone\"}",
+            move |c| seen.lock().unwrap().push(c),
+        )
+        .await
+        .expect("paired");
+        let codes = codes.lock().unwrap();
+        assert_eq!(codes.len(), 1);
+        assert!(codes[0].len() == 6 && codes[0].bytes().all(|b| b.is_ascii_digit()));
+    }
+
+    #[tokio::test]
+    async fn refuses_an_approval_without_a_valid_mac() {
+        let secret = [22u8; 32];
+        let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Forged).await;
+        let device = pair_device().await;
+        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}).await;
+        assert_eq!(result, Err("wrong".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_gateways_own_refusal_text_is_not_passed_on() {
+        let secret = [23u8; 32];
+        let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Chatty).await;
+        let device = pair_device().await;
+        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}).await;
+        assert_eq!(result, Err("refused".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_draws_another_gateway_nonce_is_refused() {
+        let secret = [24u8; 32];
+        let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Regrinding).await;
+        let device = pair_device().await;
+        let codes = Arc::new(Mutex::new(Vec::new()));
+        let seen = codes.clone();
+        let first = pair_with_gateway(&device, addr.clone(), &secret, b"{}", move |c| {
+            seen.lock().unwrap().push(c)
+        })
+        .await;
+        assert_eq!(first, Err("unreachable".to_owned()));
+        assert_eq!(codes.lock().unwrap().len(), 1);
+        // Reopening the link: the same commitment, but this node answers
+        // with a new nonce, which would give it a second code to aim at.
+        let again = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}).await;
+        assert_eq!(again, Err("wrong".to_owned()));
     }
 
     /// A buzz-host stand-in: accepts `ALPN` streams and pipes each to a local

@@ -123,19 +123,21 @@ function Verify({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const id = useId();
+  const hint = useId();
+  const suggested = pairingName(device);
+  // Confirming takes a click on Codes match: the panel switches here by
+  // itself when a device opens the link, so nothing is focused and Enter in
+  // the name field doesn't confirm.
+  const submit = () => {
+    setBusy(true);
+    setError(undefined);
+    onConfirm(name.trim()).catch((e) => {
+      setBusy(false);
+      setError(errorText(e));
+    });
+  };
   return (
-    <form
-      className="grid min-w-0 gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        setBusy(true);
-        setError(undefined);
-        onConfirm(name.trim()).catch((e) => {
-          setBusy(false);
-          setError(errorText(e));
-        });
-      }}
-    >
+    <div className="grid min-w-0 gap-2">
       <p className="m-0 text-caption">
         A device opened the link. Check that it shows the same code.
       </p>
@@ -151,11 +153,22 @@ function Verify({
         controlSize="sm"
         maxLength={MAX_DEVICE_NAME}
         value={name}
-        autoFocus
+        aria-describedby={suggested ? hint : undefined}
         onChange={(event) => setName(event.target.value)}
       />
+      {suggested && (
+        <p id={hint} className="m-0 text-caption text-subtle">
+          Filled in from what the device says it is.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="prominent" type="submit" loading={busy}>
+        <Button
+          size="sm"
+          variant="prominent"
+          type="button"
+          loading={busy}
+          onClick={submit}
+        >
           Codes match
         </Button>
         <Button size="sm" variant="subtle" type="button" onClick={onCancel}>
@@ -167,7 +180,7 @@ function Verify({
           {error}
         </p>
       )}
-    </form>
+    </div>
   );
 }
 
@@ -205,6 +218,8 @@ export function AddDevice({
     () => preferred ?? communities[0]?.id ?? "",
   );
   const single = communities.length === 1 || !!preferred;
+  const communityName =
+    communities.find((c) => c.id === community)?.name ?? "the community";
   // The community this machine serves can be found after the panel opens.
   useEffect(() => {
     if (preferred && state.phase === "idle") setCommunity(preferred);
@@ -281,8 +296,7 @@ export function AddDevice({
         <>
           <PairingQr link={state.link} />
           <p className="m-0 text-caption text-subtle">
-            The link works once, for 10 minutes. Send it only to the device
-            you're adding.
+            {`The link works once, for 10 minutes, and also invites the device to ${communityName}. Send it only to the device you're adding.`}
           </p>
         </>
       )}

@@ -29,7 +29,6 @@
     "allow-relay-iroh-route-set",
     "allow-relay-connection-path",
     "allow-relay-iroh-device-id",
-    "allow-relay-iroh-pair-code",
     "allow-relay-iroh-pair",
     "allow-local-buzz-host-status",
     "allow-local-buzz-host-up",

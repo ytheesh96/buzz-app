@@ -6,7 +6,8 @@
 //
 // The link carries what a route-bearing invite carries (the community, a
 // one-use invite code and the gateway's route) plus the pairing secret, so a
-// brand-new install needs only this link.
+// brand-new install needs only this link. The invite lives and dies with the
+// pairing: cancelling, closing, or the link expiring revokes it too.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { communityRequest } from "../../features/communities/api";
 import { communityDestination } from "../../features/communities/destination";
@@ -157,17 +158,27 @@ async function mintPairingInvite(community: string): Promise<string> {
   return invite.code;
 }
 
+/** Revokes the pairing link's invite (its pairing ended without a device). */
+async function revokePairingInvite(community: string, code: string) {
+  await communityRequest(community, "invite-revoke", { code });
+}
+
 export type PairingDeps = Readonly<{
   mintInvite(community: string): Promise<string>;
+  revokeInvite(community: string, code: string): Promise<void>;
 }>;
 
-const defaultDeps: PairingDeps = { mintInvite: mintPairingInvite };
+const defaultDeps: PairingDeps = {
+  mintInvite: mintPairingInvite,
+  revokeInvite: revokePairingInvite,
+};
 
 /**
  * One "Add a device" session for a machine: `start(community)` mints the
  * offer and the invite, then the status is polled until a device claims it
  * (the code to compare), it ends, or the owner confirms or cancels. Closing
- * (unmount) cancels an offer no device was confirmed for.
+ * (unmount) cancels an offer no device was confirmed for. Whenever a pairing
+ * ends without a confirmed device, the link's invite is revoked too.
  */
 export function useOwnerPairing(
   machineId: string,
@@ -177,6 +188,9 @@ export function useOwnerPairing(
 ) {
   const [state, setState] = useState<OwnerPairing>({ phase: "idle" });
   const offer = useRef<string>(undefined);
+  /** The link's invite, until a device is confirmed or it is revoked. */
+  const invite =
+    useRef<Readonly<{ community: string; code: string }>>(undefined);
   const settled = useRef(false);
   const call = useCallback(
     (method: string, params: Record<string, unknown>) => {
@@ -185,13 +199,32 @@ export function useOwnerPairing(
     },
     [client, machineId],
   );
+  // The latest call and deps, so withdrawing on unmount doesn't depend on
+  // the client object staying the same across reconnects.
+  const latest = useRef({ call, deps, onPaired });
+  latest.current = { call, deps, onPaired };
+  const revokeInvite = useCallback(async () => {
+    const minted = invite.current;
+    invite.current = undefined;
+    if (minted)
+      await latest.current.deps
+        .revokeInvite(minted.community, minted.code)
+        .catch(() => undefined);
+  }, []);
   const cancel = useCallback(async () => {
     const id = offer.current;
     offer.current = undefined;
-    if (id && !settled.current)
-      await call("gateway.pair.cancel", { offer: id }).catch(() => undefined);
-  }, [call]);
-  // Closing the panel withdraws the link.
+    if (id && !settled.current) {
+      const withdrawn = await latest.current
+        .call("gateway.pair.cancel", { offer: id })
+        .catch(() => undefined);
+      // Not cancelled: the offer was confirmed (say, a confirm whose reply
+      // was lost), so the paired device needs its invite.
+      if (record(withdrawn)?.cancelled === false) invite.current = undefined;
+    }
+    await revokeInvite();
+  }, [revokeInvite]);
+  // Closing the panel withdraws the link (only on unmount).
   useEffect(() => () => void cancel(), [cancel]);
   const start = useCallback(
     async (community: string) => {
@@ -206,11 +239,17 @@ export function useOwnerPairing(
         let code: string;
         try {
           code = await deps.mintInvite(community);
+          invite.current = { community, code };
         } catch (error) {
           await cancel();
           throw new Error(
             `Couldn't make an invite to the community: ${errorText(error)} Only a community admin can add devices.`,
           );
+        }
+        // Closed or restarted while the invite was being made: it goes too.
+        if (offer.current !== started.offer) {
+          await revokeInvite();
+          return;
         }
         setState({
           phase: "offer",
@@ -221,7 +260,7 @@ export function useOwnerPairing(
         setState({ phase: "error", message: errorText(error) });
       }
     },
-    [call, cancel, deps],
+    [call, cancel, deps, revokeInvite],
   );
   const polling = state.phase === "offer" || state.phase === "claimed";
   useEffect(() => {
@@ -239,7 +278,15 @@ export function useOwnerPairing(
         return; // A missed poll; the next one tries again.
       }
       if (stopped || !status || id !== offer.current) return;
-      if (status.state === "claimed") {
+      if (status.state === "confirmed") {
+        // Confirmed though the confirm's reply never arrived: done, and the
+        // device keeps its invite.
+        settled.current = true;
+        offer.current = undefined;
+        invite.current = undefined;
+        setState({ phase: "done", name: "The device" });
+        latest.current.onPaired();
+      } else if (status.state === "claimed") {
         const { device, code } = status;
         setState((s) =>
           s.phase === "offer" || s.phase === "claimed"
@@ -254,6 +301,8 @@ export function useOwnerPairing(
         );
       } else if (status.state === "expired" || status.state === "unknown") {
         settled.current = true;
+        offer.current = undefined;
+        void revokeInvite();
         setState({
           phase: "ended",
           message:
@@ -269,7 +318,7 @@ export function useOwnerPairing(
       stopped = true;
       clearInterval(timer);
     };
-  }, [call, polling]);
+  }, [call, polling, revokeInvite]);
   const confirm = useCallback(
     async (device: ClaimedDevice, name: string) => {
       const id = offer.current;
@@ -281,6 +330,8 @@ export function useOwnerPairing(
       });
       settled.current = true;
       offer.current = undefined;
+      // The paired device joins with it.
+      invite.current = undefined;
       setState({ phase: "done", name: name || "The device" });
       onPaired();
     },
