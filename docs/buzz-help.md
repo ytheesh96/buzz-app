@@ -419,9 +419,12 @@ if that desktop app is up and running.
     new device joins the community and uses the private link right away.
     Add a device is for your own new devices. Other people rarely need
     anything from you here: an invite link you make in **Community
-    settings** pairs the device of whoever joins with it, on its own (when a
-    machine of yours runs the community's private link; the pairing expires
-    with the invite, works once, and revoking the invite cancels it). For
+    settings** also pairs the device of whoever joins with it (when a
+    machine of yours runs the community's private link): right after they
+    join, Buzz asks them **Pair this device?** once. The pairing expires with
+    the invite, works once, only for someone who wasn't a member yet, and
+    revoking the invite cancels it (if your machine can't be reached then,
+    Buzz says so and keeps trying while it's open). For
     someone already in the community, **Send to a person** picks the member:
     they get a **Keep Buzz connected** popup in Buzz and choose **Allow** (no
     link or digits; their device proves it's theirs with their key). The
