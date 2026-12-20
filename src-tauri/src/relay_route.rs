@@ -506,6 +506,7 @@ impl Routes {
         endpoint_addr: &str,
         secret: &str,
         on_code: impl Fn(String),
+        person: Option<iroh_tunnel::PersonSigner<'_>>,
     ) -> Result<(), String> {
         let addr =
             iroh_tunnel::validate_endpoint_addr(endpoint_addr, &iroh_tunnel::relay_policy()?)?;
@@ -514,7 +515,7 @@ impl Routes {
         let version = self.app_version.lock().unwrap().clone().unwrap_or_default();
         let hello = device_hello(device_kind(), os_label(), &version);
         let result =
-            iroh_tunnel::pair_with_gateway(&endpoint, addr, &secret, &hello, on_code).await;
+            iroh_tunnel::pair_with_gateway(&endpoint, addr, &secret, &hello, on_code, person).await;
         if let Err(error) = &result {
             eprintln!(
                 "{LOG} pairing with the gateway ended: {}",
@@ -1091,9 +1092,64 @@ pub(crate) async fn relay_iroh_pair(
     on_code: tauri::ipc::Channel<String>,
 ) -> Result<(), String> {
     Routes::global()
-        .pair(&endpoint_addr, &secret, |code| {
-            let _ = on_code.send(code);
+        .pair(
+            &endpoint_addr,
+            &secret,
+            |code| {
+                let _ = on_code.send(code);
+            },
+            None,
+        )
+        .await
+}
+
+/// Pairs this device with a gateway from an offer its owner sent this person
+/// ("Send to a person", person_pairing.rs): no digits; the reveal is signed
+/// with this identity's Nostr key, and buzz-host confirms on a valid
+/// signature. Same errors as `relay_iroh_pair`.
+///
+/// For an invite offer (the link this person joined with) `invite` is true
+/// and `name` the name they go by: the reveal also names this identity as the
+/// signer, and buzz-host confirms only if the relay's current member list
+/// (which it reads itself) names it.
+#[tauri::command]
+pub(crate) async fn relay_iroh_pair_person(
+    host: tauri::State<'_, crate::identity::IdentityHost>,
+    endpoint_addr: String,
+    secret: String,
+    invite: Option<bool>,
+    name: Option<String>,
+) -> Result<(), String> {
+    let invite = invite
+        .unwrap_or(false)
+        .then(|| crate::person_pairing::InviteProof::new(name));
+    let identity = host.inner().clone();
+    let sign = move |challenge: [u8; 32]| {
+        let identity = identity.clone();
+        let invite = invite.clone();
+        Box::pin(async move {
+            identity
+                .with_key(move |key, viewer| {
+                    let sig = crate::person_pairing::sign_person_challenge(key, &challenge)?;
+                    Ok(crate::person_pairing::reveal_fields(
+                        sig,
+                        viewer,
+                        invite.as_ref(),
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())
         })
+            as std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<serde_json::Map<String, serde_json::Value>, String>,
+                        > + Send,
+                >,
+            >
+    };
+    Routes::global()
+        .pair(&endpoint_addr, &secret, |_| {}, Some(&sign))
         .await
 }
 

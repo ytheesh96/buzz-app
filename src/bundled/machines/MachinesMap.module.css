@@ -266,3 +266,41 @@
 .agentButton:hover {
   background: var(--affordance-row-hover);
 }
+
+/* Your devices: one card per person, in the Machines card look. */
+.deviceCard {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-chip);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-card);
+}
+
+.deviceRow {
+  display: grid;
+  gap: var(--space-1h);
+  min-width: 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+}
+
+.deviceRow + .deviceRow {
+  border-top: 1px solid var(--border-standard);
+}
+
+.deviceIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+}
+
+.deviceRow[data-waiting] .deviceIcon {
+  color: var(--text-subtle);
+}

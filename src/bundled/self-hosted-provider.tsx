@@ -22,7 +22,13 @@ import { startRemoteMachineDiscovery } from "../features/agents/remote-machine-d
 import type { PluginModule } from "../plugins/api";
 import { startAgentWorkspaces } from "./machines/agent-workspaces";
 import {
+  appInvitePairingDeps,
+  invitePairingHooks,
+} from "./machines/invite-pairing";
+import { provideInviteHooks } from "./moderation/invite-hooks";
+import {
   type MachineClient,
+  machineServicesSnapshot,
   provideMachineService,
 } from "./machines/machine-services";
 import { MachinesPage, SelfHostedSetUp } from "./machines/lazy";
@@ -115,6 +121,13 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
       const { communityReader } = sources;
       if (communityReader)
         ctx.effect(() => provideMachineService("communities", communityReader));
+      // Invites made in Community settings pair the joiner's device when one
+      // of your machines serves the community's private link.
+      ctx.effect(() =>
+        provideInviteHooks(
+          invitePairingHooks(appInvitePairingDeps(machineServicesSnapshot)),
+        ),
+      );
       // "Host on this computer": starts in the background only while it is on.
       ctx.effect(() => startLocalBuzzHost(sources));
       // The plugin's buzz-host client, for each machine's agents.

@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -15,16 +16,22 @@ const tauri = vi.hoisted(() => ({
   invoke: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => tauri);
+// Profiles by pubkey, as the community's profile cache would give them.
+const profiles = vi.hoisted(() => new Map<string, { name: string }>());
+vi.mock("../agents/AgentShareAccess", () => ({
+  useProfiles: () => profiles,
+}));
 
 import { MachineDevices } from "./MachineDevices";
 import {
-  modeLine,
+  accessSentence,
+  devicesByPerson,
   parseGatewayDevices,
   readFailure,
   showDevices,
   untrustedText,
 } from "./machine-devices";
-import type { MachineClient } from "./machine-services";
+import { type MachineClient, provideMachineService } from "./machine-services";
 
 const THIS = `aa11bb22${"0".repeat(56)}`;
 const PHONE = `cc33dd44${"1".repeat(56)}`;
@@ -139,7 +146,7 @@ it("parses the host's list and drops malformed entries", () => {
     false,
   );
   expect(showDevices({ mode: "off", devices: [], pending: [] })).toBe(true);
-  expect(modeLine("enforce")).toMatch(/Only approved devices/);
+  expect(accessSentence("enforce")).toBe("Only the devices below can connect.");
 });
 
 it("shows nothing for an older host, a machine without a gateway, or offline before a list", async () => {
@@ -241,11 +248,20 @@ it("says a timeout or a lost connection in plain words", () => {
 
 it("cuts runs of combining marks and keeps the wording plain", () => {
   expect(untrustedText(`a${"\u0301".repeat(60)}b`, 64)).toBe("a\u0301\u0301b");
-  expect(modeLine("log")).toContain(
-    "until you switch to approved devices only",
+  expect(accessSentence("log")).toBe(
+    "Everyone in your community can connect for now.",
   );
 });
 const GATEWAY = `9a8b7c6d${"3".repeat(56)}`;
+
+/** Open a device's ⋯ menu and pick `item`. */
+async function openMenu(device: string, item: string) {
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: `Actions for ${device}` }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+}
 
 function render0(
   client: MachineClient,
@@ -267,17 +283,20 @@ function render0(
 it("lists your devices only: no waiting list, rename and remove in reach", async () => {
   const { call, client } = fakeClient(listing());
   render0(client);
-  expect(await screen.findByText("Trial: everyone still gets in")).toBeTruthy();
+  expect(
+    await screen.findByText("Everyone in your community can connect for now."),
+  ).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Your devices" })).toBeTruthy();
   // The waiting phone knocked but isn't shown: only the journal has it.
   expect(screen.queryByText(/cc33-dd44-1111/)).toBeNull();
   expect(screen.queryByText(/Waiting for approval/)).toBeNull();
   const row = screen.getByTestId("approved-device");
   expect(row.textContent).toContain("Laptop");
-  expect(row.textContent).toContain("ee55-ff66-2222");
   expect(row.textContent).toContain("used 2 minutes ago");
+  // The code stays out of the way until Show code.
+  expect(row.textContent).not.toContain("ee55-ff66-2222");
 
-  fireEvent.click(screen.getByRole("button", { name: "Rename Laptop" }));
+  await openMenu("Laptop", "Rename");
   fireEvent.change(screen.getByLabelText("New name for Laptop"), {
     target: { value: " Work laptop " },
   });
@@ -294,9 +313,10 @@ it("lists your devices only: no waiting list, rename and remove in reach", async
 it("removes after a confirmation, and shows a host error", async () => {
   const { call, client } = fakeClient(listing({ pending: [] }));
   render0(client);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove Laptop" }));
+  await screen.findByTestId("approved-device");
+  await openMenu("Laptop", "Remove");
   expect(
-    screen.getByText(/Remove Laptop\? It can't use the private link/),
+    screen.getByText(/Remove Laptop\? It won't be able to connect anymore/),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() =>
@@ -332,7 +352,7 @@ it("offers to add this device, then marks it in the list", async () => {
   );
   render0(client);
   expect((await screen.findByTestId("this-device")).textContent).toContain(
-    "aa11-bb22-0000",
+    "Not added yet",
   );
   fireEvent.click(screen.getByRole("button", { name: "Add this device…" }));
   expect(
@@ -347,10 +367,11 @@ it("offers to add this device, then marks it in the list", async () => {
     ),
   );
   await waitFor(() => expect(screen.queryByTestId("this-device")).toBeNull());
+  // Its name and the "This device" tag (from this app's own key).
   const mine = screen
     .getAllByTestId("approved-device")
-    .find((row) => row.textContent?.includes("aa11-bb22-0000"));
-  expect(mine?.textContent).toContain("This device");
+    .find((row) => row.textContent?.includes("This device"));
+  expect(mine?.textContent).toMatch(/^This deviceThis device/);
 });
 
 it("shows why the first read failed, with a retry, instead of hiding", async () => {
@@ -404,9 +425,8 @@ it("keeps the last list and an open form when a refresh fails", async () => {
   try {
     const { call, client } = fakeClient(listing());
     render0(client);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Rename Laptop" }),
-    );
+    await screen.findByTestId("approved-device");
+    await openMenu("Laptop", "Rename");
     fireEvent.change(screen.getByLabelText("New name for Laptop"), {
       target: { value: "Desk" },
     });
@@ -441,9 +461,11 @@ it("says how to pair when the list is empty, or to update an older host", async 
   });
   const { rerender } = render0(fakeClient(empty).client, { pairing: true });
   expect((await screen.findByTestId("devices-empty")).textContent).toBe(
-    "No devices yet. Pair one with a QR code or a link.",
+    "No devices yet. Devices show up here when people open your invites.",
   );
-  expect(screen.getByRole("button", { name: "Add a device" })).toBeTruthy();
+  // No empty "You" card: just the line and the small Add a device link.
+  expect(screen.queryByTestId("device-group")).toBeNull();
+  expect(screen.getByRole("button", { name: "Add a device…" })).toBeTruthy();
   rerender(
     <MachineDevices
       machineId="m2"
@@ -457,5 +479,222 @@ it("says how to pair when the list is empty, or to update an older host", async 
   expect((await screen.findByTestId("devices-empty")).textContent).toMatch(
     /Update buzz-host on this machine/,
   );
-  expect(screen.queryByRole("button", { name: "Add a device" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add a device…" })).toBeNull();
+});
+
+const ANU = "ab".repeat(32);
+const ROBIN = "cd".repeat(32);
+const ANU_PHONE = `bb77cc88${"4".repeat(56)}`;
+const ROBIN_PC = `dd99ee00${"5".repeat(56)}`;
+const OFFER = "0123456789abcdef";
+
+const device = (nodeId: string, label: string, person?: string) => ({
+  nodeId,
+  code: nodeId.slice(0, 8),
+  label,
+  added: "2026-12-18",
+  lastSeen: null,
+  ...(person ? { memberPubkey: person } : {}),
+});
+
+/** A host that lists devices and the offers sent to people. */
+function peopleClient(devices: unknown[], pairings: unknown[], mode = "log") {
+  let offers = pairings;
+  const call = vi.fn(
+    async (method: string, params?: Record<string, unknown>) => {
+      if (method === "gateway.devices.list")
+        return { gateway: { mode, nodeId: GATEWAY }, devices, pending: [] };
+      if (method === "gateway.pair.list") return { pairings: offers };
+      if (method === "gateway.pair.cancel") {
+        offers = offers.filter(
+          (o) => (o as { offer: string }).offer !== params?.offer,
+        );
+        return {};
+      }
+      throw new Error(`Unknown method ${method}`);
+    },
+  );
+  return { call, client: { call } as MachineClient };
+}
+
+it("parses whose device it is (a pubkey only) and groups the owner's first", () => {
+  const parsed = parseGatewayDevices(
+    listing({
+      devices: [
+        device(ROBIN_PC, "Robin's PC", ROBIN),
+        device(LAPTOP, "Laptop"),
+        { ...device(PHONE, "Phone"), memberPubkey: "Anu" },
+        device(ANU_PHONE, "Anu's phone", ANU),
+      ],
+    }),
+  );
+  expect(parsed?.devices.map((d) => d.memberPubkey)).toEqual([
+    ROBIN,
+    undefined,
+    undefined,
+    ANU,
+  ]);
+  const groups = devicesByPerson(parsed?.devices ?? []);
+  expect(groups.map((g) => [g.person, g.devices.map((d) => d.label)])).toEqual([
+    ["", ["Laptop", "Phone"]],
+    [ROBIN, ["Robin's PC"]],
+    [ANU, ["Anu's phone"]],
+  ]);
+  // Always a "You" group, even with no devices of the owner's.
+  expect(devicesByPerson([])).toEqual([{ person: "", devices: [] }]);
+});
+
+it("groups devices by person, names them from profiles, and puts a waiting offer in its person's card", async () => {
+  profiles.set(ANU, { name: "Anu" });
+  const session = {};
+  const snapshot = {
+    viewer: "ee".repeat(32),
+    memberships: [{ id: "wss://relay.example.com", name: "Home" }],
+  };
+  const reader = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    retained: () => ({ status: "ready", viewer: "ee".repeat(32), session }),
+  };
+  const clear = provideMachineService("communities", reader as never);
+  try {
+    const { client } = peopleClient(
+      [
+        device(LAPTOP, "Laptop"),
+        device(ANU_PHONE, "Anu's phone", ANU),
+        device(ROBIN_PC, "Robin's PC", ROBIN),
+      ],
+      [
+        // Already in the list: not shown again as an offer.
+        {
+          offer: "1111111111111111",
+          person: ANU,
+          personName: "Anu",
+          state: "confirmed",
+          expiresAt: NOW + 60,
+        },
+        {
+          offer: OFFER,
+          person: ANU,
+          personName: "Anu (old)",
+          state: "waiting",
+          expiresAt: NOW + 3600,
+        },
+      ],
+    );
+    render0(client, { pairing: true, personPairing: true });
+    const anu = await screen.findByRole("list", { name: "Anu's devices" });
+    await waitFor(() =>
+      expect(anu.textContent).toContain("Waiting for Anu to accept"),
+    );
+    expect(anu.textContent).toContain("Anu's phone");
+    const groups = screen.getAllByTestId("device-group");
+    // You first, then each person; Robin has no profile name here.
+    expect(groups.map((g) => g.firstChild?.textContent)).toEqual([
+      "You",
+      "Anu",
+      expect.stringMatching(/^npub1|^cdcdcdcd/),
+    ]);
+    expect(
+      screen.getByRole("list", { name: "Your devices" }).textContent,
+    ).toContain("Laptop");
+  } finally {
+    clear();
+    profiles.clear();
+  }
+});
+
+it("a waiting offer to a new person gets its own card, and Cancel withdraws it", async () => {
+  const { call, client } = peopleClient(
+    [device(LAPTOP, "Laptop")],
+    [
+      {
+        offer: OFFER,
+        person: ROBIN,
+        personName: "Robin",
+        state: "waiting",
+        expiresAt: NOW + 3600,
+      },
+    ],
+  );
+  render0(client, { pairing: true, personPairing: true });
+  const robin = await screen.findByRole("list", { name: "Robin's devices" });
+  expect(robin.textContent).toContain("Waiting for Robin to accept");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Cancel the offer to Robin" }),
+  );
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith(
+      "gateway.pair.cancel",
+      { offer: OFFER },
+      { machineId: "m1" },
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("list", { name: "Robin's devices" })).toBeNull(),
+  );
+});
+
+it("the ⋯ menu shows and hides the code, renames and removes", async () => {
+  const { call, client } = fakeClient(listing({ pending: [] }));
+  render0(client);
+  const row = await screen.findByTestId("approved-device");
+  expect(row.textContent).not.toContain("ee55-ff66-2222");
+  await openMenu("Laptop", "Show code");
+  expect(row.textContent).toContain("Code ee55-ff66-2222");
+  expect(screen.getByRole("button", { name: /Copy/ })).toBeTruthy();
+  await openMenu("Laptop", "Hide code");
+  expect(row.textContent).not.toContain("ee55-ff66-2222");
+
+  await openMenu("Laptop", "Rename");
+  expect(screen.getByLabelText("New name for Laptop")).toBeTruthy();
+  // The menu steps aside while the form is open.
+  expect(
+    screen.queryByRole("button", { name: "Actions for Laptop" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await openMenu("Laptop", "Remove");
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith(
+      "gateway.devices.remove",
+      { device: LAPTOP },
+      { machineId: "m1" },
+    ),
+  );
+});
+
+it("offline, the menu only shows the code", async () => {
+  const { client } = fakeClient(listing({ pending: [] }));
+  const { rerender } = render0(client);
+  await screen.findByTestId("approved-device");
+  rerender(
+    <MachineDevices
+      machineId="m1"
+      machineName="Test box"
+      client={client}
+      online={false}
+      supported
+      section={Section}
+    />,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Laptop" }));
+  expect(
+    (await screen.findAllByRole("menuitem")).map((i) => i.textContent),
+  ).toEqual(["Show code"]);
+});
+
+it("says who can connect in one sentence; Add a device and Send to a person sit at the end", async () => {
+  const { client } = peopleClient([device(LAPTOP, "Laptop")], [], "enforce");
+  render0(client, { pairing: true, personPairing: true });
+  expect((await screen.findByTestId("devices-mode")).textContent).toBe(
+    "Only the devices below can connect.",
+  );
+  expect(screen.getByRole("button", { name: "Add a device…" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Send to a person…" }),
+  ).toBeTruthy();
+  // No Access label/value row any more.
+  expect(screen.queryByText("Access")).toBeNull();
 });

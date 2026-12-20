@@ -166,7 +166,11 @@ export function InviteLinks({
       if ("code" in pending) setPasted("");
       else setFocusList((n) => n + 1);
       setPending(null);
-      setNotice("Invite link revoked. People who already joined stay in.");
+      setNotice(
+        "pairingLeftOpen" in receipt && receipt.pairingLeftOpen
+          ? "Invite link revoked. People who already joined stay in. Your machine couldn't be reached to cancel the device pairing tied to this link; Buzz keeps trying while it's open."
+          : "Invite link revoked. People who already joined stay in.",
+      );
     } catch (reason) {
       // The outcome may be unknown after a timeout; Refresh shows what the relay holds.
       setRevokeError(revokeMessage(reason) ?? "");
