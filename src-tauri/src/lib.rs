@@ -57,11 +57,11 @@ mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod iroh_tunnel;
-mod person_pairing;
 mod native_mcp;
 mod nsec_backup;
 mod nsec_backup_choice;
 mod nsec_backup_config;
+mod person_pairing;
 mod remote_machines;
 use nsec_backup::{
     nsec_backup_available, nsec_backup_confirmed, nsec_backup_retry, nsec_backup_session,
