@@ -306,6 +306,134 @@ pub(crate) fn hello_delivered(error: &ConnectionError) -> bool {
         if close.error_code == VarInt::from_u32(0) && close.reason.as_ref() == b"thanks")
 }
 
+/// ALPN of pairing this device with a gateway (buzz-host's `PAIR_ALPN`): one
+/// bi-stream; this device sends `{offer, proof, description, app}`, the
+/// gateway answers with newline-separated `{"status": ...}` lines.
+pub const PAIR_ALPN: &[u8] = b"buzz-gateway/pair/1";
+/// How long pairing may wait for the owner (an offer lives 10 minutes).
+const PAIR_TIMEOUT: Duration = Duration::from_secs(11 * 60);
+/// Largest status line read from the gateway.
+const MAX_PAIR_LINE: usize = 256;
+
+const PAIR_PROOF_LABEL: &[u8] = b"buzz-gateway/pair/1 proof\0";
+const PAIR_CODE_LABEL: &[u8] = b"buzz-gateway/pair/1 code\0";
+const PAIR_OFFER_LABEL: &[u8] = b"buzz-gateway/pair/1 offer\0";
+
+fn pair_mac(
+    secret: &[u8; 32],
+    label: &[u8],
+    gateway: &iroh::EndpointId,
+    device: &iroh::EndpointId,
+) -> [u8; 32] {
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(secret).expect("any key length");
+    mac.update(label);
+    mac.update(gateway.as_bytes());
+    mac.update(device.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&mac.finalize().into_bytes());
+    out
+}
+
+/// A pairing secret from a link: 32 bytes, base64url.
+pub(crate) fn pair_secret(raw: &str) -> Result<[u8; 32], String> {
+    URL_SAFE_NO_PAD
+        .decode(raw.trim())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| "This pairing link is damaged.".to_owned())
+}
+
+/// The offer's public id: 16 hex characters of a hash of the secret.
+pub(crate) fn pair_offer_id(secret: &[u8; 32]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(PAIR_OFFER_LABEL);
+    hasher.update(secret);
+    hasher.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What proves to the gateway that this device holds the secret, bound to
+/// both node ids.
+pub(crate) fn pair_proof(
+    secret: &[u8; 32],
+    gateway: &iroh::EndpointId,
+    device: &iroh::EndpointId,
+) -> [u8; 32] {
+    pair_mac(secret, PAIR_PROOF_LABEL, gateway, device)
+}
+
+/// The 6 digits this device and the owner's screen both show. Another
+/// gateway (a forged address in the link) or another device gives others.
+pub(crate) fn pair_code(
+    secret: &[u8; 32],
+    gateway: &iroh::EndpointId,
+    device: &iroh::EndpointId,
+) -> String {
+    let mac = pair_mac(secret, PAIR_CODE_LABEL, gateway, device);
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&mac[..8]);
+    format!("{:06}", u64::from_be_bytes(first) % 1_000_000)
+}
+
+/// Pairs this device with the gateway at `addr`: sends the request, then waits
+/// for the owner to confirm. `Ok(())` once the gateway says this device is
+/// in; otherwise the gateway's reason (`expired`, `used`, `cancelled`, ...)
+/// or the connection error.
+pub(crate) async fn pair_with_gateway(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    secret: &[u8; 32],
+    hello: &[u8],
+) -> Result<(), String> {
+    let gateway = addr.id;
+    let device = endpoint.id();
+    let mut request: serde_json::Value =
+        serde_json::from_slice(hello).unwrap_or_else(|_| serde_json::json!({}));
+    request["offer"] = pair_offer_id(secret).into();
+    request["proof"] = URL_SAFE_NO_PAD
+        .encode(pair_proof(secret, &gateway, &device))
+        .into();
+    let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    tokio::time::timeout(PAIR_TIMEOUT, async {
+        let conn = endpoint
+            .connect(addr, PAIR_ALPN)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (mut send, recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+        send.write_all(&body).await.map_err(|e| e.to_string())?;
+        send.finish().map_err(|e| e.to_string())?;
+        let mut lines = tokio::io::BufReader::new(recv.take(64 * MAX_PAIR_LINE as u64));
+        loop {
+            let mut line = String::new();
+            let read = tokio::io::AsyncBufReadExt::read_line(&mut lines, &mut line)
+                .await
+                .map_err(|e| e.to_string())?;
+            if read == 0 || line.len() > MAX_PAIR_LINE {
+                return Err("The gateway ended the pairing.".to_owned());
+            }
+            let status: serde_json::Value =
+                serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
+            match status["status"].as_str() {
+                Some("waiting") => continue,
+                Some("approved") => {
+                    conn.close(0u32.into(), b"done");
+                    return Ok(());
+                }
+                _ => {
+                    conn.close(0u32.into(), b"done");
+                    return Err(status["reason"].as_str().unwrap_or("refused").to_owned());
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| "expired".to_owned())?
+}
+
 /// Whether `error` is a gateway refusing this node id.
 pub(crate) fn not_allowed(error: &ConnectionError) -> bool {
     matches!(error, ConnectionError::ApplicationClosed(close)
@@ -1061,6 +1189,31 @@ pub fn iroh_tunnel_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same vectors as buzz-host's gateway (iroh-bridge/src/pairing.rs)
+    /// and server (gateway-pairing.test.mjs): all three derive the same
+    /// offer id, proof and code.
+    #[test]
+    fn pairing_matches_the_gateways_known_vectors() {
+        let secret = [7u8; 32];
+        let gateway = SecretKey::from_bytes(&[1u8; 32]).public();
+        let device = SecretKey::from_bytes(&[2u8; 32]).public();
+        assert_eq!(pair_offer_id(&secret), "38de6d2888e4df6b");
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(pair_proof(&secret, &gateway, &device)),
+            "2HwHREUZQasTaxBZahZ-iFvmXO6qIG_NFNryVIiPWvc"
+        );
+        assert_eq!(pair_code(&secret, &gateway, &device), "532231");
+        assert_eq!(
+            pair_secret("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"),
+            Ok(secret)
+        );
+        assert!(pair_secret("short").is_err());
+        // Someone in the middle sees other digits.
+        let other = SecretKey::from_bytes(&[3u8; 32]).public();
+        assert_ne!(pair_code(&secret, &other, &device), "532231");
+        assert_ne!(pair_code(&secret, &gateway, &other), "532231");
+    }
 
     fn encode(addr: &EndpointAddr) -> String {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(addr).unwrap())

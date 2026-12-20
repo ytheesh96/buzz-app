@@ -553,6 +553,7 @@ export function MachineInspector({
           online={online}
           // Only hosts that advertise the gateway.devices.* methods.
           supported={machine.capabilities?.gatewayDevices === true}
+          pairing={machine.capabilities?.gatewayPairing === true}
           section={Section}
         />
       )}

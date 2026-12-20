@@ -43,6 +43,9 @@ export type RemoteMachineCapabilities = Readonly<{
   /** buzz-host lets its owner list and approve iroh gateway devices over
    * `gateway.devices.*`. Older hosts omit it and don't have those methods. */
   gatewayDevices?: boolean;
+  /** buzz-host lets its owner pair a new device by link / QR code over
+   * `gateway.pair.*`. Older hosts omit it and don't have those methods. */
+  gatewayPairing?: boolean;
 }>;
 
 export type RemoteMachine = Readonly<{
@@ -304,12 +307,15 @@ function normalizeCapabilities(
   const fsWrite = typeof item.fsWrite === "boolean" ? item.fsWrite : undefined;
   const gatewayDevices =
     typeof item.gatewayDevices === "boolean" ? item.gatewayDevices : undefined;
+  const gatewayPairing =
+    typeof item.gatewayPairing === "boolean" ? item.gatewayPairing : undefined;
   if (
     desktop === undefined &&
     docker === undefined &&
     fs === undefined &&
     fsWrite === undefined &&
-    gatewayDevices === undefined
+    gatewayDevices === undefined &&
+    gatewayPairing === undefined
   )
     return undefined;
   return Object.freeze({
@@ -318,6 +324,7 @@ function normalizeCapabilities(
     ...(fs !== undefined ? { fs } : {}),
     ...(fsWrite !== undefined ? { fsWrite } : {}),
     ...(gatewayDevices !== undefined ? { gatewayDevices } : {}),
+    ...(gatewayPairing !== undefined ? { gatewayPairing } : {}),
   });
 }
 

@@ -18,14 +18,10 @@ vi.mock("@tauri-apps/api/core", () => tauri);
 
 import { MachineDevices } from "./MachineDevices";
 import {
-  isDeviceType,
   modeLine,
-  nameClashes,
-  type PendingDevice,
   parseGatewayDevices,
   readFailure,
   showDevices,
-  suggestedName,
   untrustedText,
 } from "./machine-devices";
 import type { MachineClient } from "./machine-services";
@@ -146,138 +142,6 @@ it("parses the host's list and drops malformed entries", () => {
   expect(modeLine("enforce")).toMatch(/Only approved devices/);
 });
 
-it("lists waiting and approved devices, and approves one with a name", async () => {
-  const { call, client } = fakeClient(listing());
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  expect(await screen.findByText("Trial: everyone still gets in")).toBeTruthy();
-  expect(call).toHaveBeenCalledWith(
-    "gateway.devices.list",
-    {},
-    expect.objectContaining({ machineId: "m1" }),
-  );
-  expect(screen.getByTestId("this-device").textContent).toContain(
-    "aa11-bb22-0000",
-  );
-  const pending = screen.getByTestId("pending-device");
-  expect(pending.textContent).toContain("cc33-dd44-1111");
-  expect(pending.textContent).toContain("Unnamed device");
-  expect(pending.textContent).toContain("seen 1 minute ago");
-  expect(screen.getByTitle(/First seen .* · 3 attempts/)).toBeTruthy();
-  expect(screen.getByTestId("approved-device").textContent).toContain("Laptop");
-
-  fireEvent.click(
-    screen.getByRole("button", { name: "Approve device cc33-dd44-1111" }),
-  );
-  fireEvent.change(screen.getByLabelText("Name for device cc33-dd44-1111"), {
-    target: { value: "  Phone " },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-  await waitFor(() =>
-    expect(call).toHaveBeenCalledWith(
-      "gateway.devices.approve",
-      { device: PHONE, label: "Phone" },
-      { machineId: "m1" },
-    ),
-  );
-  await waitFor(() =>
-    expect(screen.queryByTestId("pending-device")).toBeNull(),
-  );
-  expect(screen.getAllByTestId("approved-device")).toHaveLength(2);
-});
-
-it("removes after a confirmation, and shows a host error", async () => {
-  const { call, client } = fakeClient(listing({ pending: [] }));
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Remove Laptop" }));
-  expect(
-    screen.getByText(/Remove Laptop\? It can't use the private link/),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-  await waitFor(() =>
-    expect(call).toHaveBeenCalledWith(
-      "gateway.devices.remove",
-      { device: LAPTOP },
-      { machineId: "m1" },
-    ),
-  );
-  await waitFor(() =>
-    expect(screen.queryByTestId("approved-device")).toBeNull(),
-  );
-
-  call.mockImplementationOnce(async () => {
-    throw new Error("A device name can't contain #");
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Approve this device…" }));
-  fireEvent.change(screen.getByLabelText("Name for this device"), {
-    target: { value: "a#b" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "A device name can't contain #",
-  );
-});
-
-it("marks this device and offers to approve it before it connects", async () => {
-  const { call, client } = fakeClient(
-    listing({ mode: undefined, gateway: { mode: "off" }, pending: [] }),
-  );
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Approve this device…" }),
-  );
-  expect(
-    (screen.getByLabelText("Name for this device") as HTMLInputElement).value,
-  ).toBe("This device");
-  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-  await waitFor(() =>
-    expect(call).toHaveBeenCalledWith(
-      "gateway.devices.approve",
-      { device: THIS, label: "This device" },
-      { machineId: "m1" },
-    ),
-  );
-  // Approved: marked in the list, and the line says so with no button.
-  await waitFor(() =>
-    expect(screen.getByTestId("this-device").textContent).toContain(
-      "· approved",
-    ),
-  );
-  expect(
-    screen.queryByRole("button", { name: "Approve this device…" }),
-  ).toBeNull();
-  const mine = screen
-    .getAllByTestId("approved-device")
-    .find((row) => row.textContent?.includes("aa11-bb22-0000"));
-  expect(mine?.textContent).toContain("This device");
-});
-
 it("shows nothing for an older host, a machine without a gateway, or offline before a list", async () => {
   const older = fakeClient(listing());
   const { container, rerender } = render(
@@ -326,133 +190,6 @@ it("shows nothing for an older host, a machine without a gateway, or offline bef
   expect(container.textContent).toBe("");
 });
 
-it("shows why the first read failed, with a retry, instead of hiding", async () => {
-  let fail = true;
-  const call = vi.fn(async () => {
-    if (fail)
-      throw new Error(
-        'Method "gateway.devices.list" is only for this machine\'s owner',
-      );
-    return listing();
-  });
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={{ call } as MachineClient}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "Couldn't load the devices. Method \"gateway.devices.list\" is only for this machine's owner",
-  );
-  fail = false;
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByTestId("pending-device")).toBeTruthy();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("keeps the list when the machine goes offline, without actions", async () => {
-  const { call, client } = fakeClient(listing());
-  const { rerender } = render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  await screen.findByTestId("pending-device");
-  rerender(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online={false}
-      supported
-      section={Section}
-    />,
-  );
-  expect(screen.getByTestId("devices-stale").textContent).toMatch(
-    /Can't reach this machine/,
-  );
-  expect(screen.getByTestId("pending-device")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
-  const calls = call.mock.calls.length;
-  await act(async () => {});
-  expect(call.mock.calls.length).toBe(calls);
-});
-
-it("leads with what a waiting device says it is, marks this device, and suggests it as the name", async () => {
-  const { call, client } = fakeClient(
-    listing({
-      pending: [
-        {
-          nodeId: THIS,
-          firstSeen: NOW - 600,
-          lastSeen: NOW - 30,
-          refused: 0,
-          description: "Work laptop \u2014 macOS",
-          app: "1.0.18",
-        },
-        {
-          nodeId: PHONE,
-          firstSeen: NOW - 600,
-          lastSeen: NOW - 60,
-          refused: 3,
-          description: "Desk#1\u202e\nPC",
-        },
-      ],
-    }),
-  );
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  const [mine, other] = await screen.findAllByTestId("pending-device");
-  expect(mine?.textContent).toContain("Work laptop \u2014 macOS");
-  expect(mine?.textContent).toContain("This device");
-  expect(mine?.textContent).toContain("aa11-bb22-0000");
-  expect(mine?.textContent).toContain("app 1.0.18");
-  expect(mine?.textContent).not.toContain("attempt");
-  // Already listed: the line says it's waiting, with no second button.
-  const line = screen.getByTestId("this-device");
-  expect(line.textContent).toContain("This device: aa11-bb22-0000");
-  expect(line.textContent).toContain("waiting for approval");
-  expect(line.textContent).toContain("type and system");
-  expect(
-    screen.queryByRole("button", { name: "Approve this device…" }),
-  ).toBeNull();
-  expect(other?.textContent).toContain("Desk#1 PC");
-  expect(other?.textContent).not.toContain("This device");
-  fireEvent.click(
-    screen.getByRole("button", { name: "Approve Desk#1 PC (cc33-dd44-1111)" }),
-  );
-  const field = screen.getByLabelText(
-    "Name for device cc33-dd44-1111",
-  ) as HTMLInputElement;
-  expect(field.value).toBe("Desk 1 PC");
-  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-  await waitFor(() =>
-    expect(call).toHaveBeenCalledWith(
-      "gateway.devices.approve",
-      { device: PHONE, label: "Desk 1 PC" },
-      { machineId: "m1" },
-    ),
-  );
-});
-
 it("cleans what devices say and keeps it display-only", () => {
   expect(untrustedText(" a\u0000b\u200f\u2028c  d ", 64)).toBe("a b c d");
   expect(untrustedText(42, 64)).toBe("");
@@ -485,217 +222,6 @@ it("cleans what devices say and keeps it display-only", () => {
   expect(parsed?.pending[0]).not.toHaveProperty("app");
   expect(parsed?.pending[1]?.description).toHaveLength(64);
   expect(parsed?.pending[1]?.app).toHaveLength(32);
-  expect(
-    suggestedName({
-      nodeId: PHONE,
-      code: "",
-      firstSeen: 0,
-      lastSeen: 0,
-      refused: 0,
-      description: "y".repeat(64),
-    }),
-  ).toHaveLength(60);
-});
-
-it("shows the full id on hover and copy, and warns when two waiting devices share a code", async () => {
-  const twin = `cc33dd441111${"9".repeat(52)}`;
-  const { client } = fakeClient(
-    listing({
-      pending: [
-        { nodeId: PHONE, firstSeen: NOW - 600, lastSeen: NOW - 60, refused: 3 },
-        { nodeId: twin, firstSeen: NOW - 500, lastSeen: NOW - 50, refused: 1 },
-      ],
-    }),
-  );
-  const writeText = vi.fn(async () => {});
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  const rows = await screen.findAllByTestId("pending-device");
-  expect(rows).toHaveLength(2);
-  expect(screen.getAllByTestId("shared-code")).toHaveLength(2);
-  expect(screen.getAllByTestId("shared-code")[0]?.textContent).toContain(PHONE);
-  expect(screen.getAllByTitle(PHONE)[0]?.textContent).toBe("cc33-dd44-1111");
-  expect(screen.getByTitle(THIS).textContent).toBe("aa11-bb22-0000");
-  fireEvent.click(
-    screen.getAllByRole("button", {
-      name: "Copy the full id of device cc33-dd44-1111",
-    })[0] as HTMLElement,
-  );
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith(PHONE));
-});
-
-it("keeps the last list and an open form when a refresh fails", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const { call, client } = fakeClient(listing());
-    render(
-      <MachineDevices
-        machineId="m1"
-        machineName="Test box"
-        client={client}
-        online
-        supported
-        section={Section}
-      />,
-    );
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Approve device cc33-dd44-1111",
-      }),
-    );
-    fireEvent.change(screen.getByLabelText("Name for device cc33-dd44-1111"), {
-      target: { value: "Phone" },
-    });
-    call.mockImplementationOnce(async () => {
-      throw new Error("connection lost");
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    const stale = screen.getByTestId("devices-stale");
-    expect(stale.textContent).toBe(
-      "Couldn't refresh: Lost the connection to Test box. Showing the last list.",
-    );
-    expect(stale.getAttribute("title")).toBe("connection lost");
-    expect(
-      (
-        screen.getByLabelText(
-          "Name for device cc33-dd44-1111",
-        ) as HTMLInputElement
-      ).value,
-    ).toBe("Phone");
-    expect(screen.getByTestId("approved-device").textContent).toContain(
-      "Laptop",
-    );
-    // The next good read clears the note.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(screen.queryByTestId("devices-stale")).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("drops a description that claims to be this device, and flags copied names", async () => {
-  const TWIN = `aa00bb00${"3".repeat(56)}`;
-  const { client } = fakeClient(
-    listing({
-      pending: [
-        // Claims to be this device (any case, compatibility forms).
-        {
-          nodeId: PHONE,
-          firstSeen: 1,
-          lastSeen: NOW,
-          refused: 1,
-          description: "\uff34his  DEVICE \u2014 macOS",
-        },
-        // Copies the approved "Laptop".
-        {
-          nodeId: TWIN,
-          firstSeen: 1,
-          lastSeen: NOW,
-          refused: 1,
-          description: " laptop ",
-        },
-        // Two waiting devices with the same name.
-        {
-          nodeId: `0101${"4".repeat(60)}`,
-          firstSeen: 1,
-          lastSeen: NOW,
-          refused: 1,
-          description: "Desk PC",
-        },
-        {
-          nodeId: `0202${"5".repeat(60)}`,
-          firstSeen: 1,
-          lastSeen: NOW,
-          refused: 1,
-          description: "desk pc",
-        },
-      ],
-    }),
-  );
-  render(
-    <MachineDevices
-      machineId="m1"
-      machineName="Test box"
-      client={client}
-      online
-      supported
-      section={Section}
-    />,
-  );
-  const rows = await screen.findAllByTestId("pending-device");
-  expect(rows[0]?.textContent).toContain("Unnamed device");
-  expect(rows[0]?.textContent).not.toMatch(/this device/i);
-  const clashes = screen.getAllByTestId("name-clash");
-  expect(clashes).toHaveLength(3);
-  expect(rows[1]?.textContent).toMatch(
-    /An approved device already has this name/,
-  );
-  expect(rows[2]?.textContent).toMatch(
-    /Another waiting device uses the same name/,
-  );
-  // A copied name isn't suggested.
-  fireEvent.click(screen.getByRole("button", { name: /^Approve laptop/ }));
-  expect(
-    (screen.getByLabelText(/^Name for device aa00/) as HTMLInputElement).value,
-  ).toBe("");
-  // The real "This device" line is still there, from this app's own key.
-  expect(screen.getByTestId("this-device").textContent).toContain(
-    "This device: aa11-bb22-0000",
-  );
-  expect(nameClashes({ mode: "log", devices: [], pending: [] }).size).toBe(0);
-});
-
-it("neither flags nor suggests a bare device type", () => {
-  const waiting = (nodeId: string, description: string): PendingDevice => ({
-    nodeId,
-    code: "",
-    firstSeen: 0,
-    lastSeen: 0,
-    refused: 0,
-    description,
-  });
-  expect(isDeviceType("Mac (Apple silicon) — macOS")).toBe(true);
-  expect(isDeviceType("linux pc")).toBe(true);
-  expect(isDeviceType("Computer")).toBe(true);
-  expect(isDeviceType("Mac (Intel) laptop")).toBe(false);
-  expect(isDeviceType("Kitchen Mac")).toBe(false);
-  const pending = [
-    waiting(PHONE, "Mac (Apple silicon) — macOS"),
-    waiting(LAPTOP, "Mac (Apple silicon) — macOS"),
-  ];
-  expect(
-    nameClashes({
-      mode: "log",
-      devices: [
-        {
-          nodeId: `ee55${"0".repeat(60)}`,
-          code: "",
-          label: "Mac (Apple silicon) — macOS",
-          added: null,
-          lastSeen: null,
-        },
-      ],
-      pending,
-    }).size,
-  ).toBe(0);
-  expect(suggestedName(pending[0] as PendingDevice)).toBe("");
-  expect(suggestedName(waiting(PHONE, "Kitchen Mac"))).toBe("Kitchen Mac");
 });
 
 it("says a timeout or a lost connection in plain words", () => {
@@ -718,4 +244,218 @@ it("cuts runs of combining marks and keeps the wording plain", () => {
   expect(modeLine("log")).toContain(
     "until you switch to approved devices only",
   );
+});
+const GATEWAY = `9a8b7c6d${"3".repeat(56)}`;
+
+function render0(
+  client: MachineClient,
+  props: Partial<Parameters<typeof MachineDevices>[0]> = {},
+) {
+  return render(
+    <MachineDevices
+      machineId="m1"
+      machineName="Test box"
+      client={client}
+      online
+      supported
+      section={Section}
+      {...props}
+    />,
+  );
+}
+
+it("lists your devices only: no waiting list, rename and remove in reach", async () => {
+  const { call, client } = fakeClient(listing());
+  render0(client);
+  expect(await screen.findByText("Trial: everyone still gets in")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Your devices" })).toBeTruthy();
+  // The waiting phone knocked but isn't shown: only the journal has it.
+  expect(screen.queryByText(/cc33-dd44-1111/)).toBeNull();
+  expect(screen.queryByText(/Waiting for approval/)).toBeNull();
+  const row = screen.getByTestId("approved-device");
+  expect(row.textContent).toContain("Laptop");
+  expect(row.textContent).toContain("ee55-ff66-2222");
+  expect(row.textContent).toContain("used 2 minutes ago");
+
+  fireEvent.click(screen.getByRole("button", { name: "Rename Laptop" }));
+  fireEvent.change(screen.getByLabelText("New name for Laptop"), {
+    target: { value: " Work laptop " },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith(
+      "gateway.devices.rename",
+      { device: LAPTOP, label: "Work laptop" },
+      { machineId: "m1" },
+    ),
+  );
+});
+
+it("removes after a confirmation, and shows a host error", async () => {
+  const { call, client } = fakeClient(listing({ pending: [] }));
+  render0(client);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Laptop" }));
+  expect(
+    screen.getByText(/Remove Laptop\? It can't use the private link/),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith(
+      "gateway.devices.remove",
+      { device: LAPTOP },
+      { machineId: "m1" },
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.queryByTestId("approved-device")).toBeNull(),
+  );
+  expect(screen.getByTestId("devices-empty").textContent).toContain(
+    "No devices yet",
+  );
+
+  call.mockImplementationOnce(async () => {
+    throw new Error("A device name can't contain #");
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add this device…" }));
+  fireEvent.change(screen.getByLabelText("Name for this device"), {
+    target: { value: "a#b" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "A device name can't contain #",
+  );
+});
+
+it("offers to add this device, then marks it in the list", async () => {
+  const { call, client } = fakeClient(
+    listing({ gateway: { mode: "off" }, pending: [] }),
+  );
+  render0(client);
+  expect((await screen.findByTestId("this-device")).textContent).toContain(
+    "aa11-bb22-0000",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add this device…" }));
+  expect(
+    (screen.getByLabelText("Name for this device") as HTMLInputElement).value,
+  ).toBe("This device");
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith(
+      "gateway.devices.approve",
+      { device: THIS, label: "This device" },
+      { machineId: "m1" },
+    ),
+  );
+  await waitFor(() => expect(screen.queryByTestId("this-device")).toBeNull());
+  const mine = screen
+    .getAllByTestId("approved-device")
+    .find((row) => row.textContent?.includes("aa11-bb22-0000"));
+  expect(mine?.textContent).toContain("This device");
+});
+
+it("shows why the first read failed, with a retry, instead of hiding", async () => {
+  let fail = true;
+  const call = vi.fn(async () => {
+    if (fail)
+      throw new Error(
+        'Method "gateway.devices.list" is only for this machine\'s owner',
+      );
+    return listing();
+  });
+  render0({ call } as MachineClient);
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Couldn't load the devices. Method \"gateway.devices.list\" is only for this machine's owner",
+  );
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("approved-device")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps the list when the machine goes offline, without actions", async () => {
+  const { call, client } = fakeClient(listing());
+  const { rerender } = render0(client, { pairing: true });
+  await screen.findByTestId("approved-device");
+  rerender(
+    <MachineDevices
+      machineId="m1"
+      machineName="Test box"
+      client={client}
+      online={false}
+      supported
+      pairing
+      section={Section}
+    />,
+  );
+  expect(screen.getByTestId("devices-stale").textContent).toMatch(
+    /Can't reach this machine/,
+  );
+  expect(screen.getByTestId("approved-device")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /Rename|Remove|Add/ }),
+  ).toBeNull();
+  const calls = call.mock.calls.length;
+  await act(async () => {});
+  expect(call.mock.calls.length).toBe(calls);
+});
+
+it("keeps the last list and an open form when a refresh fails", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { call, client } = fakeClient(listing());
+    render0(client);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Rename Laptop" }),
+    );
+    fireEvent.change(screen.getByLabelText("New name for Laptop"), {
+      target: { value: "Desk" },
+    });
+    call.mockImplementationOnce(async () => {
+      throw new Error("connection lost");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    const stale = screen.getByTestId("devices-stale");
+    expect(stale.textContent).toBe(
+      "Couldn't refresh: Lost the connection to Test box. Showing the last list.",
+    );
+    expect(stale.getAttribute("title")).toBe("connection lost");
+    expect(
+      (screen.getByLabelText("New name for Laptop") as HTMLInputElement).value,
+    ).toBe("Desk");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.queryByTestId("devices-stale")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("says how to pair when the list is empty, or to update an older host", async () => {
+  const empty = listing({
+    gateway: { mode: "enforce", nodeId: GATEWAY },
+    devices: [],
+    pending: [],
+  });
+  const { rerender } = render0(fakeClient(empty).client, { pairing: true });
+  expect((await screen.findByTestId("devices-empty")).textContent).toBe(
+    "No devices yet. Pair one with a QR code or a link.",
+  );
+  expect(screen.getByRole("button", { name: "Add a device" })).toBeTruthy();
+  rerender(
+    <MachineDevices
+      machineId="m2"
+      machineName="Old box"
+      client={fakeClient(empty).client}
+      online
+      supported
+      section={Section}
+    />,
+  );
+  expect((await screen.findByTestId("devices-empty")).textContent).toMatch(
+    /Update buzz-host on this machine/,
+  );
+  expect(screen.queryByRole("button", { name: "Add a device" })).toBeNull();
 });

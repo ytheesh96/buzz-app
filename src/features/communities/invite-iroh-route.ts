@@ -117,7 +117,7 @@ export async function saveIrohRoute(
 
 /** The node id of the iroh route saved for `community`, lowercase;
  * `undefined` when there is none or it can't be read. */
-async function savedIrohNodeId(community: string) {
+export async function savedIrohNodeId(community: string) {
   try {
     const route = await invoke<{ type?: unknown; nodeId?: unknown } | null>(
       "relay_iroh_route",
@@ -180,6 +180,22 @@ async function acceptJoinIrohRoute(
   if (result !== "waiting" && offered.get(host)?.addr === endpointAddr)
     offered.delete(host);
   return result !== "refused";
+}
+
+/**
+ * Saves the route of a pairing link once the gateway's owner confirmed this
+ * device (device-pairing.ts): the person opened a link the owner made for
+ * them and both saw the same code, so nothing more is asked. Like a confirmed
+ * first-join route, it waits until native code knows the community is saved.
+ */
+export async function acceptPairedIrohRoute(
+  community: string,
+  endpointAddr: string,
+): Promise<boolean> {
+  const relay = relayOf(community);
+  const addr = readIrohEndpointAddr(endpointAddr);
+  if (!relay || !isTauri() || !addr) return false;
+  return acceptJoinIrohRoute(relay.url, relay.host, addr);
 }
 
 /** Whether two community IDs or URLs name the same relay. */

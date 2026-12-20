@@ -1,6 +1,8 @@
-// The Machines page's Devices list: devices approved to use a machine's iroh
-// gateway (the private link to the community relay it runs), and the ones
-// waiting for approval. buzz-host's owner-only `gateway.devices.*` RPCs back
+// The Machines page's Your devices list: devices approved to use a machine's
+// iroh gateway (the private link to the community relay it runs). New ones
+// are added by pairing (machine-pairing.ts); the host still reports devices
+// that knocked without being added, which the list doesn't show. buzz-host's
+// owner-only `gateway.devices.*` RPCs back
 // it (the same as `buzz-host devices` at a shell). Only shown for hosts that
 // advertise `capabilities.gatewayDevices`; a failed read shows an error.
 import { useCallback, useEffect, useState } from "react";
@@ -40,6 +42,8 @@ export type PendingDevice = Readonly<{
 
 export type GatewayDevices = Readonly<{
   mode: GatewayMode;
+  /** The gateway's own node id while it runs (to find the community it serves). */
+  gatewayNodeId?: string;
   devices: readonly ApprovedDevice[];
   pending: readonly PendingDevice[];
 }>;
@@ -95,76 +99,6 @@ const fold = (text: string) =>
 const claimsThisDevice = (description: string) =>
   fold(description).includes("this device");
 
-/**
- * The kinds of computer this app says it is (`device_kind` in the app's
- * relay_route.rs): its hello says "<kind>" or "<kind> — <system>".
- */
-const DEVICE_KINDS = [
-  "Mac (Apple silicon)",
-  "Mac (Intel)",
-  "Windows PC",
-  "Linux PC",
-  "Computer",
-].map(fold);
-
-/**
- * Whether a description is just one of this app's own type-and-system
- * strings ("Mac (Apple silicon) — macOS"). Many devices say the same, so
- * it is neither a clash nor a name worth suggesting.
- */
-export const isDeviceType = (description: string) => {
-  const text = fold(description);
-  return DEVICE_KINDS.some(
-    (kind) => text === kind || text.startsWith(`${kind} — `),
-  );
-};
-
-/**
- * Waiting devices whose description copies a name the owner might trust:
- * an approved device's name ("approved") or another waiting device's
- * description ("waiting"). Such a name is flagged and not suggested. A
- * bare device type (`isDeviceType`) is never flagged: identical ones are
- * expected, and it is never suggested either.
- */
-export function nameClashes(
-  state: GatewayDevices,
-): Map<string, "approved" | "waiting"> {
-  const approved = new Set(
-    state.devices.map((d) => fold(d.label)).filter(Boolean),
-  );
-  const counts = new Map<string, number>();
-  const named = state.pending.filter(
-    (p) => p.description && !isDeviceType(p.description),
-  );
-  for (const p of named)
-    if (p.description) {
-      const key = fold(p.description);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-  const clashes = new Map<string, "approved" | "waiting">();
-  for (const p of named) {
-    if (!p.description) continue;
-    const key = fold(p.description);
-    if (approved.has(key)) clashes.set(p.nodeId, "approved");
-    else if ((counts.get(key) ?? 0) > 1) clashes.set(p.nodeId, "waiting");
-  }
-  return clashes;
-}
-
-/**
- * The name an Approve form starts with: what the device said, as a valid
- * name; nothing for a bare device type, so the owner types a real name.
- */
-export function suggestedName(device: PendingDevice): string {
-  const said = device.description ?? "";
-  if (isDeviceType(said)) return "";
-  return [...said.replaceAll("#", " ")]
-    .slice(0, MAX_DEVICE_NAME)
-    .join("")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 const seconds = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.floor(value)
@@ -184,8 +118,12 @@ export function parseGatewayDevices(raw: unknown): GatewayDevices | undefined {
         ? [entry]
         : [];
     });
+  const gatewayNodeId = record(r.gateway)?.nodeId;
   return {
     mode: mode as GatewayMode,
+    ...(typeof gatewayNodeId === "string" && NODE_ID.test(gatewayNodeId)
+      ? { gatewayNodeId }
+      : {}),
     devices: list(r.devices).map((d) => ({
       nodeId: d.nodeId as string,
       code: deviceCode(d.nodeId as string),
@@ -236,7 +174,7 @@ export function modeLine(mode: GatewayMode): string {
     case "enforce":
       return "Only approved devices can use this machine's private link.";
     case "log":
-      return "Devices that aren't approved are listed below. They still get in until you switch to approved devices only.";
+      return "Devices you haven't added still get in until you switch to approved devices only.";
     case "off":
       return "The private link lets in any device that has its address. Approvals take effect once the owner turns the list on.";
     case "not-installed":
@@ -268,14 +206,6 @@ export type DeviceActions = Readonly<{
   remove(device: string): Promise<void>;
   rename(device: string, label: string): Promise<void>;
 }>;
-
-/** Pending devices whose displayed code another pending device also shows. */
-export function sharedCodes(pending: readonly PendingDevice[]): Set<string> {
-  const seen = new Set<string>();
-  const shared = new Set<string>();
-  for (const p of pending) (seen.has(p.code) ? shared : seen).add(p.code);
-  return shared;
-}
 
 /**
  * The machine's devices, re-read every few seconds while `enabled` (the host

@@ -497,6 +497,33 @@ impl Routes {
             .cloned()
     }
 
+    /// The 6 digits this device shows while pairing with the gateway at
+    /// `endpoint_addr` (from a pairing link), from this install's own key.
+    async fn pair_code(&self, endpoint_addr: &str, secret: &str) -> Result<String, String> {
+        let addr =
+            iroh_tunnel::validate_endpoint_addr(endpoint_addr, &iroh_tunnel::relay_policy()?)?;
+        let secret = iroh_tunnel::pair_secret(secret)?;
+        let endpoint = self.endpoint().await?;
+        Ok(iroh_tunnel::pair_code(&secret, &addr.id, &endpoint.id()))
+    }
+
+    /// Pairs this install with the gateway at `endpoint_addr` and waits for its
+    /// owner to confirm the code. The request carries this device's hello
+    /// (type and system, never its name).
+    async fn pair(&self, endpoint_addr: &str, secret: &str) -> Result<(), String> {
+        let addr =
+            iroh_tunnel::validate_endpoint_addr(endpoint_addr, &iroh_tunnel::relay_policy()?)?;
+        let secret = iroh_tunnel::pair_secret(secret)?;
+        let endpoint = self.endpoint().await?;
+        let version = self.app_version.lock().unwrap().clone().unwrap_or_default();
+        let hello = device_hello(device_kind(), os_label(), &version);
+        let result = iroh_tunnel::pair_with_gateway(&endpoint, addr, &secret, &hello).await;
+        if let Err(error) = &result {
+            eprintln!("{LOG} pairing with the gateway ended: {error}");
+        }
+        result
+    }
+
     /// This install's iroh key, loaded (or created) from `key_file` and then
     /// kept. `None` before the path is set or while loading fails; the next
     /// use tries again (until the endpoint is bound, which then fixes the id
@@ -1050,6 +1077,24 @@ pub(crate) fn relay_iroh_device_id() -> Option<String> {
     Routes::global()
         .device_key()
         .map(|key| key.public().to_string())
+}
+
+/// The 6 digits to show while pairing with a gateway (`endpoint_addr` and
+/// `secret` come from the pairing link); the owner's screen shows the same.
+#[tauri::command]
+pub(crate) async fn relay_iroh_pair_code(
+    endpoint_addr: String,
+    secret: String,
+) -> Result<String, String> {
+    Routes::global().pair_code(&endpoint_addr, &secret).await
+}
+
+/// Pairs this device with a gateway and resolves once its owner confirmed
+/// the code (up to the link's 10 minutes). Errors are the gateway's reason
+/// (`expired`, `used`, `cancelled`, `wrong`, `busy`) or a connection error.
+#[tauri::command]
+pub(crate) async fn relay_iroh_pair(endpoint_addr: String, secret: String) -> Result<(), String> {
+    Routes::global().pair(&endpoint_addr, &secret).await
 }
 
 /// Sets the community's iroh route (a gateway's base64url `EndpointAddr`), or

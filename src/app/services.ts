@@ -63,6 +63,7 @@ import {
   offerInviteIrohRoute,
   sameRelay,
 } from "../features/communities/invite-iroh-route";
+import { takeDevicePairing } from "../features/communities/device-pairing";
 import {
   joinBeneath,
   withoutJoin,
@@ -449,8 +450,15 @@ export function createServices() {
   const rejectedLinks = createRejectedLinks();
   const deepLinks = {
     ...navigationHost,
-    invite: invites.open,
-    firstRun: invites.firstRun,
+    // A pairing link (Machines → Add a device) pairs this device with the
+    // machine's private link first; the join goes on as for any invite.
+    invite: (invite: JoinRequest, viewer: string) =>
+      invites.open(takeDevicePairing(invite), viewer),
+    firstRun: {
+      ...invites.firstRun,
+      offer: (invite: JoinRequest) =>
+        invites.firstRun.offer(takeDevicePairing(invite)),
+    },
     authorize: externalApps.open,
     rejected: rejectedLinks.reject,
     accepted: () => rejectedLinks.clear(),
