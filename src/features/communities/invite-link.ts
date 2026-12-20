@@ -11,6 +11,10 @@ export type InviteLink = Readonly<{
    * names (`pair`, 32 bytes base64url; only with `iroh`). The owner made the
    * link on a device of theirs and confirms a code both screens show. */
   pair?: string;
+  /** `bind=invite` (only with `pair`): the pairing belongs to this invite.
+   * The app pairs on its own once the person has joined, signing with the
+   * key that joined; there are no digits. */
+  bind?: "invite";
 }>;
 
 const PAIR_SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -59,12 +63,17 @@ export function parseInviteLink(input: string): InviteLink | null {
       route && pair.length === 1 && PAIR_SECRET.test(pair[0] ?? "")
         ? pair[0]
         : undefined;
+    const bind =
+      secret && url.searchParams.getAll("bind").join() === "invite"
+        ? ("invite" as const)
+        : undefined;
     return route
       ? {
           community,
           code: codes[0],
           iroh: route,
           ...(secret ? { pair: secret } : {}),
+          ...(bind ? { bind } : {}),
         }
       : { community, code: codes[0] };
   } catch {

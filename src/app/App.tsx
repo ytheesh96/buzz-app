@@ -26,6 +26,10 @@ import { isTauri } from "@tauri-apps/api/core";
 import { PairingPrompt } from "../features/credential-pairing/PairingPrompt";
 import { IrohRouteConfirm } from "../features/communities/IrohRouteConfirm";
 import { DevicePairingPrompt } from "../features/communities/DevicePairingPrompt";
+import {
+  PersonPairingListener,
+  PersonPairingPrompt,
+} from "../features/communities/PersonPairingPrompt";
 import { Dialog } from "../shared/design-system/ui/Dialog";
 import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
@@ -115,6 +119,7 @@ export function App({ services }: { services: AppServices }) {
       >
         <LaunchWindowControls />
         {isTauri() && <DevicePairingPrompt />}
+        {isTauri() && <PersonPairingPrompt />}
         {services.identity ? (
           <Welcome
             identity={services.identity}
@@ -1080,6 +1085,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             onOpenSettings={() => openSettingsSection("notifications")}
           />
           <ShellNotices notices={services.notices} plugins={plugins} />
+          {isTauri() && <PersonPairingListener relay={services.relay} />}
           <MediaMenuDownloadNotice />
           <CreationReview agents={services.agents} />
           <UpdateReview agents={services.agents} />

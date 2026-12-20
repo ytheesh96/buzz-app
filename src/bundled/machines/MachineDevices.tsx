@@ -5,19 +5,17 @@
 // being added are only in the gateway's journal, not here.
 import {
   type ComponentType,
-  Fragment,
   type ReactNode,
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import {
-  deviceCode,
-  useDeviceNodeId,
-} from "../../features/communities/connection-path";
+import { useDeviceNodeId } from "../../features/communities/connection-path";
 import { communityDestination } from "../../features/communities/destination";
+import type { RelaySession } from "../../features/relay/session";
 import { savedIrohNodeId } from "../../features/communities/invite-iroh-route";
 import type { CommunityReader } from "../../features/communities/service";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -25,27 +23,46 @@ import { useCopyFeedback } from "../../shared/CopyFeedback";
 import {
   CheckIcon,
   CopyIcon,
-  PencilSimpleIcon,
-  PlusIcon,
-  TrashIcon,
+  DeviceMobileIcon,
+  DotsThreeIcon,
+  LaptopIcon,
+  MonitorIcon,
 } from "../../shared/design-system/icons";
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
-import { Badge } from "../../shared/design-system/ui/Badge";
+import { useProfiles } from "../agents/AgentShareAccess";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
+  MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
+import {
   type ApprovedDevice,
+  accessSentence,
   type DeviceActions,
+  deviceKind,
+  devicesByPerson,
   MAX_DEVICE_NAME,
-  modeLabel,
-  modeLine,
   readFailure,
   showDevices,
   useGatewayDevices,
 } from "./machine-devices";
 import { type MachineClient, useMachineServices } from "./machine-services";
-import { AddDevice, type PairingCommunity } from "./MachinePairing";
+import {
+  AddDevice,
+  type PairingCommunity,
+  type PersonTarget,
+  SendPairing,
+} from "./MachinePairing";
+import {
+  type PersonPairingRow,
+  personPairingLine,
+  usePersonPairings,
+} from "./person-pairing-send";
 import styles from "./MachinesMap.module.css";
 
 type SectionComponent = ComponentType<{ title: string; children: ReactNode }>;
@@ -53,12 +70,13 @@ type SectionComponent = ComponentType<{ title: string; children: ReactNode }>;
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-/** A device code; the full node id on hover and from its copy button. */
+/** A device code, revealed from the row's menu, with a copy button. */
 function DeviceCode({ code, nodeId }: { code: string; nodeId: string }) {
   const { copied, copy, status } = useCopyFeedback({ reportsRefusal: true });
   return (
-    <span className="inline-flex items-center gap-1 align-middle">
-      <span className="font-mono" title={nodeId}>
+    <span className="inline-flex items-center gap-1 text-caption text-subtle">
+      {"Code "}
+      <span className="font-mono text-primary" title={nodeId}>
         {code}
       </span>
       <IconButton
@@ -79,22 +97,69 @@ function DeviceCode({ code, nodeId }: { code: string; nodeId: string }) {
   );
 }
 
-/** ` · a · b` after a device code; each part wraps as a whole. */
-function Details({ items, title }: { items: string[]; title?: string }) {
+const KIND_ICONS = {
+  phone: DeviceMobileIcon,
+  laptop: LaptopIcon,
+  desktop: MonitorIcon,
+};
+
+/** A laptop, phone or desktop icon, guessed from the device's name. */
+function DeviceIcon({ label }: { label: string }) {
+  const Icon = KIND_ICONS[deviceKind(label)];
   return (
-    <span {...(title ? { title } : {})}>
-      {items.map((item) => (
-        <Fragment key={item}>
-          {" "}
-          <span className="whitespace-nowrap">{`· ${item}`}</span>
-        </Fragment>
-      ))}
+    <span className={styles.deviceIcon}>
+      <Icon size={16} aria-hidden="true" />
     </span>
   );
 }
 
-/** "This device": computed here from this app's own key, never from the host. */
-const ThisDeviceBadge = () => <Badge tone="success">This device</Badge>;
+/** Icon, bold name and a grey second line; `end` sits on the right. */
+function DeviceLine({
+  icon,
+  name,
+  muted = false,
+  wrap = false,
+  thisDevice = false,
+  detail,
+  end,
+}: {
+  icon: ReactNode;
+  name: string;
+  muted?: boolean;
+  /** Wrap a long name instead of cutting it off. */
+  wrap?: boolean;
+  thisDevice?: boolean;
+  detail?: ReactNode;
+  end?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      {icon}
+      <span className="grid min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-1">
+          <span
+            className={`min-w-0 text-body-sm ${wrap ? "" : "truncate"} ${muted ? "text-subtle" : "font-semibold"}`}
+            title={name}
+          >
+            {name}
+          </span>
+          {/* Computed here from this app's own key, never from the host. */}
+          {thisDevice && (
+            <span className={`${styles.tag} text-caption font-medium`}>
+              This device
+            </span>
+          )}
+        </span>
+        {detail && (
+          <span className="min-w-0 truncate text-caption text-subtle">
+            {detail}
+          </span>
+        )}
+      </span>
+      {end}
+    </div>
+  );
+}
 
 /** A visibly labeled name field with a confirm and a cancel button. */
 function NameForm({
@@ -175,58 +240,56 @@ function ApprovedRow({
   actions: DeviceActions | undefined;
 }) {
   const [mode, setMode] = useState<"idle" | "rename" | "remove">("idle");
+  const [showCode, setShowCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const name = device.label || "Unnamed device";
-  const details = [
-    device.lastSeen
-      ? `used ${relativeTimestamp(device.lastSeen)}`
-      : "not used yet",
-  ];
-  return (
-    <li
-      className="grid min-w-0 gap-1 text-caption"
-      data-testid="approved-device"
-    >
-      {/* Name and actions share the first line; the code and details get the
-          full width below, so nothing wraps or overflows at the inspector's
-          304 px. */}
-      <div className="flex min-w-0 items-center gap-1">
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            className={`min-w-0 truncate ${device.label ? "" : "text-subtle"}`}
-            title={name}
-          >
-            {name}
-          </span>
-          {thisDevice && <ThisDeviceBadge />}
-        </span>
-        {actions && mode === "idle" && (
-          <span className="flex shrink-0 items-center">
-            <IconButton
-              size="xs"
-              variant="ghost"
-              aria-label={`Rename ${name}`}
-              icon={<PencilSimpleIcon size={14} aria-hidden="true" />}
-              onClick={() => setMode("rename")}
-            />
-            <IconButton
-              size="xs"
-              variant="ghost"
-              aria-label={`Remove ${name}`}
-              icon={<TrashIcon size={14} aria-hidden="true" />}
-              onClick={() => setMode("remove")}
-            />
-          </span>
+  const menu = (
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            size="xs"
+            variant="ghost"
+            aria-label={`Actions for ${name}`}
+            icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+          />
+        }
+      />
+      <MenuPopup align="end">
+        {actions && (
+          <MenuItem onClick={() => setMode("rename")}>Rename</MenuItem>
         )}
-      </div>
-      <span className="whitespace-nowrap text-subtle">
-        <DeviceCode code={device.code} nodeId={device.nodeId} />
-        <Details
-          items={details}
-          {...(device.added ? { title: `Added ${device.added}` } : {})}
-        />
-      </span>
+        <MenuItem onClick={() => setShowCode((shown) => !shown)}>
+          {showCode ? "Hide code" : "Show code"}
+        </MenuItem>
+        {actions && (
+          <MenuItem tone="danger" onClick={() => setMode("remove")}>
+            Remove
+          </MenuItem>
+        )}
+      </MenuPopup>
+    </MenuRoot>
+  );
+  return (
+    <li className={styles.deviceRow} data-testid="approved-device">
+      <DeviceLine
+        icon={<DeviceIcon label={device.label} />}
+        name={name}
+        muted={!device.label}
+        thisDevice={thisDevice}
+        detail={
+          device.lastSeen
+            ? `used ${relativeTimestamp(device.lastSeen)}`
+            : "not used yet"
+        }
+        end={mode === "idle" && menu}
+      />
+      {showCode && (
+        <span className="pl-9">
+          <DeviceCode code={device.code} nodeId={device.nodeId} />
+        </span>
+      )}
       {actions && mode === "rename" && (
         <NameForm
           label={`New name for ${name}`}
@@ -239,7 +302,7 @@ function ApprovedRow({
       {actions && mode === "remove" && (
         <div className="grid gap-1">
           <p className="m-0 text-caption">
-            {`Remove ${name}? It can't use the private link anymore${thisDevice ? ", including this device" : ""}. It stays a member of the community.`}
+            {`Remove ${name}? It won't be able to connect anymore${thisDevice ? ", including this device" : ""}. Its owner stays in the community.`}
           </p>
           <div className="flex gap-2">
             <Button
@@ -273,9 +336,9 @@ function ApprovedRow({
 }
 
 /**
- * This device, when it isn't in the list: its code (from this app's own key,
- * never from the host) and an Add button, so the owner can add the device
- * they're using without pairing it with itself.
+ * This device, when it isn't in the list (its id comes from this app's own
+ * key, never from the host), with an Add link so the owner can add the
+ * device they're using without pairing it with itself.
  */
 function ThisDevice({
   nodeId,
@@ -286,25 +349,26 @@ function ThisDevice({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="grid min-w-0 gap-1 text-caption" data-testid="this-device">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1">
-          {"This device isn't in the list: "}
-          <span className="whitespace-nowrap">
-            <DeviceCode code={deviceCode(nodeId)} nodeId={nodeId} />
-          </span>
-        </span>
-        {actions && !open && (
-          <Button
-            size="sm"
-            variant="subtle"
-            aria-label="Add this device…"
-            onClick={() => setOpen(true)}
-          >
-            Add…
-          </Button>
-        )}
-      </div>
+    <li className={styles.deviceRow} data-testid="this-device">
+      <DeviceLine
+        icon={<DeviceIcon label="" />}
+        name="This device"
+        muted
+        detail="Not added yet"
+        end={
+          actions &&
+          !open && (
+            <Button
+              size="caption"
+              variant="link"
+              aria-label="Add this device…"
+              onClick={() => setOpen(true)}
+            >
+              Add
+            </Button>
+          )
+        }
+      />
       {actions && open && (
         <NameForm
           label="Name for this device"
@@ -314,7 +378,7 @@ function ThisDevice({
           onCancel={() => setOpen(false)}
         />
       )}
-    </div>
+    </li>
   );
 }
 
@@ -359,6 +423,118 @@ function usePairingCommunities(
 
 const noSubscribe = () => () => undefined;
 
+/** The open session of `community`, for "Send to a person". */
+export function personTargetOf(
+  reader: CommunityReader | undefined,
+  community: string,
+): PersonTarget | undefined {
+  const viewer = reader?.snapshot().viewer;
+  if (!reader || !viewer) return undefined;
+  let communityOrigin: string;
+  try {
+    communityOrigin = communityDestination(community).url;
+  } catch {
+    return undefined;
+  }
+  const retained = reader.retained({ viewer, communityOrigin });
+  if (retained?.status !== "ready" || retained.viewer !== viewer)
+    return undefined;
+  return { session: retained.session, community: communityOrigin, viewer };
+}
+
+/** An offer sent to a person: "Waiting for Alex to accept" and a Cancel link. */
+function PersonRow({
+  row,
+  name,
+  onCancel,
+}: {
+  row: PersonPairingRow;
+  name: string;
+  onCancel?: (() => Promise<void>) | undefined;
+}) {
+  const [busy, setBusy] = useState(false);
+  const open = row.state === "waiting" || row.state === "claimed";
+  return (
+    <li
+      className={styles.deviceRow}
+      data-waiting=""
+      data-testid="person-pairing-row"
+    >
+      <DeviceLine
+        icon={<DeviceIcon label="phone" />}
+        name={
+          open ? `Waiting for ${name} to accept` : personPairingLine(row, name)
+        }
+        muted
+        wrap
+        end={
+          open &&
+          onCancel && (
+            <Button
+              size="caption"
+              variant="link"
+              loading={busy}
+              aria-label={`Cancel the offer to ${name}`}
+              onClick={() => {
+                setBusy(true);
+                onCancel().finally(() => setBusy(false));
+              }}
+            >
+              Cancel
+            </Button>
+          )
+        }
+      />
+    </li>
+  );
+}
+
+const shortKey = (pubkey: string) =>
+  abbreviatedPublicKey(pubkey) || `${pubkey.slice(0, 8)}…`;
+
+/** One person's card: their name above, their devices and offers inside. */
+function DeviceGroup({
+  heading,
+  label,
+  children,
+}: {
+  heading: string;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="mt-2 grid gap-1" data-testid="device-group">
+      <span className="truncate text-caption font-medium text-subtle">
+        {heading}
+      </span>
+      <ul className={styles.deviceCard} aria-label={label}>
+        {children}
+      </ul>
+    </div>
+  );
+}
+
+/** A person's card, named from their profile (the host only knows their key). */
+function ProfileGroup({
+  session,
+  person,
+  fallback,
+  children,
+}: {
+  session: RelaySession;
+  person: string;
+  fallback: string;
+  children: (name: string) => ReactNode;
+}) {
+  const profiles = useProfiles(session, [person]);
+  const name = profiles.get(person)?.name || fallback;
+  return (
+    <DeviceGroup heading={name} label={`${name}'s devices`}>
+      {children(name)}
+    </DeviceGroup>
+  );
+}
+
 /**
  * The owner's Your devices section for a machine whose buzz-host has the
  * devices list (`supported`). It stays once shown: while the machine is
@@ -373,6 +549,7 @@ export function MachineDevices({
   online,
   supported,
   pairing = false,
+  personPairing = false,
   section: Section,
 }: {
   machineId: string;
@@ -384,6 +561,8 @@ export function MachineDevices({
   supported: boolean;
   /** The host advertises `capabilities.gatewayPairing`: Add a device. */
   pairing?: boolean;
+  /** The host advertises `capabilities.gatewayPersonPairing`: Send to a person. */
+  personPairing?: boolean;
   section: SectionComponent;
 }) {
   const { state, error, reload, actions } = useGatewayDevices(
@@ -399,6 +578,17 @@ export function MachineDevices({
     state?.gatewayNodeId,
   );
   const [adding, setAdding] = useState(false);
+  const [sending, setSending] = useState(false);
+  const sendsToPeople =
+    personPairing && pairing && supported && online && !!client;
+  const people = usePersonPairings(machineId, client, sendsToPeople);
+  // A person's device confirmed by its signature joins the list.
+  const confirmed = people.rows.filter((r) => r.state === "confirmed").length;
+  const seenConfirmed = useRef(confirmed);
+  useEffect(() => {
+    if (confirmed > seenConfirmed.current) reload();
+    seenConfirmed.current = confirmed;
+  }, [confirmed, reload]);
   if (!supported) return null;
   if (!state) {
     if (!error || !online) return null;
@@ -424,27 +614,32 @@ export function MachineDevices({
     !!live &&
     (state.mode === "log" || state.mode === "enforce") &&
     !!state.gatewayNodeId;
-  const addButton = canPair && !adding && (
-    <div>
-      <Button
-        size="sm"
-        variant={state.devices.length === 0 ? "prominent" : "subtle"}
-        onClick={() => setAdding(true)}
-      >
-        <PlusIcon size={14} aria-hidden="true" />
-        Add a device
-      </Button>
-    </div>
-  );
+  // One card per person: the owner's devices ("You") first, then each
+  // person a device was sent to, with their open offers in the same card.
+  const offers = sendsToPeople
+    ? people.rows.filter((r) => r.state !== "confirmed")
+    : [];
+  const groups = devicesByPerson(state.devices).map((g) => ({
+    ...g,
+    offers: [] as PersonPairingRow[],
+  }));
+  for (const row of offers) {
+    const group = groups.find((g) => g.person === row.person);
+    if (group) group.offers.push(row);
+    else groups.push({ person: row.person, devices: [], offers: [row] });
+  }
+  // People's names come from their profiles in a community of this machine.
+  const profileSession = personTargetOf(
+    reader,
+    preferred ?? communities[0]?.id ?? "",
+  )?.session;
+  const showThisDevice =
+    !!thisNodeId && !listed && state.mode !== "not-installed";
+  const empty = state.devices.length === 0 && offers.length === 0;
   return (
     <Section title="Your devices">
-      {/* The inspector's label/value row (MachineInspector's Row). */}
-      <span className={`${styles.row} text-caption`}>
-        <span>Access</span>
-        <span>{modeLabel(state.mode)}</span>
-      </span>
       <p className="m-0 text-caption text-subtle" data-testid="devices-mode">
-        {modeLine(state.mode)}
+        {accessSentence(state.mode)}
       </p>
       {(error || !online) && (
         <p
@@ -457,30 +652,79 @@ export function MachineDevices({
             : `Couldn't refresh: ${readFailure(error, machineName)} Showing the last list.`}
         </p>
       )}
-      {state.devices.length === 0 ? (
+      {empty && (
         <p
           className="m-0 mt-2 text-caption text-subtle"
           data-testid="devices-empty"
         >
-          {canPair
-            ? "No devices yet. Pair one with a QR code or a link."
-            : pairing
-              ? "No devices yet."
-              : "No devices yet. Update buzz-host on this machine to pair devices with a QR code."}
+          {pairing
+            ? "No devices yet. Devices show up here when people open your invites."
+            : "No devices yet. Update buzz-host on this machine to pair devices with a QR code."}
         </p>
-      ) : (
-        <ul className="m-0 grid list-none gap-2 p-0">
-          {state.devices.map((device) => (
-            <ApprovedRow
-              key={device.nodeId}
-              device={device}
-              thisDevice={device.nodeId === thisNodeId}
-              actions={live}
-            />
-          ))}
-        </ul>
       )}
-      {addButton}
+      {groups.map((group) => {
+        const mine = group.person === "";
+        const rows = group.devices.length + group.offers.length;
+        if (!mine && rows === 0) return null;
+        if (mine && rows === 0 && !(showThisDevice && !empty)) return null;
+        const items = (
+          <>
+            {group.devices.map((device) => (
+              <ApprovedRow
+                key={device.nodeId}
+                device={device}
+                thisDevice={device.nodeId === thisNodeId}
+                actions={live}
+              />
+            ))}
+            {mine && showThisDevice && thisNodeId && (
+              <ThisDevice nodeId={thisNodeId} actions={live} />
+            )}
+          </>
+        );
+        const offerRows = (name: string) =>
+          group.offers.map((row) => (
+            <PersonRow
+              key={row.offer}
+              row={row}
+              name={name}
+              onCancel={live ? () => people.cancel(row.offer) : undefined}
+            />
+          ));
+        if (mine)
+          return (
+            <DeviceGroup key="" heading="You" label="Your devices">
+              {items}
+            </DeviceGroup>
+          );
+        const fallback =
+          group.offers.find((r) => r.personName)?.personName ??
+          shortKey(group.person);
+        return profileSession ? (
+          <ProfileGroup
+            key={group.person}
+            session={profileSession}
+            person={group.person}
+            fallback={fallback}
+          >
+            {(name) => (
+              <>
+                {items}
+                {offerRows(name)}
+              </>
+            )}
+          </ProfileGroup>
+        ) : (
+          <DeviceGroup
+            key={group.person}
+            heading={fallback}
+            label={`${fallback}'s devices`}
+          >
+            {items}
+            {offerRows(fallback)}
+          </DeviceGroup>
+        );
+      })}
       {canPair && adding && (
         <AddDevice
           machineId={machineId}
@@ -491,8 +735,47 @@ export function MachineDevices({
           onClose={() => setAdding(false)}
         />
       )}
-      {thisNodeId && !listed && state.mode !== "not-installed" && (
-        <ThisDevice nodeId={thisNodeId} actions={live} />
+      {canPair && sendsToPeople && sending && (
+        <SendPairing
+          machineId={machineId}
+          client={client}
+          communities={communities}
+          preferred={preferred}
+          person={(community) => personTargetOf(reader, community)}
+          onSent={people.refresh}
+          onClose={() => setSending(false)}
+        />
+      )}
+      {empty && showThisDevice && thisNodeId && (
+        <ul className={`${styles.deviceCard} mt-2`} aria-label="This device">
+          <ThisDevice nodeId={thisNodeId} actions={live} />
+        </ul>
+      )}
+      {/* Devices arrive with invites; this is for the owner's own new computers. */}
+      {canPair && !adding && !sending && (
+        <div className="-ml-1 mt-1 flex flex-wrap items-center gap-x-1 text-caption text-subtle">
+          <Button
+            size="inline"
+            variant="link"
+            aria-label="Add a device…"
+            onClick={() => setAdding(true)}
+          >
+            Add a device
+          </Button>
+          {sendsToPeople && (
+            <>
+              <span aria-hidden="true">·</span>
+              <Button
+                size="inline"
+                variant="link"
+                aria-label="Send to a person…"
+                onClick={() => setSending(true)}
+              >
+                Send to a person
+              </Button>
+            </>
+          )}
+        </div>
       )}
     </Section>
   );

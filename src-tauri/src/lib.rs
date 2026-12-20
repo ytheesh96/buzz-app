@@ -61,6 +61,7 @@ mod native_mcp;
 mod nsec_backup;
 mod nsec_backup_choice;
 mod nsec_backup_config;
+mod person_pairing;
 mod remote_machines;
 use nsec_backup::{
     nsec_backup_available, nsec_backup_confirmed, nsec_backup_retry, nsec_backup_session,
@@ -826,6 +827,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_route::relay_connection_path,
         relay_route::relay_iroh_device_id,
         relay_route::relay_iroh_pair,
+        relay_route::relay_iroh_pair_person,
+        person_pairing::person_pair_seal,
+        person_pairing::person_pair_open,
         local_buzz_host::local_buzz_host_status,
         local_buzz_host::local_buzz_host_up,
         local_buzz_host::local_buzz_host_down,

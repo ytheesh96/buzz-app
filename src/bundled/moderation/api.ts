@@ -7,6 +7,7 @@ import {
   pastedInviteError,
 } from "../../features/communities/invite-link";
 import type { Member, Role } from "../../features/communities/roster";
+import { inviteHooks } from "./invite-hooks";
 
 export {
   MEMBERSHIP_KIND,
@@ -76,21 +77,29 @@ export const mintInvite = (
           max_uses,
         }
       : { ttl_secs, max_uses },
-  );
+  ).then((invite) => inviteHooks()?.minted(community, invite) ?? invite);
 
 /** One page of the community's invites, newest first. */
 export const listInvites = (community: string, before?: string) =>
   communityRequest<InvitePage>(community, "invites", before ? { before } : {});
 
-export const revokeInvite = (
+export const revokeInvite = async (
   community: string,
   target: { id: string } | { code: string },
-) =>
-  communityRequest<{ id: string; revoked_at: number }>(
+) => {
+  const receipt = await communityRequest<{ id: string; revoked_at: number }>(
     community,
     "invite-revoke",
     target,
   );
+  // A pairing tied to the invite goes with it; say so when it couldn't yet.
+  const pairing = await inviteHooks()
+    ?.revoked(community, target)
+    .catch(() => ({ pairingLeftOpen: true as const }));
+  return pairing?.pairingLeftOpen
+    ? { ...receipt, pairingLeftOpen: true as const }
+    : receipt;
+};
 
 /** The code in a pasted link to this community, or why it can't be revoked here. */
 export function pastedInviteCode(

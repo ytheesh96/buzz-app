@@ -7,6 +7,7 @@ import {
 import type { JoinConsent } from "./FindCommunity";
 import type { createJoinJournal, PendingJoin } from "./join-journal";
 import type { JoinPolicy } from "./join-policy";
+import { inviteClaimed } from "./invite-pairing";
 import { profileDefault } from "./profile-default";
 import { profilesEqual } from "./ProfileFields";
 import type { Communities, Membership, PersonalProfile } from "./service";
@@ -97,9 +98,12 @@ export async function admitCommunity({
       "claim",
       { code: code.trim(), policy_receipt: receipt },
     ).catch((reason: unknown) => {
+      inviteClaimed(community, code, "failed");
       const known = claimRefusal(reason);
       throw known ? new Error(known) : reason;
     });
+    // An invite that pairs arms only on a fresh join with its own code.
+    inviteClaimed(community, code, claim.status);
     if (!["joined", "already_member"].includes(claim.status))
       throw new Error("Membership was not confirmed");
   }

@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { communityRequest, inspectProfile, publishProfile } from "./api";
 import { admitCommunity, CLAIM_REFUSALS, completeJoin } from "./join";
 import { createJoinJournal } from "./join-journal";
+import { inviteClaimed } from "./invite-pairing";
 import type { Communities, PersonalProfile } from "./service";
 
+vi.mock("./invite-pairing", () => ({ inviteClaimed: vi.fn() }));
 vi.mock("./api", () => ({
   communityRequest: vi.fn(),
   inspectProfile: vi.fn(),
@@ -91,6 +93,45 @@ it("journals the join before any remote effect, then accepts the policy, claims 
   });
   expect(admission).toEqual({ found: none, entry: entries()[0] });
   expect(entries()).toEqual([{ id: expect.any(String), community }]);
+});
+
+it("tells invite pairing how the claim of this code went", async () => {
+  await admitCommunity({
+    community,
+    code: " CODE ",
+    policy: null,
+    consent,
+    current: () => true,
+  });
+  expect(inviteClaimed).toHaveBeenLastCalledWith(community, " CODE ", "joined");
+  vi.mocked(communityRequest).mockResolvedValueOnce({
+    status: "already_member",
+  });
+  await admitCommunity({
+    community,
+    code: "CODE",
+    policy: null,
+    consent,
+    current: () => true,
+  });
+  expect(inviteClaimed).toHaveBeenLastCalledWith(
+    community,
+    "CODE",
+    "already_member",
+  );
+  vi.mocked(communityRequest).mockRejectedValueOnce(
+    new Error("invite_invalid"),
+  );
+  await expect(
+    admitCommunity({
+      community,
+      code: "CODE",
+      policy: null,
+      consent,
+      current: () => true,
+    }),
+  ).rejects.toThrow();
+  expect(inviteClaimed).toHaveBeenLastCalledWith(community, "CODE", "failed");
 });
 
 it("sends nothing when the journal record cannot be persisted", async () => {

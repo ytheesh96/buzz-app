@@ -417,6 +417,20 @@ if that desktop app is up and running.
     both): open it on the new device and choose **Pair**, check both screens
     show the same 6 digits, name the device and choose **Codes match**. The
     new device joins the community and uses the private link right away.
+    Add a device is for your own new devices. Other people rarely need
+    anything from you here: an invite link you make in **Community
+    settings** also pairs the device of whoever joins with it (when a
+    machine of yours runs the community's private link): right after they
+    join, Buzz asks them **Pair this device?** once. The pairing expires with
+    the invite, works once, only for someone who wasn't a member yet, and
+    revoking the invite cancels it (if your machine can't be reached then,
+    Buzz says so and keeps trying while it's open). For
+    someone already in the community, **Send to a person** picks the member:
+    they get a **Keep Buzz connected** popup in Buzz and choose **Allow** (no
+    link or digits; their device proves it's theirs with their key). The
+    offer lasts 24 hours, shows as "Waiting for <name>…" with **Cancel**
+    until then, and **Not now** keeps a small notice on their side until it
+    expires.
   - With a machine connected, the **Files** button in a conversation opens a
     tab beside its threads to browse and preview the machine's files. **Add
     folder…** and **Worktree location** offer **Browse

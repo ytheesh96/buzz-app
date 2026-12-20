@@ -46,6 +46,10 @@ export type RemoteMachineCapabilities = Readonly<{
   /** buzz-host lets its owner pair a new device by link / QR code over
    * `gateway.pair.*`. Older hosts omit it and don't have those methods. */
   gatewayPairing?: boolean;
+  /** buzz-host can bind a pairing offer to a community member
+   * (`gateway.pair.start` with `person`, confirmed by their signature) and
+   * lists those offers (`gateway.pair.list`). Older hosts omit it. */
+  gatewayPersonPairing?: boolean;
 }>;
 
 export type RemoteMachine = Readonly<{
@@ -309,13 +313,18 @@ function normalizeCapabilities(
     typeof item.gatewayDevices === "boolean" ? item.gatewayDevices : undefined;
   const gatewayPairing =
     typeof item.gatewayPairing === "boolean" ? item.gatewayPairing : undefined;
+  const gatewayPersonPairing =
+    typeof item.gatewayPersonPairing === "boolean"
+      ? item.gatewayPersonPairing
+      : undefined;
   if (
     desktop === undefined &&
     docker === undefined &&
     fs === undefined &&
     fsWrite === undefined &&
     gatewayDevices === undefined &&
-    gatewayPairing === undefined
+    gatewayPairing === undefined &&
+    gatewayPersonPairing === undefined
   )
     return undefined;
   return Object.freeze({
@@ -325,6 +334,7 @@ function normalizeCapabilities(
     ...(fsWrite !== undefined ? { fsWrite } : {}),
     ...(gatewayDevices !== undefined ? { gatewayDevices } : {}),
     ...(gatewayPairing !== undefined ? { gatewayPairing } : {}),
+    ...(gatewayPersonPairing !== undefined ? { gatewayPersonPairing } : {}),
   });
 }
 
