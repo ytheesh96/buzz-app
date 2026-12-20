@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { resolveCommunity } from "./destination";
 import { acceptPairedIrohRoute } from "./invite-iroh-route";
-import { holdInvitePairing } from "./invite-pairing";
+import { dropInvitePairing, holdInvitePairing } from "./invite-pairing";
 import type { InviteLink } from "./invite-link";
 
 /**
@@ -218,6 +218,8 @@ export function askInvitePairing(
  * Other links come back unchanged.
  */
 export function takeDevicePairing<T extends InviteLink>(invite: T): T {
+  // Any other link for this community replaces an invite pairing it held.
+  if (invite.bind !== "invite") dropInvitePairing(invite.community);
   if (!invite.pair || !invite.iroh || !isTauri()) return invite;
   // An invite's own pairing: kept aside until this account joins through it
   // (invite-pairing.ts), which asks before dialing.
@@ -227,8 +229,9 @@ export function takeDevicePairing<T extends InviteLink>(invite: T): T {
     // Still pairing (the prompt was hidden): show it again.
     hidden = false;
     set(active.state);
-  } else if (active || current?.phase === "pairing") {
-    // Another pairing is running: this link can be opened again after it.
+  } else if (active || inviteAsk || current?.phase === "pairing") {
+    // Another pairing is running, or the invite's pairing is being asked
+    // about: this link can be opened again after it.
   } else if (!started.has(secret)) {
     let host: string;
     try {

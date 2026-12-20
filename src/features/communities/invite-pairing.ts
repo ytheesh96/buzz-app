@@ -20,7 +20,8 @@ import { MEMBERSHIP_KIND, type RosterReader } from "./roster";
  * counts once the person joined through it: the join dialog's claim of this
  * link's code, in this session, must return "joined" (`inviteClaimed`). An
  * account that was already a member, a declined join or a failed claim drops
- * it. Then, unless this community's saved route already names the same
+ * it, and so do another link for that community and closing the join dialog
+ * (`dropInvitePairing`). Then, unless this community's saved route already names the same
  * gateway, the person is asked before anything is dialed. The device signs
  * the session with the key that joined; buzz-host reads the community's
  * member list from the relay itself and confirms only if it names that key
@@ -96,6 +97,16 @@ export function holdInvitePairing<T extends InviteLink>(invite: T): T {
       candidates.delete(candidates.keys().next().value as string);
   }
   return rest as T;
+}
+
+/**
+ * Forgets the candidate held for `community`: another link for it was opened,
+ * or the join dialog was closed without joining. A later join with the same
+ * code (say, through the plain invite link) then arms nothing.
+ */
+export function dropInvitePairing(community: string | undefined) {
+  const origin = community ? originOf(community) : undefined;
+  if (origin) candidates.delete(origin);
 }
 
 /**

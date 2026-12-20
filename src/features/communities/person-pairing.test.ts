@@ -89,7 +89,7 @@ it("uses the platform's device word", () => {
   );
 });
 
-it("ignores an offer from someone who doesn't run the community", async () => {
+it("ignores an offer from anyone but the community's owner", async () => {
   const deps = setup();
   expect(await admitPersonPairing(incoming({ authorId: STRANGER }))).toBe(
     "ignored:not-owner",
@@ -110,6 +110,11 @@ it("ignores an offer from someone who doesn't run the community", async () => {
   expect(await admitPersonPairing(incoming({ authorId: MEMBER }))).toBe(
     "ignored:not-owner",
   );
+  // Nor an admin's: only the owner moves the community's route.
+  expect(
+    await admitPersonPairing(incoming({ role: async () => "admin" as const })),
+  ).toBe("ignored:not-owner");
+  expect(deps.open).not.toHaveBeenCalled();
 });
 
 it("ignores offers that don't open, aren't for this person or community, or expired", async () => {

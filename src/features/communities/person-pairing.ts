@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { acceptPairedIrohRoute, sameRelay } from "./invite-iroh-route";
-import { managesCommunity, type Role } from "./roster";
+import type { Role } from "./roster";
 
 /**
  * "Send to a person": the owner of a machine's private link pairs a
@@ -10,9 +10,10 @@ import { managesCommunity, type Role } from "./roster";
  * The owner's app seals the offer to the member with NIP-44 v2 in native
  * code and posts only the ciphertext in their DM (`buzz-person-pair` fence):
  * Buzz DMs are relay channels the relay can read, so the secret never goes
- * there in plaintext. This app shows the popup only when the sender runs the
- * community (its owner or an admin) and native code could open the offer as
- * one sealed by that sender to this identity. Nothing is dialed before the
+ * there in plaintext. This app shows the popup only when the sender is the
+ * community's owner (not an admin: the popup names no machine, and the route
+ * it saves is the community's) and native code could open the offer as one
+ * sealed by that sender to this identity. Nothing is dialed before the
  * person taps Allow (the popup is the ask). Allow pairs without digits: the
  * device signs the session (offer id, both node ids, both nonces) with this
  * identity's Nostr key, buzz-host checks the signature against the person
@@ -255,7 +256,7 @@ export type AdmitResult =
 
 /**
  * Looks at one DM message. Shows the popup for a person offer sent by the
- * community's owner or an admin that native code opens as sealed by that
+ * community's owner that native code opens as sealed by that
  * sender to this identity, for this community and not expired. Everything
  * else is ignored without a word.
  */
@@ -274,7 +275,7 @@ export async function admitPersonPairing(
   } catch {
     role = undefined;
   }
-  if (!managesCommunity(role)) return "ignored:not-owner";
+  if (role !== "owner") return "ignored:not-owner";
   let offer: unknown;
   try {
     offer = await deps.open(sender, sealed);
