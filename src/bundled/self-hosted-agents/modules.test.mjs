@@ -1340,14 +1340,14 @@ test("manifests: stable IDs, display names, categories and tags for every split 
       "orchestrator/manifest.json",
       "local.buzz-host.orchestrator",
       "Orchestrator",
-      "agent-tools",
+      "agents",
       ["orchestration", "workers", "self-hosted"],
     ],
     [
       "viewport/manifest.json",
       "local.buzz-host.viewport",
       "Viewport",
-      "agent-tools",
+      "agents",
       ["desktop", "vnc", "self-hosted"],
     ],
   ];
