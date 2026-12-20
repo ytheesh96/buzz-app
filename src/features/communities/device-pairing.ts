@@ -22,7 +22,9 @@ import type { InviteLink } from "./invite-link";
  * any invite.
  */
 export type DevicePairing = Readonly<
-  | { phase: "ask"; host: string }
+  /** `invite`: asked for an invite that pairs (invite-pairing.ts), after the
+   * join; there are no digits to compare. */
+  | { phase: "ask"; host: string; invite?: true }
   | { phase: "pairing"; host: string; code?: string }
   | { phase: "approved"; host: string }
   | { phase: "failed"; host: string; reason: string }
@@ -45,6 +47,8 @@ type Active = {
 };
 let active: Active | undefined;
 let hidden = false;
+/** An invite pairing waiting for the person's answer (askInvitePairing). */
+let inviteAsk: { resolve(ok: boolean): void } | undefined;
 /** Secrets being asked about, paired or already paired: one link handed to
  * first run and then the app (or opened twice) asks and pairs once. A link
  * whose pairing failed or was declined can be opened again. */
@@ -71,6 +75,8 @@ export const devicePairing = Object.freeze({
 
 /** For tests: forget every pairing. */
 export function resetDevicePairing() {
+  inviteAsk?.resolve(false);
+  inviteAsk = undefined;
   started.clear();
   pending = undefined;
   active = undefined;
@@ -89,6 +95,13 @@ export function dismissDevicePairing() {
 /** The person doesn't want to pair: nothing is dialed, and opening the link
  * again asks again. */
 export function declineDevicePairing() {
+  if (inviteAsk) {
+    const ask = inviteAsk;
+    inviteAsk = undefined;
+    set(undefined);
+    ask.resolve(false);
+    return;
+  }
   if (pending) started.delete(pending.secret);
   pending = undefined;
   set(undefined);
@@ -96,6 +109,12 @@ export function declineDevicePairing() {
 
 /** The person agreed: dial the gateway and pair. */
 export function acceptDevicePairing() {
+  if (inviteAsk) {
+    const ask = inviteAsk;
+    inviteAsk = undefined;
+    ask.resolve(true);
+    return;
+  }
   const next = pending;
   pending = undefined;
   if (next) void pair(next);
@@ -147,17 +166,61 @@ async function pair({ community, endpointAddr, secret, host }: Pending) {
   }
 }
 
+/** How an invite pairing the person agreed to is shown: connecting, then
+ * the result. */
+export type InvitePairingProgress = Readonly<{
+  /** Paired; `asked`: the route change is asked about in its own dialog. */
+  done(asked?: boolean): void;
+  failed(error: unknown): void;
+}>;
+
+/**
+ * Asks whether to pair this device through the invite the person just joined
+ * with (invite-pairing.ts), before anything is dialed. Resolves `undefined`
+ * when they decline, or when another pairing is on screen (nothing is
+ * dialed then; the owner can still send them a pairing).
+ */
+export function askInvitePairing(
+  community: string,
+): Promise<InvitePairingProgress | undefined> {
+  let host: string;
+  try {
+    host = new URL(resolveCommunity(community).url).hostname;
+  } catch {
+    return Promise.resolve(undefined);
+  }
+  if (inviteAsk || pending || active || current)
+    return Promise.resolve(undefined);
+  return new Promise<boolean>((resolve) => {
+    inviteAsk = { resolve };
+    set({ phase: "ask", host, invite: true });
+  }).then((ok) => {
+    if (!ok) return undefined;
+    const state = { phase: "pairing", host } as const;
+    hidden = false;
+    set(state);
+    return {
+      done: (asked?: boolean) =>
+        asked ? set(undefined) : show({ phase: "approved", host }),
+      failed: (error: unknown) =>
+        show({ phase: "failed", host, reason: pairingFailure(error) }),
+    };
+  });
+}
+
 /**
  * For a link that carries a pairing secret: asks whether to pair (nothing is
  * dialed before the person agrees) and returns the invite without the route
  * and secret, so the join doesn't also ask about the route (pairing saves it
  * once the owner confirms). A link whose pairing belongs to its invite
- * (`bind=invite`) asks nothing: invite-pairing.ts pairs after the join.
+ * (`bind=invite`) asks nothing yet: invite-pairing.ts keeps it until the join
+ * dialog's claim of that code admits this account, then asks.
  * Other links come back unchanged.
  */
 export function takeDevicePairing<T extends InviteLink>(invite: T): T {
   if (!invite.pair || !invite.iroh || !isTauri()) return invite;
-  // An invite's own pairing: no question, it pairs once the person joined.
+  // An invite's own pairing: kept aside until this account joins through it
+  // (invite-pairing.ts), which asks before dialing.
   if (invite.bind === "invite") return holdInvitePairing(invite);
   const { pair: secret, iroh, ...rest } = invite;
   if (active?.secret === secret) {

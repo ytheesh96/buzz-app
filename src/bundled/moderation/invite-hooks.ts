@@ -8,11 +8,12 @@ export type InviteHooks = Readonly<{
   /** The invite to show instead (e.g. its link with a pairing). Must not
    * throw: on any trouble it returns `invite` unchanged. */
   minted(community: string, invite: Invite): Promise<Invite>;
-  /** After the relay revoked the invite. */
+  /** After the relay revoked the invite. `pairingLeftOpen`: a pairing tied
+   * to it couldn't be cancelled yet (it is retried). */
   revoked(
     community: string,
     target: { id: string } | { code: string },
-  ): Promise<void>;
+  ): Promise<{ pairingLeftOpen?: true }>;
 }>;
 
 let hooks: InviteHooks | undefined;

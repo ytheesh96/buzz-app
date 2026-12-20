@@ -109,10 +109,20 @@ export async function sendPairingToPerson(
   if (!HEX64.test(pubkey)) throw new Error("Choose a community member.");
   const call = (method: string, params: Record<string, unknown>) =>
     client.call(method, params, { machineId });
-  const started = parsePairingOffer(
-    await call("gateway.pair.start", { person: pubkey, name: person.name }),
-  );
+  const raw = await call("gateway.pair.start", {
+    person: pubkey,
+    name: person.name,
+  });
+  const started = parsePairingOffer(raw);
   if (!started) throw new Error("The machine didn't return a pairing offer.");
+  // A host that doesn't know person offers mints a plain one nobody confirms:
+  // withdraw it.
+  if ((raw as { person?: unknown } | null)?.person !== pubkey) {
+    await call("gateway.pair.cancel", { offer: started.offer }).catch(() => {});
+    throw new Error(
+      "This machine can't send a pairing to a person yet. Update it first.",
+    );
+  }
   try {
     const sealed = await deps.seal(pubkey, {
       t: "buzz-person-pair/1",

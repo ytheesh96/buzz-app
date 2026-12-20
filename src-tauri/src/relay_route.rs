@@ -1108,21 +1108,21 @@ pub(crate) async fn relay_iroh_pair(
 /// with this identity's Nostr key, and buzz-host confirms on a valid
 /// signature. Same errors as `relay_iroh_pair`.
 ///
-/// For an invite offer (the link this person joined with) `membership` is the
-/// relay-signed member list read after joining (JSON) and `name` the name
-/// they go by: the reveal also names this identity as the signer, and
-/// buzz-host confirms only if the list names it.
+/// For an invite offer (the link this person joined with) `invite` is true
+/// and `name` the name they go by: the reveal also names this identity as the
+/// signer, and buzz-host confirms only if the relay's current member list
+/// (which it reads itself) names it.
 #[tauri::command]
 pub(crate) async fn relay_iroh_pair_person(
     host: tauri::State<'_, crate::identity::IdentityHost>,
     endpoint_addr: String,
     secret: String,
-    membership: Option<String>,
+    invite: Option<bool>,
     name: Option<String>,
 ) -> Result<(), String> {
-    let invite = membership
-        .map(|m| crate::person_pairing::InviteProof::parse(&m, name))
-        .transpose()?;
+    let invite = invite
+        .unwrap_or(false)
+        .then(|| crate::person_pairing::InviteProof::new(name));
     let identity = host.inner().clone();
     let sign = move |challenge: [u8; 32]| {
         let identity = identity.clone();

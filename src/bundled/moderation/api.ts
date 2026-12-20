@@ -92,11 +92,13 @@ export const revokeInvite = async (
     "invite-revoke",
     target,
   );
-  // A pairing tied to the invite goes with it.
-  await inviteHooks()
+  // A pairing tied to the invite goes with it; say so when it couldn't yet.
+  const pairing = await inviteHooks()
     ?.revoked(community, target)
-    .catch(() => {});
-  return receipt;
+    .catch(() => ({ pairingLeftOpen: true as const }));
+  return pairing?.pairingLeftOpen
+    ? { ...receipt, pairingLeftOpen: true as const }
+    : receipt;
 };
 
 /** The code in a pasted link to this community, or why it can't be revoked here. */

@@ -8,6 +8,7 @@ import type { RemoteMachine } from "../../features/agents/remote-machines";
 import { type Invite, mintInvite, revokeInvite } from "../moderation/api";
 import { provideInviteHooks } from "../moderation/invite-hooks";
 import {
+  cancelQueue,
   type InvitePairingDeps,
   invitePairingHooks,
   pairInvite,
@@ -34,7 +35,13 @@ const INVITE: Invite = {
   uses_remaining: 1,
 };
 
-function setup({ saved = GATEWAY, startFails = false, oldHost = false } = {}) {
+function setup({
+  saved = GATEWAY,
+  startFails = false,
+  oldHost = false,
+  down = false,
+} = {}) {
+  const state = { down };
   const calls: [
     string,
     Record<string, unknown> | undefined,
@@ -43,6 +50,8 @@ function setup({ saved = GATEWAY, startFails = false, oldHost = false } = {}) {
   const client: MachineClient = {
     call: vi.fn(async (method, params, options) => {
       calls.push([method, params, options?.machineId]);
+      if (state.down && options?.machineId === "m2")
+        throw new Error("unreachable");
       if (method === "gateway.devices.list")
         return {
           gateway: {
@@ -101,11 +110,15 @@ function setup({ saved = GATEWAY, startFails = false, oldHost = false } = {}) {
       machine("m2", true),
     ],
     savedNodeId: async () => saved,
+    sleep: async () => {},
   };
-  return { deps, calls };
+  return { deps, calls, state };
 }
 
-afterEach(() => api.communityRequest.mockReset());
+afterEach(() => {
+  api.communityRequest.mockReset();
+  cancelQueue.clear();
+});
 
 it("ties a pairing to the invite on the machine serving the community, and the link carries it", async () => {
   const { deps, calls } = setup();
@@ -114,6 +127,7 @@ it("ties a pairing to the invite on the machine serving the community, and the l
   expect(start?.[2]).toBe("m2");
   expect(start?.[1]).toEqual({
     invite: { id: "inv_7", code: "v2.code", expiresAt: 1_900_000_000 },
+    relay: "https://relay.example",
     relayAuthor: RELAY,
     members: [OWNER, SAM],
   });
@@ -171,4 +185,46 @@ it("minting goes through the hook; revoking the invite cancels its pairing", asy
   // Without the hook, invites are as before.
   api.communityRequest.mockResolvedValueOnce(INVITE);
   expect(await mintInvite(COMMUNITY, 600, 1)).toEqual(INVITE);
+});
+
+it("a cancel on revoke that can't reach the machine is retried, queued and reported", async () => {
+  const { deps, calls, state } = setup({ down: true });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const stop = provideInviteHooks(invitePairingHooks(deps));
+  try {
+    api.communityRequest.mockResolvedValueOnce({ id: "inv_7", revoked_at: 2 });
+    expect(await revokeInvite(COMMUNITY, { id: "inv_7" })).toEqual({
+      id: "inv_7",
+      revoked_at: 2,
+      pairingLeftOpen: true,
+    });
+    // Tried more than once before giving up for now.
+    expect(
+      calls.filter(([m, , id]) => m === "gateway.devices.list" && id === "m2")
+        .length,
+    ).toBeGreaterThan(1);
+    expect(cancelQueue.size()).toBe(1);
+    // Once the machine answers again, the queued cancel goes through.
+    state.down = false;
+    await cancelQueue.retry();
+    expect(cancelQueue.size()).toBe(0);
+    const cancel = calls.find(([m]) => m === "gateway.pair.cancel");
+    expect(cancel?.[1]).toEqual({ invite: { id: "inv_7" } });
+  } finally {
+    stop();
+    warn.mockRestore();
+  }
+  // No machine of yours serves the community: nothing to cancel, nothing reported.
+  const none = setup({ saved: "" });
+  const stopNone = provideInviteHooks(invitePairingHooks(none.deps));
+  try {
+    api.communityRequest.mockResolvedValueOnce({ id: "inv_8", revoked_at: 3 });
+    expect(await revokeInvite(COMMUNITY, { id: "inv_8" })).toEqual({
+      id: "inv_8",
+      revoked_at: 3,
+    });
+    expect(cancelQueue.size()).toBe(0);
+  } finally {
+    stopNone();
+  }
 });

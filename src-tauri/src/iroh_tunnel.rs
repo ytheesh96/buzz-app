@@ -500,7 +500,7 @@ fn pair_connection_error(error: impl std::fmt::Display, close: Option<&Connectio
 /// Signs a person offer's challenge (`person_pairing::person_challenge`)
 /// with the person's Nostr key, giving the reveal's extra fields
 /// (`person_pairing::reveal_fields`: the BIP-340 signature in hex, and for an
-/// invite offer the signer and member list).
+/// invite offer the signer and name).
 pub(crate) type PersonSigner<'a> = &'a (dyn Fn(
     [u8; 32],
 ) -> std::pin::Pin<

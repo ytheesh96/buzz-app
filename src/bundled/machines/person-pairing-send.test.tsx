@@ -168,6 +168,39 @@ it("a send that fails cancels the offer", async () => {
   expect(calls[1]?.[1]).toEqual({ offer: START.offer });
 });
 
+it("withdraws a plain offer from a host that doesn't know person offers", async () => {
+  const calls: [string, Record<string, unknown> | undefined][] = [];
+  const client: MachineClient = {
+    call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push([method, params]);
+      if (method === "gateway.pair.start") {
+        const { person: _p, personName: _n, ...plain } = START;
+        return plain;
+      }
+      return {};
+    }),
+  };
+  const { session } = fakeSession();
+  const seal = vi.fn(async () => "AoYm".repeat(40));
+  await expect(
+    sendPairingToPerson(
+      {
+        machineId: "m1",
+        client,
+        session,
+        community: "https://relay.example",
+        person: { pubkey: ALEX, name: "Alex" },
+      },
+      { seal },
+    ),
+  ).rejects.toThrow("can't send a pairing to a person yet");
+  expect(seal).not.toHaveBeenCalled();
+  expect(calls.map(([m]) => m)).toEqual([
+    "gateway.pair.start",
+    "gateway.pair.cancel",
+  ]);
+});
+
 it("parses the owner's list and words each state", () => {
   const rows = parsePersonPairings({
     pairings: [

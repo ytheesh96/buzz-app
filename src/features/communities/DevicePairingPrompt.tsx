@@ -40,7 +40,11 @@ export function DevicePairingPrompt() {
     return (
       <AlertDialog
         title={`Pair this device with ${state.host}?`}
-        description={`This link pairs this device with a machine's private link, so Buzz can reach ${state.host} through it. Continue only if you asked for this link, and compare the code with the other device next.`}
+        description={
+          state.invite
+            ? `The invite you joined with can also pair this device with a machine's private link, so Buzz reaches ${state.host} through it. Pair only if you trust whoever sent you the invite.`
+            : `This link pairs this device with a machine's private link, so Buzz can reach ${state.host} through it. Continue only if you asked for this link, and compare the code with the other device next.`
+        }
         // The link may open over another screen: a stray Enter must not
         // agree, so focus starts on Not now.
         initialFocus={notNow}
