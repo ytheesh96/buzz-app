@@ -21,6 +21,12 @@ export type ApprovedDevice = Readonly<{
   added: string | null;
   /** Unix seconds of its last connection, if the gateway has seen it. */
   lastSeen: number | null;
+  /**
+   * Whose device it is (a member's pubkey, lowercase hex) when it was paired
+   * through a person or invite offer; absent for the owner's own devices.
+   * The name comes from the member's profile, never from the host.
+   */
+  person?: string;
 }>;
 
 export type PendingDevice = Readonly<{
@@ -62,6 +68,7 @@ const record = (value: unknown) =>
 /** Longest description and app version kept (the host sends at most 64 / 32). */
 const MAX_DESCRIPTION = 64;
 const MAX_APP = 32;
+const PUBKEY = /^[0-9a-f]{64}$/;
 /** The longest name the host accepts for a device. */
 export const MAX_DEVICE_NAME = 60;
 
@@ -130,6 +137,9 @@ export function parseGatewayDevices(raw: unknown): GatewayDevices | undefined {
       label: typeof d.label === "string" ? d.label : "",
       added: typeof d.added === "string" ? d.added : null,
       lastSeen: typeof d.lastSeen === "number" ? seconds(d.lastSeen) : null,
+      ...(typeof d.person === "string" && PUBKEY.test(d.person)
+        ? { person: d.person }
+        : {}),
     })),
     pending: list(r.pending).map((p) => {
       const said = untrustedText(p.description, MAX_DESCRIPTION);
@@ -155,31 +165,47 @@ export const showDevices = (state: GatewayDevices | undefined) =>
     state.devices.length > 0 ||
     state.pending.length > 0);
 
-/** The mode as a short value for the section's Access row. */
-export function modeLabel(mode: GatewayMode): string {
+/**
+ * One plain sentence for who can connect, in place of the Access row: what
+ * the owner needs to know, not the gateway's mode name.
+ */
+export function accessSentence(mode: GatewayMode): string {
   switch (mode) {
     case "enforce":
-      return "Approved devices only";
+      return "Only the devices below can connect.";
     case "log":
-      return "Trial: everyone still gets in";
+      return "Everyone in your community can connect for now.";
     case "off":
-      return "Open: approvals not used yet";
+      return "Anyone with this machine's address can connect.";
     case "not-installed":
-      return "No private link yet";
+      return "This machine can't be reached privately yet.";
   }
 }
 
-export function modeLine(mode: GatewayMode): string {
-  switch (mode) {
-    case "enforce":
-      return "Only approved devices can use this machine's private link.";
-    case "log":
-      return "Devices you haven't added still get in until you switch to approved devices only.";
-    case "off":
-      return "The private link lets in any device that has its address. Approvals take effect once the owner turns the list on.";
-    case "not-installed":
-      return "This machine has no private link yet. Approvals are kept for when it does.";
+export type DeviceKind = "phone" | "laptop" | "desktop";
+
+/** A guess from the device's name, for its icon only. */
+export function deviceKind(label: string): DeviceKind {
+  if (/phone|pixel|android|galaxy|mobile|ipad|tablet/i.test(label))
+    return "phone";
+  if (/laptop|macbook|notebook|thinkpad|chromebook/i.test(label))
+    return "laptop";
+  return "desktop";
+}
+
+/**
+ * Devices grouped by whose they are: the owner's (`person` "", "You") first,
+ * then each person's pubkey in the order their first device is listed.
+ */
+export function devicesByPerson(
+  devices: readonly ApprovedDevice[],
+): { person: string; devices: ApprovedDevice[] }[] {
+  const groups = new Map<string, ApprovedDevice[]>([["", []]]);
+  for (const d of devices) {
+    const key = d.person ?? "";
+    groups.set(key, [...(groups.get(key) ?? []), d]);
   }
+  return [...groups].map(([person, list]) => ({ person, devices: list }));
 }
 
 /**
