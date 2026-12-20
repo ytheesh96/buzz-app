@@ -123,8 +123,9 @@ struct HelloState {
 /// back-off), so a refused device doesn't send one per retry.
 const HELLO_RESEND_AFTER: Duration = Duration::from_secs(10 * 60);
 /// The longest wait between failed hellos (an older gateway refuses every
-/// one); the wait starts at [`RETRY_AFTER`] and doubles.
-const HELLO_MAX_RETRY: Duration = Duration::from_secs(30 * 60);
+/// one); the wait starts at [`RETRY_AFTER`] and doubles. Short enough that a
+/// device named during a long outage is named soon after it ends.
+const HELLO_MAX_RETRY: Duration = Duration::from_secs(5 * 60);
 
 fn hello_retry_after(failures: u32) -> Duration {
     RETRY_AFTER

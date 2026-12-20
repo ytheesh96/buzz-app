@@ -65,6 +65,13 @@ export function useDeviceNodeId(): string | undefined {
   return nodeId;
 }
 
+/**
+ * What this device tells every private link it uses (its hello), shown
+ * wherever this device's code is: never its name, only its type and system.
+ */
+export const DEVICE_HELLO_NOTE =
+  "A private link's owner sees this device's type and system (such as Mac, macOS) and its code, not its name.";
+
 /** This device's code, read once while mounted. */
 export function useDeviceCode(): string | undefined {
   const nodeId = useDeviceNodeId();

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import {
+  DEVICE_HELLO_NOTE,
   deviceCode,
   useDeviceNodeId,
 } from "../../features/communities/connection-path";
@@ -367,21 +368,21 @@ function ThisDevice({
         <span className="grid min-w-0 flex-1">
           <span>
             {"This device: "}
-            <DeviceCode code={deviceCode(nodeId)} nodeId={nodeId} />
-            <Details
-              items={[
-                status === "approved"
-                  ? "approved"
-                  : status === "waiting"
-                    ? "waiting for approval"
-                    : "not approved",
-              ]}
-            />
+            {/* The code and its status stay on one line. */}
+            <span className="whitespace-nowrap">
+              <DeviceCode code={deviceCode(nodeId)} nodeId={nodeId} />
+              <Details
+                items={[
+                  status === "approved"
+                    ? "approved"
+                    : status === "waiting"
+                      ? "waiting for approval"
+                      : "not approved",
+                ]}
+              />
+            </span>
           </span>
-          <span className="text-subtle">
-            A machine's owner sees this device's type and system (such as Mac,
-            macOS) and its code, not its name.
-          </span>
+          <span className="text-subtle">{DEVICE_HELLO_NOTE}</span>
         </span>
         {actions && unlisted && !open && (
           <Button
@@ -505,8 +506,8 @@ export function MachineDevices({
             <>
               <Heading>{`Waiting for approval (${state.pending.length})`}</Heading>
               <p className="m-0 text-caption text-subtle">
-                Names come from the devices themselves. Approve only a device
-                you expect, and check its code: anyone who has this machine's
+                Each device says what type it is. Approve only a device you
+                expect, and check its code: anyone who has this machine's
                 address can show up here.
               </p>
               <ul className="m-0 grid list-none gap-2 p-0">

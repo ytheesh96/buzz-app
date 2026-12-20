@@ -1,5 +1,6 @@
 import {
   communityLinkLabel,
+  DEVICE_HELLO_NOTE,
   useCommunityLink,
   useDeviceCode,
 } from "./connection-path";
@@ -32,6 +33,14 @@ export function CommunityConnectionStatus({ address }: { address: string }) {
           {waiting
             ? `This device: ${code}. Send this code to the owner so they can approve it.`
             : `This device: ${code}`}
+        </p>
+      )}
+      {link !== "public" && code && (
+        <p
+          className="m-0 text-body-sm text-muted"
+          data-testid="community-device-note"
+        >
+          {DEVICE_HELLO_NOTE}
         </p>
       )}
     </>

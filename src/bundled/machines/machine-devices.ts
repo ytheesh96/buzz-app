@@ -96,9 +96,35 @@ const claimsThisDevice = (description: string) =>
   fold(description).includes("this device");
 
 /**
+ * The kinds of computer this app says it is (`device_kind` in the app's
+ * relay_route.rs): its hello says "<kind>" or "<kind> — <system>".
+ */
+const DEVICE_KINDS = [
+  "Mac (Apple silicon)",
+  "Mac (Intel)",
+  "Windows PC",
+  "Linux PC",
+  "Computer",
+].map(fold);
+
+/**
+ * Whether a description is just one of this app's own type-and-system
+ * strings ("Mac (Apple silicon) — macOS"). Many devices say the same, so
+ * it is neither a clash nor a name worth suggesting.
+ */
+export const isDeviceType = (description: string) => {
+  const text = fold(description);
+  return DEVICE_KINDS.some(
+    (kind) => text === kind || text.startsWith(`${kind} — `),
+  );
+};
+
+/**
  * Waiting devices whose description copies a name the owner might trust:
  * an approved device's name ("approved") or another waiting device's
- * description ("waiting"). Such a name is flagged and not suggested.
+ * description ("waiting"). Such a name is flagged and not suggested. A
+ * bare device type (`isDeviceType`) is never flagged: identical ones are
+ * expected, and it is never suggested either.
  */
 export function nameClashes(
   state: GatewayDevices,
@@ -107,13 +133,16 @@ export function nameClashes(
     state.devices.map((d) => fold(d.label)).filter(Boolean),
   );
   const counts = new Map<string, number>();
-  for (const p of state.pending)
+  const named = state.pending.filter(
+    (p) => p.description && !isDeviceType(p.description),
+  );
+  for (const p of named)
     if (p.description) {
       const key = fold(p.description);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   const clashes = new Map<string, "approved" | "waiting">();
-  for (const p of state.pending) {
+  for (const p of named) {
     if (!p.description) continue;
     const key = fold(p.description);
     if (approved.has(key)) clashes.set(p.nodeId, "approved");
@@ -122,9 +151,14 @@ export function nameClashes(
   return clashes;
 }
 
-/** The name an Approve form starts with: what the device said, as a valid name. */
+/**
+ * The name an Approve form starts with: what the device said, as a valid
+ * name; nothing for a bare device type, so the owner types a real name.
+ */
 export function suggestedName(device: PendingDevice): string {
-  return [...(device.description ?? "").replaceAll("#", " ")]
+  const said = device.description ?? "";
+  if (isDeviceType(said)) return "";
+  return [...said.replaceAll("#", " ")]
     .slice(0, MAX_DEVICE_NAME)
     .join("")
     .replace(/\s+/g, " ")
@@ -212,17 +246,18 @@ export function modeLine(mode: GatewayMode): string {
 
 /**
  * A failed read in plain words: a timeout or a lost connection says the
- * machine didn't answer; anything else is the machine's own message.
+ * machine didn't answer; anything else is the machine's own message. No
+ * "Try again": a Retry button or the automatic refresh says that.
  */
 export function readFailure(error: string, machineName: string): string {
   if (/time[ds]? ?out|timeout/i.test(error))
-    return `${machineName} didn't answer. Try again.`;
+    return `${machineName} didn't answer.`;
   if (
     /clos(ed|ing)|disconnect|not connected|connection|unreachable|offline|network|refused|reset|abort/i.test(
       error,
     )
   )
-    return `Lost the connection to ${machineName}. Try again.`;
+    return `Lost the connection to ${machineName}.`;
   return error;
 }
 

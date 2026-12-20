@@ -273,6 +273,8 @@ pub(crate) const GATEWAY_NOT_ALLOWED: u32 = 3;
 /// Tells the gateway at `addr` what this device is (`body`, a small JSON
 /// object): a connection on [`HELLO_ALPN`], one unidirectional stream, then
 /// wait for the gateway to close. Display text only on the gateway's side.
+/// Delivered only when the gateway closes with its "read it" close
+/// ([`hello_delivered`]); any other close (a busy gateway, say) is an error.
 pub(crate) async fn send_hello(
     endpoint: &Endpoint,
     addr: EndpointAddr,
@@ -287,11 +289,21 @@ pub(crate) async fn send_hello(
         send.write_all(body).await.map_err(|e| e.to_string())?;
         send.finish().map_err(|e| e.to_string())?;
         // The gateway closes once it has read the stream.
-        conn.closed().await;
-        Ok(())
+        match conn.closed().await {
+            error if hello_delivered(&error) => Ok(()),
+            error => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|_| "timed out".to_owned())?
+}
+
+/// Whether `error` is the close a buzz-host gateway sends once it has read a
+/// hello: code 0, reason "thanks". It closes with other reasons too ("busy"
+/// under load, "shutdown"), and those mean it wasn't kept.
+pub(crate) fn hello_delivered(error: &ConnectionError) -> bool {
+    matches!(error, ConnectionError::ApplicationClosed(close)
+        if close.error_code == VarInt::from_u32(0) && close.reason.as_ref() == b"thanks")
 }
 
 /// Whether `error` is a gateway refusing this node id.
@@ -1058,6 +1070,24 @@ mod tests {
         let mut addr = EndpointAddr::new(iroh::SecretKey::generate().public());
         addr.addrs.extend(transports);
         addr
+    }
+
+    #[test]
+    fn only_the_gateways_thanks_close_delivers_a_hello() {
+        let closed = |code: u32, reason: &'static [u8]| {
+            ConnectionError::ApplicationClosed(iroh::endpoint::ApplicationClose {
+                error_code: VarInt::from_u32(code),
+                reason: reason.to_vec().into(),
+            })
+        };
+        assert!(hello_delivered(&closed(0, b"thanks")));
+        assert!(!hello_delivered(&closed(1, b"busy")));
+        assert!(!hello_delivered(&closed(1, b"too many connections")));
+        assert!(!hello_delivered(&closed(0, b"shutdown")));
+        assert!(!hello_delivered(&closed(0, b"unsupported alpn")));
+        assert!(!hello_delivered(&closed(GATEWAY_NOT_ALLOWED, b"not allowed")));
+        assert!(!hello_delivered(&ConnectionError::TimedOut));
+        assert!(!hello_delivered(&ConnectionError::LocallyClosed));
     }
 
     #[test]

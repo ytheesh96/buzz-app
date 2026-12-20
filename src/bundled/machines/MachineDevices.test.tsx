@@ -18,8 +18,10 @@ vi.mock("@tauri-apps/api/core", () => tauri);
 
 import { MachineDevices } from "./MachineDevices";
 import {
+  isDeviceType,
   modeLine,
   nameClashes,
+  type PendingDevice,
   parseGatewayDevices,
   readFailure,
   showDevices,
@@ -564,7 +566,7 @@ it("keeps the last list and an open form when a refresh fails", async () => {
     });
     const stale = screen.getByTestId("devices-stale");
     expect(stale.textContent).toBe(
-      "Couldn't refresh: Lost the connection to Test box. Try again. Showing the last list.",
+      "Couldn't refresh: Lost the connection to Test box. Showing the last list.",
     );
     expect(stale.getAttribute("title")).toBe("connection lost");
     expect(
@@ -659,15 +661,52 @@ it("drops a description that claims to be this device, and flags copied names", 
   expect(nameClashes({ mode: "log", devices: [], pending: [] }).size).toBe(0);
 });
 
+it("neither flags nor suggests a bare device type", () => {
+  const waiting = (nodeId: string, description: string): PendingDevice => ({
+    nodeId,
+    code: "",
+    firstSeen: 0,
+    lastSeen: 0,
+    refused: 0,
+    description,
+  });
+  expect(isDeviceType("Mac (Apple silicon) — macOS")).toBe(true);
+  expect(isDeviceType("linux pc")).toBe(true);
+  expect(isDeviceType("Computer")).toBe(true);
+  expect(isDeviceType("Mac (Intel) laptop")).toBe(false);
+  expect(isDeviceType("Kitchen Mac")).toBe(false);
+  const pending = [
+    waiting(PHONE, "Mac (Apple silicon) — macOS"),
+    waiting(LAPTOP, "Mac (Apple silicon) — macOS"),
+  ];
+  expect(
+    nameClashes({
+      mode: "log",
+      devices: [
+        {
+          nodeId: `ee55${"0".repeat(60)}`,
+          code: "",
+          label: "Mac (Apple silicon) — macOS",
+          added: null,
+          lastSeen: null,
+        },
+      ],
+      pending,
+    }).size,
+  ).toBe(0);
+  expect(suggestedName(pending[0] as PendingDevice)).toBe("");
+  expect(suggestedName(waiting(PHONE, "Kitchen Mac"))).toBe("Kitchen Mac");
+});
+
 it("says a timeout or a lost connection in plain words", () => {
   expect(
     readFailure('Method "gateway.devices.list" timed out', "Test box"),
-  ).toBe("Test box didn't answer. Try again.");
+  ).toBe("Test box didn't answer.");
   expect(readFailure("Host request timed out", "Test box")).toBe(
-    "Test box didn't answer. Try again.",
+    "Test box didn't answer.",
   );
   expect(readFailure("WebSocket closed", "Test box")).toBe(
-    "Lost the connection to Test box. Try again.",
+    "Lost the connection to Test box.",
   );
   expect(readFailure("A device name can't contain #", "Test box")).toBe(
     "A device name can't contain #",
