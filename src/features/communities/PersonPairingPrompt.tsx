@@ -17,6 +17,7 @@ import {
   personPairingTitle,
   reopenPersonPairing,
 } from "./person-pairing";
+import { invitePairing, runInvitePairing } from "./invite-pairing";
 import { readRoster, type Role } from "./roster";
 
 /** How far back the startup scan looks: a person offer lives 24 hours. */
@@ -251,14 +252,36 @@ export function usePersonPairingListener(
   }, [session, viewer, community]);
 }
 
+/**
+ * Once this account has joined a community through an invite that pairs
+ * (invite-pairing.ts), pairs the device with the community's private link,
+ * silently.
+ */
+export function useInvitePairing(
+  session: RelaySession | undefined,
+  viewer: string | undefined,
+  community: string | undefined,
+) {
+  const held = useSyncExternalStore(
+    invitePairing.subscribe,
+    () => !!community && invitePairing.holds(community),
+  );
+  useEffect(() => {
+    if (!held || !session || !viewer || !community) return;
+    void session.profiles.ensure([viewer], "background").catch(() => {});
+    const name = session.profiles.snapshot().get(viewer)?.name ?? "";
+    void runInvitePairing(session, viewer, community, name);
+  }, [session, viewer, community, held]);
+}
+
 /** Mounted once in the app: listens on the active community. */
 export function PersonPairingListener({ relay }: { relay: RelayData }) {
   const connection = useRelayConnection(relay);
   const ready = connection.status === "ready";
-  usePersonPairingListener(
-    ready ? connection.session : undefined,
-    ready ? connection.viewer : undefined,
-    ready ? connection.origin : undefined,
-  );
+  const session = ready ? connection.session : undefined;
+  const viewer = ready ? connection.viewer : undefined;
+  const origin = ready ? connection.origin : undefined;
+  usePersonPairingListener(session, viewer, origin);
+  useInvitePairing(session, viewer, origin);
   return null;
 }

@@ -1,4 +1,4 @@
-// "Send to a person" in Add a device: the owner picks a community member;
+// "Send to a person" in Your devices: the owner picks a community member;
 // buzz-host mints an offer bound to their pubkey (`gateway.pair.start` with
 // `person`, 24 hours, single use), native code seals it to them with NIP-44
 // v2 and only the ciphertext goes into their DM (features/communities/

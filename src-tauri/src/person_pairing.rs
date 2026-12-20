@@ -196,6 +196,63 @@ pub(crate) async fn person_pair_open(
         .await
 }
 
+/// The largest member list an invited device sends (the gateway takes a
+/// reveal of up to 256 KiB).
+pub(crate) const MAX_MEMBERSHIP_BYTES: usize = 200 * 1024;
+const MEMBERSHIP_KIND: u64 = 13534;
+
+/// What an invited device adds to its reveal (an invite offer, minted with a
+/// community invite): the key that joined, the relay-signed member list it
+/// read after joining, and the name it goes by. buzz-host checks the list.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InviteProof {
+    pub member: serde_json::Value,
+    pub name: Option<String>,
+}
+
+impl InviteProof {
+    /// `membership` is the member list event as JSON (kind 13534).
+    pub(crate) fn parse(membership: &str, name: Option<String>) -> Result<Self, String> {
+        if membership.len() > MAX_MEMBERSHIP_BYTES {
+            return Err("The community's member list is too large to send".into());
+        }
+        let member: serde_json::Value =
+            serde_json::from_str(membership).map_err(|_| "Not a member list".to_owned())?;
+        if member.get("kind").and_then(serde_json::Value::as_u64) != Some(MEMBERSHIP_KIND) {
+            return Err("Not a member list".into());
+        }
+        let name = name
+            .map(|n| {
+                n.chars()
+                    .filter(|c| !c.is_control())
+                    .take(48)
+                    .collect::<String>()
+            })
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty());
+        Ok(Self { member, name })
+    }
+}
+
+/// The fields a person's or invited device's reveal carries: its signature,
+/// and for an invite also `signer`, `member` and `name`.
+pub(crate) fn reveal_fields(
+    sig: String,
+    viewer: &str,
+    invite: Option<&InviteProof>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("sig".into(), sig.into());
+    if let Some(invite) = invite {
+        fields.insert("signer".into(), viewer.into());
+        fields.insert("member".into(), invite.member.clone());
+        if let Some(name) = &invite.name {
+            fields.insert("name".into(), name.clone().into());
+        }
+    }
+    fields
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -344,5 +401,31 @@ pub(crate) mod tests {
         let mut bad = offer_for(&member_pub);
         bad.recipient = member_pub.to_uppercase();
         assert!(seal(&[11u8; 32], &bad).is_err());
+    }
+
+    #[test]
+    fn invite_reveal_adds_the_signer_member_list_and_name() {
+        let proof = InviteProof::parse(
+            r#"{"kind":13534,"tags":[["member","ab","member"]]}"#,
+            Some(" Alex\u{7} ".into()),
+        )
+        .unwrap();
+        assert_eq!(proof.name.as_deref(), Some("Alex"));
+        let fields = reveal_fields("ff".repeat(64), &"cd".repeat(32), Some(&proof));
+        assert_eq!(fields["sig"], "ff".repeat(64));
+        assert_eq!(fields["signer"], "cd".repeat(32));
+        assert_eq!(fields["member"]["kind"], 13534);
+        assert_eq!(fields["name"], "Alex");
+        // A person offer carries only the signature.
+        let plain = reveal_fields("ff".repeat(64), &"cd".repeat(32), None);
+        assert_eq!(plain.keys().collect::<Vec<_>>(), ["sig"]);
+        // Only a member list, and not a huge one.
+        assert!(InviteProof::parse(r#"{"kind":1}"#, None).is_err());
+        assert!(InviteProof::parse("nope", None).is_err());
+        let big = format!(
+            r#"{{"kind":13534,"content":"{}"}}"#,
+            "a".repeat(MAX_MEMBERSHIP_BYTES)
+        );
+        assert!(InviteProof::parse(&big, None).is_err());
     }
 }

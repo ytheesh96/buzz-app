@@ -498,11 +498,17 @@ fn pair_connection_error(error: impl std::fmt::Display, close: Option<&Connectio
 }
 
 /// Signs a person offer's challenge (`person_pairing::person_challenge`)
-/// with the person's Nostr key, giving the BIP-340 signature in hex.
+/// with the person's Nostr key, giving the reveal's extra fields
+/// (`person_pairing::reveal_fields`: the BIP-340 signature in hex, and for an
+/// invite offer the signer and member list).
 pub(crate) type PersonSigner<'a> = &'a (dyn Fn(
     [u8; 32],
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
-         + Send
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<serde_json::Map<String, serde_json::Value>, String>>
+            + Send,
+    >,
+> + Send
          + Sync);
 
 /// Pairs this device with the gateway at `addr`: request with a nonce
@@ -606,7 +612,13 @@ pub(crate) async fn pair_with_gateway(
                             &device_nonce,
                         );
                         match sign(challenge).await {
-                            Ok(sig) => reveal["sig"] = sig.into(),
+                            Ok(fields) => {
+                                for (name, value) in fields {
+                                    if name != "reveal" {
+                                        reveal[name] = value;
+                                    }
+                                }
+                            }
                             Err(_) => break Err("refused".to_owned()),
                         }
                     }
@@ -1907,7 +1919,8 @@ mod tests {
         let seen = codes.clone();
         let key = crate::person_pairing::tests::test_person().0;
         let sign = move |challenge: [u8; 32]| {
-            let sig = crate::person_pairing::sign_person_challenge(&key, &challenge);
+            let sig = crate::person_pairing::sign_person_challenge(&key, &challenge)
+                .map(|sig| crate::person_pairing::reveal_fields(sig, "", None));
             Box::pin(async move { sig })
                 as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
         };
@@ -1928,7 +1941,8 @@ mod tests {
         let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Honest).await;
         let other = [8u8; 32];
         let sign = move |challenge: [u8; 32]| {
-            let sig = crate::person_pairing::sign_person_challenge(&other, &challenge);
+            let sig = crate::person_pairing::sign_person_challenge(&other, &challenge)
+                .map(|sig| crate::person_pairing::reveal_fields(sig, "", None));
             Box::pin(async move { sig })
                 as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
         };

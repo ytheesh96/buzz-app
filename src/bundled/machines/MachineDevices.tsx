@@ -50,6 +50,7 @@ import {
   AddDevice,
   type PairingCommunity,
   type PersonTarget,
+  SendPairing,
 } from "./MachinePairing";
 import {
   type PersonPairingRow,
@@ -471,6 +472,7 @@ export function MachineDevices({
     state?.gatewayNodeId,
   );
   const [adding, setAdding] = useState(false);
+  const [sending, setSending] = useState(false);
   const sendsToPeople =
     personPairing && pairing && supported && online && !!client;
   const people = usePersonPairings(machineId, client, sendsToPeople);
@@ -506,8 +508,8 @@ export function MachineDevices({
     !!live &&
     (state.mode === "log" || state.mode === "enforce") &&
     !!state.gatewayNodeId;
-  const addButton = canPair && !adding && (
-    <div>
+  const addButton = canPair && !adding && !sending && (
+    <div className="flex flex-wrap gap-2">
       <Button
         size="sm"
         variant={state.devices.length === 0 ? "prominent" : "subtle"}
@@ -516,6 +518,11 @@ export function MachineDevices({
         <PlusIcon size={14} aria-hidden="true" />
         Add a device
       </Button>
+      {sendsToPeople && (
+        <Button size="sm" variant="subtle" onClick={() => setSending(true)}>
+          Send to a person
+        </Button>
+      )}
     </div>
   );
   return (
@@ -585,13 +592,17 @@ export function MachineDevices({
           preferred={preferred}
           onPaired={reload}
           onClose={() => setAdding(false)}
-          {...(sendsToPeople
-            ? {
-                person: (community: string) =>
-                  personTargetOf(reader, community),
-                onPersonSent: people.refresh,
-              }
-            : {})}
+        />
+      )}
+      {canPair && sendsToPeople && sending && (
+        <SendPairing
+          machineId={machineId}
+          client={client}
+          communities={communities}
+          preferred={preferred}
+          person={(community) => personTargetOf(reader, community)}
+          onSent={people.refresh}
+          onClose={() => setSending(false)}
         />
       )}
       {thisNodeId && !listed && state.mode !== "not-installed" && (

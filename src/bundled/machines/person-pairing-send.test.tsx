@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { parsePersonPairingMessage } from "../../features/communities/person-pairing";
 import type { RelaySession } from "../../features/relay/session";
 import type { MachineClient } from "./machine-services";
-import { AddDevice, SendToPerson } from "./MachinePairing";
+import { AddDevice, SendPairing, SendToPerson } from "./MachinePairing";
 import {
   parsePersonPairings,
   personPairingLine,
@@ -232,7 +232,7 @@ it("the picker lists other members and sends to the one picked", async () => {
   expect(sent).toHaveLength(1);
 });
 
-it("Add a device offers Send to a person next to the link, and leaving the link withdraws it", async () => {
+it("Send to a person is its own panel; Add a device stays link or QR only", async () => {
   const { client, calls } = fakeClient();
   const { session } = fakeSession();
   const deps = {
@@ -247,25 +247,30 @@ it("Add a device offers Send to a person next to the link, and leaving the link 
       onPaired={() => {}}
       onClose={() => {}}
       deps={deps}
+    />,
+  );
+  await waitFor(() =>
+    expect(calls.some(([m]) => m === "gateway.pair.start")).toBe(true),
+  );
+  expect(screen.queryByRole("button", { name: "Send to a person" })).toBe(null);
+  cleanup();
+  const onSent = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <SendPairing
+      machineId="m1"
+      client={client}
+      communities={[{ id: "https://relay.example", name: "Relay" }]}
       person={() => ({
         session,
         community: "https://relay.example",
         viewer: OWNER,
       })}
+      onSent={onSent}
+      onClose={onClose}
     />,
   );
-  // The link starts as before.
-  await waitFor(() =>
-    expect(calls.some(([m]) => m === "gateway.pair.start")).toBe(true),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Send to a person" }));
   expect(await screen.findByTestId("send-to-person")).toBeTruthy();
-  await waitFor(() =>
-    expect(calls.some(([m]) => m === "gateway.pair.cancel")).toBe(true),
-  );
-  expect(
-    screen
-      .getByRole("button", { name: "Send to a person" })
-      .getAttribute("aria-pressed"),
-  ).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalled();
 });

@@ -5,7 +5,7 @@ import { managesCommunity, type Role } from "./roster";
 /**
  * "Send to a person": the owner of a machine's private link pairs a
  * community member's device without a link or QR code (Machines → Your
- * devices → Add a device → Send to a person).
+ * devices → Send to a person).
  *
  * The owner's app seals the offer to the member with NIP-44 v2 in native
  * code and posts only the ciphertext in their DM (`buzz-person-pair` fence):

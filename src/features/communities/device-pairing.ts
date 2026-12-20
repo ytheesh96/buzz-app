@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { resolveCommunity } from "./destination";
 import { acceptPairedIrohRoute } from "./invite-iroh-route";
+import { holdInvitePairing } from "./invite-pairing";
 import type { InviteLink } from "./invite-link";
 
 /**
@@ -150,10 +151,14 @@ async function pair({ community, endpointAddr, secret, host }: Pending) {
  * For a link that carries a pairing secret: asks whether to pair (nothing is
  * dialed before the person agrees) and returns the invite without the route
  * and secret, so the join doesn't also ask about the route (pairing saves it
- * once the owner confirms). Other links come back unchanged.
+ * once the owner confirms). A link whose pairing belongs to its invite
+ * (`bind=invite`) asks nothing: invite-pairing.ts pairs after the join.
+ * Other links come back unchanged.
  */
 export function takeDevicePairing<T extends InviteLink>(invite: T): T {
   if (!invite.pair || !invite.iroh || !isTauri()) return invite;
+  // An invite's own pairing: no question, it pairs once the person joined.
+  if (invite.bind === "invite") return holdInvitePairing(invite);
   const { pair: secret, iroh, ...rest } = invite;
   if (active?.secret === secret) {
     // Still pairing (the prompt was hidden): show it again.

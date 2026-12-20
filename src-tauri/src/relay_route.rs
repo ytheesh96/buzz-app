@@ -1107,24 +1107,46 @@ pub(crate) async fn relay_iroh_pair(
 /// ("Send to a person", person_pairing.rs): no digits; the reveal is signed
 /// with this identity's Nostr key, and buzz-host confirms on a valid
 /// signature. Same errors as `relay_iroh_pair`.
+///
+/// For an invite offer (the link this person joined with) `membership` is the
+/// relay-signed member list read after joining (JSON) and `name` the name
+/// they go by: the reveal also names this identity as the signer, and
+/// buzz-host confirms only if the list names it.
 #[tauri::command]
 pub(crate) async fn relay_iroh_pair_person(
     host: tauri::State<'_, crate::identity::IdentityHost>,
     endpoint_addr: String,
     secret: String,
+    membership: Option<String>,
+    name: Option<String>,
 ) -> Result<(), String> {
+    let invite = membership
+        .map(|m| crate::person_pairing::InviteProof::parse(&m, name))
+        .transpose()?;
     let identity = host.inner().clone();
     let sign = move |challenge: [u8; 32]| {
         let identity = identity.clone();
+        let invite = invite.clone();
         Box::pin(async move {
             identity
-                .with_key(move |key, _viewer| {
-                    crate::person_pairing::sign_person_challenge(key, &challenge)
+                .with_key(move |key, viewer| {
+                    let sig = crate::person_pairing::sign_person_challenge(key, &challenge)?;
+                    Ok(crate::person_pairing::reveal_fields(
+                        sig,
+                        viewer,
+                        invite.as_ref(),
+                    ))
                 })
                 .await
                 .map_err(|e| e.to_string())
         })
-            as std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
+            as std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<serde_json::Map<String, serde_json::Value>, String>,
+                        > + Send,
+                >,
+            >
     };
     Routes::global()
         .pair(&endpoint_addr, &secret, |_| {}, Some(&sign))
