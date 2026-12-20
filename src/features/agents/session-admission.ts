@@ -110,7 +110,7 @@ export type AgentSessionRouter = Readonly<{
   /** Opt in to signed invocation intent for an eligible addressed agent. */
   invocationIntent?(input: AgentInvocationIntent): boolean;
   /** Runs after authority checks, before the harness chooses its session.
-   * Resolve task ancestry here; undefined preserves the native placement.
+   * Resolve the routed subthread's ancestry here; undefined preserves the native placement.
    * Optional turn context applies to this invocation and is never saved. */
   route?(
     input: AdmissionRequest & Readonly<{ savedRoute?: InvocationSubthread }>,
@@ -125,6 +125,9 @@ export type AgentSessionRouter = Readonly<{
   >;
 }>;
 
+/** Agent storage's start copy leaves out the "invocation" and "route"
+ * records (`UNCOPIED_PREFIXES` in state.ts): read them only through `read`,
+ * and save them only through `add`. */
 export const SESSION_ADMISSION_PREFIX = "buzz.agents.session-admission.v1:";
 type Pointer = Readonly<{
   sessionKey: string;

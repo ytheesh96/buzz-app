@@ -17,6 +17,7 @@ import { useDeviceNodeId } from "../../features/communities/connection-path";
 import { communityDestination } from "../../features/communities/destination";
 import type { RelaySession } from "../../features/relay/session";
 import { savedIrohNodeId } from "../../features/communities/invite-iroh-route";
+import { communityName } from "../../features/communities/names";
 import type { CommunityReader } from "../../features/communities/service";
 import { writeClipboardText } from "../../shared/clipboard";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
@@ -397,8 +398,7 @@ function usePairingCommunities(
     () =>
       (memberships ?? []).map((m) => ({
         id: m.id,
-        name:
-          m.localName || m.name || new URL(communityDestination(m.id).url).host,
+        name: communityName(m) || new URL(communityDestination(m.id).url).host,
       })),
     [memberships],
   );

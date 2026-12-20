@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { ChatCircleIcon } from "../../shared/design-system/icons/index";
 import { Button } from "../../shared/design-system/ui/Button";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
@@ -7,6 +7,7 @@ import { MessageEditScope } from "../messages/MessageEditScope";
 import type { ThreadPanelProps } from "../messages/ThreadPanel";
 import { messageViewKey } from "../messages/view-key";
 import { useChannelWindow } from "../relay/react";
+import { useListedChannel } from "../relay/listed-channel";
 import {
   ConversationChannel,
   ConversationComposer,
@@ -20,7 +21,7 @@ import type {
   ConversationInteractions,
 } from "./ConversationHost";
 
-/** The host owns conversation behavior; the page owns its task and placement. */
+/** The host owns conversation behavior; the page owns its subject and placement. */
 export type EmbeddedThreadProps = Pick<
   ThreadPanelProps,
   "session" | "scope" | "channelId" | "channelName" | "messageId"
@@ -154,11 +155,27 @@ function HostedChannel({
   children,
 }: Omit<EmbeddedConversationProps, "children"> &
   Hosted & { active?: false; children: ReactNode }) {
-  const { channels } = useSyncExternalStore(
-    session.channels.subscribeList,
-    session.channels.list,
+  // Every message replaces the channel list; select only the facts shown so
+  // traffic elsewhere leaves the hosted conversation alone.
+  const name = useListedChannel(
+    session.channels,
+    channelId,
+    (item) => channelName ?? item?.name ?? "",
   );
-  const channel = channels.find((item) => item.id === channelId);
+  const channelType = useListedChannel(
+    session.channels,
+    channelId,
+    (item) => item?.channelType,
+  );
+  const creator = useListedChannel(
+    session.channels,
+    channelId,
+    (item) => item?.creator,
+  );
+  const channel = useMemo(
+    () => ({ id: channelId, name, channelType, creator }),
+    [channelId, name, channelType, creator],
+  );
   return (
     <ConversationChannel
       key={messageViewKey(session, scope, channelId)}
@@ -168,12 +185,7 @@ function HostedChannel({
       host={host}
       threadId={threadId}
       active={active}
-      channel={{
-        id: channelId,
-        name: channelName ?? channel?.name ?? "",
-        channelType: channel?.channelType,
-        creator: channel?.creator,
-      }}
+      channel={channel}
     >
       {children}
     </ConversationChannel>

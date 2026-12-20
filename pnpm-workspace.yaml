@@ -4,5 +4,6 @@ patchedDependencies:
   '@dnd-kit/core@6.3.1': patches/@dnd-kit__core@6.3.1.patch
   '@novnc/novnc@1.7.0': patches/@novnc__novnc@1.7.0.patch
   micromark@4.0.2: patches/micromark@4.0.2.patch
+  motion-dom@15.0.2: patches/motion-dom@15.0.2.patch
   sonner@2.0.8: patches/sonner@2.0.8.patch
   virtua@0.56.0: patches/virtua@0.56.0.patch

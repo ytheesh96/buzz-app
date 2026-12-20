@@ -2,14 +2,17 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useConversationPresentation } from "./ConversationPresentation";
 import {
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type HTMLAttributes,
   type ReactNode,
   type MouseEvent,
 } from "react";
-import { resolveMatch, type Contribution } from "../../plugins/contributions";
+import type { Contribution } from "../../plugins/contributions";
+import { resolveLink } from "./link-claims";
 import type {
   ContributionReader,
   LinkRenderer,
@@ -38,7 +41,13 @@ import {
   fullSession,
   type ComposerSession,
 } from "../messages/composer-session";
-import { parseBuzzLink, isBuzzLink } from "../navigation/buzz-links";
+import {
+  canonicalBuzzLink,
+  parseBuzzLink,
+  isBuzzLink,
+} from "../navigation/buzz-links";
+import { isPrimaryModifiedClick } from "../navigation/use-open-modified-external-links";
+import { splitPartition } from "../relay/partition";
 import { appLinkUrl, safeLinkUrl } from "../relay/message-content";
 import { canonicalDetailsName } from "../relay/channel-details-protocol";
 import {
@@ -50,6 +59,7 @@ import {
   LinkLabelContext,
   LinkContentContext,
   LinkSessionContext,
+  LinkCommunityOriginContext,
   LinkMessageIdContext,
   LinkPreviewContext,
   LinkThreadTabContext,
@@ -67,16 +77,11 @@ import { linkedSoloChatName } from "../solo/labels";
 import styles from "./LinkPreview.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
 
+export { resolveLink };
+
 const empty: readonly Contribution<LinkRenderer>[] = [];
 const snapshot = () => empty;
 const subscribe = () => () => {};
-
-/** Lowest `order` among active matches wins, like panels; a broken matcher
- * leaves other candidates eligible and never prevents opening a link. */
-export const resolveLink = (
-  url: string,
-  renderers: readonly Contribution<LinkRenderer>[],
-) => resolveMatch(renderers, url);
 
 const previewGap = 8;
 
@@ -105,6 +110,7 @@ export function MessageLink({
   directoryLabel,
   session,
   scope,
+  communityOrigin: explicitCommunityOrigin,
   interactive = true,
   channelPrivate = false,
   channelSolo = false,
@@ -123,6 +129,9 @@ export function MessageLink({
   directoryLabel?: string | undefined;
   session?: RelaySession | ComposerSession | undefined;
   scope?: string | undefined;
+  /** Community HTTPS origin when rendered without a session or partition scope
+   * (e.g. the Huddle companion window). */
+  communityOrigin?: string | undefined;
   interactive?: boolean;
   channelPrivate?: boolean;
   /** The joined list holds the destination as a Solo chat, confirmed or not. */
@@ -138,24 +147,40 @@ export function MessageLink({
     registry?.snapshot ?? snapshot,
     registry?.snapshot ?? snapshot,
   );
-  const renderer = resolveLink(url, renderers);
+  const contextCommunityOrigin = useContext(LinkCommunityOriginContext);
+  const communityOrigin =
+    explicitCommunityOrigin ??
+    splitPartition(scope ?? session?.scope ?? "")?.communityOrigin ??
+    contextCommunityOrigin;
+  const buzz = isBuzzLink(url, communityOrigin);
+  const canonical = buzz ? canonicalBuzzLink(url, communityOrigin) : null;
+  const renderer = resolveLink(canonical ?? url, renderers);
   const [unavailable, setUnavailable] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  // Base UI owns the rest delay and keyboard intent. Pointer entry can
+  // start the read earlier, but cannot open a card by itself.
+  const [intent, setIntent] = useState<
+    "waiting" | "prefetch" | "hover" | "focus"
+  >();
+  const previewRequested = intent === "hover" || intent === "focus";
+  useEffect(() => {
+    if (intent !== "waiting") return;
+    const timer = setTimeout(() => setIntent("prefetch"), 100);
+    return () => clearTimeout(timer);
+  }, [intent]);
   const [description, setDescription] = useState<string>();
   const [accessibleName, setAccessibleName] = useState<string>();
   // A renderer's own hover card, such as an agent card's Add to Buzz.
   const [offered, setOffered] = useState<LinkPreview>();
   const offeredAction = useRef<HTMLDivElement>(null);
-  if (!active && previewOpen) setPreviewOpen(false);
   const trigger = useRef<HTMLAnchorElement>(null);
   // Entering the card hides the row's actions; keep its lift while it's open.
   const lift = useRef(previewGap);
   // A desktop app's link (an Obsidian note) opens in that app, not a pane.
   const appLink = !!appLinkUrl(url);
   const web = safeLinkUrl(url);
-  const panelTarget = !web && !isBuzzLink(url) && !appLink && !!canOpenLink;
-  const internal = isBuzzLink(url) || panelTarget;
-  const parsed = internal ? parseBuzzLink(url) : null;
+  const panelTarget = !web && !buzz && !appLink && !!canOpenLink;
+  const internal = buzz || panelTarget;
+  const parsed = internal ? parseBuzzLink(url, communityOrigin) : null;
   const destination = parsed?.format === "legacy" ? parsed : undefined;
   const host = fullSession(session);
   // Any Buzz link names a channel the reader may not have joined. A composer
@@ -264,9 +289,10 @@ export function MessageLink({
   const [copying, setCopying] = useState(false);
   const busy = useRef(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  if (intent && (!active || !interactive || menuOpen)) setIntent(undefined);
   if (!active && menuOpen) setMenuOpen(false);
   if (!active && notice) setNotice(undefined);
-  const external = /^https?:\/\//i.test(url);
+  const external = !internal && /^https?:\/\//i.test(url);
   const dismissLink = useContext(LinkDismissContext);
   const messageId = useContext(LinkMessageIdContext);
   const dismiss =
@@ -310,7 +336,9 @@ export function MessageLink({
       trigger.current.focus({ preventScroll: true });
     const opened = (!panelTarget || !!canOpenLink?.(url)) && onOpenLink(url);
     setUnavailable(!opened);
-    if (opened) setPreviewOpen(false);
+    // Focusing the link above can request a preview. A failed activation
+    // already has a notice, so don't announce a pending read over it.
+    if (opened || preview) setIntent(undefined);
   };
   const navigation = {
     target: "_blank",
@@ -338,8 +366,8 @@ export function MessageLink({
         });
         return;
       }
-      // Tauri's automatic external-link opener skips Command-clicks.
-      if (external && event.metaKey && event.button === 0 && isTauri()) {
+      // Tauri's automatic external-link opener skips primary-modified clicks.
+      if (external && isPrimaryModifiedClick(event) && isTauri()) {
         event.preventDefault();
         setNotice(undefined);
         void invoke("plugin:opener|open_url", { url }).catch(() => {
@@ -372,7 +400,27 @@ export function MessageLink({
         }
       : undefined,
   };
-  const anchor = (entry?: Contribution<LinkRenderer>) => {
+  const anchor = (
+    entry?: Contribution<LinkRenderer>,
+    body?: ReactNode,
+    loading = false,
+  ) => {
+    const openMessage = previewRequested && !!body;
+    // While the popup is closed Base UI has no floating surface to dismiss.
+    // Once it opens, let Base UI handle the gap and focus moving into it.
+    const prefetch: HTMLAttributes<HTMLAnchorElement> | undefined =
+      preview && active && !menuOpen && !openMessage
+        ? {
+            onPointerEnter(event) {
+              if (!intent && event.pointerType !== "touch")
+                setIntent("waiting");
+            },
+            onPointerLeave() {
+              if (intent !== "focus") setIntent(undefined);
+            },
+            onBlur: () => setIntent(undefined),
+          }
+        : undefined;
     const Content = entry?.component;
     const content = Content ? (
       <Content
@@ -397,6 +445,8 @@ export function MessageLink({
           (withheld && !referenced ? previewFailures.withheld : undefined)
         }
         aria-disabled={withheld || undefined}
+        data-preview-loading={loading ? "" : undefined}
+        {...prefetch}
         data-link-label={current ?? label ?? ""}
         data-panel-target={panelTarget ? url : undefined}
         title={
@@ -442,14 +492,7 @@ export function MessageLink({
         : preview
           ? {
               label: "Message preview",
-              body: previewOpen && (
-                <BuzzLinkPreview
-                  key={messageViewKey(host, scope, url)}
-                  session={host}
-                  channelId={preview.channelId}
-                  messageId={preview.messageId}
-                />
-              ),
+              body,
             }
           : named
             ? {
@@ -465,7 +508,7 @@ export function MessageLink({
                         if (!active) return false;
                         const opened = onOpenLink(target);
                         setUnavailable(!opened);
-                        if (opened) setPreviewOpen(false);
+                        if (opened) setIntent(undefined);
                         return opened;
                       })}
                     </div>
@@ -489,6 +532,13 @@ export function MessageLink({
     const linked = root ? (
       <PreviewCard
         trigger={menuTrigger}
+        pending={
+          preview && !openMessage && intent
+            ? intent === "waiting" || intent === "prefetch"
+              ? "rest"
+              : intent
+            : undefined
+        }
         // A withheld destination's card only explains why; it isn't a link
         // until a recheck admits the reader.
         {...(controls
@@ -509,10 +559,16 @@ export function MessageLink({
                   />
                 ),
               })}
-        open={previewOpen && !!card && !menuOpen}
-        onOpenChange={(next) => {
+        open={!menuOpen && (preview ? openMessage : previewRequested && !!card)}
+        onOpenChange={(next, details) => {
           if (next) lift.current = previewGap;
-          setPreviewOpen(next);
+          setIntent(
+            !next || menuOpen
+              ? undefined
+              : details.reason === "trigger-focus"
+                ? "focus"
+                : "hover",
+          );
         }}
         side="top"
         sideOffset={({ side }) => {
@@ -610,16 +666,32 @@ export function MessageLink({
       </ContextMenuRoot>
     );
   };
-  const link = renderer ? (
-    <ContributionBoundary
-      key={`${contributionKey(renderer)}:${url}`}
-      fallback={anchor()}
-    >
-      {anchor(renderer)}
-    </ContributionBoundary>
-  ) : (
-    anchor()
-  );
+  const renderLink = (body?: ReactNode, loading = false) =>
+    renderer ? (
+      <ContributionBoundary
+        key={`${contributionKey(renderer)}:${url}`}
+        fallback={anchor(undefined, body, loading)}
+      >
+        {anchor(renderer, body, loading)}
+      </ContributionBoundary>
+    ) : (
+      anchor(undefined, body, loading)
+    );
+  const link =
+    preview && host && active && interactive ? (
+      <BuzzLinkPreview
+        key={messageViewKey(host, scope, url)}
+        session={host}
+        channelId={preview.channelId}
+        messageId={preview.messageId}
+        enabled={intent === "prefetch" || previewRequested}
+        requested={previewRequested}
+      >
+        {renderLink}
+      </BuzzLinkPreview>
+    ) : (
+      renderLink()
+    );
   const result = (
     <>
       {link}
@@ -653,7 +725,9 @@ export function MessageLink({
                   <LinkSessionContext
                     value={active && interactive ? host : undefined}
                   >
-                    {result}
+                    <LinkCommunityOriginContext value={communityOrigin}>
+                      {result}
+                    </LinkCommunityOriginContext>
                   </LinkSessionContext>
                 </LinkAccessibleNameContext>
               </LinkPreviewContext>

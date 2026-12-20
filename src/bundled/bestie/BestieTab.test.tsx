@@ -485,7 +485,7 @@ it("turns a hosted Bestie's check-ins on and off through its provider, delivered
       held = next;
     },
   );
-  const attending = { ...agents, hostedAttention: () => ({ get, set }) };
+  const attending = { ...agents, editHostedAttention: () => ({ get, set }) };
   const Tab = bestieTab(relay, attending, navigation, settingsCards).component;
   await act(async () => {
     render(<Tab agent={remote} />);

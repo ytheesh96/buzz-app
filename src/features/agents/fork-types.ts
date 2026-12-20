@@ -133,16 +133,18 @@ export type ForkRemoteAgentTypeFields = Readonly<{
    * (by slug, as last read; `null` when it was absent) changed since, or
    * what the provider refuses, such as a limit. A timer with a
    * `channel` wakes the agent in that conversation. Without it, a hosted
-   * agent's attention can only be edited in the provider's own settings. */
+   * agent's attention can only be edited in the provider's own settings.
+   * Both are optional: upstream's `attention.read` shares this field, and a
+   * provider may offer either. */
   attention?: Readonly<{
-    get(
+    get?(
       input: Readonly<{
         pubkey: string;
         community: string;
         signal: AbortSignal;
       }>,
     ): Promise<HostedAttentionRecord>;
-    set(
+    set?(
       input: Readonly<{
         pubkey: string;
         community: string;
@@ -160,7 +162,7 @@ export type HostedAttentionRecord = Readonly<{
   enabled: boolean;
 }>;
 /** A hosted agent's attention, read and changed through its provider. */
-export type HostedAttention = Readonly<{
+export type EditableHostedAttention = Readonly<{
   get(signal?: AbortSignal): Promise<HostedAttentionRecord>;
   /** Applies `attention` only while each slug in `expected` is still as
    * read (`null`: still absent); otherwise it rejects and changes nothing. */
@@ -184,7 +186,7 @@ export type ForkAgentsFields = {
   /** A hosted agent's attention, through its provider; undefined unless the
    * agent is hosted here and its provider offers it. Each call stops with
    * the agent's community connection. */
-  hostedAttention(agent: AgentKey): HostedAttention | undefined;
+  editHostedAttention(agent: AgentKey): EditableHostedAttention | undefined;
   /** Saves a composer pick as the conversation's setting where the agent's
    * type offers `savePick`; false where it doesn't. */
   savePick?(

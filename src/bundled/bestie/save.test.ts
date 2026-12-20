@@ -58,7 +58,7 @@ it("lets a hosted agent's provider take what it holds, and no other remote agent
   expect(cannotEdit(agents, hosted, notes)).toBe(
     "Not available with remote agents yet.",
   );
-  const attending = { ...agents, hostedAttention: () => provider };
+  const attending = { ...agents, editHostedAttention: () => provider };
   expect(cannotEdit(attending, hosted, notes)).toBeUndefined();
   expect(cannotEdit(attending, hosted, dream)).toBeUndefined();
   expect(
@@ -97,7 +97,7 @@ it("saves a hosted agent's check-in through its provider, only over the objects 
     save,
     types: () => [],
     hostedInstructions: () => ({ get: vi.fn(), set: vi.fn() }),
-    hostedAttention: () => ({ get: vi.fn(), set }),
+    editHostedAttention: () => ({ get: vi.fn(), set }),
   };
   const agent = {
     ...hosted,
@@ -147,7 +147,7 @@ it("saves a hosted agent's check-in through its provider, only over the objects 
   // Without a provider for its attention, nothing is saved.
   await expect(
     saveFeature(
-      { ...agents, hostedAttention: () => undefined },
+      { ...agents, editHostedAttention: () => undefined },
       agent,
       notes,
       true,

@@ -11,6 +11,7 @@ import {
 } from "react";
 import { SidebarRightIcon, XIcon } from "../../shared/design-system/icons";
 import { behindModal } from "../../shared/design-system/overlayLayer";
+import { releaseAnimation } from "../../shared/design-system/releaseAnimation";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
@@ -269,18 +270,27 @@ const sheetRest = {
 
 /** Opens from the composer's edge and folds back into it on close. Base UI
  * owns the unmount timing. */
-function useGrowth() {
+function useGrowth(mounted: boolean) {
   const last = useRef<{
     open: boolean;
     animation?: Animation;
   }>(undefined);
+  // The fold holds its last frame until the sheet leaves the document.
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    return () => releaseAnimation(last.current?.animation);
+  }, [mounted]);
   return (element: HTMLElement, open: boolean, mounting = false) => {
-    if (mounting) last.current = undefined;
+    if (mounting) {
+      // A new surface replaces the old one, whose motion goes with it.
+      releaseAnimation(last.current?.animation);
+      last.current = undefined;
+    }
     const previous = last.current;
     if (previous?.open === open) return;
     const { clipPath, borderRadius, transform, opacity } =
       getComputedStyle(element);
-    previous?.animation?.cancel();
+    releaseAnimation(previous?.animation);
     last.current = { open };
     if (typeof element.animate !== "function" || immediate()) return;
     const easing = token(
@@ -665,6 +675,7 @@ export function ComposerSheet({
   scrollBehind = false,
   tall = false,
   list = false,
+  leavesFocus,
   onClosed,
   onMoveToTab,
   spotlight,
@@ -704,6 +715,9 @@ export function ComposerSheet({
    * covering it, and the rows' text lines up with the title while their
    * hover backgrounds reach past it. */
   list?: boolean;
+  /** True when the close at hand leaves focus where it is, because whoever
+   * closed it moves focus itself. */
+  leavesFocus?: (() => boolean) | undefined;
   /** Once a close has finished its motion. */
   onClosed?: (() => void) | undefined;
   /** Hands what this sheet reads to a side-pane tab. */
@@ -735,7 +749,12 @@ export function ComposerSheet({
   useStackedHeight(surface, dock, open && !containsComposer, readerOnly);
   const popup = useRef<HTMLDivElement | null>(null);
   const grown = useRef<HTMLDivElement | null>(null);
-  const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+  // Base UI returns focus to the sheet's opener; a close whose owner moves
+  // focus itself opts out, and other closes still leave focus that moved on.
+  const focus = useFinalFocusUnlessMoved(
+    leavesFocus ? () => !leavesFocus() : finalFocus,
+    undefined,
+  );
   const previousReaderKey = useRef(readerKey);
   useLayoutEffect(() => {
     if (previousReaderKey.current === readerKey) return;
@@ -748,7 +767,7 @@ export function ComposerSheet({
     if (activeElement === body || activeElement === openingTrigger)
       element.focus({ preventScroll: true });
   }, [readerKey, openingTrigger]);
-  const grow = useGrowth();
+  const grow = useGrowth(mounted);
   // Later changes reverse whatever motion is running.
   useLayoutEffect(() => {
     if (popup.current) grow(popup.current, open);

@@ -26,6 +26,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
           "buzz.reminders": false,
           "buzz.workflows": false,
           "buzz.relay-notes": true,
+          "buzz.pairing": true,
         },
       }),
     ],
@@ -98,6 +99,14 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
         .snapshot()
         .configuration.catalog.plugins.some(
           (plugin) => plugin.manifest.id === "buzz.relay-notes",
+        ),
+      false,
+    );
+    assert.equal(
+      services.plugins
+        .snapshot()
+        .configuration.catalog.plugins.some(
+          (plugin) => plugin.manifest.id === "buzz.pairing",
         ),
       false,
     );
@@ -291,7 +300,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
         .sort(),
       // A build without NIP-FI or the development broker has no Builderlab.
       // Self-hosted machines live on the Machines page, not in Settings.
-      ["buzz.channels", "buzz.emoji", "buzz.github", "buzz.pairing"],
+      ["buzz.channels", "buzz.emoji", "buzz.github"],
     );
     // The device-local template library remains reachable without a selected community.
     assert.equal(
@@ -329,34 +338,6 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       assert.equal(services.panels.resolve(target)?.pluginId, "buzz.github");
     // Conversation presentation is host-owned in Appearance, not a second plugin page.
     assert.equal(services.settingsCards.has("buzz.channels/messages"), false);
-    const pairingCard = services.settingsCards
-      .snapshot()
-      .find((card) => card.key === "buzz.pairing/mobile");
-    assert.ok(pairingCard);
-    // Pairing collects its own address, so it also belongs in Personal space.
-    assert.equal(pairingCard.personal, true);
-    await services.plugins.change("disable", "buzz.pairing");
-    assert.equal(services.settingsCards.has("buzz.pairing/mobile"), false);
-    await services.plugins.change("enable", "buzz.pairing");
-    await vi.waitFor(() =>
-      assert.ok(services.settingsCards.has("buzz.pairing/mobile")),
-    );
-    assert.notEqual(
-      services.settingsCards
-        .snapshot()
-        .find((card) => card.key === "buzz.pairing/mobile"),
-      pairingCard,
-    );
-    assert.deepEqual(
-      services.settingsCards
-        .snapshot()
-        .map((card) => card.pluginId)
-        .sort(),
-      // A build without NIP-FI or the development broker has no Builderlab.
-      // Self-hosted machines live on the Machines page, not in Settings.
-      ["buzz.channels", "buzz.emoji", "buzz.github", "buzz.pairing"],
-    );
-
     await vi.waitFor(() =>
       assert.equal(services.conversation.tools.snapshot().length, 4),
     );
@@ -430,7 +411,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
         .snapshot()
         .some((panel) => panel.pluginId === "buzz.agent-activity"),
     );
-    assert.equal(services.conversation.accessories.snapshot().length, 4);
+    assert.equal(services.conversation.accessories.snapshot().length, 5);
     assert.deepEqual(
       services.conversation.accessories
         .snapshot()
@@ -438,6 +419,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       [
         ["activity", "response"],
         ["activity-thread-step", "message"],
+        ["model-unavailable", "message"],
         ["typing-presentation", undefined],
         ["desktop-preview", "response"],
       ],
@@ -450,7 +432,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     assert.equal(services.conversation.accessories.snapshot().length, 1);
     await services.plugins.change("enable", "buzz.agent-activity");
     await vi.waitFor(() =>
-      assert.equal(services.conversation.accessories.snapshot().length, 4),
+      assert.equal(services.conversation.accessories.snapshot().length, 5),
     );
 
     await services.plugins.change("enable", "buzz.bestie");
