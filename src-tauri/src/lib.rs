@@ -57,6 +57,7 @@ mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod iroh_tunnel;
+mod person_pairing;
 mod native_mcp;
 mod nsec_backup;
 mod nsec_backup_choice;
@@ -826,6 +827,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_route::relay_connection_path,
         relay_route::relay_iroh_device_id,
         relay_route::relay_iroh_pair,
+        relay_route::relay_iroh_pair_person,
+        person_pairing::person_pair_seal,
+        person_pairing::person_pair_open,
         local_buzz_host::local_buzz_host_status,
         local_buzz_host::local_buzz_host_up,
         local_buzz_host::local_buzz_host_down,

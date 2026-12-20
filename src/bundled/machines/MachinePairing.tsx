@@ -1,8 +1,12 @@
 // "Add a device" in a machine's Your devices section: a QR code and a link
 // for the new device, the code both screens show, a name, and Codes match.
 // The pairing state and wire calls live in machine-pairing.ts.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { PairingDigits } from "../../features/communities/DevicePairingPrompt";
+import { readRoster } from "../../features/communities/roster";
+import type { RelaySession } from "../../features/relay/session";
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import { useProfiles } from "../agents/AgentShareAccess";
 import { writeClipboardText } from "../../shared/clipboard";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
 import { CheckIcon } from "../../shared/design-system/icons";
@@ -18,8 +22,198 @@ import {
   useOwnerPairing,
 } from "./machine-pairing";
 import type { MachineClient } from "./machine-services";
+import { sendPairingToPerson, type SendDeps } from "./person-pairing-send";
 
 export type PairingCommunity = Readonly<{ id: string; name: string }>;
+
+/** Who "Send to a person" can reach: a community's open session. */
+export type PersonTarget = Readonly<{
+  session: RelaySession;
+  /** The community's relay URL. */
+  community: string;
+  viewer: string;
+}>;
+
+type Person = Readonly<{ pubkey: string; name: string }>;
+
+/** Most members listed at once; typing narrows the list. */
+const MAX_LISTED = 40;
+
+/**
+ * "Send to a person": lists the community's members (from its member list)
+ * and sends the chosen one a private connection offer.
+ */
+export function SendToPerson({
+  machineId,
+  client,
+  target,
+  onSent,
+  deps,
+}: {
+  machineId: string;
+  client: MachineClient | undefined;
+  target: PersonTarget | undefined;
+  onSent(person: Person): void;
+  deps?: SendDeps | undefined;
+}) {
+  const [members, setMembers] = useState<readonly string[]>();
+  const [loadError, setLoadError] = useState<string>();
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState<string>();
+  const session = target?.session;
+  const viewer = target?.viewer.toLowerCase();
+  useEffect(() => {
+    if (!session) return;
+    const abort = new AbortController();
+    setMembers(undefined);
+    setLoadError(undefined);
+    readRoster(session, abort.signal).then(
+      (list) => {
+        if (!abort.signal.aborted)
+          setMembers(
+            (list ?? []).map((m) => m.pubkey).filter((pk) => pk !== viewer),
+          );
+      },
+      (reason: unknown) => {
+        if (!abort.signal.aborted) setLoadError(errorText(reason));
+      },
+    );
+    return () => abort.abort();
+  }, [session, viewer]);
+  if (!target || !session)
+    return (
+      <p className="m-0 text-caption text-subtle">
+        Open the community in Buzz first: the offer goes to the person in a
+        direct message there.
+      </p>
+    );
+  return (
+    <PersonList
+      session={session}
+      members={members}
+      loadError={loadError}
+      query={query}
+      setQuery={setQuery}
+      busy={busy}
+      error={error}
+      onPick={(person) => {
+        if (!client) return setError("This machine isn't connected.");
+        setBusy(person.pubkey);
+        setError(undefined);
+        sendPairingToPerson(
+          { machineId, client, session, community: target.community, person },
+          deps,
+        ).then(
+          () => {
+            setBusy(undefined);
+            onSent(person);
+          },
+          (reason: unknown) => {
+            setBusy(undefined);
+            setError(errorText(reason));
+          },
+        );
+      }}
+    />
+  );
+}
+
+function PersonList({
+  session,
+  members,
+  loadError,
+  query,
+  setQuery,
+  busy,
+  error,
+  onPick,
+}: {
+  session: RelaySession;
+  members: readonly string[] | undefined;
+  loadError: string | undefined;
+  query: string;
+  setQuery(next: string): void;
+  busy: string | undefined;
+  error: string | undefined;
+  onPick(person: Person): void;
+}) {
+  const id = useId();
+  const profiles = useProfiles(session, members ?? []);
+  const people = useMemo(() => {
+    const text = query.trim().toLowerCase();
+    return (members ?? [])
+      .map((pubkey) => ({
+        pubkey,
+        name:
+          profiles.get(pubkey)?.name ||
+          abbreviatedPublicKey(pubkey) ||
+          pubkey.slice(0, 12),
+      }))
+      .filter((p) => !text || p.name.toLowerCase().includes(text))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, MAX_LISTED);
+  }, [members, profiles, query]);
+  return (
+    <div className="grid min-w-0 gap-2" data-testid="send-to-person">
+      <p className="m-0 text-caption text-subtle">
+        They get a popup in Buzz and tap Allow. No link or code to share.
+      </p>
+      <label htmlFor={id} className="sr-only">
+        Search members
+      </label>
+      <Input
+        id={id}
+        controlSize="sm"
+        placeholder="Search members"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {loadError ? (
+        <p role="alert" className="m-0 text-caption text-danger">
+          {`Couldn't load the members. ${loadError}`}
+        </p>
+      ) : !members ? (
+        <p role="status" className="m-0 text-caption text-subtle">
+          Loading members…
+        </p>
+      ) : people.length === 0 ? (
+        <p className="m-0 text-caption text-subtle">
+          {query.trim() ? "No member matches." : "No other members yet."}
+        </p>
+      ) : (
+        <ul
+          aria-label="Community members"
+          className="m-0 grid max-h-64 list-none gap-1 overflow-y-auto p-0"
+        >
+          {people.map((person) => (
+            <li
+              key={person.pubkey}
+              className="flex min-w-0 items-center justify-between gap-2"
+            >
+              <span className="truncate text-caption">{person.name}</span>
+              <Button
+                size="sm"
+                variant="subtle"
+                loading={busy === person.pubkey}
+                disabled={!!busy}
+                aria-label={`Send to ${person.name}`}
+                onClick={() => onPick(person)}
+              >
+                Send
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p role="alert" className="m-0 text-caption text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -197,6 +391,9 @@ export function AddDevice({
   onPaired,
   onClose,
   deps,
+  person,
+  onPersonSent,
+  sendDeps,
 }: {
   machineId: string;
   client: MachineClient | undefined;
@@ -207,7 +404,14 @@ export function AddDevice({
   onPaired(): void;
   onClose(): void;
   deps?: PairingDeps;
+  /** Offers "Send to a person" (the host supports it): the community
+   * session for the chosen community, when it is open in Buzz. */
+  person?: ((community: string) => PersonTarget | undefined) | undefined;
+  /** An offer went out: the owner's list shows "Waiting for <name>…". */
+  onPersonSent?(person: Person): void;
+  sendDeps?: SendDeps | undefined;
 }) {
+  const [mode, setMode] = useState<"link" | "person">("link");
   const { state, start, confirm, reset } = useOwnerPairing(
     machineId,
     client,
@@ -227,10 +431,17 @@ export function AddDevice({
   // With one community to invite to, start at once (once).
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (autoStarted.current || !single || !community) return;
+    if (mode !== "link" || autoStarted.current || !single || !community) return;
     autoStarted.current = true;
     void start(community);
-  }, [single, community, start]);
+  }, [mode, single, community, start]);
+  const choose = (next: "link" | "person") => {
+    if (next === mode) return;
+    // Leaving the link withdraws it (and its invite); coming back makes a new one.
+    if (next === "person") void reset();
+    autoStarted.current = false;
+    setMode(next);
+  };
   const close = () => {
     void reset();
     onClose();
@@ -248,7 +459,60 @@ export function AddDevice({
           </Button>
         )}
       </div>
-      {state.phase === "idle" &&
+      {person && (
+        <fieldset className="m-0 flex flex-wrap gap-2 border-0 p-0">
+          <legend className="sr-only">How to add the device</legend>
+          <Button
+            size="sm"
+            variant={mode === "link" ? "prominent" : "subtle"}
+            aria-pressed={mode === "link"}
+            onClick={() => choose("link")}
+          >
+            Link or QR code
+          </Button>
+          <Button
+            size="sm"
+            variant={mode === "person" ? "prominent" : "subtle"}
+            aria-pressed={mode === "person"}
+            onClick={() => choose("person")}
+          >
+            Send to a person
+          </Button>
+        </fieldset>
+      )}
+      {person && mode === "person" && (
+        <>
+          {!single && communities.length > 1 && (
+            <Select
+              label="Community"
+              variant="field"
+              value={community}
+              groups={[
+                {
+                  label: "",
+                  options: communities.map((c) => ({
+                    value: c.id,
+                    label: c.name,
+                  })),
+                },
+              ]}
+              onValueChange={setCommunity}
+            />
+          )}
+          <SendToPerson
+            machineId={machineId}
+            client={client}
+            target={community ? person(community) : undefined}
+            deps={sendDeps}
+            onSent={(who) => {
+              onPersonSent?.(who);
+              onClose();
+            }}
+          />
+        </>
+      )}
+      {mode === "link" &&
+        state.phase === "idle" &&
         (communities.length === 0 ? (
           <p className="m-0 text-caption text-subtle">
             Join the community this machine runs first: the link invites the new
@@ -284,15 +548,16 @@ export function AddDevice({
             </div>
           </form>
         ))}
-      {state.phase === "starting" && (
+      {mode === "link" && state.phase === "starting" && (
         <p role="status" className="m-0 text-caption text-subtle">
           Making a pairing link…
         </p>
       )}
-      {(state.phase === "offer" ||
-        state.phase === "claimed" ||
-        state.phase === "done") && <Steps phase={state.phase} />}
-      {state.phase === "offer" && (
+      {mode === "link" &&
+        (state.phase === "offer" ||
+          state.phase === "claimed" ||
+          state.phase === "done") && <Steps phase={state.phase} />}
+      {mode === "link" && state.phase === "offer" && (
         <>
           <PairingQr link={state.link} />
           <p className="m-0 text-caption text-subtle">
@@ -300,7 +565,7 @@ export function AddDevice({
           </p>
         </>
       )}
-      {state.phase === "claimed" && (
+      {mode === "link" && state.phase === "claimed" && (
         <Verify
           key={state.device.nodeId}
           device={state.device}
@@ -309,7 +574,7 @@ export function AddDevice({
           onCancel={close}
         />
       )}
-      {state.phase === "done" && (
+      {mode === "link" && state.phase === "done" && (
         <div className="grid gap-2" role="status">
           <p className="m-0 text-caption">
             {`${state.name} was added. It connects over the private link now.`}
@@ -321,21 +586,22 @@ export function AddDevice({
           </div>
         </div>
       )}
-      {(state.phase === "ended" || state.phase === "error") && (
-        <div className="grid gap-2">
-          <p
-            role="alert"
-            className={`m-0 text-caption ${state.phase === "error" ? "text-danger" : "text-warning"}`}
-          >
-            {state.message}
-          </p>
-          <div>
-            <Button size="sm" onClick={() => void start(community)}>
-              Start again
-            </Button>
+      {mode === "link" &&
+        (state.phase === "ended" || state.phase === "error") && (
+          <div className="grid gap-2">
+            <p
+              role="alert"
+              className={`m-0 text-caption ${state.phase === "error" ? "text-danger" : "text-warning"}`}
+            >
+              {state.message}
+            </p>
+            <div>
+              <Button size="sm" onClick={() => void start(community)}>
+                Start again
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
     </div>
   );
 }

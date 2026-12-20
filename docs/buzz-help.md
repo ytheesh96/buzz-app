@@ -417,6 +417,11 @@ if that desktop app is up and running.
     both): open it on the new device and choose **Pair**, check both screens
     show the same 6 digits, name the device and choose **Codes match**. The
     new device joins the community and uses the private link right away.
+    **Send to a person** (same panel) picks a community member instead: they
+    get a **Keep Buzz connected** popup in Buzz and choose **Allow** (no link
+    or digits; their device proves it's theirs with their key). The offer
+    lasts 24 hours, shows as "Waiting for <name>…" with **Cancel** until then,
+    and **Not now** keeps a small notice on their side until it expires.
   - With a machine connected, the **Files** button in a conversation opens a
     tab beside its threads to browse and preview the machine's files. **Add
     folder…** and **Worktree location** offer **Browse

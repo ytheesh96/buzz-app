@@ -497,18 +497,31 @@ fn pair_connection_error(error: impl std::fmt::Display, close: Option<&Connectio
     "unreachable".to_owned()
 }
 
+/// Signs a person offer's challenge (`person_pairing::person_challenge`)
+/// with the person's Nostr key, giving the BIP-340 signature in hex.
+pub(crate) type PersonSigner<'a> = &'a (dyn Fn(
+    [u8; 32],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
+         + Send
+         + Sync);
+
 /// Pairs this device with the gateway at `addr`: request with a nonce
 /// commitment, the gateway's nonce, the reveal. `on_code` gets the 6 digits
 /// once the gateway holds the claim; then this waits for the owner to
 /// confirm. `Ok(())` once the gateway says this device is in and proves it
 /// knows the secret; otherwise a known reason (`expired`, `used`,
 /// `cancelled`, `wrong`, `unknown`, `busy`), `refused` or `unreachable`.
+///
+/// For an offer sent to a person (`person` set) there are no digits: the
+/// reveal carries the person's signature over the offer id, both node ids
+/// and both nonces, and buzz-host confirms on a valid one.
 pub(crate) async fn pair_with_gateway(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     secret: &[u8; 32],
     hello: &[u8],
     on_code: impl Fn(String),
+    person: Option<PersonSigner<'_>>,
 ) -> Result<(), String> {
     let gateway = addr.id;
     let device = endpoint.id();
@@ -583,16 +596,31 @@ pub(crate) async fn pair_with_gateway(
                     gateway_nonce = Some(theirs);
                     let mut reveal = serde_json::json!({
                         "reveal": URL_SAFE_NO_PAD.encode(device_nonce),
-                    })
-                    .to_string()
-                    .into_bytes();
+                    });
+                    if let Some(sign) = person {
+                        let challenge = crate::person_pairing::person_challenge(
+                            &pair_offer_id(secret),
+                            &gateway,
+                            &device,
+                            &theirs,
+                            &device_nonce,
+                        );
+                        match sign(challenge).await {
+                            Ok(sig) => reveal["sig"] = sig.into(),
+                            Err(_) => break Err("refused".to_owned()),
+                        }
+                    }
+                    let mut reveal = reveal.to_string().into_bytes();
                     reveal.push(b'\n');
                     send.write_all(&reveal).await.map_err(|e| failed(&e))?;
                     let _ = send.finish();
                 }
                 (Some("waiting"), Some(theirs), None) => {
                     let digits = pair_code(secret, &gateway, &device, &theirs, &device_nonce);
-                    on_code(digits.clone());
+                    // A person's device shows no digits: its signature confirms.
+                    if person.is_none() {
+                        on_code(digits.clone());
+                    }
                     code = Some(digits);
                 }
                 (Some("waiting"), Some(_), Some(_)) => {}
@@ -1772,6 +1800,28 @@ mod tests {
                         request["commit"],
                         URL_SAFE_NO_PAD.encode(pair_commit(&device_nonce))
                     );
+                    // A person offer's reveal: like buzz-host, accept only
+                    // the test person's signature over this session.
+                    if let Some(sig) = reveal["sig"].as_str() {
+                        let challenge = crate::person_pairing::person_challenge(
+                            &pair_offer_id(&secret),
+                            &gateway_id,
+                            &device,
+                            &nonce,
+                            &device_nonce,
+                        );
+                        if !crate::person_pairing::verify_person_sig(
+                            sig,
+                            &crate::person_pairing::tests::test_person().1,
+                            &challenge,
+                        ) {
+                            let line = "{\"status\":\"refused\",\"reason\":\"wrong\"}\n";
+                            send.write_all(line.as_bytes()).await.unwrap();
+                            let _ = send.finish();
+                            let _ = conn.closed().await;
+                            return;
+                        }
+                    }
                     send.write_all(b"{\"status\":\"waiting\"}\n").await.unwrap();
                     if mode == FakeGateway::Regrinding {
                         // End the stream so the device tries again.
@@ -1837,6 +1887,7 @@ mod tests {
             &secret,
             b"{\"description\":\"Phone\"}",
             move |c| seen.lock().unwrap().push(c),
+            None,
         )
         .await
         .expect("paired");
@@ -1845,12 +1896,52 @@ mod tests {
         assert!(codes[0].len() == 6 && codes[0].bytes().all(|b| b.is_ascii_digit()));
     }
 
+    /// A person offer: no digits, and the reveal carries the person's
+    /// signature over this session, which the gateway side checks.
+    #[tokio::test]
+    async fn person_pairing_signs_the_session_instead_of_showing_digits() {
+        let secret = [25u8; 32];
+        let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Honest).await;
+        let device = pair_device().await;
+        let codes = Arc::new(Mutex::new(Vec::new()));
+        let seen = codes.clone();
+        let key = crate::person_pairing::tests::test_person().0;
+        let sign = move |challenge: [u8; 32]| {
+            let sig = crate::person_pairing::sign_person_challenge(&key, &challenge);
+            Box::pin(async move { sig })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        };
+        pair_with_gateway(
+            &device,
+            addr.clone(),
+            &secret,
+            b"{}",
+            move |c| seen.lock().unwrap().push(c),
+            Some(&sign),
+        )
+        .await
+        .expect("paired");
+        assert!(codes.lock().unwrap().is_empty(), "no digits for a person");
+
+        // Someone else's key: refused.
+        let secret = [26u8; 32];
+        let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Honest).await;
+        let other = [8u8; 32];
+        let sign = move |challenge: [u8; 32]| {
+            let sig = crate::person_pairing::sign_person_challenge(&other, &challenge);
+            Box::pin(async move { sig })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        };
+        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}, Some(&sign)).await;
+        assert_eq!(result, Err("wrong".to_owned()));
+    }
+
     #[tokio::test]
     async fn refuses_an_approval_without_a_valid_mac() {
         let secret = [22u8; 32];
         let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Forged).await;
         let device = pair_device().await;
-        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}).await;
+        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}, None).await;
         assert_eq!(result, Err("wrong".to_owned()));
     }
 
@@ -1859,7 +1950,7 @@ mod tests {
         let secret = [23u8; 32];
         let (_gateway, addr) = spawn_pair_gateway(secret, FakeGateway::Chatty).await;
         let device = pair_device().await;
-        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}).await;
+        let result = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}, None).await;
         assert_eq!(result, Err("refused".to_owned()));
     }
 
@@ -1870,15 +1961,20 @@ mod tests {
         let device = pair_device().await;
         let codes = Arc::new(Mutex::new(Vec::new()));
         let seen = codes.clone();
-        let first = pair_with_gateway(&device, addr.clone(), &secret, b"{}", move |c| {
-            seen.lock().unwrap().push(c)
-        })
+        let first = pair_with_gateway(
+            &device,
+            addr.clone(),
+            &secret,
+            b"{}",
+            move |c| seen.lock().unwrap().push(c),
+            None,
+        )
         .await;
         assert_eq!(first, Err("unreachable".to_owned()));
         assert_eq!(codes.lock().unwrap().len(), 1);
         // Reopening the link: the same commitment, but this node answers
         // with a new nonce, which would give it a second code to aim at.
-        let again = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}).await;
+        let again = pair_with_gateway(&device, addr, &secret, b"{}", |_| {}, None).await;
         assert_eq!(again, Err("wrong".to_owned()));
     }
 

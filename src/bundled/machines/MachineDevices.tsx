@@ -10,6 +10,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -45,7 +46,16 @@ import {
   useGatewayDevices,
 } from "./machine-devices";
 import { type MachineClient, useMachineServices } from "./machine-services";
-import { AddDevice, type PairingCommunity } from "./MachinePairing";
+import {
+  AddDevice,
+  type PairingCommunity,
+  type PersonTarget,
+} from "./MachinePairing";
+import {
+  type PersonPairingRow,
+  personPairingLine,
+  usePersonPairings,
+} from "./person-pairing-send";
 import styles from "./MachinesMap.module.css";
 
 type SectionComponent = ComponentType<{ title: string; children: ReactNode }>;
@@ -359,6 +369,65 @@ function usePairingCommunities(
 
 const noSubscribe = () => () => undefined;
 
+/** The open session of `community`, for "Send to a person". */
+export function personTargetOf(
+  reader: CommunityReader | undefined,
+  community: string,
+): PersonTarget | undefined {
+  const viewer = reader?.snapshot().viewer;
+  if (!reader || !viewer) return undefined;
+  let communityOrigin: string;
+  try {
+    communityOrigin = communityDestination(community).url;
+  } catch {
+    return undefined;
+  }
+  const retained = reader.retained({ viewer, communityOrigin });
+  if (retained?.status !== "ready" || retained.viewer !== viewer)
+    return undefined;
+  return { session: retained.session, community: communityOrigin, viewer };
+}
+
+/** An offer sent to a person: "Waiting for Alex…" with Cancel while open. */
+function PersonRow({
+  row,
+  onCancel,
+}: {
+  row: PersonPairingRow;
+  onCancel?: (() => Promise<void>) | undefined;
+}) {
+  const [busy, setBusy] = useState(false);
+  const name = row.personName || `${row.person.slice(0, 8)}…`;
+  const open = row.state === "waiting" || row.state === "claimed";
+  return (
+    <li
+      className="flex min-w-0 items-center justify-between gap-2"
+      data-testid="person-pairing-row"
+    >
+      <span
+        className={`truncate text-caption ${open ? "" : "text-subtle"}`}
+        role={open ? "status" : undefined}
+      >
+        {personPairingLine(row, name)}
+      </span>
+      {open && onCancel && (
+        <Button
+          size="sm"
+          variant="subtle"
+          loading={busy}
+          aria-label={`Cancel the offer to ${name}`}
+          onClick={() => {
+            setBusy(true);
+            onCancel().finally(() => setBusy(false));
+          }}
+        >
+          Cancel
+        </Button>
+      )}
+    </li>
+  );
+}
+
 /**
  * The owner's Your devices section for a machine whose buzz-host has the
  * devices list (`supported`). It stays once shown: while the machine is
@@ -373,6 +442,7 @@ export function MachineDevices({
   online,
   supported,
   pairing = false,
+  personPairing = false,
   section: Section,
 }: {
   machineId: string;
@@ -384,6 +454,8 @@ export function MachineDevices({
   supported: boolean;
   /** The host advertises `capabilities.gatewayPairing`: Add a device. */
   pairing?: boolean;
+  /** The host advertises `capabilities.gatewayPersonPairing`: Send to a person. */
+  personPairing?: boolean;
   section: SectionComponent;
 }) {
   const { state, error, reload, actions } = useGatewayDevices(
@@ -399,6 +471,16 @@ export function MachineDevices({
     state?.gatewayNodeId,
   );
   const [adding, setAdding] = useState(false);
+  const sendsToPeople =
+    personPairing && pairing && supported && online && !!client;
+  const people = usePersonPairings(machineId, client, sendsToPeople);
+  // A person's device confirmed by its signature joins the list.
+  const confirmed = people.rows.filter((r) => r.state === "confirmed").length;
+  const seenConfirmed = useRef(confirmed);
+  useEffect(() => {
+    if (confirmed > seenConfirmed.current) reload();
+    seenConfirmed.current = confirmed;
+  }, [confirmed, reload]);
   if (!supported) return null;
   if (!state) {
     if (!error || !online) return null;
@@ -480,6 +562,20 @@ export function MachineDevices({
           ))}
         </ul>
       )}
+      {sendsToPeople && people.rows.length > 0 && (
+        <ul
+          aria-label="Sent to people"
+          className="m-0 grid list-none gap-2 p-0"
+        >
+          {people.rows.map((row) => (
+            <PersonRow
+              key={row.offer}
+              row={row}
+              onCancel={live ? () => people.cancel(row.offer) : undefined}
+            />
+          ))}
+        </ul>
+      )}
       {addButton}
       {canPair && adding && (
         <AddDevice
@@ -489,6 +585,13 @@ export function MachineDevices({
           preferred={preferred}
           onPaired={reload}
           onClose={() => setAdding(false)}
+          {...(sendsToPeople
+            ? {
+                person: (community: string) =>
+                  personTargetOf(reader, community),
+                onPersonSent: people.refresh,
+              }
+            : {})}
         />
       )}
       {thisNodeId && !listed && state.mode !== "not-installed" && (
