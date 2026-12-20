@@ -26,7 +26,7 @@ export type ApprovedDevice = Readonly<{
    * through a person or invite offer; absent for the owner's own devices.
    * The name comes from the member's profile, never from the host.
    */
-  person?: string;
+  memberPubkey?: string;
 }>;
 
 export type PendingDevice = Readonly<{
@@ -137,8 +137,8 @@ export function parseGatewayDevices(raw: unknown): GatewayDevices | undefined {
       label: typeof d.label === "string" ? d.label : "",
       added: typeof d.added === "string" ? d.added : null,
       lastSeen: typeof d.lastSeen === "number" ? seconds(d.lastSeen) : null,
-      ...(typeof d.person === "string" && PUBKEY.test(d.person)
-        ? { person: d.person }
+      ...(typeof d.memberPubkey === "string" && PUBKEY.test(d.memberPubkey)
+        ? { memberPubkey: d.memberPubkey }
         : {}),
     })),
     pending: list(r.pending).map((p) => {
@@ -202,7 +202,7 @@ export function devicesByPerson(
 ): { person: string; devices: ApprovedDevice[] }[] {
   const groups = new Map<string, ApprovedDevice[]>([["", []]]);
   for (const d of devices) {
-    const key = d.person ?? "";
+    const key = d.memberPubkey ?? "";
     groups.set(key, [...(groups.get(key) ?? []), d]);
   }
   return [...groups].map(([person, list]) => ({ person, devices: list }));

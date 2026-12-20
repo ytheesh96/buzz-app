@@ -494,7 +494,7 @@ const device = (nodeId: string, label: string, person?: string) => ({
   label,
   added: "2026-12-18",
   lastSeen: null,
-  ...(person ? { person } : {}),
+  ...(person ? { memberPubkey: person } : {}),
 });
 
 /** A host that lists devices and the offers sent to people. */
@@ -523,12 +523,12 @@ it("parses whose device it is (a pubkey only) and groups the owner's first", () 
       devices: [
         device(ROBIN_PC, "Robin's PC", ROBIN),
         device(LAPTOP, "Laptop"),
-        { ...device(PHONE, "Phone"), person: "Anu" },
+        { ...device(PHONE, "Phone"), memberPubkey: "Anu" },
         device(ANU_PHONE, "Anu's phone", ANU),
       ],
     }),
   );
-  expect(parsed?.devices.map((d) => d.person)).toEqual([
+  expect(parsed?.devices.map((d) => d.memberPubkey)).toEqual([
     ROBIN,
     undefined,
     undefined,
