@@ -447,6 +447,16 @@ fn pair_nonces() -> &'static PairNonces {
     NONCES.get_or_init(Default::default)
 }
 
+/// A fresh pairing nonce from `fill`. A failed random read is an error, never
+/// a fixed (all-zero) nonce.
+fn new_pair_nonce(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<[u8; 32], String> {
+    let mut nonce = [0u8; 32];
+    fill(&mut nonce).map_err(|e| format!("Could not create a pairing nonce: {e}"))?;
+    Ok(nonce)
+}
+
 /// `text` as one short printable line for the log.
 pub(crate) fn log_line(text: &str) -> String {
     text.chars()
@@ -509,14 +519,12 @@ pub(crate) async fn pair_with_gateway(
         if nonces.len() > 64 {
             nonces.clear();
         }
-        nonces
-            .entry(key.clone())
-            .or_insert_with(|| {
-                let mut nonce = [0u8; 32];
-                let _ = getrandom::fill(&mut nonce);
-                (nonce, None)
-            })
-            .0
+        match nonces.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.get().0,
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((new_pair_nonce(getrandom::fill)?, None)).0
+            }
+        }
     };
     let mut request: serde_json::Value =
         serde_json::from_slice(hello).unwrap_or_else(|_| serde_json::json!({}));
@@ -1382,6 +1390,21 @@ pub fn iroh_tunnel_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_nonce_fails_when_the_random_read_fails() {
+        let error = new_pair_nonce(|_| Err(getrandom::Error::UNSUPPORTED)).unwrap_err();
+        assert!(
+            error.starts_with("Could not create a pairing nonce"),
+            "{error}"
+        );
+        let nonce = new_pair_nonce(|buf| {
+            buf.fill(9);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(nonce, [9u8; 32]);
+    }
 
     /// The same vectors as buzz-host's gateway (iroh-bridge/src/pairing.rs)
     /// and server (gateway-pairing.test.mjs): all three derive the same
