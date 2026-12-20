@@ -1085,7 +1085,10 @@ mod tests {
         assert!(!hello_delivered(&closed(1, b"too many connections")));
         assert!(!hello_delivered(&closed(0, b"shutdown")));
         assert!(!hello_delivered(&closed(0, b"unsupported alpn")));
-        assert!(!hello_delivered(&closed(GATEWAY_NOT_ALLOWED, b"not allowed")));
+        assert!(!hello_delivered(&closed(
+            GATEWAY_NOT_ALLOWED,
+            b"not allowed"
+        )));
         assert!(!hello_delivered(&ConnectionError::TimedOut));
         assert!(!hello_delivered(&ConnectionError::LocallyClosed));
     }
