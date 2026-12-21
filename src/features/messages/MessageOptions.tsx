@@ -1,6 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ChannelMessage } from "../relay/contracts";
-import type { DraftField, OptionPick } from "../relay/message-choices";
+import {
+  type DraftField,
+  type DraftText,
+  draftLength,
+  draftValue,
+  MAX_DRAFT_TEXT,
+  type OptionPick,
+  overLimitField,
+} from "../relay/message-choices";
+import { clearDraftEdits, useDraftEdits } from "./draft-edits";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
@@ -56,7 +65,16 @@ export function pickHint(pick: OptionPick, viewer: string | undefined) {
   return `${who} · ${formatItemTimestamp(pick.createdAt / 1000, { withTime: true })}`;
 }
 
-type DraftText = Readonly<Record<string, string>>;
+/** Whether `values` changes any of `fields`' offered text. */
+export function draftChanged(
+  fields: readonly DraftField[],
+  values: DraftText | undefined,
+) {
+  return fields.some(({ name, text }) => {
+    const value = draftValue(values, name);
+    return value !== undefined && value.replace(/\s+$/, "") !== text;
+  });
+}
 
 /** The field's label: its name, capitalized. */
 const fieldLabel = (name: string) =>
@@ -89,18 +107,27 @@ function MessageDraft({
   fields,
   values,
   editable,
+  editedBy,
   onChange,
 }: {
   id: string;
   fields: readonly DraftField[];
   values: DraftText;
   editable: boolean;
+  /** Shown when the text differs from the agent's: "Edited", or who edited
+   * it. Undefined when it doesn't. */
+  editedBy: string | undefined;
   onChange: (name: string, text: string) => void;
 }) {
   return (
     <div className={styles.draft} data-message-draft>
+      {editedBy !== undefined && (
+        <span className={styles.editedMark} data-draft-edited>
+          {editedBy}
+        </span>
+      )}
       {fields.map((field) => {
-        const text = values[field.name] ?? field.text;
+        const text = draftValue(values, field.name) ?? field.text;
         const label = fieldLabel(field.name);
         if (!editable)
           return (
@@ -157,20 +184,33 @@ export function MessageOptions({
   row,
   audience,
   choose,
+  nameOf,
 }: {
   row: ChannelMessage;
   audience: OptionAudience;
   choose?:
     | ((row: ChannelMessage, optionId: string, draft?: DraftText) => unknown)
     | undefined;
+  /** A person's display name, for "Edited by". */
+  nameOf?: ((pubkey: string) => string | undefined) | undefined;
 }) {
   const [sending, setSending] =
     useState<Readonly<{ id: string; at: number }>>();
-  const [edited, setEdited] = useState<DraftText>({});
+  // Edits outlive this row's mount: the timeline unmounts rows scrolled away.
+  const editKey = `${audience.viewer ?? ""}:${row.id}`;
+  const [edited, edit] = useDraftEdits(editKey);
   const [failed, setFailed] = useState(false);
   const rule = optionRule(row, audience);
+  const picked =
+    rule && row.options
+      ? pickedOption(row.choices ?? [], row, rule, audience.viewer)
+      : undefined;
+  // Once the viewer's pick is in, it is the record of the text: drop the edits.
+  const pickedMine = !!picked && picked.authorId === audience.viewer;
+  useEffect(() => {
+    if (pickedMine) clearDraftEdits(editKey);
+  }, [pickedMine, editKey]);
   if (!rule || !row.options) return null;
-  const picked = pickedOption(row.choices ?? [], row, rule, audience.viewer);
   const interactive = rule.interactive && !!choose;
   // A tap shows as picked at once; the published reaction then keeps it so.
   const chosen =
@@ -189,6 +229,17 @@ export function MessageOptions({
     : interactive
       ? edited
       : {};
+  const fields = row.draft ?? [];
+  const editable = interactive && !chosen;
+  // The pick would send a field over the limit: say so, and don't offer it.
+  const tooLong = editable ? overLimitField(fields, edited) : undefined;
+  const editedBy = !draftChanged(fields, draftValues)
+    ? undefined
+    : !picked || picked.authorId === audience.viewer
+      ? picked
+        ? "Edited by you"
+        : "Edited"
+      : `Edited by ${nameOf?.(picked.authorId) ?? "the person who chose"}`;
   return (
     <div className={styles.options} data-message-options>
       {row.draft?.length ? (
@@ -196,10 +247,9 @@ export function MessageOptions({
           id={row.id}
           fields={row.draft}
           values={draftValues}
-          editable={interactive && !chosen}
-          onChange={(name, text) =>
-            setEdited((current) => ({ ...current, [name]: text }))
-          }
+          editable={editable}
+          editedBy={editedBy}
+          onChange={edit}
         />
       ) : null}
       {/* biome-ignore lint/a11y/useSemanticElements: a group of buttons, not a form fieldset */}
@@ -228,7 +278,7 @@ export function MessageOptions({
               aria-pressed={chosen ? isChosen : undefined}
               // The chosen pill stays readable, not greyed; tapping it again
               // does nothing.
-              disabled={!isChosen && (!interactive || !!chosen)}
+              disabled={!isChosen && (!interactive || !!chosen || !!tooLong)}
               title={
                 isChosen && chosen
                   ? pickHint(chosen, audience.viewer)
@@ -237,7 +287,7 @@ export function MessageOptions({
                     : "Only the people this message is for can choose"
               }
               onClick={() => {
-                if (!choose || !interactive || chosen) return;
+                if (!choose || !interactive || chosen || tooLong) return;
                 setFailed(false);
                 setSending({ id: option.id, at: Date.now() });
                 const fail = () => {
@@ -266,6 +316,17 @@ export function MessageOptions({
           );
         })}
       </div>
+      {tooLong && (
+        <p role="alert" className={styles.chosen}>
+          {fieldLabel(tooLong.name)} is{" "}
+          {(
+            draftLength(draftValue(edited, tooLong.name) ?? tooLong.text) -
+            MAX_DRAFT_TEXT
+          ).toLocaleString()}{" "}
+          characters over the {MAX_DRAFT_TEXT.toLocaleString()} limit. Shorten
+          it to choose.
+        </p>
+      )}
       {failed && (
         <p role="alert" className={styles.chosen}>
           Couldn’t send your choice. Try again.

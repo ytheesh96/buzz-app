@@ -7,6 +7,7 @@ import {
   type OptionAudience,
   pickHint,
 } from "./MessageOptions";
+import { clearDraftEdits } from "./draft-edits";
 
 const agent = "a".repeat(64);
 const viewer = "b".repeat(64);
@@ -58,7 +59,11 @@ function show(
   );
   return { choose, ...view };
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // Draft edits outlive a row's mount, so they outlive a test too.
+  for (const who of [viewer, other]) clearDraftEdits(`${who}:${offerId}`);
+});
 const button = (name: string) => screen.getByRole("button", { name });
 const enabled = (name: string) => {
   const element = button(name);
@@ -170,4 +175,114 @@ it("someone the draft isn't for sees it read-only", () => {
   show(drafted, [], { viewer: other });
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByText(/Friday works\./)).toBeTruthy();
+});
+
+it("keeps edits when the timeline unmounts the row mid-edit, and marks them", () => {
+  const first = show(drafted);
+  expect(screen.queryByText("Edited")).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+    target: { value: "Hi Sam,\n\nFriday is great." },
+  });
+  expect(screen.getByText("Edited")).toBeTruthy();
+  // Scrolled out of the virtualized list, then back.
+  first.unmount();
+  const { choose } = show(drafted);
+  expect(
+    (screen.getByRole("textbox", { name: "Body" }) as HTMLTextAreaElement)
+      .value,
+  ).toBe("Hi Sam,\n\nFriday is great.");
+  expect(screen.getByText("Edited")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(choose).toHaveBeenCalledWith(drafted, "send", {
+    body: "Hi Sam,\n\nFriday is great.",
+  });
+});
+
+it("a field over the limit can't be sent: the pills turn off and say why", () => {
+  const { choose } = show(drafted);
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+    target: { value: "x".repeat(8003) },
+  });
+  expect(screen.getByRole("alert").textContent).toMatch(
+    /Body is 3 characters over the 8,000 limit/,
+  );
+  expect(enabled("Send")).toBe(false);
+  expect(enabled("Discard")).toBe(false);
+  fireEvent.click(button("Send"));
+  expect(choose).not.toHaveBeenCalled();
+  // Back under the limit, it sends again.
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+    target: { value: "x".repeat(8000) },
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(enabled("Send")).toBe(true);
+});
+
+it("a failed send returns the draft to editable, edits kept", async () => {
+  let reject: (error: Error) => void = () => {};
+  const choose = vi.fn(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  render(<MessageOptions row={drafted} audience={audience} choose={choose} />);
+  fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), {
+    target: { value: "Re: Friday" },
+  });
+  fireEvent.click(button("Send"));
+  // While sending: read-only, showing the edit.
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Re: Friday")).toBeTruthy();
+  reject(new Error("offline"));
+  expect(await screen.findByText(/Couldn’t send your choice/)).toBeTruthy();
+  expect(
+    (screen.getByRole("textbox", { name: "Subject" }) as HTMLInputElement)
+      .value,
+  ).toBe("Re: Friday");
+  expect(enabled("Send")).toBe(true);
+});
+
+it("says who edited a draft they chose, read-only", () => {
+  const edited = { ...pick(other, "send"), draft: { body: "Changed" } };
+  render(
+    <MessageOptions
+      row={{ ...drafted, mentions: [other], choices: [edited] }}
+      audience={audience}
+      choose={vi.fn()}
+      nameOf={(pubkey) => (pubkey === other ? "Sam Lee" : undefined)}
+    />,
+  );
+  expect(screen.getByText("Edited by Sam Lee")).toBeTruthy();
+  cleanup();
+  // The text as offered: no mark.
+  const asOffered = {
+    ...pick(other, "send"),
+    draft: { body: "Hi Sam,\n\nFriday works." },
+  };
+  render(
+    <MessageOptions
+      row={{ ...drafted, mentions: [other], choices: [asOffered] }}
+      audience={audience}
+      choose={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText(/Edited/)).toBeNull();
+  cleanup();
+  show(drafted, [{ ...pick(viewer, "send"), draft: { body: "Mine" } }]);
+  expect(screen.getByText("Edited by you")).toBeTruthy();
+});
+
+it("a draft field named like an Object.prototype key shows its own text", () => {
+  const odd = {
+    ...drafted,
+    draft: [{ name: "constructor", text: "Built by hand" }],
+  };
+  const { choose } = show(odd);
+  expect(
+    (screen.getByRole("textbox", { name: "Constructor" }) as HTMLInputElement)
+      .value,
+  ).toBe("Built by hand");
+  fireEvent.click(button("Send"));
+  expect(choose).toHaveBeenCalledWith(odd, "send", expect.anything());
 });

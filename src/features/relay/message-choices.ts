@@ -89,6 +89,41 @@ export function messageOptions(tags: Tags): readonly MessageOption[] {
   return Object.freeze(options);
 }
 
+/** Draft text by field name. Field names come from signed tags, so a name
+ * like `constructor` must never reach `Object.prototype`: build these with
+ * `draftRecord` and read them with `draftValue`. */
+export type DraftText = Readonly<Record<string, string>>;
+
+/** A draft record without a prototype, from `[field, text]` entries. */
+export function draftRecord(
+  entries: Iterable<readonly [string, string]>,
+): Record<string, string> {
+  const record: Record<string, string> = Object.create(null);
+  for (const [field, text] of entries) record[field] = text;
+  return record;
+}
+
+/** The text a draft record holds for `field`: its own entry only. */
+export const draftValue = (
+  draft: DraftText | undefined,
+  field: string,
+): string | undefined =>
+  draft && Object.hasOwn(draft, field) ? draft[field] : undefined;
+
+/** Code points in `text`, the unit `MAX_DRAFT_TEXT` counts. */
+export const draftLength = (text: string) => Array.from(text).length;
+
+/** The first field of `draft` (by offer order) whose text is over the limit. */
+export function overLimitField(
+  fields: readonly DraftField[],
+  draft: DraftText | undefined,
+): DraftField | undefined {
+  return fields.find(
+    ({ name, text }) =>
+      draftLength(draftValue(draft, name) ?? text) > MAX_DRAFT_TEXT,
+  );
+}
+
 const draftText = (value: unknown) =>
   typeof value === "string" && Array.from(value).length <= MAX_DRAFT_TEXT
     ? value.replace(/\s+$/, "")
@@ -142,9 +177,9 @@ export function withoutDraftFallback(
 /** The text a pick's tags carry for the `fields` its message offers. */
 function pickDraft(tags: Tags, fields: readonly DraftField[]) {
   if (!fields.length) return undefined;
-  const draft: Record<string, string> = {};
+  const draft = draftRecord([]);
   for (const [name, field, raw] of tags) {
-    if (name !== DRAFT_TAG || !field || field in draft) continue;
+    if (name !== DRAFT_TAG || !field || Object.hasOwn(draft, field)) continue;
     if (!fields.some((item) => item.name === field)) continue;
     const text = draftText(raw);
     if (text !== undefined) draft[field] = text;
@@ -196,10 +231,10 @@ export const choiceTags = (
   draft?: Readonly<Record<string, string>>,
 ): string[][] => [
   [CHOICE_TAG, optionId],
-  ...Object.entries(draft ?? {}).map(([field, text]) => [
+  ...Object.keys(draft ?? {}).map((field) => [
     DRAFT_TAG,
     field,
-    text.replace(/\s+$/, ""),
+    (draftValue(draft, field) ?? "").replace(/\s+$/, ""),
   ]),
 ];
 

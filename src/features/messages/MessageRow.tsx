@@ -1167,6 +1167,7 @@ function MessageRowContent({
         canWrite: !!listed && !readOnly && !archived,
       }}
       choose={session?.messages.choose}
+      nameOf={(pubkey) => directory.profiles.get(pubkey)?.name}
     />
   );
   const messageRenderer = useMessageRenderer(extensions?.messages, row);

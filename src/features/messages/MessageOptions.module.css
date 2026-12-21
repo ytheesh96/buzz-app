@@ -55,6 +55,14 @@
   max-width: 100%;
 }
 
+/* "Edited" / "Edited by …": the text differs from what the agent offered. */
+.editedMark {
+  align-self: flex-end;
+  font-size: var(--text-caption);
+  font-style: italic;
+  color: var(--text-secondary);
+}
+
 /* The body grows with its text, up to a screenful, then scrolls. */
 .draft textarea {
   field-sizing: content;

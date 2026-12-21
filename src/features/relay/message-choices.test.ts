@@ -4,6 +4,7 @@ import { createMessages } from "./messages";
 import type { Outbox } from "./outbox";
 import type { ProfileQueries } from "./profile-directory";
 import {
+  MAX_DRAFT_TEXT,
   draftFallback,
   messageOptions,
   optionTags,
@@ -305,4 +306,59 @@ it("a tap on a draft message sends every field, edited or as offered", () => {
     ["draft", "subject", "Re: Friday lunch"],
     ["draft", "body", "Hi Sam,\n\nSee you Friday."],
   ]);
+});
+
+it("a draft field named like an Object.prototype key is read and sent as any other", () => {
+  const tags = [
+    ...offer,
+    ["draft", "constructor", "Built by hand"],
+    ["draft", "toString", "Spoken"],
+  ];
+  const asked = message(agent, channel, "Odd names.", 1, tags);
+  const [row] = foldMessages(channel, relay.pubkey, [
+    asked,
+    signed(person, {
+      kind: 7,
+      content: "Ship it",
+      created_at: 2,
+      tags: [
+        ["e", asked.id],
+        ["p", agent.pubkey],
+        ["h", channel],
+        ["choice", "ship"],
+        ["draft", "constructor", "Rebuilt"],
+      ],
+    }),
+  ]);
+  assert(row);
+  expect(row.draft?.map(({ name }) => name)).toEqual([
+    "constructor",
+    "toString",
+  ]);
+  // Not skipped as if already read: `"constructor" in {}` is true.
+  expect(row.choices?.[0]?.draft?.constructor).toBe("Rebuilt");
+  const { messages, sent } = sender();
+  // An edit for one field; the other goes as offered, not as Object.prototype.toString.
+  messages.choose(row, "ship", { constructor: "Mine" } as Record<
+    string,
+    string
+  >);
+  expect(sent()?.tags.slice(4)).toEqual([
+    ["draft", "constructor", "Mine"],
+    ["draft", "toString", "Spoken"],
+  ]);
+});
+
+it("a tap refuses to send a draft field over the limit", () => {
+  const asked = message(agent, channel, "Here is a reply.", 1, draftOffer);
+  const [row] = foldMessages(channel, relay.pubkey, [asked]);
+  assert(row);
+  const { messages, sent } = sender();
+  expect(() =>
+    messages.choose(row, "ship", { body: "x".repeat(MAX_DRAFT_TEXT + 1) }),
+  ).toThrow(/body is over 8000 characters/);
+  expect(sent()).toBeUndefined();
+  // The limit counts code points, not UTF-16 units.
+  messages.choose(row, "ship", { body: "😀".repeat(MAX_DRAFT_TEXT) });
+  expect(sent()?.tags.at(-1)?.[2]).toHaveLength(MAX_DRAFT_TEXT * 2);
 });

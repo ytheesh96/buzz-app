@@ -19,7 +19,13 @@ import {
   type ChannelMessage,
 } from "./contracts";
 import { messageAuthor, threadTitleDecision } from "./fold";
-import { choiceTags } from "./message-choices";
+import {
+  choiceTags,
+  draftRecord,
+  draftValue,
+  MAX_DRAFT_TEXT,
+  overLimitField,
+} from "./message-choices";
 import { isThreadContent, threadReference } from "./thread-reference";
 import { threadExcerpt } from "../markdown/plain-text";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
@@ -864,6 +870,11 @@ export function createMessages(
     ) {
       const option = row.options?.find(({ id }) => id === optionId);
       if (!option) throw new Error("That option is no longer offered.");
+      const tooLong = row.draft && overLimitField(row.draft, draft);
+      if (tooLong)
+        throw new Error(
+          `The draft's ${tooLong.name} is over ${MAX_DRAFT_TEXT} characters.`,
+        );
       return writer(7, row.channelId).send({
         kind: 7,
         content: option.label,
@@ -874,10 +885,10 @@ export function createMessages(
           ...choiceTags(
             option.id,
             row.draft?.length
-              ? Object.fromEntries(
+              ? draftRecord(
                   row.draft.map(({ name, text }) => [
                     name,
-                    draft?.[name] ?? text,
+                    draftValue(draft, name) ?? text,
                   ]),
                 )
               : undefined,
