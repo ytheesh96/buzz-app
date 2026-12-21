@@ -1,0 +1,41 @@
+# Fork guardrails for ytheesh96/buzz-app: commit identity, leak scan,
+# prototype-key lookups (fail) and upstream-hot restructures (warn). See
+# .github/guard/guard.mjs. Commits that exist in block/buzz-app's main are
+# upstream's and are skipped.
+name: guardrails
+
+on:
+  pull_request:
+    branches: [patched]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guardrails-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Guardrails
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Fetch upstream main
+        run: git fetch --no-tags --quiet https://github.com/block/buzz-app.git +main:refs/remotes/upstream/main
+      - name: Self-test
+        run: node --test .github/guard/
+      - name: Check this PR
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BUZZ_GUARD_DENYLIST: ${{ secrets.BUZZ_GUARD_DENYLIST }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/guard/guard.mjs --base "$BASE_SHA" --head "$HEAD_SHA" --upstream upstream/main --hot-files

@@ -146,3 +146,28 @@ running:
 ```sh
 bin/node scripts/session-debug.mjs '<Buzz thread ID or link>'
 ```
+
+## Fork guardrails (ytheesh96/buzz-app)
+
+In this fork, the `guardrails` CI job (`.github/guard/guard.mjs`) enforces
+these rules, and they override the commit identity guidance above:
+
+- Author and committer are `ytheesh96 <220277619+ytheesh96@users.noreply.github.com>`.
+  No `Co-authored-by` (or other `-by:`) trailer names an npub or `@buzz` address.
+- Added lines, commit messages and PR text carry no real IP addresses (only
+  loopback, private and RFC 5737 ranges), `*.ts.net` hostnames, `@gmail.com`
+  addresses, tokens or private keys. Use example values.
+- No `obj[key] ?? fallback` or `key in obj` on a plain object with a variable
+  key: `constructor` and `__proto__` are found on `Object.prototype`. Use a
+  `Map`, `Object.hasOwn()` or `Object.create(null)`, or add
+  `// proto-safe: <why>` when the key can't be untrusted.
+- A PR that deletes or moves most of a file upstream changed in the last 90
+  days gets a warning: restructuring upstream-hot files raises sync conflicts.
+
+Commits already in block/buzz-app's main are skipped. Run it locally with
+`node .github/guard/guard.mjs --base origin/patched --head HEAD --upstream upstream/main --hot-files`;
+`.github/guard/pre-push` explains the optional hook.
+
+When a review finds a repeatable mistake, add a check for it here: a rule in
+`.github/guard/guard.mjs` with a failing sample in `guard.test.mjs`, or a lint
+rule, so the same mistake can't land again.
