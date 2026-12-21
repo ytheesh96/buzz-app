@@ -30,7 +30,7 @@ jobs:
       - name: Fetch upstream main
         run: git fetch --no-tags --quiet https://github.com/block/buzz-app.git +main:refs/remotes/upstream/main
       - name: Self-test
-        run: node --test .github/guard/
+        run: node --test .github/guard/guard.test.mjs
       - name: Check this PR
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
