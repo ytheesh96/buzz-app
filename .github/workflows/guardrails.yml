@@ -5,7 +5,8 @@
 #
 # The checker that runs with the denylist secret is the BASE branch's
 # guard.mjs; the PR head is only data. (The PR's copy runs only when the base
-# has none yet, and its self-test runs without secrets.) Keep this on
+# has none yet.) The PR's self-test runs in its own job, which has no secrets,
+# so PR code can't change PATH or the environment of the secret-holding step. Keep this on
 # pull_request: under pull_request_target, fork PRs could probe the denylist.
 #
 # PRs opened with GITHUB_TOKEN (like the old buzz-host plugin-sync PRs, whose
@@ -40,8 +41,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Fetch upstream main
         run: git fetch --no-tags --quiet https://github.com/block/buzz-app.git +main:refs/remotes/upstream/main
-      - name: Self-test
-        run: node --test .github/guard/guard.test.mjs
       - name: Pick the base branch's checker
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -71,4 +70,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HOT_FILES: ${{ github.event_name == 'pull_request' && '--hot-files' || '' }}
-        run: node "$RUNNER_TEMP/guard/guard.mjs" --base "$GUARD_BASE" --head "$HEAD_SHA" --upstream upstream/main --verify-exempt $HOT_FILES
+        run: node "$RUNNER_TEMP/guard/guard.mjs" --base "$GUARD_BASE" --head "$HEAD_SHA" --upstream upstream/main --verify-exempt --web-flow-names $HOT_FILES
+
+  self-test:
+    name: Guardrails self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: node --test .github/guard/guard.test.mjs

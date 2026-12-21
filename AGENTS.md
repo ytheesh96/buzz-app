@@ -160,13 +160,16 @@ these rules, and they override the commit identity guidance above:
   messages, the PR title, body and branch name carry no real IPv4 or IPv6
   addresses (only loopback, private, RFC 5737 / RFC 3849 ranges), tailnet
   (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) addresses, `*.ts.net` hostnames,
-  `@gmail.com` addresses, tokens (GitHub, Anthropic, `tskey-`), Nostr secret
+  Gmail addresses, tokens (GitHub, Anthropic, OpenAI, `tskey-`), Nostr secret
   keys (`nsec1…`, or 64-hex next to a secret/private-key name) or private keys.
   Use example values (`example.org`, `example-host.ts.net`, `203.0.113.7`,
-  `2001:db8::1`). A known-fake fixture can carry `guard-allow: <why>` on its
-  line. A private denylist (names, private hostnames) comes from the
-  `BUZZ_GUARD_DENYLIST` secret in CI and `~/.config/buzz-guard/denylist` locally;
-  it never appears in the repo or the logs.
+  `2001:db8::1`). A known-fake address or hostname on an added file line can
+  carry `guard-allow: <why>` (CI warns about each one; it never covers secrets,
+  the denylist, messages or PR text). A private denylist (names, private
+  hostnames) comes from the `BUZZ_GUARD_DENYLIST` secret in CI and `~/.config/buzz-guard/denylist` locally;
+  it never appears in the repo or the logs. It skips the author and committer
+  names of GitHub's web-flow commits (`--web-flow-names`), since squash merges
+  carry the account's display name.
 - New `obj[key] ?? fallback` or `key in obj` on a plain object with a variable
   key gets a warning: `constructor` and `__proto__` are found on
   `Object.prototype`. Use a `Map`, `Object.hasOwn()` or `Object.create(null)`,
@@ -181,8 +184,10 @@ Commits already in block/buzz-app's main are skipped. Run it locally with
 
 Known limits (the checks catch mistakes, not a determined author): a value
 split across strings or lines, encoded (base64, hex, escapes) or hidden in an
-image is not seen; a dotted number after "RFC", "section" or "version", or with
-all four parts below 10, counts as a version, not an IP; `guard-allow:` and
+image is not seen; a dotted number after "RFC", "section", "version" or a
+browser token (`Chrome/`), or with all four parts below 10, counts as a version, not
+an IP (never one in `100.64.0.0/10`); a file with a NUL byte is binary and
+skips the IP and hex-key rules; `guard-allow:` and
 `proto-safe:` markers are honour-system (reviewers should read them); annotated
 tag messages and PR comments are not scanned; and a leak that reaches GitHub is
 public even if CI then fails, so run the pre-push hook. CI runs the base
