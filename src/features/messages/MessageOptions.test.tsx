@@ -130,3 +130,44 @@ it("says in the chosen pill's hint who chose it", () => {
   expect(pickHint(pick(viewer, "hold"), viewer)).toMatch(/^You chose this · /);
   expect(pickHint(pick(other, "hold"), viewer)).toMatch(/^Chosen · /);
 });
+
+const drafted = row({
+  options: [
+    { id: "send", label: "Send", style: "primary" },
+    { id: "discard", label: "Discard" },
+  ],
+  draft: [
+    { name: "subject", text: "Re: Friday lunch" },
+    { name: "body", text: "Hi Sam,\n\nFriday works." },
+  ],
+});
+
+it("the person a draft is for edits it and sends the edited text with the pick", () => {
+  const { choose } = show(drafted);
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+    target: { value: "Hi Sam,\n\nFriday is great." },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(choose).toHaveBeenCalledWith(drafted, "send", {
+    body: "Hi Sam,\n\nFriday is great.",
+  });
+  // The draft then reads as it was sent, no longer editable.
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText(/Friday is great\./)).toBeTruthy();
+});
+
+it("after a pick the draft shows the text that pick sent, read-only", () => {
+  show(drafted, [
+    { ...pick(viewer, "send"), draft: { body: "Edited elsewhere" } },
+  ]);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Edited elsewhere")).toBeTruthy();
+  // A field the pick didn't carry shows as offered.
+  expect(screen.getByText("Re: Friday lunch")).toBeTruthy();
+});
+
+it("someone the draft isn't for sees it read-only", () => {
+  show(drafted, [], { viewer: other });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText(/Friday works\./)).toBeTruthy();
+});

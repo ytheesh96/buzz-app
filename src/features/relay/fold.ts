@@ -7,7 +7,12 @@ import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
-import { messageOptions, optionPicks } from "./message-choices";
+import {
+  messageDraft,
+  messageOptions,
+  optionPicks,
+  withoutDraftFallback,
+} from "./message-choices";
 import { emojiTags } from "./emoji";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
@@ -537,6 +542,14 @@ export function foldMessages(
       const body = objectBody(content);
       if (typeof body?.content === "string") content = body.content;
     }
+    // A draft is offered only with options: the pick is what sends it. It
+    // shows as its card, not also as the quote older clients see.
+    const draft =
+      (event.kind === 9 || event.kind === 40002) &&
+      messageOptions(event.tags).length
+        ? messageDraft(event.tags)
+        : [];
+    if (draft.length) content = withoutDraftFallback(content, draft);
     const attachmentEvent =
       edits.find((edit) => edit.tags.some(([name]) => name === "imeta")) ??
       event;
@@ -575,7 +588,7 @@ export function foldMessages(
     const reacted = aux.filter((item) => item.kind === 7);
     // Picks of the options this message offers show on its options, not as
     // reaction chips; a client without options shows them as reactions.
-    const picks = optionPicks(options, reacted, deleted);
+    const picks = optionPicks(options, reacted, deleted, draft);
     const picked = new Set(picks.map(({ eventId }) => eventId));
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
@@ -683,6 +696,7 @@ export function foldMessages(
         })(),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
         ...(options.length ? { options } : {}),
+        ...(draft.length ? { draft } : {}),
         ...(picks.length
           ? {
               choices: freezeArray(

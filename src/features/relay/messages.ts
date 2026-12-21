@@ -855,8 +855,13 @@ export function createMessages(
     /** Picks `optionId` of `row`'s options: a reaction to `row` whose
      * content is the option's label, with a `choice` tag naming the option.
      * It posts no message; `row` shows the pick, and the author is told by
-     * the reaction's `p` tag. */
-    choose(row: ChannelMessage, optionId: string) {
+     * the reaction's `p` tag. A message with a draft gets `draft`, the text
+     * of each of its fields as the picker left it (its own text if unset). */
+    choose(
+      row: ChannelMessage,
+      optionId: string,
+      draft?: Readonly<Record<string, string>>,
+    ) {
       const option = row.options?.find(({ id }) => id === optionId);
       if (!option) throw new Error("That option is no longer offered.");
       return writer(7, row.channelId).send({
@@ -866,7 +871,17 @@ export function createMessages(
           ["e", row.id],
           ["p", row.authorId],
           ["h", row.channelId],
-          ...choiceTags(option.id),
+          ...choiceTags(
+            option.id,
+            row.draft?.length
+              ? Object.fromEntries(
+                  row.draft.map(({ name, text }) => [
+                    name,
+                    draft?.[name] ?? text,
+                  ]),
+                )
+              : undefined,
+          ),
         ],
       });
     },

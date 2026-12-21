@@ -1,7 +1,10 @@
 import { useState } from "react";
 import type { ChannelMessage } from "../relay/contracts";
-import type { OptionPick } from "../relay/message-choices";
+import type { DraftField, OptionPick } from "../relay/message-choices";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Field } from "../../shared/design-system/ui/Field";
+import { Input } from "../../shared/design-system/ui/Input";
+import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { CheckIcon } from "../../shared/design-system/icons";
 import { formatItemTimestamp } from "../../shared/datetime";
 import styles from "./MessageOptions.module.css";
@@ -53,10 +56,103 @@ export function pickHint(pick: OptionPick, viewer: string | undefined) {
   return `${who} · ${formatItemTimestamp(pick.createdAt / 1000, { withTime: true })}`;
 }
 
+type DraftText = Readonly<Record<string, string>>;
+
+/** The field's label: its name, capitalized. */
+const fieldLabel = (name: string) =>
+  name.charAt(0).toUpperCase() + name.slice(1).replace(/[-_]+/g, " ");
+
+/** `body`, or a field whose text has a line break, takes several lines. */
+const multiline = (field: DraftField) =>
+  field.name === "body" || field.text.includes("\n");
+
+/** Rows for a body where the field can't size itself to its text: its
+ * lines, wrapped at about 60 characters, from 3 to 12. */
+const textRows = (text: string) =>
+  Math.min(
+    12,
+    Math.max(
+      3,
+      text
+        .split("\n")
+        .reduce(
+          (rows, line) => rows + Math.max(1, Math.ceil(line.length / 60)),
+          0,
+        ),
+    ),
+  );
+
+/** A message's draft inside its bubble: editable fields while the viewer may
+ * still pick, then the text as it was sent, read-only. */
+function MessageDraft({
+  id,
+  fields,
+  values,
+  editable,
+  onChange,
+}: {
+  id: string;
+  fields: readonly DraftField[];
+  values: DraftText;
+  editable: boolean;
+  onChange: (name: string, text: string) => void;
+}) {
+  return (
+    <div className={styles.draft} data-message-draft>
+      {fields.map((field) => {
+        const text = values[field.name] ?? field.text;
+        const label = fieldLabel(field.name);
+        if (!editable)
+          return (
+            <div
+              key={field.name}
+              className={styles.sent}
+              data-draft-field={field.name}
+            >
+              {field.name !== "body" && (
+                <span className={styles.sentLabel}>{label}</span>
+              )}
+              <p className={styles.sentText}>{text}</p>
+            </div>
+          );
+        const controlId = `draft-${id}-${field.name}`;
+        return (
+          <Field
+            key={field.name}
+            label={label}
+            labelVisibility={field.name === "body" ? "hidden" : "visible"}
+            controlId={controlId}
+          >
+            {multiline(field) ? (
+              <Textarea
+                id={controlId}
+                surface="panel"
+                value={text}
+                rows={textRows(text)}
+                onChange={(event) => onChange(field.name, event.target.value)}
+              />
+            ) : (
+              <Input
+                id={controlId}
+                controlSize="sm"
+                surface="panel"
+                value={text}
+                onValueChange={(value) => onChange(field.name, value)}
+              />
+            )}
+          </Field>
+        );
+      })}
+    </div>
+  );
+}
+
 /** An agent's tap-to-choose options, as pills in the footer of its message
  * bubble. A tap reacts to the message with the option's label; no reply is
  * posted. The pills then show the pick: a check on the chosen one (its
- * tooltip says who chose it when) and the rest dimmed. */
+ * tooltip says who chose it when) and the rest dimmed. A message with a
+ * draft shows it above the pills, editable by whoever may pick; the pick
+ * carries the edited text, and the bubble then shows that text read-only. */
 export function MessageOptions({
   row,
   audience,
@@ -64,10 +160,13 @@ export function MessageOptions({
 }: {
   row: ChannelMessage;
   audience: OptionAudience;
-  choose?: ((row: ChannelMessage, optionId: string) => unknown) | undefined;
+  choose?:
+    | ((row: ChannelMessage, optionId: string, draft?: DraftText) => unknown)
+    | undefined;
 }) {
   const [sending, setSending] =
     useState<Readonly<{ id: string; at: number }>>();
+  const [edited, setEdited] = useState<DraftText>({});
   const [failed, setFailed] = useState(false);
   const rule = optionRule(row, audience);
   if (!rule || !row.options) return null;
@@ -84,8 +183,25 @@ export function MessageOptions({
         }
       : undefined);
   const chosenOption = row.options.find(({ id }) => id === chosen?.optionId);
+  // After a pick, the text it sent; a pick without one sent the draft as is.
+  const draftValues: DraftText = picked
+    ? (picked.draft ?? {})
+    : interactive
+      ? edited
+      : {};
   return (
     <div className={styles.options} data-message-options>
+      {row.draft?.length ? (
+        <MessageDraft
+          id={row.id}
+          fields={row.draft}
+          values={draftValues}
+          editable={interactive && !chosen}
+          onChange={(name, text) =>
+            setEdited((current) => ({ ...current, [name]: text }))
+          }
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/useSemanticElements: a group of buttons, not a form fieldset */}
       <div
         role="group"
@@ -129,7 +245,9 @@ export function MessageOptions({
                   setFailed(true);
                 };
                 try {
-                  const sent = choose(row, option.id);
+                  const sent = row.draft?.length
+                    ? choose(row, option.id, edited)
+                    : choose(row, option.id);
                   if (sent instanceof Promise) sent.catch(fail);
                 } catch {
                   fail();

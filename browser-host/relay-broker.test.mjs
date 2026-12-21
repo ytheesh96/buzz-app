@@ -326,6 +326,7 @@ test("broker signs a tap-to-choose pick: a reaction naming its option", () => {
       ["p", "b".repeat(64)],
       ["h", "channel"],
       ["choice", "tonight"],
+      ["draft", "body", "Hi,\n\nShipping tonight."],
       ["client-id", "unique"],
     ],
   };

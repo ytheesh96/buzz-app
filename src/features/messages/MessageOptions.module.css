@@ -42,3 +42,43 @@
   font-size: var(--text-caption);
   color: var(--text-secondary);
 }
+
+/* A draft the picker edits before picking: its fields stack above the pills
+   at the bubble's full width. */
+.draft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  /* Wide enough to edit in, even under a one-line message; a narrow pane
+     still fits it. */
+  width: 36rem;
+  max-width: 100%;
+}
+
+/* The body grows with its text, up to a screenful, then scrolls. */
+.draft textarea {
+  field-sizing: content;
+  min-height: 5lh;
+  max-height: 20lh;
+}
+
+/* After the pick, the text as it was sent, read-only. */
+.sent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  padding: var(--space-2);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-md);
+}
+
+.sentLabel {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.sentText {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

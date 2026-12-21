@@ -3,7 +3,12 @@ import { foldMessages } from "./fold";
 import { createMessages } from "./messages";
 import type { Outbox } from "./outbox";
 import type { ProfileQueries } from "./profile-directory";
-import { messageOptions, optionTags, reactionChoice } from "./message-choices";
+import {
+  draftFallback,
+  messageOptions,
+  optionTags,
+  reactionChoice,
+} from "./message-choices";
 import { keypair, message, signed } from "./testing";
 
 const relay = keypair(),
@@ -210,5 +215,94 @@ it("a tap on a thread message reacts to it, posting nothing in the thread", () =
   messages.choose(row, "ship");
   expect(sent()?.tags.filter(([name]) => name === "e")).toEqual([
     ["e", asked.id],
+  ]);
+});
+
+const draftOffer = [
+  ...offer,
+  ["draft", "subject", "Re: Friday lunch"],
+  ["draft", "body", "Hi Sam,\n\nFriday works.\n\nThanks"],
+];
+const draftFields = [
+  { name: "subject", text: "Re: Friday lunch" },
+  { name: "body", text: "Hi Sam,\n\nFriday works.\n\nThanks" },
+];
+
+it("writes a draft's fallback quote as the buzz-host CLI does", () => {
+  // The CLI appends exactly this text; a change here must change it too.
+  expect(draftFallback(draftFields)).toBe(
+    "\n\n> **subject:** Re: Friday lunch\n>\n> Hi Sam,\n>\n> Friday works.\n>\n> Thanks",
+  );
+});
+
+it("folds a draft out of the text, and each pick's edited draft", () => {
+  const asked = message(
+    agent,
+    channel,
+    `Here is a reply.${draftFallback(draftFields)}`,
+    1,
+    draftOffer,
+  );
+  const [row] = foldMessages(channel, relay.pubkey, [
+    asked,
+    signed(person, {
+      kind: 7,
+      content: "Ship it",
+      created_at: 2,
+      tags: [
+        ["e", asked.id],
+        ["p", agent.pubkey],
+        ["h", channel],
+        ["choice", "ship"],
+        ["draft", "body", "Hi Sam,\n\nFriday is great.  \n"],
+        // A field the message doesn't offer is not read.
+        ["draft", "cc", "someone"],
+      ],
+    }),
+    // A pick from a client without drafts carries none.
+    choiceReaction(agent, asked.id, "Hold", "hold", 3),
+  ]);
+  // The card shows the draft, so the quote older clients read is not shown.
+  expect(row?.content).toBe("Here is a reply.");
+  expect(row?.draft).toEqual(draftFields);
+  expect(row?.choices).toEqual([
+    {
+      authorId: person.pubkey,
+      optionId: "ship",
+      createdAt: 2_000,
+      draft: { body: "Hi Sam,\n\nFriday is great." },
+    },
+    { authorId: agent.pubkey, optionId: "hold", createdAt: 3_000 },
+  ]);
+});
+
+it("keeps a draft's text when the message has no options, or no fallback", () => {
+  const [plain] = foldMessages(channel, relay.pubkey, [
+    message(agent, channel, `Note${draftFallback(draftFields)}`, 1, [
+      ["draft", "body", draftFields[1]?.text ?? ""],
+    ]),
+  ]);
+  expect(plain?.draft).toBeUndefined();
+  expect(plain?.content).toBe(`Note${draftFallback(draftFields)}`);
+  const [edited] = foldMessages(channel, relay.pubkey, [
+    message(agent, channel, "Rewritten by hand", 1, draftOffer),
+  ]);
+  expect(edited?.content).toBe("Rewritten by hand");
+  expect(edited?.draft).toEqual(draftFields);
+});
+
+it("a tap on a draft message sends every field, edited or as offered", () => {
+  const asked = message(agent, channel, "Here is a reply.", 1, draftOffer);
+  const [row] = foldMessages(channel, relay.pubkey, [asked]);
+  assert(row);
+  const { messages, sent } = sender();
+  messages.choose(row, "ship", { body: "Hi Sam,\n\nSee you Friday.\n" });
+  expect(sent()?.tags).toEqual([
+    ["e", asked.id],
+    ["p", agent.pubkey],
+    ["h", channel],
+    ["choice", "ship"],
+    ["draft", "subject", "Re: Friday lunch"],
+    ["draft", "body", "Hi Sam,\n\nSee you Friday."],
   ]);
 });

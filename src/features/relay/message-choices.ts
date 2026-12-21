@@ -7,7 +7,14 @@
  *   ["e", "<message id>"], ["p", "<message author>"], ["h", "<channel>"],
  *   ["choice", "<id>"]
  * No reply message is posted. A client that doesn't know these tags shows
- * the message as plain text and the pick as a reaction with the label. */
+ * the message as plain text and the pick as a reaction with the label.
+ *
+ * A message with options may also offer an editable draft, one tag per field:
+ *   ["draft", "<field>", "<initial text>"]
+ * and ends its content with `draftFallback` of those fields, so a client that
+ * doesn't know drafts still shows the text. A pick then carries the text as
+ * the picker left it, one tag per offered field:
+ *   ["draft", "<field>", "<edited text>"] */
 
 /** At most this many options are offered; later ones are ignored. */
 export const MAX_MESSAGE_OPTIONS = 4;
@@ -17,6 +24,11 @@ export const MAX_OPTION_LABEL = 40;
 export const OPTION_TAG = "option";
 export const OPTION_STYLE_TAG = "option-style";
 export const CHOICE_TAG = "choice";
+export const DRAFT_TAG = "draft";
+/** At most this many draft fields are offered; later ones are ignored. */
+export const MAX_DRAFT_FIELDS = 4;
+/** Longest draft field text, in characters. */
+export const MAX_DRAFT_TEXT = 8000;
 
 const OPTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -26,10 +38,15 @@ export type MessageOption = Readonly<{
   label: string;
   style?: OptionStyle;
 }>;
+/** One editable field of a message's draft, with its initial text. */
+export type DraftField = Readonly<{ name: string; text: string }>;
 /** One pick of an option: a choice reaction to the message offering it. */
 export type OptionPick = Readonly<{
   authorId: string;
   optionId: string;
+  /** The draft's text as the picker sent it, by field name: only offered
+   * fields. Absent when the pick carried no draft (an older client). */
+  draft?: Readonly<Record<string, string>>;
   /** Unix milliseconds. */
   createdAt: number;
 }>;
@@ -72,6 +89,69 @@ export function messageOptions(tags: Tags): readonly MessageOption[] {
   return Object.freeze(options);
 }
 
+const draftText = (value: unknown) =>
+  typeof value === "string" && Array.from(value).length <= MAX_DRAFT_TEXT
+    ? value.replace(/\s+$/, "")
+    : undefined;
+
+/** The draft fields a message's tags offer, in order: valid ones only, the
+ * first of each name, at most `MAX_DRAFT_FIELDS`. */
+export function messageDraft(tags: Tags): readonly DraftField[] {
+  const fields: DraftField[] = [];
+  for (const [name, field, raw] of tags) {
+    if (fields.length >= MAX_DRAFT_FIELDS) break;
+    if (name !== DRAFT_TAG || !isOptionId(field)) continue;
+    const text = draftText(raw);
+    if (text === undefined || fields.some((item) => item.name === field))
+      continue;
+    fields.push(Object.freeze({ name: field, text }));
+  }
+  return Object.freeze(fields);
+}
+
+const quoted = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => (line ? `> ${line}` : ">"))
+    .join("\n");
+
+/** What a sender appends to the content of a message with a draft, so a
+ * client without drafts shows it as a quote: the `body` field as is, any
+ * other as `**name:** text`. The buzz-host CLI writes the same text. */
+export function draftFallback(fields: readonly DraftField[]) {
+  if (!fields.length) return "";
+  return `\n\n${fields
+    .map(({ name, text }) =>
+      quoted(name === "body" ? text : `**${name}:** ${text}`),
+    )
+    .join("\n>\n")}`;
+}
+
+/** `content` without the draft's fallback quote, when it ends with it. */
+export function withoutDraftFallback(
+  content: string,
+  fields: readonly DraftField[],
+) {
+  const fallback = draftFallback(fields);
+  const trimmed = content.replace(/\s+$/, "");
+  return fallback && trimmed.endsWith(fallback)
+    ? trimmed.slice(0, -fallback.length)
+    : content;
+}
+
+/** The text a pick's tags carry for the `fields` its message offers. */
+function pickDraft(tags: Tags, fields: readonly DraftField[]) {
+  if (!fields.length) return undefined;
+  const draft: Record<string, string> = {};
+  for (const [name, field, raw] of tags) {
+    if (name !== DRAFT_TAG || !field || field in draft) continue;
+    if (!fields.some((item) => item.name === field)) continue;
+    const text = draftText(raw);
+    if (text !== undefined) draft[field] = text;
+  }
+  return Object.keys(draft).length ? Object.freeze(draft) : undefined;
+}
+
 /** The option a reaction's tags pick, if it is a choice reaction. */
 export function reactionChoice(tags: Tags): string | undefined {
   const id = tags.find(([name]) => name === CHOICE_TAG)?.[1];
@@ -111,8 +191,16 @@ export function optionTags(
 
 /** The tag that makes a reaction a pick of `optionId`. The reaction's own
  * `e` tag names the message, so both signers accept it as a reaction. */
-export const choiceTags = (optionId: string): string[][] => [
+export const choiceTags = (
+  optionId: string,
+  draft?: Readonly<Record<string, string>>,
+): string[][] => [
   [CHOICE_TAG, optionId],
+  ...Object.entries(draft ?? {}).map(([field, text]) => [
+    DRAFT_TAG,
+    field,
+    text.replace(/\s+$/, ""),
+  ]),
 ];
 
 type PickReaction = Readonly<{
@@ -129,6 +217,7 @@ export function optionPicks<Reaction extends PickReaction>(
   options: readonly MessageOption[],
   reactions: readonly Reaction[],
   deleted: (reaction: Reaction) => boolean,
+  fields: readonly DraftField[] = [],
 ): (OptionPick & { eventId: string })[] {
   if (!options.length) return [];
   const picks: (OptionPick & { eventId: string })[] = [];
@@ -137,11 +226,13 @@ export function optionPicks<Reaction extends PickReaction>(
     if (!optionId || !options.some((option) => option.id === optionId))
       continue;
     if (deleted(reaction)) continue;
+    const draft = pickDraft(reaction.tags, fields);
     picks.push({
       eventId: reaction.id,
       authorId: reaction.pubkey,
       optionId,
       createdAt: reaction.created_at * 1000,
+      ...(draft ? { draft } : {}),
     });
   }
   return picks.sort(

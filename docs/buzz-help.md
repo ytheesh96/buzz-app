@@ -520,7 +520,10 @@ if that desktop app is up and running.
   then shows a check on the chosen button (hover it to see who chose it and
   when). Everyone else sees the buttons read-only. Agents add them with the
   `send` tool's `options`, and get the pick as a reaction whose content is the
-  label and whose `choice` tag names the option id.
+  label and whose `choice` tag names the option id. A message with options can
+  also carry an editable draft, such as an email's subject and body (`draft`
+  tags). The person it's for edits it in place, and the pick sends the edited
+  text as `draft` tags. Afterwards the message shows that text read-only.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.

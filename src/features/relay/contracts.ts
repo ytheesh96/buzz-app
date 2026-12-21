@@ -1,4 +1,4 @@
-import type { MessageOption, OptionPick } from "./message-choices";
+import type { DraftField, MessageOption, OptionPick } from "./message-choices";
 import type { ForwardSnapshot } from "./forwarded-message";
 import type { VerifiedProfile } from "./verified-profile";
 import type { ReadFilter } from "./events";
@@ -199,6 +199,9 @@ export type ChannelMessage = Readonly<{
   /** Choice reactions picking one of `options`, earliest first. They are not
    * in `reactions`. Who may pick is the renderer's call. */
   choices?: readonly OptionPick[];
+  /** Signed `draft` tags of a message with `options`: an editable draft the
+   * picker sends with their pick. Its fallback quote is not in `content`. */
+  draft?: readonly DraftField[];
   /** The single signed `message-data` tag of the event supplying the current
    * body: structured display data. Untrusted; a renderer checks its signer.
    * Absent when that event is an edit signed by a key other than the original
