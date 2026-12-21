@@ -1,19 +1,30 @@
 # Fork guardrails for ytheesh96/buzz-app: commit identity, leak scan,
-# prototype-key lookups (fail) and upstream-hot restructures (warn). See
+# prototype-key lookups and upstream-hot restructures (warn). See
 # .github/guard/guard.mjs. Commits that exist in block/buzz-app's main are
 # upstream's and are skipped.
+#
+# The checker that runs with the denylist secret is the BASE branch's
+# guard.mjs; the PR head is only data. (The PR's copy runs only when the base
+# has none yet, and its self-test runs without secrets.) Keep this on
+# pull_request: under pull_request_target, fork PRs could probe the denylist.
+#
+# PRs opened with GITHUB_TOKEN (like the old buzz-host plugin-sync PRs, whose
+# workflow is gone from this branch) don't trigger pull_request workflows. If
+# such a workflow comes back and this job is required, dispatch this job for
+# its PRs (as buzz-pr-check was), or they will wait forever.
 name: guardrails
 
 on:
   pull_request:
-    branches: [patched]
     types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [patched]
 
 permissions:
   contents: read
 
 concurrency:
-  group: guardrails-${{ github.event.pull_request.number }}
+  group: guardrails-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -26,16 +37,38 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Fetch upstream main
         run: git fetch --no-tags --quiet https://github.com/block/buzz-app.git +main:refs/remotes/upstream/main
       - name: Self-test
         run: node --test .github/guard/guard.test.mjs
-      - name: Check this PR
+      - name: Pick the base branch's checker
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # A push that creates the branch or rewrites history has no usable
+          # "before": check the pushed tip alone.
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            BASE_SHA=$(git rev-parse "$HEAD_SHA^")
+          fi
+          echo "GUARD_BASE=$BASE_SHA" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/guard"
+          if git cat-file -e "$BASE_SHA:.github/guard/guard.mjs" 2>/dev/null; then
+            git show "$BASE_SHA:.github/guard/guard.mjs" > "$RUNNER_TEMP/guard/guard.mjs"
+            echo "Using guard.mjs from the base ($BASE_SHA)."
+          else
+            cp .github/guard/guard.mjs "$RUNNER_TEMP/guard/guard.mjs"
+            echo "::notice::The base has no guard.mjs yet; using this revision's copy."
+          fi
+      - name: Check
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
           BUZZ_GUARD_DENYLIST: ${{ secrets.BUZZ_GUARD_DENYLIST }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node .github/guard/guard.mjs --base "$BASE_SHA" --head "$HEAD_SHA" --upstream upstream/main --hot-files
+          GUARD_EXPECT_DENYLIST: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HOT_FILES: ${{ github.event_name == 'pull_request' && '--hot-files' || '' }}
+        run: node "$RUNNER_TEMP/guard/guard.mjs" --base "$GUARD_BASE" --head "$HEAD_SHA" --upstream upstream/main --verify-exempt $HOT_FILES
