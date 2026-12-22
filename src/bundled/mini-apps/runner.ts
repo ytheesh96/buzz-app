@@ -77,6 +77,7 @@ type Run = {
   cancelled: boolean;
   release(): void;
   grow?: ReturnType<typeof setTimeout> | undefined;
+  /** When its height last changed. */
   grown: number;
   look: string;
 };
@@ -102,7 +103,7 @@ export async function run(
   const own: Run = {
     picture: { w: 0, h: 0 },
     cancelled: false,
-    grown: 0,
+    grown: Number.NEGATIVE_INFINITY,
     look,
     release: () => {},
   };
@@ -198,7 +199,11 @@ export function attach(make: (send: (line: string) => void) => AppView) {
 /** Until its picture has the height it asked for, the cover stays. */
 export function painted(height: number) {
   const { running } = state;
-  if (current?.grown && running?.ready === false && height === running.height)
+  if (
+    (current?.grown ?? 0) > 0 &&
+    running?.ready === false &&
+    height === running.height
+  )
     change({ ready: true });
 }
 

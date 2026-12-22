@@ -71,3 +71,25 @@ pub fn refuse() -> Result<(), String> {
         Err("System calls can't be limited".into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_only_what_is_listed() {
+        // The filter holds for the thread that asks for it, not for the tests.
+        std::thread::spawn(|| {
+            refuse().unwrap();
+            for call in REFUSED {
+                let answer = unsafe { libc::syscall(call, 0, 0, 0, 0, 0, 0) };
+                let why = std::io::Error::last_os_error().raw_os_error();
+                assert_eq!((answer, why), (-1, Some(libc::EPERM)), "{call}");
+            }
+            std::fs::read("/proc/self/stat").unwrap();
+            std::thread::spawn(|| ()).join().unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+}

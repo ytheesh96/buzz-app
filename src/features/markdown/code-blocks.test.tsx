@@ -125,6 +125,7 @@ it("leaves a frameless plugin block its own frame and actions", () => {
     id: "own",
     key: "test/own",
     pluginId: "test",
+    revision: "1",
     title: "Own",
     matches: (language: string) => language === "own",
     component: ({ code }: { code: string }) => <p>drawn {code}</p>,
