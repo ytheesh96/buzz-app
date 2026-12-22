@@ -13,7 +13,6 @@ import {
   previewKeys,
   validateViewportRoute,
 } from "./desktop.js";
-import { isSelfHostedAgent } from "../self-hosted-agents/config.js";
 
 export {
   VIEWPORT_PAGE_ID,
@@ -34,11 +33,11 @@ export function apply(ctx) {
   const React = ctx.react;
   const uiKit = ui(React);
   const { Icon } = createBuzzPrimitives(React);
-  const agentUi = () => ctx.reflect.get("agentUi");
 
   withBuzzHostClient(ctx, (scope, client) => {
     const {
-      DesktopSettings,
+      DesktopActivityRow,
+      DesktopSettingsRows,
       DesktopPreview,
       DesktopPopupHost,
       DesktopStatusDot,
@@ -99,23 +98,14 @@ export function apply(ctx) {
       });
     }
 
-    function DesktopTab({ agent }) {
-      const ui = agentUi();
-      if (!ui) return null;
-      return React.createElement(
-        "div",
-        { className: "grid gap-4 [container-type:inline-size]" },
-        React.createElement(DesktopSettings, { ui, agent }),
+    // On the agent's own tabs: Open while the desktop is on (Activity), and
+    // its switch, Open and Stop (Settings).
+    const addRow = (slot, order, component) =>
+      scope.effect?.(() =>
+        client.panelRows?.add(slot, { id: "desktop", order, component }),
       );
-    }
-
-    // Desktop tab on self-hosted agents: turn the desktop on or off and open it.
-    scope.agents.registerTab({
-      id: "desktop",
-      title: "Desktop",
-      when: (agent) => isSelfHostedAgent(agent),
-      component: DesktopTab,
-    });
+    addRow("activity", 10, DesktopActivityRow);
+    addRow("settings", 20, DesktopSettingsRows);
 
     // In-chat desktop preview accessory; clicking it opens the popup.
     scope.conversation.registerAccessory({

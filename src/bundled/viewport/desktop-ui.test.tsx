@@ -17,6 +17,8 @@ import {
 } from "../../features/messages/ReviewViewer";
 // @ts-expect-error plain JavaScript, no types
 import { createBuzzPrimitives, ui } from "../self-hosted-agents/ui.js";
+// @ts-expect-error plain JavaScript, no types
+import { plainProblem } from "../self-hosted-agents/problems.js";
 
 vi.mock("@novnc/novnc", () => ({
   default: class extends EventTarget {
@@ -31,7 +33,7 @@ vi.mock("@novnc/novnc", () => ({
 }));
 
 // @ts-expect-error plain JavaScript, no types
-const { createDesktop, viewProblem } = await import("./desktop.js");
+const { createDesktop } = await import("./desktop.js");
 
 const agent = "a".repeat(64);
 const message = "1".repeat(64);
@@ -402,6 +404,108 @@ it("keeps a problem that is already plain", () => {
     "This buzz-host token can't open desktops.",
     "The sandbox has no network access.",
   ])
-    expect(viewProblem(problem)).toBe(problem);
-  expect(viewProblem("connect ECONNREFUSED")).toMatch(/didn’t answer/);
+    expect(plainProblem(problem)).toBe(problem);
+  expect(plainProblem("connect ECONNREFUSED")).toMatch(/didn’t answer/);
 });
+
+/** The rows on the agent's own tabs, over a made-up machine. */
+function tabRows({
+  running = true,
+  machine = { name: "Studio", platform: "linux" } as Record<string, unknown>,
+  status = {} as Record<string, unknown>,
+} = {}) {
+  const calls: string[] = [];
+  let on = running;
+  const client = {
+    subscribe: () => () => {},
+    snapshot: () => ({}),
+    machineFor: () => machine,
+    call: async (method: string) => {
+      calls.push(method);
+      if (method === "list")
+        return {
+          agents: [{ pubkey: agent, desktop: true, desktopRunning: on }],
+          errors: [],
+        };
+      if (method === "desktop.status")
+        return { enabled: true, running: on, ...status };
+      if (method === "desktop.stop") on = false;
+      return {};
+    },
+  };
+  const desktop = (
+    createDesktop as unknown as (
+      options: unknown,
+    ) => Desktop & { DesktopActivityRow: View; DesktopSettingsRows: View }
+  )({
+    React,
+    client,
+    uiKit: ui(React),
+    Icon: createBuzzPrimitives(React).Icon,
+    ctx: {
+      effect: () => {},
+      reflect: { get: () => undefined },
+      conversation: { ui: {} },
+    },
+  });
+  desktop.setOverlayHost();
+  return { ...desktop, calls };
+}
+const scout = { pubkey: agent, name: "Scout" };
+
+it("has Open on Activity only while the desktop is on", async () => {
+  const on = tabRows();
+  const { unmount } = render(<on.DesktopActivityRow agent={scout} />);
+  expect(await button("Open Scout’s desktop")).toBeVisible();
+  expect(screen.getByText("On now")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Take over/ })).toBeNull();
+  unmount();
+  const off = tabRows({ running: false });
+  const { container } = render(<off.DesktopActivityRow agent={scout} />);
+  await waitFor(() => expect(off.calls).toContain("list"));
+  await act(async () => {});
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("has the switch, Open and Stop in Settings, and Stop asks first", async () => {
+  const { DesktopSettingsRows, calls } = tabRows();
+  render(<DesktopSettingsRows agent={scout} lock={() => {}} />);
+  expect(
+    await screen.findByRole("switch", { name: "Use a desktop" }),
+  ).toBeChecked();
+  expect(await button("Open Scout’s desktop")).toBeVisible();
+  fireEvent.click(await button("Stop Scout’s desktop"));
+  await screen.findByRole("alertdialog", { name: "Stop Scout’s desktop?" });
+  expect(calls).not.toContain("desktop.stop");
+  fireEvent.click(await button("Stop desktop"));
+  expect(await screen.findByText("Off until it’s needed")).toBeVisible();
+  expect(calls).toContain("desktop.stop");
+});
+
+it.each([
+  ["a Mac", { machine: { name: "Studio", platform: "darwin" } }, {}, /a Mac/],
+  [
+    "a machine without desktops",
+    { status: { enabled: false, supported: false } },
+    {},
+    /^Not available on its machine/,
+  ],
+  [
+    "a friend's machine without the permission",
+    { status: { enabled: false } },
+    { guest: true, limits: {}, sandboxed: true },
+    /hasn’t allowed desktops/,
+  ],
+])(
+  "says why there is no desktop on %s, without a switch",
+  async (_, options, access, words) => {
+    const { DesktopSettingsRows } = tabRows({ running: false, ...options });
+    render(
+      <DesktopSettingsRows agent={scout} access={access} lock={() => {}} />,
+    );
+    expect(await screen.findByText(words)).toBeVisible();
+    await act(async () => {});
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  },
+);

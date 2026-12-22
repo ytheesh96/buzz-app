@@ -9,7 +9,7 @@ import {
   REMOTE_AGENT_HOSTS_KEY as AGENT_HOSTS_KEY,
   REMOTE_MACHINES_KEY as MACHINES_KEY,
 } from "../../features/agents/remote-machines";
-import { pluginSource, renderer } from "./test-helpers.mjs";
+import { pluginSource } from "./test-helpers.mjs";
 import { Context, Service } from "@deepseek-ai/cordis";
 
 import {
@@ -25,16 +25,12 @@ import {
 } from "./machine-share.js";
 import { parseInviteMessage } from "./invite.js";
 import * as inviteCore from "./invite.js";
-import { ui } from "./ui.js";
+import { createPanelRows } from "./panel-rows.js";
 import * as core from "./index.js";
 import { selfHostedProvider } from "../self-hosted-provider";
 import { machineServicesSnapshot } from "../machines/machine-services";
 import * as orchestrator from "../orchestrator/index.js";
-import {
-  createOrchestrator,
-  orchestratorCalls,
-  taskSubtitle,
-} from "../orchestrator/orchestrator.js";
+import { orchestratorCalls } from "../orchestrator/orchestrator.js";
 import * as viewport from "../viewport/index.js";
 
 const HEX = (c) => c.repeat(64);
@@ -68,6 +64,7 @@ function stubClient(answers = {}) {
   };
   return {
     calls,
+    panelRows: createPanelRows(),
     closed: 0,
     async call(method, params = {}, options = {}) {
       calls.push({ method, params, options });
@@ -312,16 +309,20 @@ test("Self-hosted Agents: provides buzzHostClient, a link-only card, passive inv
   assert.equal("sendInviteDm" in inviteCore, false);
 });
 
+/** The rows companions have on the agent's Activity and Settings tabs. */
+const rowsOf = (rows) =>
+  ["activity", "settings"].flatMap((slot) =>
+    rows.snapshot(slot).map(({ id }) => id),
+  );
+
 const CONSUMERS = [
   [
     "Orchestrator",
     orchestrator,
     ["react", "agents", "navigation"],
     (r) => [...r.tabs, ...r.timelineItems].map((t) => [t.id, t.title]),
-    [
-      ["orchestrator", "Orchestrator"],
-      ["orchestrator-delegations", "Worker delegations"],
-    ],
+    [["orchestrator-delegations", "Worker delegations"]],
+    "tasks",
   ],
   [
     "Viewport",
@@ -333,11 +334,12 @@ const CONSUMERS = [
       ...r.tabs.map((t) => t.id),
       ...r.accessories.map((a) => a.id),
     ],
-    ["desktops", "desktop-popup", "desktop", "desktop-preview"],
+    ["desktops", "desktop-popup", "desktop-preview"],
+    "desktop",
   ],
 ];
 
-for (const [name, mod, inject, contributions, expected] of CONSUMERS) {
+for (const [name, mod, inject, contributions, expected, row] of CONSUMERS) {
   test(`${name}: no required buzzHostClient injection; contributes only once the service exists; never closes it`, () => {
     assert.deepEqual(mod.inject, inject);
     assert.equal(
@@ -360,14 +362,11 @@ for (const [name, mod, inject, contributions, expected] of CONSUMERS) {
     try {
       mod.apply(on.ctx);
       assert.deepEqual(contributions(on.registered), expected);
-      for (const tab of on.registered.tabs) {
-        assert.equal(tab.when({ type: "omarchy" }), true);
-        assert.equal(tab.when({ type: "local.buzz-host/omarchy" }), true);
-        assert.equal(tab.when({ type: "claude-code" }), false);
-      }
+      assert.deepEqual(rowsOf(client.panelRows), [row, row]);
     } finally {
       on.dispose();
     }
+    assert.deepEqual(rowsOf(client.panelRows), [], "its rows go with it");
     assert.equal(client.closed, 0, `${name} must not close the shared client`);
     assert.deepEqual(
       client.calls,
@@ -426,10 +425,8 @@ test("Cordis: one provider, deferred consumers; disable tears down consumers and
       .extend({ pluginOwner: { id: name } })
       .plugin({ name, inject: mod.inject, apply: (ctx) => mod.apply(ctx) });
   const consumerKeys = [
-    "agents.registerTab:orchestrator",
     "conversation.registerTimelineItems:orchestrator-delegations",
     "pages.registerOverlay:desktop-popup",
-    "agents.registerTab:desktop",
     "conversation.registerAccessory:desktop-preview",
   ];
   const coreKeys = [
@@ -466,6 +463,10 @@ test("Cordis: one provider, deferred consumers; disable tears down consumers and
     assert.ok(live.has(key), `missing ${key}`);
   const first = rootCtx.get(CLIENT_SERVICE);
   assert.ok(first && !("close" in first));
+  // Both plugins loaded before it; the desktop comes first on Activity, last
+  // under "What it can do".
+  const allRows = ["desktop", "tasks", "tasks", "desktop"];
+  assert.deepEqual(rowsOf(first.panelRows), allRows);
   const invite = live.get("conversation.registerMessage:guest-invite");
   assert.equal(
     invite.matches({
@@ -492,11 +493,12 @@ test("Cordis: one provider, deferred consumers; disable tears down consumers and
     assert.ok(live.has(key), `missing ${key} after re-enable`);
   const second = rootCtx.get(CLIENT_SERVICE);
   assert.ok(second && second !== first);
+  assert.deepEqual(rowsOf(second.panelRows), allRows);
 
   // Disabling a consumer removes only its own contributions.
   consumers[1].dispose();
   await tick();
-  assert.ok(live.has("agents.registerTab:orchestrator"));
+  assert.deepEqual(rowsOf(second.panelRows), ["tasks", "tasks"]);
   assert.ok(
     live.has("conversation.registerMessage:guest-invite"),
     "invites still accepted",
@@ -608,11 +610,6 @@ test("Orchestrator calls route by the worker's pubkey to its own machine (omarch
   } finally {
     owner.close();
   }
-
-  assert.equal(
-    taskSubtitle({ workerName: "Po", runtime: "hermes", model: "" }),
-    "Po · hermes",
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -833,105 +830,6 @@ test("machineSharing: guest tokens only, sandboxed invites sent as DMs, limits, 
     /no public guest address/,
   );
 });
-
-// ---------------------------------------------------------------------------
-// Rendered cards
-
-test("rendered: Orchestrator tab shows the per-agent switch (off by default), live task cancel, also for a guest's sandboxed agent", async () => {
-  const r = await renderer();
-  const uiKit = ui(r.React);
-  const pubkey = HEX("2");
-  let enabled = false;
-  const client = stubClient({
-    hello: { role: "admin" },
-    "settings.get": { runner: "host" },
-    "orchestrator.tasks": () => ({
-      enabled,
-      tasks: [
-        {
-          taskId: "t1",
-          label: "Fix tests",
-          status: "running",
-          runtime: "hermes",
-        },
-      ],
-    }),
-    "orchestrator.set": (p) => {
-      enabled = p.enabled;
-      return { enabled };
-    },
-    "orchestrator.cancel": () => ({ ok: true }),
-  });
-  const { OrchestratorTab } = createOrchestrator({
-    React: r.React,
-    client,
-    uiKit,
-    agentUi: () => undefined,
-  });
-  await r.render(
-    r.React.createElement(OrchestratorTab, { agent: { pubkey, name: "Po" } }),
-  );
-  const sw = r.container.querySelector('[role="switch"]');
-  assert.equal(sw.getAttribute("aria-checked"), "false");
-  assert.match(r.text(), /Off: Po can't hand out tasks/);
-  const card = r.container.querySelector("[data-buzz-orch-task=t1]");
-  assert.match(card.textContent, /Fix tests/);
-  assert.equal(
-    card.querySelector("[data-buzz-orch-status]").textContent,
-    "Running",
-  );
-  assert.match(card.querySelector(".buzz-orch-time").textContent, /^\d+s$/);
-  assert.match(card.textContent, /Starting the worker…/);
-  assert.match(card.textContent, /hermes/);
-  await r.click("Orchestrator for Po");
-  assert.equal(
-    r.container.querySelector('[role="switch"]').getAttribute("aria-checked"),
-    "true",
-  );
-  await r.click("Cancel task");
-  assert.deepEqual(
-    client.calls
-      .filter(
-        (c) =>
-          c.method.startsWith("orchestrator.") &&
-          c.method !== "orchestrator.tasks",
-      )
-      .map((c) => [c.method, c.params]),
-    [
-      ["orchestrator.set", { pubkey, enabled: true }],
-      ["orchestrator.cancel", { pubkey, taskId: "t1" }],
-    ],
-  );
-
-  // A guest's sandboxed agent gets the same switch (buzz-host scopes its workers).
-  const guest = stubClient({
-    hello: { role: "guest" },
-    "settings.get": { runner: "docker" },
-    "orchestrator.tasks": () => ({ enabled: false, tasks: [] }),
-  });
-  const open = createOrchestrator({
-    React: r.React,
-    client: guest,
-    uiKit,
-    agentUi: () => undefined,
-  });
-  await r.render(
-    r.React.createElement(open.OrchestratorTab, {
-      agent: { pubkey, name: "Cowboy" },
-    }),
-  );
-  assert.equal(
-    r.container.querySelector('[role="switch"]').getAttribute("aria-checked"),
-    "false",
-  );
-  assert.doesNotMatch(
-    r.text(),
-    /only to this machine's admin|runs in a sandbox/,
-  );
-});
-
-// ---------------------------------------------------------------------------
-// MCP servers (Connectors v2): mcp.* reach the machine that runs the agent
 
 test("mcp.* calls route by the agent's pubkey (or an explicit machineId) to its own machine (omarchy → m1 shape)", async (t) => {
   const { createClient } = await import("./client.js");

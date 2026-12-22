@@ -7,10 +7,10 @@ nothing.
 
 ## Getting started
 
-1. Open a self-hosted agent and go to the **Desktop** tab.
-2. Turn on **Desktop**. The agent gets its own virtual Linux desktop on your
+1. Open a self-hosted agent and go to its **Settings** tab.
+2. Turn on **Use a desktop**. The agent gets its own virtual Linux desktop on your
    `buzz-host` machine, separate from your screen.
-3. Choose **Open** beside **Open desktop**, or click the live preview under
+3. Choose **Open** in the **Desktop** row below it, or click the live preview under
    the agent's reply while it works on its desktop.
 
 ## What it adds
@@ -23,11 +23,13 @@ nothing.
 - **Side pane to steer the agent:** opened from a reply's preview, it shows
   that conversation with Buzz's composer. A message you send there goes to
   the same place as the agent's turn (its thread, or the top level of a Solo
-  chat), so the running turn picks it up. Opened from the Desktop tab, it
+  chat), so the running turn picks it up. Opened from the agent's tabs, it
   shows your DM with the agent if you have one. Typing there never reaches
   the desktop.
-- **Desktop** tab on self-hosted agents: turn the desktop on or off, open it,
-  or stop it.
+- **On a self-hosted agent's Settings tab:** the **Use a desktop** switch
+  and, while it is on, **Open** and **Stop**. Where a desktop isn't possible
+  (a Mac, or a machine shared with you without desktops) it says why instead.
+- **On its Activity tab:** a row with **Open**, only while the desktop is on.
 - **In-chat preview:** while the agent works on its desktop, a live still
   appears under its reply, with **Take over**, or who has control. The
   reply's own **Stop** ends the turn. Click the picture to open the popup. The
