@@ -200,6 +200,7 @@ it.each([
     await user.click(await screen.findByRole("button", { name: "Allow" }));
     await screen.findByText(title);
     await offerFromOwner("2".repeat(16));
+    expect(screen.getByText(title)).toBeTruthy();
     await user.click(
       screen.getAllByRole("button", { name: close }).at(-1) as HTMLElement,
     );
