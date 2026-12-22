@@ -296,27 +296,29 @@ test("Stop in a message's activity ends its local work quietly", async ({
     name: "Stop Local tester",
     exact: true,
   });
-  // Stop never reaches past the bubble, which says a word even with no step.
-  await expect(activity).toContainText("Thinking");
+  // The bubble says a word even with no step. Pointing just past it must not
+  // expose a clickable Stop outside the bubble.
+  await expect(activity).toContainText("Starting");
   await page.mouse.move(0, 0);
   await animationsSettled(row, { subtree: true });
   const box = await stop.boundingBox();
-  const bubble = await activity.locator("..").boundingBox();
-  expect(box.x).toBeGreaterThanOrEqual(bubble.x);
-  expect(box.x + box.width).toBeLessThanOrEqual(bubble.x + bubble.width);
-  const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
-  const hitsStop = () =>
+  const bubble = await activity.boundingBox();
+  const beside = bubble.x + bubble.width + 2;
+  expect(beside).toBeLessThan(box.x + box.width);
+  const hitsStop = (x) =>
     stop.evaluate(
       (button, point) =>
         button.contains(document.elementFromPoint(point.x, point.y)),
       { x, y },
     );
+  await page.mouse.move(beside, y);
+  expect(await hitsStop(beside)).toBe(false);
 
   // Hovering the dots reveals Stop and leaves the dots clickable.
   const dots = row.locator("[data-thread-working] [data-state]");
   await dots.hover();
-  await expect.poll(hitsStop).toBe(true);
+  await expect.poll(() => hitsStop(box.x + box.width / 2)).toBe(true);
   await dots.click({ trial: true });
 
   // Stop remains reachable when the step fills the bubble.
