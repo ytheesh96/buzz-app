@@ -1,13 +1,18 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
-import type { OptionPick } from "../relay/message-choices";
+import { type OptionPick, optionPicks } from "../relay/message-choices";
+import { createMessages } from "../relay/messages";
+import { createOutbox, PublishRejected } from "../relay/outbox";
+import { keypair, signed } from "../relay/testing";
 import {
   MessageOptions,
   type OptionAudience,
@@ -16,7 +21,8 @@ import {
 import { clearDraftEdits } from "./draft-edits";
 
 const agent = "a".repeat(64);
-const viewer = "b".repeat(64);
+const viewerKeys = keypair();
+const viewer = viewerKeys.pubkey;
 const other = "c".repeat(64);
 const offerId = "d".repeat(64);
 
@@ -50,23 +56,89 @@ const audience: OptionAudience = {
   canWrite: true,
 };
 
+const disposals: (() => void)[] = [];
+/** The real outbox and `choose`, over a relay each test answers for. */
+function sender() {
+  const relay: { accept(): void; refuse(): void }[] = [];
+  const owner = createOutbox(
+    viewer,
+    {
+      sign: async (template) => signed(viewerKeys, template),
+      publish: () =>
+        new Promise<void>((accept, refuse) =>
+          relay.push({
+            accept,
+            refuse: () => refuse(new PublishRejected("blocked: not now")),
+          }),
+        ),
+    },
+    { load: () => [], save: () => {} },
+  );
+  disposals.push(owner.dispose);
+  const { outbox } = owner;
+  const messages = createMessages(
+    outbox,
+    viewer,
+    () => undefined,
+    () => [],
+    () => {},
+  );
+  return { outbox, messages, choose: vi.fn(messages.choose), relay };
+}
+type Sender = ReturnType<typeof sender>;
+
+/** The options as a row shows them: the relay's picks and this device's
+ * unfailed ones. */
+function Live({
+  offer,
+  who,
+  sends,
+}: {
+  offer: ChannelMessage;
+  who: OptionAudience;
+  sends: Sender;
+}) {
+  const local = useSyncExternalStore(
+    sends.outbox.subscribe,
+    sends.outbox.snapshot,
+  );
+  const picks = optionPicks(
+    offer.options ?? [],
+    local.flatMap(({ delivery, event }) =>
+      delivery === "failed" ? [] : [event],
+    ),
+    () => false,
+    offer.draft,
+  );
+  const choices = [...(offer.choices ?? []), ...picks];
+  return (
+    <MessageOptions
+      row={choices.length ? { ...offer, choices } : offer}
+      audience={who}
+      choose={sends.choose}
+      outbox={sends.outbox}
+    />
+  );
+}
+
 function show(
   offer: ChannelMessage,
   choices: readonly OptionPick[] = [],
   overrides: Partial<OptionAudience> = {},
+  sends = sender(),
 ) {
-  const choose = vi.fn();
   const view = render(
-    <MessageOptions
-      row={choices.length ? { ...offer, choices } : offer}
-      audience={{ ...audience, ...overrides }}
-      choose={choose}
+    <Live
+      offer={choices.length ? { ...offer, choices } : offer}
+      who={{ ...audience, ...overrides }}
+      sends={sends}
     />,
   );
-  return { choose, ...view };
+  return { ...sends, ...view };
 }
 afterEach(() => {
   cleanup();
+  for (const dispose of disposals.splice(0)) dispose();
   // Draft edits outlive a row's mount, so they outlive a test too.
   for (const who of [viewer, other]) clearDraftEdits(`${who}:${offerId}`);
 });
@@ -130,6 +202,10 @@ it("shows options read-only to people the message isn't for, and who it waits fo
   );
   expect(enabled("Ship it")).toBe(false);
   expect(screen.queryByText(/Waiting/)).toBeNull();
+  expect(screen.getByText("You can’t choose here")).toBeTruthy();
+  // Nor is anyone waited for when the message mentions nobody.
+  rerender(view(row({ mentions: [] })));
+  expect(screen.getByText("You can’t choose here")).toBeTruthy();
 });
 
 it("shows no options on a person's message", () => {
@@ -248,50 +324,78 @@ it("a field over the limit can't be sent: the pills turn off and say why", () =>
   expect(enabled("Send")).toBe(true);
 });
 
-it("a failed send returns the draft to editable, edits kept", async () => {
-  let reject: (error: Error) => void = () => {};
-  const choose = vi.fn(
-    () =>
-      new Promise((_resolve, fail) => {
-        reject = fail;
-      }),
-  );
-  render(<MessageOptions row={drafted} audience={audience} choose={choose} />);
-  fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), {
-    target: { value: "Re: Friday" },
-  });
+const subject = () =>
+  screen.getByRole("textbox", { name: "Subject" }) as HTMLInputElement;
+
+it("a pick the relay refuses comes back editable, edits kept, and sends again", async () => {
+  const { outbox, messages, relay, choose } = show(drafted);
+  fireEvent.change(subject(), { target: { value: "Re: Friday" } });
   fireEvent.click(button("Send"));
   // While sending: busy and read-only, showing the edit.
   expect(button("Send").getAttribute("aria-busy")).toBe("true");
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByText("Re: Friday")).toBeTruthy();
-  reject(new Error("offline"));
+  await waitFor(() => expect(relay).toHaveLength(1));
+  await act(async () => relay[0]?.refuse());
   expect(await screen.findByText(/Couldn’t send your choice/)).toBeTruthy();
-  expect(
-    (screen.getByRole("textbox", { name: "Subject" }) as HTMLInputElement)
-      .value,
-  ).toBe("Re: Friday");
-  expect(enabled("Send")).toBe(true);
-});
+  expect(button("Send").hasAttribute("aria-pressed")).toBe(false);
+  expect(subject().value).toBe("Re: Friday");
+  // The options say so: the message shows no failed reaction as well.
+  expect(messages.unconfirmedReactions(outbox.snapshot(), offerId)).toEqual([]);
 
-it("stops showing a pick as sending once it is sent", async () => {
-  const choose = vi.fn(() => Promise.resolve());
-  render(<MessageOptions row={row({})} audience={audience} choose={choose} />);
-  fireEvent.click(button("Hold"));
-  expect(button("Hold").getAttribute("aria-busy")).toBe("true");
+  fireEvent.click(button("Send"));
+  expect(screen.queryByText(/Couldn’t send your choice/)).toBeNull();
+  expect(choose).toHaveBeenLastCalledWith(drafted, "send", {
+    subject: "Re: Friday",
+  });
+  await waitFor(() => expect(relay).toHaveLength(2));
+  await act(async () => relay[1]?.accept());
   await waitFor(() =>
-    expect(button("Hold").getAttribute("aria-busy")).not.toBe("true"),
+    expect(button("Send").getAttribute("aria-busy")).not.toBe("true"),
   );
-  expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Send").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("Re: Friday")).toBeTruthy();
+  // The failed one is gone: nothing can send it a second time.
+  await waitFor(() => expect(outbox.snapshot()).toHaveLength(1));
 });
 
-it("calls a draft sent only when the main option sent it", () => {
-  show(drafted, [pick(viewer, "send")]);
-  expect(screen.getByText("Sent text")).toBeTruthy();
-  cleanup();
+it("a pick that failed while its row was scrolled away still says so", async () => {
+  const sends = sender();
+  const first = show(drafted, [], {}, sends);
+  fireEvent.change(subject(), { target: { value: "Re: Friday" } });
+  fireEvent.click(button("Send"));
+  first.unmount();
+  await waitFor(() => expect(sends.relay).toHaveLength(1));
+  sends.relay[0]?.refuse();
+  await waitFor(() =>
+    expect(sends.outbox.snapshot()[0]?.delivery).toBe("failed"),
+  );
+  show(drafted, [], {}, sends);
+  expect(screen.getByText(/Couldn’t send your choice/)).toBeTruthy();
+  expect(subject().value).toBe("Re: Friday");
+});
+
+it("keeps the focus on the option it was pressed on", () => {
+  show(row({}));
+  button("Hold").focus();
+  fireEvent.click(button("Hold"));
+  expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(button("Hold"));
+});
+
+it("names each field for the copy of the message it is in", () => {
+  show(drafted);
+  show(drafted);
+  const ids = screen
+    .getAllByRole("textbox", { name: "Subject" })
+    .map((field) => field.id);
+  expect(new Set(ids).size).toBe(2);
+});
+
+it("calls the text a pick sent the picker's version, whichever option it was", () => {
   show(drafted, [pick(viewer, "discard")]);
-  expect(screen.queryByText("Sent text")).toBeNull();
-  expect(screen.getByText("Draft")).toBeTruthy();
+  expect(screen.getByText("Your version")).toBeTruthy();
+  expect(screen.queryByText("Draft")).toBeNull();
 });
 
 it("says who edited a draft they chose, read-only", () => {
@@ -305,6 +409,7 @@ it("says who edited a draft they chose, read-only", () => {
     />,
   );
   expect(screen.getByText("Edited by Sam Lee")).toBeTruthy();
+  expect(screen.getByText("Sam Lee’s version")).toBeTruthy();
   cleanup();
   // The text as offered: no mark.
   const asOffered = {

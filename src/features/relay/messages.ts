@@ -25,6 +25,7 @@ import {
   draftValue,
   MAX_DRAFT_TEXT,
   overLimitField,
+  reactionChoice,
 } from "./message-choices";
 import { isThreadContent, threadReference } from "./thread-reference";
 import { threadExcerpt } from "../markdown/plain-text";
@@ -619,6 +620,13 @@ export function createMessages(
         item.delivery !== "sending" &&
         item.delivery !== "failed" &&
         item.delivery !== "unknown"
+      )
+        continue;
+      // A failed pick shows on its options, which offer the next try.
+      if (
+        item.delivery === "failed" &&
+        item.event.kind === 7 &&
+        reactionChoice(item.event.tags)
       )
         continue;
       const target = reactionTargetOf(item.event);

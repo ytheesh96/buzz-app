@@ -1167,6 +1167,7 @@ function MessageRowContent({
         canWrite: !!listed && !readOnly && !archived,
       }}
       choose={session?.messages.choose}
+      outbox={session?.outbox}
       nameOf={(pubkey) => directory.profiles.get(pubkey)?.name}
     />
   );

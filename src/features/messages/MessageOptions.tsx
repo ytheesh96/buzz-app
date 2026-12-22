@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { ChannelMessage } from "../relay/contracts";
 import {
   type DraftField,
@@ -9,12 +9,16 @@ import {
   MAX_DRAFT_TEXT,
   type OptionPick,
   overLimitField,
+  reactionChoice,
 } from "../relay/message-choices";
+import type { Outbox, OutgoingEvent } from "../relay/outbox";
+import { reactionTarget } from "../relay/reaction-target";
 import { clearDraftEdits, useDraftEdits } from "./draft-edits";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { CheckIcon } from "../../shared/design-system/icons";
 import { formatItemTimestamp } from "../../shared/datetime";
 import styles from "./MessageOptions.module.css";
@@ -29,6 +33,8 @@ export type OptionAudience = Readonly<{
   /** The viewer can post here. */
   canWrite: boolean;
 }>;
+
+const noSubscribe = () => () => {};
 
 /** Who may pick `row`'s options: the people it addresses, never its author.
  * Undefined when it shows no options at all. */
@@ -66,6 +72,26 @@ export function pickHint(pick: OptionPick, viewer: string | undefined) {
   return `${who} · ${formatItemTimestamp(pick.createdAt / 1000, { withTime: true })}`;
 }
 
+type PickOutbox = Pick<Outbox, "snapshot" | "subscribe" | "dismiss">;
+
+/** The viewer's newest pick of `row`'s options still in the outbox. Its
+ * delivery is what became of a tap: `choose` only queues it. */
+function outgoingPick(
+  outbox: PickOutbox | undefined,
+  row: ChannelMessage,
+): OutgoingEvent | undefined {
+  if (!row.options?.length) return undefined;
+  return outbox
+    ?.snapshot()
+    .filter(
+      ({ event }) =>
+        event.kind === 7 &&
+        reactionTarget(event) === row.id &&
+        row.options?.some(({ id }) => id === reactionChoice(event.tags)),
+    )
+    .at(-1);
+}
+
 /** Whether `values` changes any of `fields`' offered text. */
 export function draftChanged(
   fields: readonly DraftField[],
@@ -101,8 +127,10 @@ const textRows = (text: string) =>
     ),
   );
 
-/** Who a question the viewer can't answer waits for; undefined when the
- * message addresses nobody else. */
+const CANNOT_CHOOSE = "You can’t choose here";
+
+/** Why the viewer can't choose: the question waits for someone else, or
+ * nobody here can answer it. */
 function waitingFor(
   row: ChannelMessage,
   rule: NonNullable<ReturnType<typeof optionRule>>,
@@ -110,12 +138,12 @@ function waitingFor(
   nameOf: ((pubkey: string) => string | undefined) | undefined,
 ) {
   // The viewer is asked but can't post here: nobody else is holding this up.
-  if (viewer && rule.addressed(viewer)) return undefined;
+  if (viewer && rule.addressed(viewer)) return CANNOT_CHOOSE;
   const people = [...new Set(row.mentions)].filter(rule.addressed);
   const [first, second] = people.map(
     (pubkey) => nameOf?.(pubkey) ?? "someone else",
   );
-  if (!first) return undefined;
+  if (!first) return CANNOT_CHOOSE;
   const names =
     people.length > 2
       ? `${first} and ${people.length - 1} others`
@@ -128,7 +156,6 @@ function waitingFor(
 /** A message's draft inside its bubble, as one card: editable fields while the viewer may
  * still pick, then the text as it was sent, read-only. */
 function MessageDraft({
-  id,
   fields,
   values,
   title,
@@ -137,7 +164,6 @@ function MessageDraft({
   errors,
   onChange,
 }: {
-  id: string;
   fields: readonly DraftField[];
   values: DraftText;
   title: string;
@@ -149,6 +175,8 @@ function MessageDraft({
   errors: DraftText;
   onChange: (name: string, text: string) => void;
 }) {
+  // The same message can be open twice, in the channel and in its thread.
+  const id = useId();
   return (
     <div className={styles.draft} data-message-draft>
       <div className={`${styles.draftHeader} text-caption`}>
@@ -175,7 +203,7 @@ function MessageDraft({
               <p className={styles.readText}>{text}</p>
             </div>
           );
-        const controlId = `draft-${id}-${field.name}`;
+        const controlId = `${id}-${field.name}`;
         return (
           <div
             key={field.name}
@@ -225,42 +253,59 @@ export function MessageOptions({
   row,
   audience,
   choose,
+  outbox,
   nameOf,
 }: {
   row: ChannelMessage;
   audience: OptionAudience;
+  /** Queues the pick in `outbox` and returns its event ID. */
   choose?:
-    | ((row: ChannelMessage, optionId: string, draft?: DraftText) => unknown)
+    | ((row: ChannelMessage, optionId: string, draft?: DraftText) => string)
     | undefined;
+  outbox?: PickOutbox | undefined;
   /** A person's display name, for "Edited by" and "Waiting for". */
   nameOf?: ((pubkey: string) => string | undefined) | undefined;
 }) {
-  const [sending, setSending] =
-    useState<Readonly<{ id: string; at: number; settled?: boolean }>>();
   // Edits outlive this row's mount: the timeline unmounts rows scrolled away.
   const editKey = `${audience.viewer ?? ""}:${row.id}`;
   const [edited, edit] = useDraftEdits(editKey);
-  const [failed, setFailed] = useState(false);
+  // The pick could not even be queued.
+  const [refused, setRefused] = useState(false);
+  const [hinted, setHinted] = useState(false);
+  const selectPick = () => outgoingPick(outbox, row);
+  const outgoing = useSyncExternalStore(
+    outbox?.subscribe ?? noSubscribe,
+    selectPick,
+    selectPick,
+  );
   const rule = optionRule(row, audience);
   const picked =
     rule && row.options
       ? pickedOption(row.choices ?? [], row, rule, audience.viewer)
       : undefined;
   // Once the viewer's pick is in, it is the record of the text: drop the edits.
-  const pickedMine = !!picked && picked.authorId === audience.viewer;
+  // Until the relay has it, it can still fail, and the edits are needed again.
+  const pickedMine =
+    !!picked &&
+    picked.authorId === audience.viewer &&
+    (!outgoing ||
+      outgoing.delivery === "accepted" ||
+      outgoing.delivery === "seen");
   useEffect(() => {
     if (pickedMine) clearDraftEdits(editKey);
   }, [pickedMine, editKey]);
   if (!rule || !row.options) return null;
   const interactive = rule.interactive && !!choose;
+  const failed =
+    refused || (interactive && !picked && outgoing?.delivery === "failed");
   // A tap shows as picked at once; the published reaction then keeps it so.
   const chosen =
     picked ??
-    (interactive && sending
+    (interactive && outgoing && outgoing.delivery !== "failed"
       ? {
           authorId: audience.viewer ?? "",
-          optionId: sending.id,
-          createdAt: sending.at,
+          optionId: reactionChoice(outgoing.event.tags) ?? "",
+          createdAt: outgoing.event.created_at * 1000,
         }
       : undefined);
   const chosenOption = row.options.find(({ id }) => id === chosen?.optionId);
@@ -275,7 +320,7 @@ export function MessageOptions({
   // The pick would send a field over the limit: say so, and don't offer it.
   const tooLong = editable ? overLimitField(fields, edited) : undefined;
   const waiting =
-    !rule.interactive && !chosen
+    !interactive && !chosen
       ? waitingFor(row, rule, audience.viewer, nameOf)
       : undefined;
   const editedBy = !draftChanged(fields, draftValues)
@@ -285,17 +330,26 @@ export function MessageOptions({
         ? "Edited by you"
         : "Edited"
       : `Edited by ${nameOf?.(picked.authorId) ?? "the person who chose"}`;
+  const chooser =
+    !chosen || chosen.authorId === audience.viewer
+      ? undefined
+      : nameOf?.(chosen.authorId);
   return (
     <div className={styles.options} data-message-options>
       {row.draft?.length ? (
         <MessageDraft
-          id={row.id}
           fields={row.draft}
           values={draftValues}
-          // Only the main option is known to send it: a draft picked with
-          // another, such as "Don't send", stays a draft.
+          // Which option sends the draft is the agent's to know, so the title
+          // only says whose text this is.
           title={
-            picked && chosenOption?.style === "primary" ? "Sent text" : "Draft"
+            !chosen
+              ? "Draft"
+              : chosen.authorId === audience.viewer
+                ? "Your version"
+                : chooser
+                  ? `${chooser}’s version`
+                  : "Chosen version"
           }
           editable={editable}
           editedBy={editedBy}
@@ -323,58 +377,57 @@ export function MessageOptions({
         className={styles.row}
       >
         {row.options.map((option) => {
-          const isChosen = option.id === chosen?.optionId;
+          const isChosen = !!chosen && option.id === chosen.optionId;
           return (
             <span key={option.id} className={styles.pill}>
-              <Button
-                size="sm"
-                variant={
-                  chosen || !interactive
-                    ? "outline"
-                    : option.style === "primary"
-                      ? "prominent"
-                      : option.style === "danger"
-                        ? "destructive"
-                        : "outline"
-                }
-                data-option-chosen={isChosen || undefined}
-                loading={isChosen && !picked && !!sending && !sending.settled}
-                aria-pressed={chosen ? isChosen : undefined}
-                // The chosen pill stays readable, not greyed; tapping it again
-                // does nothing.
-                disabled={!isChosen && (!interactive || !!chosen || !!tooLong)}
-                title={
-                  isChosen && chosen
-                    ? pickHint(chosen, audience.viewer)
-                    : undefined
-                }
-                onClick={() => {
-                  if (!choose || !interactive || chosen || tooLong) return;
-                  setFailed(false);
-                  setSending({ id: option.id, at: Date.now() });
-                  const fail = () => {
-                    setSending(undefined);
-                    setFailed(true);
-                  };
-                  try {
-                    const sent = row.draft?.length
-                      ? choose(row, option.id, edited)
-                      : choose(row, option.id);
-                    if (sent instanceof Promise)
-                      sent.then(
-                        () =>
-                          setSending((now) => now && { ...now, settled: true }),
-                        fail,
-                      );
-                    else setSending((now) => now && { ...now, settled: true });
-                  } catch {
-                    fail();
-                  }
-                }}
+              {/* Every pill has the hint's wrapper, so the button that was
+                  pressed is the one that stays, with the focus on it. */}
+              <Tooltip
+                content={isChosen ? pickHint(chosen, audience.viewer) : ""}
+                open={isChosen && hinted}
+                // Only the pick has a hint: a pointer already resting on the
+                // pill, or its focus, doesn't open it as it is chosen.
+                onOpenChange={(open) => setHinted(isChosen && open)}
+                disableHoverablePopup
               >
-                {isChosen && <CheckIcon size={16} aria-hidden="true" />}
-                {option.label}
-              </Button>
+                <Button
+                  size="sm"
+                  variant={
+                    chosen || !interactive
+                      ? "outline"
+                      : option.style === "primary"
+                        ? "prominent"
+                        : option.style === "danger"
+                          ? "destructive"
+                          : "outline"
+                  }
+                  data-option-chosen={isChosen || undefined}
+                  loading={isChosen && outgoing?.delivery === "sending"}
+                  aria-pressed={chosen ? isChosen : undefined}
+                  // The chosen pill stays readable, not greyed; tapping it
+                  // again does nothing.
+                  disabled={
+                    !isChosen && (!interactive || !!chosen || !!tooLong)
+                  }
+                  onClick={() => {
+                    if (!choose || !interactive || chosen || tooLong) return;
+                    try {
+                      if (row.draft?.length) choose(row, option.id, edited);
+                      else choose(row, option.id);
+                      setRefused(false);
+                    } catch {
+                      setRefused(true);
+                      return;
+                    }
+                    // The new pick replaces the one that failed.
+                    if (outgoing?.delivery === "failed")
+                      void outbox?.dismiss(outgoing.event.id).catch(() => {});
+                  }}
+                >
+                  {isChosen && <CheckIcon size={16} aria-hidden="true" />}
+                  {option.label}
+                </Button>
+              </Tooltip>
             </span>
           );
         })}

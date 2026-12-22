@@ -33,7 +33,7 @@ export function editDraft(key: string, field: string, text: string) {
   const current = draftEdits(key);
   if (draftValue(current, field) === text) return;
   const next = draftRecord(
-    Object.keys(current).map((name) => [name, current[name] ?? ""]),
+    Object.keys(current).map((name) => [name, draftValue(current, name) ?? ""]),
   );
   next[field] = text;
   edits.set(key, Object.freeze(next));
