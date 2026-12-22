@@ -220,7 +220,7 @@ pub fn start(
 ) -> Result<(), String> {
     let failed = |error: &dyn std::fmt::Display| format!("No screen: {error}");
     let frames = unsafe { OwnedFd::from_raw_fd(frames) };
-    let frames = Mapped::new(&frames, super::inline::ROOM, true).ok_or("No memory to draw in")?;
+    let frames = Mapped::new(&frames, super::pictures::ROOM, true).ok_or("No memory to draw in")?;
     let keymap = keymap().ok_or("No keyboard layout")?;
     let mut display = Display::<Screen>::new().map_err(|error| failed(&error))?;
     let handle = display.handle();
@@ -387,7 +387,7 @@ impl Screen {
                     self.offer(text);
                 }
             }
-            ("show" | "hide", _) => (self.window_orders)(line.to_owned()),
+            ("show" | "hide" | "look", _) => (self.window_orders)(line.to_owned()),
             _ => {}
         }
     }

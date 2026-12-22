@@ -17,21 +17,33 @@
 </script>
 <script>
   "use strict";
-  // The only page that hears the mini app. It has no channel to Buzz: the one
-  // thing it passes on is a height, as this page's title, which the window
-  // reads and bounds. Message names and shapes are MCP Apps' (2026-01-26).
+  // The only page that hears the mini app. It has no channel to Buzz: all it
+  // passes on is two numbers, as this page's title. Message names and shapes
+  // are MCP Apps' (2026-01-26), but for "buzz/reach".
   (() => {
     const frame = document.querySelector("iframe");
-    const hostContext = JSON.parse(
+    let hostContext = JSON.parse(
       document.getElementById("context").textContent,
     );
     let height = 0;
     let waiting = false;
     let sides = 0;
-    // One number for the window, and one for an app inside its message.
+    // The height it wants, and which ways what's under the pointer can scroll.
     const tell = () => (document.title = `${height} ${sides}`);
     const reply = (id, body) =>
       frame.contentWindow.postMessage({ jsonrpc: "2.0", id, ...body }, "*");
+    // Called by the box when Buzz's look changes.
+    globalThis.look = (context) => {
+      hostContext = context;
+      frame.contentWindow.postMessage(
+        {
+          jsonrpc: "2.0",
+          method: "ui/notifications/host-context-changed",
+          params: context,
+        },
+        "*",
+      );
+    };
     addEventListener("message", (event) => {
       if (event.source !== frame.contentWindow) return;
       const message = event.data;
@@ -42,10 +54,11 @@
         height = wanted;
         if (waiting) return;
         waiting = true;
+        tell();
         setTimeout(() => {
           waiting = false;
           tell();
-        }, 300);
+        }, 100);
         return;
       }
       if (message.method === "buzz/reach") {

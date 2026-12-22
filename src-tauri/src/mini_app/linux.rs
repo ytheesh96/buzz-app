@@ -5,17 +5,19 @@
 //! - a systemd scope, which caps memory, processor and processes, and ends them
 //!   all at once;
 //! - bubblewrap: an empty network, none of the reader's files or Buzz's
-//!   environment, processes that end with Buzz, and a screen connection of its
-//!   own (`display.rs`).
+//!   environment, no connection to the desktop, and processes that end with Buzz.
 //!
 //! Everything WebKit does happens in there, so a page that freezes or breaks
-//! WebKit has only the box. `host.rs` is what runs inside. The box looks at its
-//! own walls and Buzz looks at the limits, each time, before the page goes in.
-//! Whatever is missing, the page doesn't run.
+//! WebKit has only the box. `host.rs` is what runs inside, and `screen.rs` is
+//! the only screen it knows. The box looks at its own walls and Buzz looks at
+//! the limits, each time, before the page goes in. Whatever is missing, the page
+//! doesn't run.
 
-mod display;
+mod calls;
 mod host;
 pub mod inline;
+mod pictures;
+pub mod place;
 mod screen;
 
 use std::ffi::OsString;
@@ -27,6 +29,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use inline::Inline;
+
 /// First argument that makes this executable the box.
 const BOX: &str = "--mini-app-box";
 /// Tells the box which folder an AppImage runs from.
@@ -35,7 +39,6 @@ const START_WITHIN: Duration = Duration::from_secs(15);
 
 /// What the box says, one line each.
 const READY: &str = "ready";
-const CLOSED: &str = "closed";
 const STOPPED: &str = "stopped";
 const MEMORY: &str = "memory";
 const CRASHED: &str = "crashed";
@@ -53,6 +56,7 @@ const LIMITS: [(&str, &str, &str); 4] = [
 
 struct Running {
     id: u32,
+    inline: Arc<Inline>,
     sandbox: Arc<Sandbox>,
 }
 
@@ -112,53 +116,56 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Why a sealed page can't run here, found by starting a box with nothing in
 /// it. Blocks: call it off the main thread.
 pub fn available() -> Result<(), String> {
-    let look = serde_json::json!([{}, false]);
-    start(None, look, None, None, |_| {})
+    let look = serde_json::json!([{}, false, 320, 160, 1]);
+    start(None, look, |_| {}, |_| {})
 }
 
-/// Opens `html` in its own window, ending the one before it. `context` is the
-/// MCP Apps host context. `ended` runs once if this succeeds, however the app
-/// ends. `stop` works from the moment this is called.
-pub fn open(
-    html: &str,
-    context: &serde_json::Value,
-    dark: bool,
-    ended: impl Fn(&'static str) + Send + 'static,
-) -> Result<u32, String> {
+/// An app that is about to run. `stop` works from the moment this is made.
+struct App {
+    id: u32,
+    inline: Arc<Inline>,
+}
+
+fn app(size: inline::Size) -> Option<App> {
     static LAST: AtomicU32 = AtomicU32::new(0);
-    stop(None);
+    let inline = Inline::new(size)?;
     let id = LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let look = serde_json::json!([context, dark]);
-    start(Some(id), look, Some(html), None, ended).map(|()| id)
+    Some(App { id, inline })
 }
 
-/// What an app inside its message needs besides its page.
-pub struct Inside {
-    pub inline: Arc<inline::Inline>,
-    pub frames: Arc<inline::Frames>,
-    pub tell: Box<dyn Fn(inline::Event) + Send>,
-}
-
-/// Like `open`, but the app is shown by Buzz's page and the box has no
-/// connection to the desktop, so it also runs on X11.
-pub fn open_inline(
+/// Runs `html`, ending the app before it. `context` is the MCP Apps host
+/// context. `ended` runs once if this succeeds, however the app ends.
+fn run(
+    app: App,
     html: &str,
     context: &serde_json::Value,
     dark: bool,
-    inside: Inside,
+    tell: impl Fn(inline::Event) + Send + 'static,
     ended: impl Fn(&'static str) + Send + 'static,
-) -> Result<u32, String> {
-    static LAST: AtomicU32 = AtomicU32::new(1 << 31);
+) -> Result<(), String> {
     stop(None);
-    inside.frames.clear();
-    let id = LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let look = serde_json::json!([context, dark, inside.inline.look(&inside.frames)]);
-    start(Some(id), look, Some(html), Some(inside), ended).map(|()| id)
+    if let Some(frames) = pictures::frames() {
+        frames.clear();
+    }
+    let [w, h, scale] = app.inline.size();
+    let look = serde_json::json!([context, dark, w, h, scale]);
+    start(Some((app, html)), look, tell, ended)
+}
+
+/// Lines for app `id` from the page that shows it. Never waits.
+fn order(id: u32, lines: &[String]) {
+    let running = lock(&RUNNING);
+    if let Some(running) = running.as_ref().filter(|running| running.id == id) {
+        for line in lines {
+            running.inline.order(line);
+        }
+    }
 }
 
 /// Ends app `id`, or whichever runs or is starting. Never waits.
 pub fn stop(id: Option<u32>) {
     if let Some(running) = take(id) {
+        running.inline.end();
         running.sandbox.kill();
     }
 }
@@ -170,34 +177,25 @@ fn take(id: Option<u32>) -> Option<Running> {
 /// Runs a box on a thread of its own: the kernel ends the box with the thread
 /// that started it, not only with Buzz.
 fn start(
-    id: Option<u32>,
+    app: Option<(App, &str)>,
     look: serde_json::Value,
-    html: Option<&str>,
-    inside: Option<Inside>,
+    tell: impl Fn(inline::Event) + Send + 'static,
     ended: impl Fn(&'static str) + Send + 'static,
 ) -> Result<(), String> {
-    let html = html.map(|html| format!("{}\n", serde_json::json!(html)));
-    let (tell, told) = mpsc::channel();
+    let app = app.map(|(app, html)| (app, format!("{}\n", serde_json::json!(html))));
+    let (answer, answered) = mpsc::channel();
     std::thread::spawn(move || {
-        let folder = match tempfile::Builder::new()
-            .prefix("buzz-mini-app-")
-            .tempdir_in(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default())
-        {
-            Ok(folder) => folder,
-            Err(error) => return drop(tell.send(Err(format!("No private folder: {error}")))),
+        let (sandbox, mut input, mut output) = match launch() {
+            Ok(launched) => launched,
+            Err(why) => return drop(answer.send(Err(why))),
         };
-        let started = match &inside {
-            Some(inside) => launch(None, Some(inside.frames.fd())).map(|launched| (launched, None)),
-            None => display::restricted(folder.path())
-                .and_then(|display| Ok((launch(Some(&display.socket), None)?, Some(display)))),
-        };
-        let ((sandbox, mut input, mut output), _display) = match started {
-            Ok(started) => started,
-            Err(why) => return drop(tell.send(Err(why))),
-        };
-        if let Some(id) = id {
-            let sandbox = sandbox.clone();
-            if let Some(before) = lock(&RUNNING).replace(Running { id, sandbox }) {
+        if let Some((App { id, inline }, _)) = &app {
+            let running = Running {
+                id: *id,
+                inline: inline.clone(),
+                sandbox: sandbox.clone(),
+            };
+            if let Some(before) = lock(&RUNNING).replace(running) {
                 before.sandbox.kill();
             }
         }
@@ -208,54 +206,41 @@ fn start(
                 late.kill();
             }
         });
-        let mut hear = || {
-            let mut line = String::new();
-            let _ = output.by_ref().take(LONGEST_LINE).read_line(&mut line);
-            line.trim_end().to_owned()
-        };
-        // A box that ended early can't be written to; `hear` finds out.
+        // A box that ended early can't be written to; the answer tells.
         let _ = input.write_all(format!("{look}\n").as_bytes());
-        let sealed = match hear().as_str() {
+        let mut line = String::new();
+        let _ = output.by_ref().take(LONGEST_LINE).read_line(&mut line);
+        let sealed = match line.trim_end() {
             READY if sandbox.limited() => Ok(()),
             READY => Err("The limits on it aren't in place".into()),
             why => Err(format!("The box didn't start: {why}")),
         };
         drop(started);
-        // The box has its socket by now, or is about to end.
-        drop(folder);
         let mut reason = CRASHED;
-        let run = html.filter(|_| sealed.is_ok());
-        if let Some(html) = &run {
+        let run = app.as_ref().filter(|_| sealed.is_ok());
+        if let Some((_, html)) = run {
             let _ = input.write_all(html.as_bytes());
         }
-        let _ = tell.send(sealed);
-        if run.is_some() {
-            let last = if let Some(inside) = &inside {
-                let feed = inside.inline.clone();
-                std::thread::spawn(move || feed.feed(input));
-                let last = inside.inline.hear(&mut output, &inside.tell);
-                inside.inline.end();
-                last
-            } else {
-                hear()
-            };
-            reason = match last.as_str() {
-                CLOSED => CLOSED,
-                STOPPED => STOPPED,
-                MEMORY => MEMORY,
-                _ if sandbox.ran_out_of_memory() => MEMORY,
-                _ => CRASHED,
-            };
+        let _ = answer.send(sealed);
+        if let Some((App { inline, .. }, _)) = run {
+            let feed = inline.clone();
+            std::thread::spawn(move || feed.feed(input));
+            let last = inline.hear(&mut output, &tell);
+            inline.end();
+            if last == MEMORY || sandbox.ran_out_of_memory() {
+                reason = MEMORY;
+            }
         }
         sandbox.kill();
         // Gone already if `stop` or the next app ended this one.
-        if id.is_some_and(|id| take(Some(id)).is_none()) {
+        if app.is_some_and(|(app, _)| take(Some(app.id)).is_none()) {
             reason = STOPPED;
         }
         let _ = lock(&sandbox.child).wait();
         ended(reason);
     });
-    told.recv()
+    answered
+        .recv()
         .unwrap_or_else(|_| Err("Couldn't open the mini app".into()))
 }
 
@@ -265,8 +250,8 @@ type Launched = (
     BufReader<std::process::ChildStdout>,
 );
 
-/// The box gets the desktop's `display`, or `frames` to draw in, never both.
-fn launch(display: Option<&Path>, frames: Option<i32>) -> Result<Launched, String> {
+fn launch() -> Result<Launched, String> {
+    let frames = pictures::frames().ok_or("No picture helper")?.fd();
     let failed = |error: std::io::Error| format!("Couldn't open the mini app: {error}");
     let unit = format!("buzz-mini-app-{}.scope", uuid::Uuid::new_v4().simple());
     let mut command = Command::new("/usr/bin/systemd-run");
@@ -275,7 +260,7 @@ fn launch(display: Option<&Path>, frames: Option<i32>) -> Result<Launched, Strin
         .args(LIMITS.iter().flat_map(|(setting, ..)| ["-p", setting]))
         .arg("--")
         .arg("/usr/bin/bwrap")
-        .args(walls(display).map_err(failed)?)
+        .args(walls(frames).map_err(failed)?)
         // An AppImage's settings would break the system's programs, and what
         // Buzz was started with is nobody's business. The box gets neither.
         .env_clear()
@@ -284,15 +269,32 @@ fn launch(display: Option<&Path>, frames: Option<i32>) -> Result<Launched, Strin
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(frames) = frames {
-        use std::os::unix::process::CommandExt;
-        // The one file of Buzz's that goes in. Only calls `fcntl`.
-        unsafe {
-            command.pre_exec(move || match libc::fcntl(frames, libc::F_SETFD, 0) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            });
-        }
+    // Only system calls: this runs between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            use libc::{c_long, c_uint, syscall};
+            let done = |result: c_long| match result {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            };
+            // Nothing Buzz has open goes along, whoever opened it and however,
+            // but the memory to draw in.
+            let close = libc::CLOSE_RANGE_CLOEXEC as c_uint;
+            done(syscall(
+                libc::SYS_close_range,
+                3 as c_uint,
+                c_uint::MAX,
+                close,
+            ))?;
+            done(libc::fcntl(frames, libc::F_SETFD, 0).into())?;
+            // An empty ring for the kernel's keys, instead of the reader's.
+            let join = libc::KEYCTL_JOIN_SESSION_KEYRING as c_long;
+            done(syscall(
+                libc::SYS_keyctl,
+                join,
+                std::ptr::null::<libc::c_char>(),
+            ))
+        });
     }
     let mut child = command.spawn().map_err(failed)?;
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
@@ -307,8 +309,8 @@ fn launch(display: Option<&Path>, frames: Option<i32>) -> Result<Launched, Strin
 }
 
 /// Bubblewrap's arguments. The box starts from nothing, so what isn't named
-/// here isn't in it: no home folder, no `/run`, no other socket, no device.
-fn walls(display: Option<&Path>) -> std::io::Result<Vec<OsString>> {
+/// here isn't in it: no home folder, no `/run`, no socket, no device.
+fn walls(frames: i32) -> std::io::Result<Vec<OsString>> {
     let program = std::env::current_exe()?;
     let mut walls: Vec<OsString> = [
         "--unshare-all --unshare-user --die-with-parent --new-session --clearenv --cap-drop ALL",
@@ -322,7 +324,8 @@ fn walls(display: Option<&Path>) -> std::io::Result<Vec<OsString>> {
         "--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig",
         "--setenv PATH /usr/bin --setenv HOME /tmp/home --setenv LANG C.UTF-8",
         "--setenv XDG_RUNTIME_DIR /tmp/run",
-        "--setenv GDK_BACKEND wayland --setenv GTK_THEME Adwaita --setenv NO_AT_BRIDGE 1",
+        // Its own screen takes text from other layouts as an input method's.
+        "--setenv GDK_BACKEND wayland --setenv GTK_IM_MODULE wayland --setenv GTK_THEME Adwaita --setenv NO_AT_BRIDGE 1",
         // Set and empty, or WebKit looks for a desktop bus to filter.
         "--setenv WEBKIT_A11Y_BUS_ADDRESS",
     ]
@@ -333,22 +336,6 @@ fn walls(display: Option<&Path>) -> std::io::Result<Vec<OsString>> {
     walls.push("".into());
     let mut add =
         |parts: &[&std::ffi::OsStr]| walls.extend(parts.iter().map(|part| (*part).into()));
-    if let Some(display) = display {
-        let inside = "/tmp/run/wayland";
-        add(&["--ro-bind".as_ref(), display.as_ref(), inside.as_ref()]);
-        add(&[
-            "--setenv".as_ref(),
-            "WAYLAND_DISPLAY".as_ref(),
-            "wayland".as_ref(),
-        ]);
-    } else {
-        // Its own screen (`screen.rs`) takes text from other layouts this way.
-        add(&[
-            "--setenv".as_ref(),
-            "GTK_IM_MODULE".as_ref(),
-            "wayland".as_ref(),
-        ]);
-    }
     for name in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
         if let Ok(target) = std::fs::read_link(name) {
             add(&["--symlink".as_ref(), target.as_ref(), name.as_ref()]);
@@ -391,7 +378,8 @@ fn walls(display: Option<&Path>) -> std::io::Result<Vec<OsString>> {
         add(&["--ro-bind".as_ref(), program.as_ref(), program.as_ref()]);
         add(&["--chdir".as_ref(), "/".as_ref()]);
     }
-    add(&["--".as_ref(), program.as_ref(), BOX.as_ref()]);
+    let frames = OsString::from(frames.to_string());
+    add(&["--".as_ref(), program.as_ref(), BOX.as_ref(), &frames]);
     Ok(walls)
 }
 
@@ -401,7 +389,10 @@ pub fn run_if_asked() {
         .nth(1)
         .is_some_and(|argument| argument == BOX)
     {
-        host::run()
+        let frames = std::env::args()
+            .nth(2)
+            .and_then(|frames| frames.parse().ok());
+        host::run(frames.unwrap_or(-1))
     }
 }
 

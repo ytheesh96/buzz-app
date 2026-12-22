@@ -518,6 +518,7 @@ type MessageComponents = {
 const MESSAGE_CODE_CLASSES = {
   frame: styles.codeBlock,
   actions: styles.codeActions,
+  frameless: styles.framelessBlock,
 };
 const MessageComponentsContext = createContext<MessageComponents | null>(null);
 function useMessageComponents() {

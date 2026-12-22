@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { CodeFence } from "./code-blocks";
+import { CodeBlock, CodeFence } from "./code-blocks";
 
 afterEach(() => {
   cleanup();
@@ -118,4 +118,30 @@ it("batches initial overflow reads before writing tabIndex across multiple code 
     "write:b",
     "write:c",
   ]);
+});
+
+it("leaves a frameless plugin block its own frame and actions", () => {
+  const entry = (frameless?: true) => ({
+    id: "own",
+    key: "test/own",
+    pluginId: "test",
+    title: "Own",
+    matches: (language: string) => language === "own",
+    component: ({ code }: { code: string }) => <p>drawn {code}</p>,
+    frameless,
+  });
+  for (const frameless of [undefined, true] as const) {
+    const entries = [entry(frameless)];
+    const view = render(
+      <CodeBlock
+        code="x"
+        language="own"
+        fallback={null}
+        registry={{ snapshot: () => entries, subscribe: () => () => {} }}
+      />,
+    );
+    expect(view.getByText("drawn x")).toBeVisible();
+    expect(view.queryAllByRole("button")).toHaveLength(frameless ? 0 : 1);
+    view.unmount();
+  }
 });

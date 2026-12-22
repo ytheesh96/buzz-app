@@ -8,6 +8,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "mini-app",
     title: "Mini app",
     matches: (language) => language.toLowerCase() === "mini-app",
+    frameless: true,
     component: ({ code }) => <MiniApp code={code} relay={ctx.relay} />,
   });
   ctx.effect(() => stopRunning);

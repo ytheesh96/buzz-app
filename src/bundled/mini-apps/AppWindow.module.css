@@ -1,0 +1,103 @@
+html,
+body,
+body > div {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+.window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: clip;
+  border-radius: 14px;
+  background: var(--surface-panel);
+  color: var(--text-standard);
+}
+/* Over everything, so the app's picture always ends inside it. */
+.window::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid var(--border-prominent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* Another surface than any page's, with a line below: 45 px in all
+   (`WINDOW_BAR` in `runner.ts`). */
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  height: 45px;
+  padding-inline: 10px var(--space-2);
+  border-bottom: 1px solid var(--border-prominent);
+  background: var(--surface-inset);
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.title,
+.from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A long title gives way, never who it's from. */
+.title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.from {
+  flex: 0 0 auto;
+  max-width: 60%;
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-half);
+  margin-inline-start: auto;
+}
+.app {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  contain: strict;
+}
+.stuck {
+  flex: none;
+  padding: var(--space-1) 10px;
+  border-bottom: 1px solid var(--border-prominent);
+  background: var(--surface-inset);
+  color: var(--text-subtle);
+  font-size: 12px;
+}
+.ended {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  padding: var(--space-4);
+  box-sizing: border-box;
+  color: var(--text-subtle);
+  font-size: 14px;
+  text-align: center;
+}
+.code {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: var(--surface-panel);
+}
+.code pre {
+  max-height: none;
+}

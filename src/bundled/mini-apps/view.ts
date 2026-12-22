@@ -1,0 +1,332 @@
+import { EDITING, KEYS, typedByBox } from "./keys";
+import { copyOut, type AppEvent } from "./native";
+import { noteClipboardWrite } from "../../shared/clipboard";
+
+/** `wp_cursor_shape_device_v1`, in its order from 1. */
+const CURSORS =
+  "default context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed grab grabbing e-resize n-resize ne-resize nw-resize s-resize se-resize sw-resize w-resize ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize all-scroll zoom-in zoom-out".split(
+    " ",
+  );
+/** Left, middle, right, by Linux's numbers. */
+const BUTTONS = [0x110, 0x112, 0x111];
+/** From CSS pixels to what makes WebKit in the box scroll as far. */
+const WHEEL = 0.25;
+/** The largest side of a picture, in device pixels (`SIDE` in `pictures.rs`). */
+const SIDE = 1600;
+const MOST_TEXT = 64 * 1024;
+
+/** When the list last scrolled by wheel, and the last Tab. */
+let listMoved = -1e9;
+let tabbed = { at: -1e9, back: false };
+if (typeof window !== "undefined")
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Tab")
+        tabbed = { at: performance.now(), back: event.shiftKey };
+    },
+    true,
+  );
+
+/** The running app's picture in `place`, and the reader's hands on it. All of
+ * this is Buzz's; the app's page runs in the box and sees only `send`'s lines. */
+export class AppView {
+  readonly canvas = document.createElement("canvas");
+  /** Takes keys and input methods. It sits at the app's caret, unseen. */
+  readonly keys = document.createElement("textarea");
+  private readonly context = this.canvas.getContext("2d", { alpha: false });
+  private readonly down = new Set<number>();
+  private readonly gone = new AbortController();
+  private readonly watching: { disconnect(): void }[] = [];
+  private image: ImageData | undefined;
+  private size = { w: 0, h: 0, scale: 0 };
+  /** Which ways what's under the pointer can scroll. */
+  private sides = 0;
+  /** A picture was asked for and hasn't come. */
+  private waiting = false;
+  private asked = 0;
+  /** What painting costs this page, in ms. */
+  private cost = 0;
+  private later = 0;
+  private seen = true;
+  private shown = true;
+
+  constructor(
+    private readonly place: HTMLElement,
+    private readonly send: (line: string) => void,
+    label: string,
+    private readonly painted: (height: number) => void = () => {},
+  ) {
+    this.canvas.setAttribute("aria-hidden", "true");
+    this.keys.setAttribute("aria-label", label);
+    this.keys.rows = 1;
+    this.keys.spellcheck = false;
+    place.append(this.canvas, this.keys);
+    this.pointer();
+    this.keyboard();
+    const sized = new ResizeObserver(() => this.resize());
+    sized.observe(place);
+    // Out of sight, the app is told so and draws nothing.
+    const seen = new IntersectionObserver(
+      ([entry]) => {
+        this.seen = entry?.isIntersecting ?? true;
+        this.look();
+      },
+      { rootMargin: "100px" },
+    );
+    seen.observe(place);
+    this.watching.push(sized, seen);
+    this.on(document, "visibilitychange", () => this.look());
+    this.on(window, "resize", () => this.resize());
+    send("show");
+    this.resize();
+  }
+
+  destroy() {
+    if (document.activeElement === this.keys) this.keys.blur();
+    this.gone.abort();
+    clearTimeout(this.later);
+    for (const watcher of this.watching) watcher.disconnect();
+    this.canvas.remove();
+    this.keys.remove();
+    this.send("hide");
+  }
+
+  private on<T extends Event>(
+    target: EventTarget,
+    kind: string,
+    act: (event: T) => void,
+    options: AddEventListenerOptions = {},
+  ) {
+    target.addEventListener(kind, act as EventListener, {
+      ...options,
+      signal: this.gone.signal,
+    });
+  }
+
+  /** The app is as large as its place, at the screen's pixel density. */
+  private resize() {
+    const scale = Math.min(2, Math.max(1, Math.ceil(devicePixelRatio)));
+    const most = Math.floor(SIDE / scale);
+    const w = Math.min(most, this.place.clientWidth);
+    const h = Math.min(most, this.place.clientHeight);
+    if (w < 40 || h < 40) return;
+    const { size } = this;
+    if (size.w === w && size.h === h && size.scale === scale) return;
+    this.size = { w, h, scale };
+    this.send(`size ${w} ${h} ${scale}`);
+    this.go();
+  }
+
+  private look() {
+    const shown = this.seen && document.visibilityState === "visible";
+    if (shown === this.shown) return;
+    this.shown = shown;
+    this.send(shown ? "show" : "hide");
+    if (shown) this.go();
+  }
+
+  /** Asks for the next picture: at most one a screen refresh, and never so
+   * often that painting takes more than a third of this page's time. */
+  private go() {
+    if (!this.shown || this.waiting || this.gone.signal.aborted) return;
+    const wait = Math.max(15, this.cost * 3) - (performance.now() - this.asked);
+    clearTimeout(this.later);
+    if (wait > 1) {
+      this.later = window.setTimeout(() => this.go(), wait);
+      return;
+    }
+    this.waiting = true;
+    this.asked = performance.now();
+    this.send("go");
+  }
+
+  /** The picture as another view of this app left it, then a new one. */
+  resume(w: number, h: number) {
+    if (w && h) this.paint(w, h, 0, 0, w, h);
+    this.waiting = false;
+    this.go();
+  }
+
+  private paint(
+    w: number,
+    h: number,
+    x: number,
+    y: number,
+    dw: number,
+    dh: number,
+  ) {
+    const { canvas } = this;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      [x, y, dw, dh] = [0, 0, w, h];
+      // A picture from before a new width keeps its own size.
+      const scale = Math.max(1, Math.round(w / (this.size.w || w)));
+      canvas.style.width = `${w / scale}px`;
+      canvas.style.height = `${h / scale}px`;
+    }
+    if (this.image?.width !== dw || this.image.height !== dh)
+      this.image = new ImageData(dw, dh);
+    const { buffer } = this.image.data;
+    if (!globalThis.buzzFrameCopy?.(buffer, w, x, y, dw, dh)) return;
+    this.context?.putImageData(this.image, x, y);
+    this.painted(Number.parseFloat(canvas.style.height));
+  }
+
+  hear(event: AppEvent) {
+    if (event.kind === "frame") {
+      this.waiting = false;
+      const began = performance.now();
+      this.paint(event.w, event.h, event.x, event.y, event.dw, event.dh);
+      this.cost = this.cost * 0.8 + (performance.now() - began) * 0.2;
+      this.go();
+    } else if (event.kind === "cursor") {
+      this.canvas.style.cursor = CURSORS[event.shape - 1] ?? "default";
+    } else if (event.kind === "reach") {
+      this.sides = event.sides;
+    } else if (event.kind === "caret") {
+      this.keys.style.left = `${Math.min(event.x, this.size.w - 2)}px`;
+      this.keys.style.top = `${Math.min(event.y, this.size.h - 16)}px`;
+    } else if (event.kind === "copied") {
+      noteClipboardWrite();
+      copyOut(event.text);
+    } else if (event.kind === "out") {
+      this.leave(event.forward);
+    }
+  }
+
+  private at(event: MouseEvent) {
+    const box = this.canvas.getBoundingClientRect();
+    const x = (event.clientX - box.left).toFixed(1);
+    return `move ${x} ${(event.clientY - box.top).toFixed(1)}`;
+  }
+
+  private pointer() {
+    const { canvas } = this;
+    const button = (event: PointerEvent, down: 0 | 1) =>
+      this.send(`button ${BUTTONS[event.button] ?? 0} ${down}`);
+    this.on<PointerEvent>(canvas, "pointermove", (event) =>
+      this.send(this.at(event)),
+    );
+    this.on(canvas, "pointerleave", () => this.send("out"));
+    this.on<PointerEvent>(canvas, "pointerdown", (event) => {
+      event.preventDefault();
+      canvas.setPointerCapture(event.pointerId);
+      this.keys.focus({ preventScroll: true });
+      this.send(this.at(event));
+      button(event, 1);
+    });
+    this.on<PointerEvent>(canvas, "pointerup", (event) => button(event, 0));
+    this.on(canvas, "pointercancel", () => this.send("out"));
+    // Buzz's own menus and selection are for the message around it.
+    for (const kind of ["mousedown", "contextmenu"])
+      this.on(canvas, kind, (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+    this.on<WheelEvent>(
+      canvas,
+      "wheel",
+      (event) => {
+        // The app gets the wheel if what is under the pointer can go that way,
+        // unless the list is already on the move.
+        const { deltaX: x, deltaY: y } = event;
+        const side =
+          Math.abs(y) >= Math.abs(x) ? (y < 0 ? 1 : 2) : x < 0 ? 4 : 8;
+        const now = performance.now();
+        if (now - listMoved < 250 || !(this.sides & side)) {
+          listMoved = now;
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const line = event.deltaMode === 0 ? 1 : 40;
+        const part = (delta: number) => (delta * line * WHEEL).toFixed(2);
+        this.send(`wheel ${part(x)} ${part(y)}`);
+      },
+      { passive: false },
+    );
+  }
+
+  private key(event: KeyboardEvent, on: 0 | 1) {
+    const code = KEYS.get(event.code);
+    if (!code) return;
+    const mods =
+      (event.shiftKey ? 1 : 0) |
+      (event.getModifierState("CapsLock") ? 2 : 0) |
+      (event.ctrlKey ? 4 : 0) |
+      (event.altKey ? 8 : 0);
+    if (on) this.down.add(code);
+    else this.down.delete(code);
+    this.send(`key ${code} ${on} ${mods}`);
+  }
+
+  private keyboard() {
+    const { keys } = this;
+    this.on(keys, "focus", () => {
+      // By Tab it starts at that end of the app. Otherwise, as when the reader
+      // comes back to Buzz's window, it goes on where it was.
+      const tab = performance.now() - tabbed.at < 100;
+      this.send(!tab ? "focus" : tabbed.back ? "focus last" : "focus first");
+    });
+    this.on(keys, "blur", () => {
+      for (const code of this.down) this.send(`key ${code} 0 0`);
+      this.down.clear();
+      this.send("blur");
+    });
+    this.on<KeyboardEvent>(keys, "keydown", (event) => {
+      if (event.isComposing || event.key === "Process" || event.key === "Dead")
+        return;
+      const { code, ctrlKey: control } = event;
+      if (event.metaKey || (control && !EDITING.has(code))) return;
+      event.stopPropagation();
+      if (event.key === "Escape" && event.shiftKey) {
+        event.preventDefault();
+        this.leave(true);
+        return;
+      }
+      // Comes as the paste event.
+      if (control && code === "KeyV") return;
+      event.preventDefault();
+      if (control && (code === "KeyC" || code === "KeyX")) this.send("copy");
+      const other =
+        [...event.key].length === 1 && event.key !== typedByBox(event);
+      if (!control && !event.altKey && other) this.write(event.key);
+      else this.key(event, 1);
+    });
+    this.on<KeyboardEvent>(keys, "keyup", (event) => {
+      if (this.down.has(KEYS.get(event.code) ?? 0)) this.key(event, 0);
+    });
+    this.on<InputEvent>(keys, "input", (event) => {
+      if (!event.isComposing) this.write(keys.value);
+    });
+    this.on(keys, "compositionend", () => this.write(keys.value));
+    this.on<ClipboardEvent>(keys, "paste", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      this.send(`paste ${JSON.stringify(text.slice(0, MOST_TEXT))}`);
+      // Ctrl+V.
+      this.send("key 47 1 4");
+      this.send("key 47 0 0");
+    });
+  }
+
+  private write(text: string) {
+    this.keys.value = "";
+    if (text) this.send(`text ${JSON.stringify(text)}`);
+  }
+
+  /** To what follows the app in Buzz, or comes before it. */
+  private leave(forward: boolean) {
+    const all = [
+      ...document.querySelectorAll<HTMLElement>(
+        "button, input, textarea, a[href], [tabindex='0']",
+      ),
+    ].filter((node) => !node.matches(":disabled") && node.offsetParent);
+    const next = all[all.indexOf(this.keys) + (forward ? 1 : -1)];
+    if (next) next.focus();
+    else this.keys.blur();
+  }
+}

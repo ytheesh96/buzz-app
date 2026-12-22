@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::exit;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gtk::prelude::*;
 use webkit2gtk::{
@@ -32,8 +32,9 @@ use webkit2gtk::{
     WebViewExt, WebsiteDataManagerExt,
 };
 
+use super::calls;
 use super::screen::{self, Order};
-use super::{BUNDLE, CLOSED, CRASHED, MEMORY, READY, STOPPED};
+use super::{BUNDLE, CRASHED, MEMORY, READY};
 
 const SHELL_URL: &str = "mini-app://box/";
 const APP_URL: &str = "mini-app://box/app";
@@ -111,17 +112,11 @@ const OFF: [&str; 31] = [
     "WebSocket",
 ];
 
-const WIDTH: i32 = 460;
-const HEIGHT: std::ops::RangeInclusive<i32> = 160..=640;
-const RESIZE_EVERY: Duration = Duration::from_millis(250);
 /// WebKit ends the renderer when it passes this, which reads better than what
 /// happens at the box's own limit.
 const MEMORY_MB: u32 = 512;
 /// A longer menu doesn't open.
 const MENU_ROWS: u32 = 200;
-
-const SEALED: &str = "From a chat message. No internet, no access to Buzz";
-const STUCK: &str = "Not responding. Stop ends it";
 
 /// Buzz ends the box when it reads this; the exit is for when it can't.
 fn leave(reason: &str) -> ! {
@@ -142,45 +137,47 @@ pub(super) fn say_bytes(word: &str, bytes: &[u8]) {
         .and_then(|()| out.flush());
 }
 
-pub fn run() -> ! {
+/// `frames` is the memory to draw in, the one file of Buzz's in here.
+pub fn run(frames: i32) -> ! {
+    if let Err(why) = only(frames).and_then(|()| calls::refuse()) {
+        leave(&why)
+    }
     let mut look = String::new();
     let _ = std::io::stdin().lock().read_line(&mut look);
-    let Some((context, dark, inside)) = look_of(&look) else {
+    let look = serde_json::from_str::<(serde_json::Value, bool, i32, i32, i32)>(&look);
+    let Ok((context, dark, w, h, scale)) = look else {
         leave(CRASHED)
     };
-    let (send, later, poke, wake) = match screen::orders() {
-        Ok(orders) => orders,
-        Err(why) => leave(&why.to_string()),
-    };
-    if let Some([frames, w, h, scale]) = inside {
-        if let Err(why) = screen::start(frames, (w, h, scale), later, wake, window_order) {
-            leave(&why)
-        }
-    }
-    let orders = inside.map(|_| (send, poke));
-    gtk::glib::set_prgname(Some("buzz-mini-app"));
-    if let Err(why) = gtk::init()
+    let started = screen::orders()
         .map_err(|error| error.to_string())
-        .and_then(|()| start(&context.to_string(), dark, orders))
-    {
+        .and_then(|(send, later, poke, wake)| {
+            screen::start(frames, (w, h, scale), later, wake, window_order)?;
+            gtk::glib::set_prgname(Some("buzz-mini-app"));
+            gtk::init().map_err(|error| error.to_string())?;
+            start(&context.to_string(), dark, (send, poke))
+        });
+    if let Err(why) = started {
         leave(&why)
     }
     gtk::main();
-    leave(CLOSED)
+    leave(CRASHED)
 }
 
-/// The host context, the color scheme, and for an app inside its message the
-/// memory to draw in, width, height and scale.
-fn look_of(look: &str) -> Option<(serde_json::Value, bool, Option<[i32; 4]>)> {
-    let look: Vec<serde_json::Value> = serde_json::from_str(look).ok()?;
-    let inside = look
-        .get(2)
-        .map(|inside| serde_json::from_value(inside.clone()));
-    Some((
-        look.first()?.clone(),
-        look.get(1)?.as_bool()?,
-        inside.transpose().ok()?,
-    ))
+/// Whatever else Buzz had open would be a way out.
+fn only(frames: i32) -> Result<(), String> {
+    let failed = |error: std::io::Error| error.to_string();
+    let mut open = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd").map_err(failed)? {
+        let name = entry.map_err(failed)?.file_name();
+        open.extend(name.to_str().and_then(|name| name.parse::<i32>().ok()));
+    }
+    // The one that listed them is closed by now.
+    open.retain(|fd| *fd > 2 && *fd != frames && unsafe { libc::fcntl(*fd, libc::F_GETFD) } >= 0);
+    if open.is_empty() && frames > 2 {
+        Ok(())
+    } else {
+        Err("The box holds files of Buzz's".into())
+    }
 }
 
 /// Loads the shell, whose frame then asks for the app. That starts a renderer
@@ -188,7 +185,7 @@ fn look_of(look: &str) -> Option<(serde_json::Value, bool, Option<[i32; 4]>)> {
 fn start(
     context: &str,
     dark: bool,
-    orders: Option<(Sender<Order>, UnixStream)>,
+    (orders, mut poke): (Sender<Order>, UnixStream),
 ) -> Result<(), String> {
     let asked = Rc::new(RefCell::new(None::<URISchemeRequest>));
     let waiting = asked.clone();
@@ -202,15 +199,11 @@ fn start(
         }
     })?;
     // Buzz sends the app when it has looked at the box from outside.
-    let inside = orders.is_some();
     let (send, app) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         let mut line = String::new();
         let _ = std::io::stdin().lock().read_line(&mut line);
         let _ = send.send(line);
-        let Some((orders, mut poke)) = orders else {
-            return;
-        };
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             let _ = orders.send(Order::Line(line));
             let _ = poke.write_all(&[1]);
@@ -229,11 +222,7 @@ fn start(
                     leave(CRASHED)
                 };
                 respond(&request, &html, APP_POLICY);
-                if inside {
-                    show_inside(&shown, dark);
-                } else {
-                    show(&shown, dark);
-                }
+                show(&shown, dark);
                 gtk::glib::ControlFlow::Break
             }
             Err(TryRecvError::Disconnected) => leave(CRASHED),
@@ -256,6 +245,14 @@ fn sealed() -> Result<(), String> {
     {
         return Err("The box has a network".into());
     }
+    // How many system-call filters are on it. All here have ours.
+    let filters = |status: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("Seccomp_filters:"))
+            .and_then(|count| count.trim().parse::<u32>().ok())
+    };
+    let ours = filters(&read("/proc/self/status")?);
     let mut renderers = 0;
     for entry in std::fs::read_dir("/proc").map_err(|error| error.to_string())? {
         let process = entry.map_err(|error| error.to_string())?.path();
@@ -271,7 +268,8 @@ fn sealed() -> Result<(), String> {
                 .lines()
                 .any(|found| found.split_whitespace().eq(line.split(' ')))
         };
-        if !has("Seccomp: 2") || !has("NoNewPrivs: 1") {
+        let own = matches!((ours, filters(&status)), (Some(ours), Some(its)) if its > ours);
+        if !own || !has("NoNewPrivs: 1") {
             return Err("The page's process may make any system call".into());
         }
         for kind in ["user", "mnt", "pid", "net"] {
@@ -288,68 +286,22 @@ fn sealed() -> Result<(), String> {
     Ok(())
 }
 
-fn show(view: &WebView, dark: bool) {
-    let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    window.set_title("Mini app");
-    window.set_type_hint(gtk::gdk::WindowTypeHint::Dialog);
-    // The page's height sizes it. Tiling desktops float a fixed-size window.
-    window.set_resizable(false);
-    view.set_size_request(WIDTH, 300);
-
-    // Drawn by Buzz, outside the app's page, so the app can't change or cover it.
-    let header = gtk::HeaderBar::new();
-    header.set_title(Some("Mini app"));
-    header.set_subtitle(Some(SEALED));
-    let button = gtk::Button::with_label("Stop");
-    button.connect_clicked(|_| leave(STOPPED));
-    header.pack_end(&button);
-    style(&window, dark);
-    window.set_titlebar(Some(&header));
-    window.add(view);
-
-    view.connect_is_web_process_responsive_notify(move |view| {
-        let responsive = view.is_web_process_responsive();
-        header.set_subtitle(Some(if responsive { SEALED } else { STUCK }));
-    });
-    let resized = Cell::new(None::<Instant>);
-    view.connect_title_notify(move |view| {
-        let title = view.title().unwrap_or_default();
-        let Some(height) = title
-            .split(' ')
-            .next()
-            .and_then(|part| part.parse::<i32>().ok())
-        else {
-            return;
-        };
-        if resized.get().is_some_and(|at| at.elapsed() < RESIZE_EVERY) {
-            return;
-        }
-        resized.set(Some(Instant::now()));
-        view.set_size_request(WIDTH, height.clamp(*HEIGHT.start(), *HEIGHT.end()));
-    });
-    window.connect_destroy(|_| leave(CLOSED));
-    // Selecting text fills what a middle click pastes, and a page can select
-    // for itself. Better that it pastes nothing than the page's words. Nothing
-    // tells a program of its own selections; this acts on no one else's.
-    let selected = gtk::Clipboard::get(&gtk::gdk::SELECTION_PRIMARY);
-    gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
-        selected.clear();
-        gtk::glib::ControlFlow::Continue
-    });
-    window.show_all();
-}
-
 thread_local! {
-    /// The view and what surrounds it, for orders from Buzz.
-    static INSIDE: RefCell<Option<(gtk::Window, WebView)>> = const { RefCell::new(None) };
+    /// The view, what surrounds it and its colors, for orders from Buzz.
+    static SHOWN: RefCell<Option<(gtk::Window, WebView, gtk::CssProvider)>> = const { RefCell::new(None) };
 }
 
 /// One window that fills the box's own screen, with nothing around the page.
 /// Buzz draws the label and Stop, in the message.
-fn show_inside(view: &WebView, dark: bool) {
+fn show(view: &WebView, dark: bool) {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_decorated(false);
-    style(&window, dark);
+    let colors = gtk::CssProvider::new();
+    if let Some(screen) = gtk::prelude::GtkWindowExt::screen(&window) {
+        let first = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
+        gtk::StyleContext::add_provider_for_screen(&screen, &colors, first);
+    }
+    style(&colors, dark);
     // Tab past either end of the page lands on one of these.
     let edge = |forward: bool| {
         let edge = gtk::EventBox::new();
@@ -379,26 +331,23 @@ fn show_inside(view: &WebView, dark: bool) {
         let (height, reach) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         let before = told.replace((height, reach));
         if height > 0 && height != before.0 {
-            say(&format!(
-                "height {}",
-                height.clamp(*HEIGHT.start(), *HEIGHT.end())
-            ));
+            say(&format!("height {height}"));
         }
         if reach != before.1 {
             say(&format!("reach {}", reach & 15));
         }
     });
-    window.connect_destroy(|_| leave(CLOSED));
+    window.connect_destroy(|_| leave(CRASHED));
     window.show_all();
     view.grab_focus();
-    INSIDE.set(Some((window, view.clone())));
+    SHOWN.set(Some((window, view.clone(), colors)));
 }
 
 /// From the screen's thread to GTK's.
 fn window_order(line: String) {
     gtk::glib::MainContext::default().invoke(move || {
-        INSIDE.with_borrow(|inside| {
-            let Some((window, view)) = inside else {
+        SHOWN.with_borrow(|shown| {
+            let Some((window, view, colors)) = shown else {
                 return;
             };
             match line.as_str() {
@@ -414,7 +363,22 @@ fn window_order(line: String) {
                         gtk::DirectionType::TabBackward
                     });
                 }
-                _ => {}
+                look => {
+                    let look = look.strip_prefix("look ").map(serde_json::from_str);
+                    let Some(Ok((context, dark))) = look else {
+                        return;
+                    };
+                    let context: serde_json::Value = context;
+                    style(colors, dark);
+                    // The shell's page, which passes it on to the app's.
+                    view.evaluate_javascript(
+                        &format!("look({context})"),
+                        None,
+                        None,
+                        webkit2gtk::gio::Cancellable::NONE,
+                        |_| {},
+                    );
+                }
             }
         });
     });
@@ -447,7 +411,10 @@ fn menu(view: &WebView, menu: &OptionMenu, at: &gtk::gdk::Rectangle) {
     scroller.set_propagate_natural_height(true);
     // Under the smallest window, with room for the popover's own edge.
     scroller.set_max_content_height(120);
-    scroller.set_size_request(at.width().clamp(80, WIDTH - 40), -1);
+    scroller.set_size_request(
+        at.width().clamp(80, (view.allocated_width() - 40).max(80)),
+        -1,
+    );
     scroller.add(&list);
     let popover = gtk::Popover::new(Some(view));
     popover.set_pointing_to(at);
@@ -654,32 +621,22 @@ fn sealed_view(context: &str, app: impl Fn(URISchemeRequest) + 'static) -> Resul
     Ok(view)
 }
 
-/// The box is a process of its own, so this is for all it draws.
-fn style(window: &gtk::Window, dark: bool) {
+/// The box is a process of its own, so this is for all it draws, and for what
+/// the page is told of `prefers-color-scheme`.
+fn style(colors: &gtk::CssProvider, dark: bool) {
     let (surface, text, border) = if dark {
         ("#1c1c1c", "#f2f2f2", "#3a3a3a")
     } else {
         ("#ffffff", "#1a1a1a", "#dcdcdc")
     };
     let css = format!(
-        "* {{ text-shadow: none; -gtk-icon-shadow: none; }} \
-         decoration, decoration:backdrop {{ box-shadow: 0 0 0 1px {border}; }} \
-         window, headerbar, headerbar:backdrop, popover, popover:backdrop, list, row {{ \
+        "* {{ text-shadow: none; }} \
+         window, popover, popover:backdrop, list, row {{ \
          background: {surface}; color: {text}; border-color: {border}; box-shadow: none; }} \
-         headerbar .subtitle {{ color: {text}; opacity: .7; }} \
-         row {{ padding: 4px 8px; }} row:hover, row:selected {{ background: {border}; }} \
-         button, button:backdrop {{ background: {surface}; color: {text}; \
-         border: 1px solid {border}; box-shadow: none; }}"
+         row {{ padding: 4px 8px; }} row:hover, row:selected {{ background: {border}; }}"
     );
-    let provider = gtk::CssProvider::new();
-    if provider.load_from_data(css.as_bytes()).is_err() {
-        return;
-    }
-    if let Some(screen) = gtk::prelude::GtkWindowExt::screen(window) {
-        gtk::StyleContext::add_provider_for_screen(
-            &screen,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+    let _ = colors.load_from_data(css.as_bytes());
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(dark);
     }
 }

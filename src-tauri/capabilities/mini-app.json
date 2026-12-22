@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mini-app-window",
+  "description": "Buzz's frame around a mini app the reader moved to its own window.",
+  "platforms": ["linux"],
+  "webviews": ["mini-app"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "allow-mini-app-show",
+    "allow-mini-app-order",
+    "allow-mini-app-put-back",
+    "allow-mini-app-stop",
+    "allow-clipboard-write-text"
+  ]
+}

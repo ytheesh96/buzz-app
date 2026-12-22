@@ -1,33 +1,165 @@
-.card {
+/* The host gives the block its message's full width, edge to edge. */
+.block {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  width: 100vw;
-  max-width: 100%;
-  padding: var(--space-3);
+  white-space: normal;
   color: var(--text-standard);
+  font-size: var(--text-body-sm);
+  line-height: var(--text-body-sm--line-height);
 }
 .title {
-  /* Clear of the host's copy button. */
-  padding-inline-end: var(--space-8);
-  font-weight: var(--font-weight-medium);
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
-.status,
-.details > summary {
+.note {
+  min-width: 0;
   color: var(--text-subtle);
+  font-size: 12px;
+  line-height: 16px;
 }
-.details > summary {
-  width: fit-content;
-  cursor: pointer;
+
+/* Before Run. */
+.poster {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 172px;
+  box-sizing: border-box;
+  padding: 18px var(--space-4) var(--space-4);
+  background: var(--surface-panel);
+}
+.cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Read by the drawing: the dots, and the bright ones. */
+  color: light-dark(#c3c8be, #474c44);
+  outline: 0 solid light-dark(#a9c92a, #a9c832);
+}
+.words,
+.go {
+  position: relative;
+}
+.words .note {
+  max-width: 260px;
+  margin-top: var(--space-1);
+  font-size: 13px;
+  line-height: 18px;
+}
+.go {
+  display: flex;
+  gap: var(--space-1);
+}
+
+/* Running. The picture can't reach out of this box, and nothing of Buzz's is
+   ever inside it. */
+.app {
+  position: relative;
+  contain: strict;
+  background: var(--surface-panel);
+}
+.app:not([data-ready]) {
+  position: absolute;
+  inset-inline: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.place {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+}
+.place > canvas {
+  display: block;
+  touch-action: none;
+}
+.place > textarea {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  pointer-events: none;
+}
+html[data-keyboard-navigation] .place:focus-within::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--border-focus);
+  pointer-events: none;
+}
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 38px;
+  padding-inline: var(--space-4) var(--space-2);
+}
+.foot .note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note[data-stuck] {
+  color: var(--text-danger);
+}
+.actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-half);
+}
+.away {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px var(--space-4) 14px;
+}
+.away .title {
+  color: var(--text-standard);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: normal;
+}
+
+.refused {
+  padding: 14px var(--space-4) var(--space-3);
 }
 .source {
+  position: relative;
+  border-top: 1px solid var(--border-standard);
+  background: var(--surface-panel);
+}
+.source > pre {
+  box-sizing: border-box;
   max-height: 20rem;
+  margin: 0;
   overflow: auto;
-  margin-top: var(--space-2);
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  line-height: var(--text-mono--line-height);
+  padding: var(--space-3) var(--space-4);
+  padding-inline-end: calc(var(--size-control-sm) + var(--space-3));
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: var(--font-system-mono);
+  font-size: var(--text-mono-sm);
+  line-height: var(--text-mono-sm--line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.copy {
+  position: absolute;
+  top: var(--space-1);
+  inset-inline-end: var(--space-2);
 }

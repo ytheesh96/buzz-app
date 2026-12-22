@@ -8,15 +8,11 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use super::lock;
+use super::{lock, pictures::SIDE};
 
-/// The largest picture, in device pixels: 800 x 800 at double scale.
-const SIDE: i32 = 1600;
-pub const ROOM: usize = (SIDE * SIDE * 4) as usize;
 /// What one copy may bring out, the same as a whole mini app may take.
 pub const COPY_AT_MOST: usize = 64 * 1024;
 /// The one kind of clipboard content that goes in or out.
@@ -81,34 +77,23 @@ pub enum Event {
     Stuck {
         stuck: bool,
     },
-}
-
-/// Memory for pictures. One is enough: Buzz runs one app at a time.
-pub struct Frames(OwnedFd);
-impl Frames {
-    pub fn new() -> std::io::Result<Self> {
-        let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING | libc::MFD_NOEXEC_SEAL;
-        let fd = unsafe { libc::memfd_create(c"mini-app".as_ptr(), flags) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let file = unsafe { std::fs::File::from_raw_fd(fd) };
-        file.set_len(ROOM as u64)?;
-        // Cut short by the box, it would end whoever reads it.
-        let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(Self(file.into()))
-    }
-    pub fn fd(&self) -> i32 {
-        self.0.as_raw_fd()
-    }
-    /// Nothing of the app before is left for the next one, or for the reader.
-    pub fn clear(&self) {
-        let how = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-        unsafe { libc::fallocate(self.fd(), how, 0, ROOM as i64) };
-    }
+    // The rest is Buzz's own.
+    /// The app is shown in Buzz's other window now.
+    Away,
+    /// It is shown here, with the size of the picture in memory and the height
+    /// the page asked for last.
+    Here {
+        w: i32,
+        h: i32,
+        height: i32,
+    },
+    Look {
+        dark: bool,
+    },
+    /// `stopped`, `memory` or `crashed`.
+    Ended {
+        why: &'static str,
+    },
 }
 
 #[derive(Default)]
@@ -138,9 +123,9 @@ impl Inline {
         })
     }
 
-    pub fn look(&self, frames: &Frames) -> serde_json::Value {
-        let Size { w, h, scale } = self.size;
-        serde_json::json!([frames.fd(), w, h, scale])
+    /// For the box: width, height and scale.
+    pub fn size(&self) -> [i32; 3] {
+        [self.size.w, self.size.h, self.size.scale]
     }
 
     /// One line from Buzz's page. Never waits, whatever the box does.

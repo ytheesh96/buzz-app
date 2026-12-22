@@ -19,6 +19,17 @@
 }
 </style>
 <script>
+{
+  // Buzz's look changed. A page that wants to know can listen too.
+  const { sheet } = document.querySelector("style");
+  addEventListener("message", ({ source, data }) => {
+    if (source !== parent || data?.method !== "ui/notifications/host-context-changed") return;
+    const { theme, styles } = data.params;
+    const { style } = sheet.cssRules[0];
+    style.colorScheme = theme;
+    for (const [name, value] of Object.entries(styles.variables)) style.setProperty(name, value);
+  });
+}
 new ResizeObserver(() =>
   parent.postMessage({
     jsonrpc: "2.0",

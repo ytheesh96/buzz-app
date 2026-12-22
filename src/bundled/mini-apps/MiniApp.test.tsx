@@ -15,12 +15,31 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const CODE = "<title>Dilution</title><p>hello</p>";
-let end: ((reason: string) => void) | undefined;
+/** What Buzz's native side says of the running app. */
+let say: ((event: object) => void) | undefined;
 let next = 0;
+class Watcher {
+  observe() {}
+  disconnect() {}
+}
+vi.stubGlobal("ResizeObserver", Watcher);
+vi.stubGlobal("IntersectionObserver", Watcher);
+vi.stubGlobal(
+  "ImageData",
+  class {
+    data = new Uint8ClampedArray(4);
+  },
+);
+vi.stubGlobal("buzzFrameCopy", () => true);
+vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 /** What the session shows of the message, and how it says that changed. */
-let events: { id: string; kind: number }[] = [];
+let events: { id: string; kind: number; pubkey: string; content?: string }[] =
+  [];
 let changed = () => {};
 const session = {
+  profiles: { snapshot: () => new Map([["p", { name: "Scout" }]]) },
+  names: { resolve: (_: string, name: string) => name },
+  media: () => undefined,
   observe: () => ({
     snapshot: () => ({ events }),
     subscribe(listener: () => void) {
@@ -36,17 +55,22 @@ const relay = {
   subscribe: () => () => {},
 } as unknown as RelayData;
 
-async function card(code = CODE, available = true, messageId?: string) {
+async function card(
+  code = CODE,
+  refusal: string | null = null,
+  messageId?: string,
+) {
   vi.mocked(isTauri).mockReturnValue(true);
   vi.mocked(invoke).mockImplementation(async (command, args) => {
-    if (command === "mini_app_available") return available;
+    if (command === "mini_app_available") return refusal;
     if (command === "mini_app_run") {
-      const channel = (args as { onEnd: { onmessage(reason: string): void } })
-        .onEnd;
-      end = (reason) => channel.onmessage(reason);
+      const { onEvent } = args as {
+        onEvent: { onmessage(event: object): void };
+      };
+      say = (event) => act(() => onEvent.onmessage(event));
       return ++next;
     }
-    end?.("stopped");
+    if (command === "mini_app_stop") say?.({ kind: "ended", why: "stopped" });
     return undefined;
   });
   const { MiniApp } = await import("./MiniApp");
@@ -64,6 +88,14 @@ async function card(code = CODE, available = true, messageId?: string) {
 const runs = () =>
   vi.mocked(invoke).mock.calls.filter(([name]) => name === "mini_app_run");
 
+const button = (name: string) => screen.getByRole("button", { name });
+/** Runs it, up to its first picture. */
+async function runIt() {
+  await userEvent.click(button("Run"));
+  say?.({ kind: "height", height: 300 });
+  say?.({ kind: "frame", w: 640, h: 300, x: 0, y: 0, dw: 640, dh: 300 });
+}
+
 beforeEach(() => vi.resetModules());
 afterEach(() => {
   cleanup();
@@ -74,47 +106,100 @@ it("runs nothing until Run, then stops on Stop", async () => {
   await card();
   expect(screen.getByText("Dilution")).toBeVisible();
   expect(runs()).toHaveLength(0);
-  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  await runIt();
   expect(runs()).toHaveLength(1);
   expect(runs()[0]?.[1]).toHaveProperty("html", expect.stringContaining(CODE));
-  await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+  await userEvent.click(button("Stop"));
   expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: next });
-  expect(screen.getByRole("button", { name: "Run" })).toBeVisible();
+  expect(button("Run")).toBeVisible();
 });
 
 it("says why an app ended by itself and offers Run again", async () => {
   await card();
-  await userEvent.click(screen.getByRole("button", { name: "Run" }));
-  act(() => end?.("memory"));
+  await runIt();
+  say?.({ kind: "stuck", stuck: true });
+  expect(screen.getByRole("status")).toHaveTextContent("Not responding");
+  say?.({ kind: "ended", why: "memory" });
   expect(screen.getByRole("status")).toHaveTextContent("too much memory");
-  expect(screen.getByRole("button", { name: "Run" })).toBeVisible();
+  expect(button("Run")).toBeVisible();
+});
+
+it("moves to a window that says who it's from, and back", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  await card(CODE, null, "m");
+  await runIt();
+  await userEvent.click(button("Open in a window"));
+  expect(invoke).toHaveBeenCalledWith("mini_app_float", {
+    id: next,
+    view: expect.objectContaining({ title: "Dilution", from: "Scout" }),
+  });
+  say?.({ kind: "away" });
+  await userEvent.click(button("Bring back"));
+  expect(invoke).toHaveBeenCalledWith("mini_app_put_back", { id: next });
+  say?.({ kind: "here", w: 640, h: 300, height: 300 });
+  expect(button("Stop")).toBeVisible();
+  expect(runs()).toHaveLength(1);
+});
+
+it("keeps a page's own height within bounds", async () => {
+  const view = await card();
+  await runIt();
+  const { snapshot } = await import("./runner");
+  for (const [asked, given] of [
+    [99999, 640],
+    [1, 160],
+  ]) {
+    say?.({ kind: "height", height: asked });
+    await vi.waitFor(() => expect(snapshot().running?.height).toBe(given));
+  }
+  view.unmount();
 });
 
 it("ends when its message is deleted or can no longer be read", async () => {
-  for (const after of [[{ id: "d", kind: 5 }], []]) {
+  for (const after of [[{ id: "d", kind: 5, pubkey: "p" }], []]) {
     vi.resetModules();
-    events = [{ id: "m", kind: 9 }];
-    const view = await card(CODE, true, "m");
-    await userEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+    events = [{ id: "m", kind: 9, pubkey: "p" }];
+    const view = await card(CODE, null, "m");
+    await runIt();
     events = after;
     act(changed);
-    expect(invoke).toHaveBeenLastCalledWith("mini_app_stop", { id: next });
+    expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: next });
+    expect(button("Run")).toBeVisible();
     view.unmount();
   }
 });
 
+it("ends when an edit takes its code away, not when it stays", async () => {
+  const message = { id: "m", kind: 9, pubkey: "p" };
+  const edit = (content: string, created_at: number) => ({
+    id: `e${created_at}`,
+    kind: 40003,
+    pubkey: "p",
+    content,
+    created_at,
+  });
+  events = [message];
+  await card(CODE, null, "m");
+  await runIt();
+  events = [message, edit(`New words\n> ${CODE}`, 1)];
+  act(changed);
+  expect(button("Stop")).toBeVisible();
+  events = [message, edit("Another app", 2), edit(CODE, 1)];
+  act(changed);
+  expect(button("Run")).toBeVisible();
+});
+
 it("keeps running while its message is scrolled away", async () => {
-  events = [{ id: "m", kind: 9 }];
-  const view = await card(CODE, true, "m");
-  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const view = await card(CODE, null, "m");
+  await runIt();
   view.unmount();
   expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
 });
 
 it("ends with its card outside a message", async () => {
   const view = await card();
-  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  await runIt();
   view.unmount();
   expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: next });
 });
@@ -129,32 +214,41 @@ it("stops an app that is still starting", async () => {
       });
     return undefined;
   });
-  await userEvent.click(screen.getByRole("button", { name: "Run" }));
-  await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+  await userEvent.click(button("Run"));
+  await userEvent.click(button("Stop"));
   expect(invoke).toHaveBeenLastCalledWith("mini_app_stop", { id: null });
   // It may have started before that arrived.
   await act(async () => started(77));
-  expect(invoke).toHaveBeenLastCalledWith("mini_app_stop", { id: 77 });
+  expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: 77 });
 });
 
 it("takes Run away when a start finds the box no longer seals", async () => {
   await card();
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "mini_app_run") throw "can't seal a mini app";
-    return false;
+    return "sealing";
   });
-  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  await userEvent.click(button("Run"));
   expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
   expect(screen.getByText(CODE)).toBeVisible();
 });
 
-it("shows the code without Run where nothing can seal it", async () => {
-  await card(CODE, false);
-  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
-  expect(screen.getByText(CODE)).toBeVisible();
+it("shows only the code where nothing can seal it, or it is too large", async () => {
+  const large = "é".repeat(33 * 1024);
+  for (const [code, refusal] of [
+    [CODE, "system"],
+    [CODE, "sealing"],
+    [large, null],
+  ] as const) {
+    vi.resetModules();
+    const view = await card(code, refusal);
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    expect(screen.getByText(code)).toBeVisible();
+    view.unmount();
+  }
 });
 
-it("doesn't run a page over the message limit", async () => {
-  await card("é".repeat(33 * 1024));
-  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+it("shows a title as plain words, whatever is in it", async () => {
+  await card("<title>Safe\u202e\u0007 <b>\n</title><title>gub\u202e x</title>");
+  expect(screen.getByText("gub x")).toBeVisible();
 });

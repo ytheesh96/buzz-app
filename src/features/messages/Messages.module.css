@@ -414,6 +414,24 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 .codeBlock {
   composes: codeFrame from "../markdown/Markdown.module.css";
 }
+/* Out to the bubble's edges, whose corners it takes over where it ends. */
+.text .framelessBlock {
+  width: 43rem;
+  max-width: calc(100% + 2 * var(--message-inline-padding, 0px));
+  margin: var(--space-3) calc(-1 * var(--message-inline-padding, 0px));
+  overflow: clip;
+}
+.messageBubble > .text > .framelessBlock:first-child {
+  margin-top: calc(-1 * var(--message-block-padding));
+  border-radius: var(--message-radius) var(--message-radius) 0 0;
+}
+.messageBubble > .text:last-child > .framelessBlock:last-child {
+  margin-bottom: calc(-1 * var(--message-block-padding));
+  border-radius: 0 0 var(--message-radius) var(--message-radius);
+}
+.messageBubble > .text:only-child > .framelessBlock:only-child {
+  border-radius: var(--message-radius);
+}
 .codeActions {
   composes: codeActions from "../markdown/Markdown.module.css";
 }
@@ -3691,6 +3709,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-link: var(--text-message-link);
   --message-inset: var(--space-2);
   --message-inline-padding: var(--space-4);
+  --message-block-padding: var(--space-3);
   --message-radius: var(--radius-container);
   --message-inner-radius: max(
     0px,
@@ -3702,7 +3721,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
   min-width: 0;
   margin-top: var(--space-1);
-  padding: var(--space-3) var(--message-inline-padding);
+  padding: var(--message-block-padding) var(--message-inline-padding);
   border-radius: var(--message-radius);
   background: var(--surface-message);
   color: var(--text-standard);
@@ -3711,6 +3730,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 /* Compact is a flat list without a bubble surface; see the flat list rules. */
 :where(html[data-message-density="compact"]) .messageBubble {
   --message-inline-padding: 0px;
+  --message-block-padding: 0px;
   --surface-message: transparent;
   --surface-message-hover: transparent;
   margin-top: 0;

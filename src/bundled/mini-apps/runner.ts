@@ -1,88 +1,246 @@
-import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { hostContext, miniAppDocument } from "./document";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { hostContext, miniAppDocument, pageTitle } from "./document";
+import {
+  ENDED,
+  lineSender,
+  listen,
+  putBack,
+  stopApp,
+  type AppEvent,
+  type WindowView,
+} from "./native";
+import type { AppView } from "./view";
 
-type EndReason = "stopped" | "closed" | "memory" | "crashed";
+/** In CSS pixels, whatever the page asks for. */
+const HEIGHT = { least: 160, most: 640, first: 320 };
+/** So an app can't make the list jump about. */
+const GROW_EVERY = 250;
+const ASK_WITHIN = 1200;
+
+/** Why nothing runs here: another system, or a box that can't be sealed. */
+type Refusal = "system" | "sealing";
+
 /** The one mini app that runs, by its code: a message row can leave the list
  * and come back while its app keeps running. */
 export type RunnerState = Readonly<{
-  /** Undefined until the native side answers. */
-  available: boolean | undefined;
-  running?: Readonly<{ code: string; id?: number }>;
-  /** Why the last one ended, when the reader didn't end it. */
+  /** Undefined until the native side answers; null when one can run. */
+  refusal: Refusal | null | undefined;
+  running?: Readonly<{
+    code: string;
+    /** Unset while the box starts. */
+    id?: number;
+    /** It has drawn something at the height it wants. */
+    ready: boolean;
+    height: number;
+    /** Shown in a window of its own. */
+    away: boolean;
+    stuck: boolean;
+  }>;
+  /** Why the last one ended. */
   note?: Readonly<{ code: string; text: string }>;
 }>;
 
-const NOTES: Partial<Record<EndReason, string>> = {
-  memory: "Stopped: it used too much memory.",
-  crashed: "It stopped unexpectedly.",
-};
-
-let state: RunnerState = { available: undefined };
+let state: RunnerState = { refusal: undefined };
 const listeners = new Set<() => void>();
 function update(next: RunnerState) {
   state = next;
   for (const listener of listeners) listener();
 }
 
+/** Null when a mini app can run here. */
+async function refusal(): Promise<Refusal | null> {
+  if (!isTauri()) return "system";
+  const why = await invoke<Refusal | null>("mini_app_available").catch(
+    () => "system" as const,
+  );
+  // The pictures come through a helper in this very page.
+  return why ?? (globalThis.buzzFrameCopy ? null : "sealing");
+}
+
 export const snapshot = () => state;
 export function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (state.available === undefined && listeners.size === 1)
-    void (
-      isTauri()
-        ? invoke<boolean>("mini_app_available").catch(() => false)
-        : Promise.resolve(false)
-    ).then((available) => update({ ...state, available }));
+  if (state.refusal === undefined && listeners.size === 1)
+    void refusal().then((why) => update({ ...state, refusal: why }));
   return () => void listeners.delete(listener);
 }
 
 /** Reports once that an app has lost its place, until the returned release. */
 export type Follow = (gone: () => void) => () => void;
 
-let release = () => {};
+type Run = {
+  id?: number;
+  send?: (line: string) => void;
+  view?: AppView | undefined;
+  /** The size of the last picture, for a view that comes later. */
+  picture: { w: number; h: number };
+  cancelled: boolean;
+  release(): void;
+  grow?: ReturnType<typeof setTimeout> | undefined;
+  grown: number;
+  look: string;
+};
 /** The run on screen. An earlier one may still report its end. */
-let current: { cancelled: boolean } | undefined;
+let current: Run | undefined;
 
-/** Runs `code` for as long as `follow` says it has a place in Buzz. */
-export async function run(code: string, node: HTMLElement, follow: Follow) {
+type Running = NonNullable<RunnerState["running"]>;
+const change = (part: Partial<Running>) => {
+  if (state.running)
+    update({ ...state, running: { ...state.running, ...part } });
+};
+
+/** Runs `code` for as long as `follow` says it has a place in Buzz. `node` is
+ * that place, and `look` names its colors. */
+export async function run(
+  code: string,
+  node: HTMLElement,
+  look: string,
+  follow: Follow,
+) {
   // Opening one ends the one before it.
-  release();
-  const own = { cancelled: false };
+  current?.release();
+  const own: Run = {
+    picture: { w: 0, h: 0 },
+    cancelled: false,
+    grown: 0,
+    look,
+    release: () => {},
+  };
   current = own;
-  update({ available: state.available, running: { code } });
-  const ended = (text?: string, available = state.available) => {
+  update({
+    refusal: state.refusal,
+    running: {
+      code,
+      ready: false,
+      height: HEIGHT.first,
+      away: false,
+      stuck: false,
+    },
+  });
+  const ended = (text?: string, why = state.refusal) => {
     if (current !== own) return;
     current = undefined;
-    release();
-    release = () => {};
-    update({ available, ...(text && { note: { code, text } }) });
+    clearTimeout(own.grow);
+    own.release();
+    update({ refusal: why, ...(text && { note: { code, text } }) });
+  };
+  const hear = (event: AppEvent) => {
+    if (current !== own) return;
+    if (event.kind === "ended") {
+      ended(ENDED[event.why]);
+      return;
+    }
+    if (event.kind === "frame" || event.kind === "here")
+      own.picture = { w: event.w, h: event.h };
+    if (event.kind === "height") grow(own, event.height);
+    else if (event.kind === "stuck") change({ stuck: event.stuck });
+    else if (event.kind === "away") change({ away: true, stuck: false });
+    else if (event.kind === "here") {
+      change({ away: false });
+      if (event.height) grow(own, event.height);
+    } else own.view?.hear(event);
   };
   const context = hostContext(node);
-  const onEnd = new Channel<EndReason>((reason) => ended(NOTES[reason]));
   try {
-    release = follow(stopRunning);
+    own.release = follow(stopRunning);
     const id = await invoke<number>("mini_app_run", {
       html: miniAppDocument(code, context),
       context,
       dark: context.theme === "dark",
-      onEnd,
+      size: {
+        w: Math.min(800, Math.max(40, Math.round(node.clientWidth))),
+        h: HEIGHT.first,
+        scale: Math.min(2, Math.max(1, Math.ceil(devicePixelRatio))),
+      },
+      onEvent: listen(hear),
     });
     if (current !== own) return;
-    update({ ...state, running: { code, id } });
+    own.id = id;
+    own.send = lineSender(id);
+    change({ id });
+    // A page that never says its height is shown as it is.
+    setTimeout(() => current === own && change({ ready: true }), ASK_WITHIN);
     if (own.cancelled) stopRunning();
-  } catch (error) {
+  } catch {
     if (current !== own) return;
     // Something may have changed since the first look. Then there's no Run.
-    const available = await invoke<boolean>("mini_app_available").catch(
-      () => false,
-    );
-    ended(own.cancelled ? undefined : String(error), available);
+    const why = await refusal();
+    ended(own.cancelled ? undefined : "It couldn't start.", why);
   }
+}
+
+/** The app's page asks for a height. Buzz decides, and how often. */
+function grow(own: Run, wanted: number) {
+  const height = Math.min(HEIGHT.most, Math.max(HEIGHT.least, wanted));
+  clearTimeout(own.grow);
+  const wait = own.grown + GROW_EVERY - performance.now();
+  const set = () => {
+    own.grown = performance.now();
+    if (current === own) change({ height });
+  };
+  if (wait > 0) own.grow = setTimeout(set, wait);
+  else set();
+}
+
+/** Shows the running app in `view`, until the returned release. */
+export function attach(make: (send: (line: string) => void) => AppView) {
+  const own = current;
+  if (!own?.send) return () => {};
+  const view = make(own.send);
+  own.view = view;
+  view.resume(own.picture.w, own.picture.h);
+  return () => {
+    if (own.view === view) own.view = undefined;
+    view.destroy();
+  };
+}
+
+/** Until its picture has the height it asked for, the cover stays. */
+export function painted(height: number) {
+  const { running } = state;
+  if (current?.grown && running?.ready === false && height === running.height)
+    change({ ready: true });
 }
 
 /** Also ends one that is still starting. */
 export function stopRunning() {
   if (!current) return;
   current.cancelled = true;
-  void invoke("mini_app_stop", { id: state.running?.id ?? null });
+  stopApp(current.id ?? null);
+}
+
+/** Tells the app of Buzz's look at `node`, where its message is, if it changed. */
+export function changeLook(node: HTMLElement, look: string) {
+  if (current?.id === undefined || current.look === look) return;
+  const { id } = current;
+  current.look = look;
+  const context = hostContext(node);
+  void invoke("mini_app_look", {
+    id,
+    context,
+    dark: context.theme === "dark",
+  }).catch(() => {});
+}
+
+/** Moves the running app to its own window, as large as it is now. */
+export async function openWindow(
+  node: HTMLElement,
+  who: { from: string; picture: string | null },
+) {
+  const { running } = state;
+  if (running?.id === undefined) return;
+  const view: WindowView = {
+    ...who,
+    title: pageTitle(running.code),
+    code: running.code,
+    w: Math.max(320, Math.round(node.clientWidth)),
+    h: running.height + WINDOW_BAR,
+  };
+  await invoke("mini_app_float", { id: running.id, view }).catch(() => {});
+}
+/** The bar's height in `Window.module.css`. */
+const WINDOW_BAR = 45;
+
+export function bringBack() {
+  if (current?.id !== undefined) putBack(current.id);
 }

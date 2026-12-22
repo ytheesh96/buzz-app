@@ -1598,7 +1598,12 @@ pub fn run() {
                 browser_status,
                 mini_app::mini_app_available,
                 mini_app::mini_app_run,
-                mini_app::mini_app_stop
+                mini_app::mini_app_stop,
+                mini_app::mini_app_order,
+                mini_app::mini_app_look,
+                mini_app::mini_app_float,
+                mini_app::mini_app_show,
+                mini_app::mini_app_put_back
             ];
             let mesh_commands = mesh_compute::commands();
             // Browser embeds a real native view; existing commands also support MockRuntime.
@@ -1660,6 +1665,7 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostSecrets>().stop(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { mini_app::stop_all(); }
             // The plugin updates its cached geometry here, for its next file save.
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
@@ -1679,6 +1685,7 @@ pub fn run() {
         })
         .build(context)
         .expect("failed to build Buzz Foundation");
+    mini_app::install(&app);
     #[cfg(target_os = "macos")]
     let mut restore_activation_policy = relaunch::is_recovery_launch();
     #[cfg(target_os = "macos")]

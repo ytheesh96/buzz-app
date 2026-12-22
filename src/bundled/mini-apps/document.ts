@@ -9,7 +9,9 @@ export const tooLarge = (code: string) =>
 /** The page's `<title>`, for the message card. Untrusted: show it as text. */
 export function pageTitle(code: string) {
   const title = /<title>([^<]{1,200})<\/title>/i.exec(code)?.[1];
-  return title?.replace(/\s+/g, " ").trim().slice(0, 80) || "Mini app";
+  // Control and formatting characters could reorder the words around it.
+  const plain = title?.replace(/[\s\p{C}]+/gu, " ").trim();
+  return plain ? [...plain].slice(0, 80).join("") : "Mini app";
 }
 
 /** MCP Apps variable names, and the Buzz roles that fill them. */
@@ -27,8 +29,8 @@ const COLORS = {
 export type HostContext = Readonly<{
   theme: "light" | "dark";
   styles: Readonly<{ variables: Readonly<Record<string, string>> }>;
-  displayMode: "pip";
-  availableDisplayModes: readonly ["pip"];
+  displayMode: "inline";
+  availableDisplayModes: readonly ["inline"];
   platform: "desktop";
 }>;
 
@@ -59,8 +61,8 @@ export function hostContext(node: HTMLElement): HostContext {
     theme:
       document.documentElement.dataset.colorMode === "dark" ? "dark" : "light",
     styles: { variables },
-    displayMode: "pip",
-    availableDisplayModes: ["pip"],
+    displayMode: "inline",
+    availableDisplayModes: ["inline"],
     platform: "desktop",
   };
 }
