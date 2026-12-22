@@ -1,0 +1,6 @@
+/* The sections of a self-hosted agent's Attention tab. */
+.attention {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+}

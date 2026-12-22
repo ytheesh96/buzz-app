@@ -1,15 +1,21 @@
-// Attention tab for self-hosted agents: Buzz's own Attention tab, fed from buzz-host.
+// Attention tab for self-hosted agents: what will wake the agent up. First the
+// reminders it set for itself (its own Claude timers, waiting.js), then what it
+// is watching for, then recent check-ins. The switch is in Settings
+// (abilities.js).
+//
 // buzz-host runs Buzz's Attention for the agent and keeps its record in Buzz's
-// format. Buzz's Attention plugin (bundled `buzz.watching`)
-// provides the tab as `attentionTab`; this module gives it the
-// agent's record (`attention.view`), applies its edits (`attention.change`),
-// and adds the on/off switch (a self-hosted agent restarts to gain or lose its
-// tools), what the agent is waiting on (its own Claude timers, waiting.js) and
-// a list of recent wakes on the server. Without that provider
-// (Attention turned off) self-hosted agents show no Attention tab;
+// format. Buzz's Attention plugin (bundled `buzz.watching`) provides its tab
+// as `attentionTab`; this module gives it the agent's record
+// (`attention.view`) and applies its edits (`attention.change`). Without that
+// provider (Attention turned off) self-hosted agents show no Attention tab;
 // their watches and timers still run on the server.
 
-import { Switch } from "../../shared/design-system/ui/Switch";
+import { BellIcon } from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { InlineHeader } from "../../shared/design-system/ui/Header";
+import styles from "./attention.module.css";
+import { plainProblem } from "./problems.js";
 import { watchOrPoll, whileVisible } from "./visible.js";
 import { createWaiting } from "./waiting.js";
 
@@ -46,7 +52,7 @@ export function attentionTabFactory(ctx) {
 
 export function createAttention({ React, client, ctx, Icon }) {
   const h = React.createElement;
-  const { WaitingOn } = createWaiting({ React, client, ctx });
+  const { Reminders, useReminders } = createWaiting({ React, client, ctx });
 
   function AttentionTab(props) {
     const factory = attentionTabFactory(ctx);
@@ -55,13 +61,11 @@ export function createAttention({ React, client, ctx, Icon }) {
 
   /** buzz-host's view of one agent's Attention, as the source Buzz's tab
    * reads: snapshot (the agent in `running`, with its attention fields),
-   * subscribe (polls while shown) and save (Buzz's AgentChange edits); and
-   * `setting`, Buzz's Attention row for it: where it runs, and its switch. */
+   * subscribe (polls while shown) and save (Buzz's AgentChange edits). */
   function hostedAttention(pubkey) {
     let view;
     let agent;
     let error = "";
-    let busy = false;
     let snapshot = Object.freeze({
       status: "loading",
       classifier: "unavailable",
@@ -76,7 +80,7 @@ export function createAttention({ React, client, ctx, Icon }) {
       for (const listener of [...listeners]) listener();
     };
     const build = () => {
-      state = Object.freeze({ view, error, busy });
+      state = Object.freeze({ view, error });
       if (!view || !agent) return;
       const r = view.record;
       const shown = Object.freeze({
@@ -105,7 +109,6 @@ export function createAttention({ React, client, ctx, Icon }) {
       const now = JSON.stringify([
         view,
         error,
-        busy,
         Math.floor(Date.now() / 60_000),
       ]);
       if (now === shownAs) return;
@@ -149,47 +152,6 @@ export function createAttention({ React, client, ctx, Icon }) {
         if (!listeners.size) stopPolling();
       };
     };
-    // Turning it on or off restarts the agent, so its sessions gain or lose the tools.
-    const toggle = async () => {
-      if (busy || !view) return;
-      busy = true;
-      error = "";
-      changed();
-      try {
-        await client.call(
-          "attention.set",
-          { pubkey, enabled: !view.enabled },
-          { timeoutMs: 90000 },
-        );
-      } catch (e) {
-        error = String(e.message ?? e);
-      }
-      busy = false;
-      await refresh();
-    };
-    const setting = (shown) => {
-      const name = shown.name || "the agent";
-      const on = view?.enabled === true;
-      const work =
-        on && view && (view.queued > 0 || view.inFlight.length > 0)
-          ? ` ${view.inFlight.length} running · ${view.queued} waiting.`
-          : "";
-      return {
-        subtitle: error
-          ? error
-          : busy
-            ? `Restarting ${name}…`
-            : on
-              ? `Let ${name} watch for updates and check in on a schedule. Runs on its machine, also while this computer is off.${work}`
-              : `Off: ${name} has no Attention tools, and its saved watches and scheduled check-ins do nothing. Turning it on restarts ${name}.`,
-        trailing: h(Switch, {
-          "aria-label": `Attention for ${name}`,
-          checked: on,
-          disabled: busy,
-          onCheckedChange: () => void toggle(),
-        }),
-      };
-    };
     return {
       source: {
         snapshot: () => snapshot,
@@ -203,7 +165,7 @@ export function createAttention({ React, client, ctx, Icon }) {
           changed();
         },
       },
-      setting,
+      refresh,
       state: () => state,
       subscribe,
       setAgent(next) {
@@ -216,9 +178,10 @@ export function createAttention({ React, client, ctx, Icon }) {
 
   function NativeAttention({ agent, factory }) {
     const pubkey = agent.pubkey;
+    const name = agent.name || "This agent";
     const store = React.useMemo(() => hostedAttention(pubkey), [pubkey]);
     const Tab = React.useMemo(
-      () => factory.create(store.source, store.setting),
+      () => factory.create(store.source, { setting: false }),
       [factory, store],
     );
     React.useEffect(() => store.setAgent(agent), [store, agent]);
@@ -227,89 +190,130 @@ export function createAttention({ React, client, ctx, Icon }) {
       store.state,
       store.state,
     );
-    const page = (children) =>
-      h(
-        "section",
-        {
-          "data-buzz-ui": "",
-          className: "attention-page",
-          "aria-label": "Attention on the agent's machine",
-        },
-        h("div", { className: "attention-content" }, children),
-      );
-    return h(
-      React.Fragment,
-      null,
-      !view &&
-        error &&
-        page(
-          h(
-            "p",
-            { role: "alert", className: "text-body-sm text-danger" },
-            error,
-          ),
-        ),
-      h(Tab, { agent: { key: agent.key } }),
-      h(WaitingOn, { pubkey }),
-      view?.history.length > 0 &&
-        page(
-          h(
-            "details",
-            { className: "attention-watch-activity" },
+    const reminders = useReminders(pubkey);
+    // Read once, so nothing jumps when the reminders arrive above the rest.
+    if (!view || !reminders.settled)
+      return error
+        ? h(
+            "div",
+            { className: "grid justify-items-start gap-3" },
             h(
-              "summary",
-              { className: "attention-disclosure text-body-sm text-subtle" },
-              h(
-                "span",
-                { className: "attention-disclosure-icon" },
-                h(Icon, { name: "clock" }),
-              ),
-              "Recent check-ins",
-              h(
-                "span",
-                { className: "attention-detail-preview" },
-                `${view.history.length}`,
-              ),
-              h(Icon, { name: "caret" }),
+              "p",
+              { role: "alert", className: "m-0 text-body-sm text-danger" },
+              plainProblem(error),
             ),
             h(
-              "ol",
-              { className: "attention-timeline" },
-              ...view.history.slice(0, 30).map((wake, i) =>
+              Button,
+              { size: "sm", onClick: () => void store.refresh() },
+              "Retry",
+            ),
+          )
+        : h(
+            "p",
+            { role: "status", className: "m-0 text-body-sm text-secondary" },
+            "Loading from the agent’s machine…",
+          );
+    const { record, history, enabled } = view;
+    const watching =
+      Object.keys(record.attention ?? {}).length > 0 ||
+      Object.keys(record.skipped ?? {}).length > 0;
+    const nothing = !watching && !reminders.shown;
+    return h(
+      "div",
+      { className: styles.attention },
+      error &&
+        h(
+          "p",
+          { role: "alert", className: "m-0 text-body-sm text-danger" },
+          `${plainProblem(error)} This is what it last showed.`,
+        ),
+      h(Reminders, { reminders }),
+      watching &&
+        h(
+          "section",
+          { "aria-label": "Watching for" },
+          h(InlineHeader, {
+            title: "Watching for",
+            flush: true,
+            subtitle: enabled
+              ? undefined
+              : `Off: none of this wakes ${name}. Turn on Watch and check in under Settings.`,
+          }),
+          h(Tab, { agent: { key: agent.key } }),
+        ),
+      nothing &&
+        // Buzz's own empty screen, with things to ask for; asking does
+        // nothing while it is off.
+        (enabled
+          ? h(Tab, { agent: { key: agent.key } })
+          : h(EmptyState, {
+              icon: h(BellIcon, { size: 24 }),
+              title: "Attention is off",
+              description: `${name} can’t watch for messages or check in on a schedule. Turn on Watch and check in under Settings.`,
+            })),
+      history.length > 0 && h(RecentCheckIns, { history }),
+    );
+  }
+
+  function RecentCheckIns({ history }) {
+    return h(
+      "section",
+      {
+        "data-buzz-ui": "",
+        className: "attention-page",
+        "aria-label": "Recent check-ins",
+      },
+      h(
+        "details",
+        { className: "attention-watch-activity" },
+        h(
+          "summary",
+          { className: "attention-disclosure text-body-sm text-subtle" },
+          h(
+            "span",
+            { className: "attention-disclosure-icon" },
+            h(Icon, { name: "clock" }),
+          ),
+          "Recent check-ins",
+          h(
+            "span",
+            { className: "attention-detail-preview" },
+            `${history.length}`,
+          ),
+          h(Icon, { name: "caret" }),
+        ),
+        h(
+          "ol",
+          { className: "attention-timeline" },
+          ...history.slice(0, 30).map((wake, i) =>
+            h(
+              "li",
+              { key: wake.id ?? i, className: "attention-timeline-event" },
+              h(
+                "div",
+                { className: "attention-activity-row" },
+                h(Icon, { name: wake.type === "timer" ? "clock" : "chat" }),
                 h(
-                  "li",
+                  "span",
                   {
-                    key: wake.id ?? i,
-                    className: "attention-timeline-event",
+                    className:
+                      "attention-activity-summary text-body-sm text-secondary",
                   },
-                  h(
-                    "div",
-                    { className: "attention-activity-row" },
-                    h(Icon, {
-                      name: wake.type === "timer" ? "clock" : "chat",
-                    }),
-                    h(
-                      "span",
-                      {
-                        className:
-                          "attention-activity-summary text-body-sm text-secondary",
-                      },
-                      `${wake.type === "timer" ? "Scheduled check-in" : wake.type === "catch-up" ? `Missed check-ins (${wake.count})` : "Watch"} ${String(wake.slug).replace(/^watch\//, "")} · ${wake.outcome ? (WAKE_OUTCOME[wake.outcome] ?? wake.outcome) : "running…"}${wake.text ? ` · ${wake.text}` : ""}`,
-                    ),
-                    h(
-                      "span",
-                      {
-                        className:
-                          "attention-activity-time text-caption text-subtle",
-                      },
-                      relative(wake.at),
-                    ),
-                  ),
+                  `${wake.type === "timer" ? "Scheduled check-in" : wake.type === "catch-up" ? `Missed check-ins (${wake.count})` : "Watch"} ${String(wake.slug).replace(/^watch\//, "")} · ${wake.outcome ? (WAKE_OUTCOME[wake.outcome] ?? wake.outcome) : "running…"}${wake.text ? ` · ${wake.text}` : ""}`,
+                ),
+                h(
+                  "span",
+                  {
+                    className:
+                      "attention-activity-time text-caption text-subtle",
+                  },
+                  relative(wake.at),
                 ),
               ),
             ),
           ),
         ),
+      ),
     );
   }
 

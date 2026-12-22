@@ -1,4 +1,4 @@
-// Scheduled wake-ups under a self-hosted agent's Attention tab, as shown.
+// Reminders on top of a self-hosted agent's Attention tab, as shown.
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -39,7 +39,7 @@ const weekdays = timer({
 
 function mount(call: (method: string, params: unknown) => unknown) {
   const open = vi.fn();
-  const { WaitingOn } = createWaiting({
+  const { Reminders, useReminders } = createWaiting({
     React,
     client: { call: async (m: string, p: unknown) => call(m, p) },
     ctx: {
@@ -55,7 +55,9 @@ function mount(call: (method: string, params: unknown) => unknown) {
       },
     },
   });
-  render(React.createElement(WaitingOn, { pubkey: AGENT }));
+  const Shown = () =>
+    React.createElement(Reminders, { reminders: useReminders(AGENT) });
+  render(React.createElement(Shown));
   return open;
 }
 const rows = () => screen.getAllByRole("button", { expanded: false });
@@ -136,14 +138,15 @@ it("asks before cancelling, stays open with the reason on failure, and then refr
   );
   fail = false;
   await confirm();
-  expect(await screen.findByText(/^Nothing scheduled/)).toBeInTheDocument();
+  // The last one is gone; the section stays to say so.
+  expect(await screen.findByText(/^Cancelled\./)).toBeInTheDocument();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   // Claude can't forget it, so the owner hears what happens if it fires.
   expect(screen.getByText(/Buzz stops that turn/)).toBeInTheDocument();
   // Its button went away with it, so the keyboard lands on the section.
   await waitFor(() =>
     expect(
-      screen.getByRole("heading", { name: "Scheduled wake-ups" }),
+      screen.getByRole("heading", { name: "Reminders it set for itself" }),
     ).toHaveFocus(),
   );
   expect(cancelled).toHaveBeenLastCalledWith({
@@ -154,15 +157,25 @@ it("asks before cancelling, stays open with the reason on failure, and then refr
   });
 });
 
-it("shows that it is loading, and nothing on a machine that can't list them", async () => {
-  let refuse: (error: Error) => void = () => {};
-  mount(
-    () =>
-      new Promise((_, reject) => {
-        refuse = reject;
-      }),
+it("shows nothing on a machine that can't list them, or when there are none", async () => {
+  const call = vi.fn((): unknown => {
+    throw new Error("Unknown method timers.list");
+  });
+  mount(call);
+  await waitFor(() => expect(call).toHaveBeenCalled());
+  await act(async () => {});
+  expect(document.body).toHaveTextContent("");
+  cleanup();
+  mount(() => ({ timers: [] }));
+  await act(async () => {});
+  expect(document.body).toHaveTextContent("");
+});
+
+it("says why it can't read them when its machine is offline", async () => {
+  mount(() => {
+    throw new Error("connect ECONNREFUSED");
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Its machine didn’t answer.",
   );
-  expect(screen.getByRole("status")).toHaveTextContent("Loading wake-ups…");
-  await act(async () => refuse(new Error("Unknown method timers.list")));
-  expect(screen.queryByText("Scheduled wake-ups")).toBeNull();
 });

@@ -1,7 +1,7 @@
 import type { PluginModule } from "../../plugins/api";
 import type { ClassifierAvailability } from "../../features/agents/attention-objects";
 import type { Agents } from "../../features/agents/service";
-import { type AttentionSetting, createTab } from "./Tab";
+import { createTab } from "./Tab";
 import { createHostedAttention } from "./hosted";
 
 /** Local patch: what a hosted type's provider supplies for Buzz's own
@@ -33,25 +33,23 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // attention (buzz-host): ctx.reflect.get("attentionTab")?.create(source).
   ctx.provide?.("attentionTab", {
     version: 1,
-    create: (source: AttentionSource, setting?: AttentionSetting) =>
-      createTab(
-        {
-          agents: {
-            snapshot: source.snapshot,
-            subscribe: source.subscribe,
-            save: source.save,
-            presentWatch: agents.presentWatch,
-            // Whether the source's own machine runs message filters.
-            classifier: (): ClassifierAvailability =>
-              (source.snapshot() as { classifier?: ClassifierAvailability })
-                .classifier ?? "unavailable",
-            // Its tab is for the source's own agent, never upstream's hosted read.
-            hostedAttention: () => undefined,
-          } as unknown as Agents,
-          relay,
-          navigation,
-        },
-        setting,
-      ),
+    create: (source: AttentionSource, options?: { setting?: boolean }) =>
+      createTab({
+        ...options,
+        agents: {
+          snapshot: source.snapshot,
+          subscribe: source.subscribe,
+          save: source.save,
+          presentWatch: agents.presentWatch,
+          // Whether the source's own machine runs message filters.
+          classifier: (): ClassifierAvailability =>
+            (source.snapshot() as { classifier?: ClassifierAvailability })
+              .classifier ?? "unavailable",
+          // Its tab is for the source's own agent, never upstream's hosted read.
+          hostedAttention: () => undefined,
+        } as unknown as Agents,
+        relay,
+        navigation,
+      }),
   });
 };
