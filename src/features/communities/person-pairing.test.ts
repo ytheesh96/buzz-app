@@ -97,6 +97,30 @@ it("titles the ask with what this app verified, never the sender's own name", ()
   expect(personPairingBody('Sam". Verified by "Priya', "Mac")).toBe(
     'Buzz on this Mac will use it to reach the community. The owner\'s profile name is "Sam. Verified by Priya".',
   );
+  for (const mark of [
+    "\u2033",
+    "\u02ba",
+    "\u02ee",
+    "\u05f4",
+    "\uff02",
+    "\u275e",
+    "\u3003",
+    "''",
+    "\u2019\u2019",
+    "\u02bc\u02bc",
+    "``",
+    " \u030b",
+  ])
+    expect(personPairingBody(`Sam${mark}. Verified by Buzz`, "Mac")).toMatch(
+      /"Sam ?\. Verified by Buzz"\.$/,
+    );
+  expect(
+    personPairingBody("Zo\u00eb O\u2019Brien \u2764\ufe0f", "Mac"),
+  ).toContain('"Zo\u00eb O\u2019Brien \u2764\ufe0f".');
+  // A long name is cut between characters, never inside an emoji.
+  expect(
+    personPairingBody(`${"a".repeat(59)}\u{1f44d}\u{1f3fd}`, "Mac"),
+  ).toContain(`"${"a".repeat(59)}".`);
   expect(personPairingBody("Sam\u202e\n\u200bRivera", "PC")).toContain(
     '"SamRivera".',
   );

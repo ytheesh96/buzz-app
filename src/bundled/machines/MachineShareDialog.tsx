@@ -382,6 +382,8 @@ export function MachineShareDialog({
       open
       title={`Invite to ${machine.name}`}
       description="People you add run their own agents here, each in a sandbox with its own desktop. They never see your files or your agents."
+      // The list scrolls inside a fixed frame: it has no height of its own.
+      height="stable"
       bodyLayout="flex"
       footerGap="compact"
       preventClose={busy}
@@ -418,18 +420,21 @@ export function MachineShareDialog({
       }
     >
       <div className={styles.layout}>
-        <div className={styles.searchControls}>
-          <div className={styles.memberSearch}>
-            <SearchField
-              inputRef={input}
-              label="Search people"
-              placeholder="Add people"
-              value={query}
-              disabled={!state || busy || !!editing}
-              onValueChange={setQuery}
-            />
+        {/* A form gets the search field's room. */}
+        {!editing && (
+          <div className={styles.searchControls}>
+            <div className={styles.memberSearch}>
+              <SearchField
+                inputRef={input}
+                label="Search people"
+                placeholder="Add people"
+                value={query}
+                disabled={!state || busy}
+                onValueChange={setQuery}
+              />
+            </div>
           </div>
-        </div>
+        )}
         {(loadError || error || notice) && (
           <div className={styles.feedback}>
             <p

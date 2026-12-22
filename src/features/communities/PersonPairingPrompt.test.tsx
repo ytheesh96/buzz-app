@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -16,6 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
   admitPersonPairing,
+  personPairing,
   personPairingMessage,
   resetPersonPairing,
 } from "./person-pairing";
@@ -27,13 +29,16 @@ const NOW = Date.now();
 
 const pair = vi.fn(async (_endpointAddr: string, _secret: string) => {});
 
+let offerId: string;
+
 beforeEach(() => {
   pair.mockClear();
+  offerId = "0123456789abcdef";
   resetPersonPairing({
     open: async () => ({
       t: "buzz-person-pair/1",
       community: "https://relay.example",
-      offer: "0123456789abcdef",
+      offer: offerId,
       secret: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
       endpointAddr: "eyJpZCI6ImFiYyJ9",
       expiresAt: Math.floor(NOW / 1000) + 3600,
@@ -50,7 +55,8 @@ afterEach(() => {
   resetPersonPairing();
 });
 
-async function offerFromOwner() {
+async function offerFromOwner(id = offerId) {
+  offerId = id;
   await act(() =>
     admitPersonPairing({
       messageId: "m1",
@@ -134,6 +140,44 @@ it("Dismiss closes the notice", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByTestId("person-pairing-notice")).toBeNull();
   expect(pair).not.toHaveBeenCalled();
+});
+
+it("a double-click on Dismiss dismisses one offer, not the next one too", async () => {
+  const user = userEvent.setup();
+  render(<PersonPairingPrompt word="Mac" />);
+  await offerFromOwner("1".repeat(16));
+  await offerFromOwner("2".repeat(16));
+  await user.click(await screen.findByRole("button", { name: "Not now" }));
+  expect(personPairing.snapshot().later).toHaveLength(2);
+  const first = screen.getByRole("button", { name: "Dismiss" });
+  await user.click(first);
+  const next = screen.getByRole("button", { name: "Dismiss" });
+  expect(next).not.toBe(first);
+  await user.click(next);
+  expect(personPairing.snapshot().later).toHaveLength(1);
+  // A click meant for the second notice still works.
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(personPairing.snapshot().later).toHaveLength(0);
+});
+
+it("Enter on Try again can't allow another offer that just arrived", async () => {
+  const user = userEvent.setup();
+  pair.mockRejectedValueOnce(new Error("timed out"));
+  render(<PersonPairingPrompt word="Mac" />);
+  await offerFromOwner("1".repeat(16));
+  await user.click(await screen.findByRole("button", { name: "Allow" }));
+  const again = await screen.findByRole("button", { name: "Try again" });
+  act(() => again.focus());
+  await offerFromOwner("2".repeat(16));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Not now" }),
+    ),
+  );
+  await user.keyboard("{Enter}");
+  expect(pair).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
 });
 
 it("offers Try again when the machine didn't answer", async () => {

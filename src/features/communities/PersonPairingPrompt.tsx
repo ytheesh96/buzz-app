@@ -26,6 +26,8 @@ import { readRoster, type Role } from "./roster";
 /** How far back the startup scan looks: a person offer lives 24 hours. */
 const SCAN_SECS = 24 * 60 * 60;
 const SCAN_DMS = 8;
+/** A second click this soon after Dismiss is still aimed at the old notice. */
+const NOTICE_SETTLE_MS = 600;
 
 /**
  * The popup a community member gets when the community's owner sends this
@@ -43,9 +45,12 @@ export function PersonPairingPrompt({
     personPairing.snapshot,
   );
   const notNow = useRef<HTMLButtonElement>(null);
+  const dismissedAt = useRef(Number.NEGATIVE_INFINITY);
   const waiting = later[0];
+  const settled = (at: number) => at - dismissedAt.current > NOTICE_SETTLE_MS;
   const notice = !current && waiting && (
     <aside
+      key={waiting.offer.offer}
       aria-label="Private link offer"
       className="fixed right-4 bottom-4 z-40 grid w-76 max-w-[calc(100vw-2rem)] gap-1 rounded-[var(--radius-control)] border border-[var(--border-standard)] bg-[var(--surface-popover)] p-4 shadow-[var(--shadow-card)]"
       data-testid="person-pairing-notice"
@@ -58,14 +63,20 @@ export function PersonPairingPrompt({
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => dismissPersonPairingOffer(waiting.offer.offer)}
+          onClick={({ timeStamp }) => {
+            if (!settled(timeStamp)) return;
+            dismissedAt.current = timeStamp;
+            dismissPersonPairingOffer(waiting.offer.offer);
+          }}
         >
           Dismiss
         </Button>
         <Button
           size="sm"
           variant="prominent"
-          onClick={() => reopenPersonPairing(waiting.offer.offer)}
+          onClick={({ timeStamp }) => {
+            if (settled(timeStamp)) reopenPersonPairing(waiting.offer.offer);
+          }}
         >
           Review
         </Button>
@@ -74,9 +85,13 @@ export function PersonPairingPrompt({
   );
   if (!current) return notice || null;
   const { entry } = current;
+  // A popup of its own for each phase and offer, so a focused button is never
+  // reused for another question and focus starts over.
+  const popup = `${current.phase}:${entry.offer.offer}`;
   if (current.phase === "ask")
     return (
       <AlertDialog
+        key={popup}
         title={personPairingTitle(entry.community)}
         description={personPairingBody(entry.senderName, word)}
         // It opens over whatever the person is doing: a stray Enter must
@@ -101,6 +116,7 @@ export function PersonPairingPrompt({
   if (current.phase === "pairing")
     return (
       <AlertDialog
+        key={popup}
         title={personPairingTitle(entry.community)}
         description="Connecting…"
         pending
@@ -115,6 +131,7 @@ export function PersonPairingPrompt({
   if (current.phase === "connected")
     return (
       <AlertDialog
+        key={popup}
         title="Connected"
         description={`This ${word} now uses the community's private link.`}
         onClose={dismissPersonPairing}
@@ -127,6 +144,7 @@ export function PersonPairingPrompt({
     );
   return (
     <AlertDialog
+      key={popup}
       title="Couldn't connect"
       description={current.reason}
       onClose={dismissPersonPairing}

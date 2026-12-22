@@ -398,6 +398,46 @@ it("keeps the address and token under Advanced, and adds a machine from them", a
   );
 });
 
+it("opens Advanced to show what is wrong with an address typed there", async () => {
+  const user = userEvent.setup();
+  render(<MachineEditorDialog onClose={() => {}} />);
+  const advanced = screen.getByRole("button", { name: "Advanced" });
+  await user.click(advanced);
+  await user.type(screen.getByLabelText(/Machine address/), "https://");
+  await user.click(advanced);
+  expect(screen.queryByLabelText(/Machine address/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add machine" }));
+  const address = await screen.findByLabelText(/Machine address/);
+  expect(address).toHaveValue("https://");
+  expect(address).toHaveAttribute("aria-invalid", "true");
+  await waitFor(() => expect(address).toHaveFocus());
+  expect(remoteMachinesSnapshot()).toHaveLength(0);
+});
+
+it.each(["Pairing link", "Machine address"])(
+  "drops a pasted link's token once another address is typed in %s",
+  async (field) => {
+    const user = userEvent.setup();
+    render(<MachineEditorDialog onClose={() => {}} />);
+    const link = screen.getByLabelText("Pairing link");
+    await user.click(link);
+    await user.paste("wss://a.example.org/_buzz-host#token=bha_a");
+    expect(screen.getByText(/^Link added/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    const input = screen.getByLabelText(new RegExp(field));
+    await user.clear(input);
+    await user.type(input, "wss://b.example.org/_buzz-host");
+    expect(screen.queryByText(/^Link added/)).toBeNull();
+    expect(screen.getByLabelText(/Access token/)).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "Add machine" }));
+    await waitFor(() =>
+      expect(remoteMachinesSnapshot()).toMatchObject([
+        { url: "wss://b.example.org/_buzz-host", token: "" },
+      ]),
+    );
+  },
+);
+
 it("adds a machine from the standalone dialog used by Create agent", async () => {
   const user = userEvent.setup();
   const onSaved = vi.fn();

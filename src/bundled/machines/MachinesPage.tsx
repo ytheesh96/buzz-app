@@ -229,6 +229,14 @@ function sharedValue(view: MachineView, guest: boolean) {
   );
 }
 
+/** What a machine's update badge says, or undefined when there is none. */
+const updateBadge = (update: MachineUpdate | undefined) =>
+  canOfferUpdate(update)
+    ? isUpdating(update)
+      ? "Updating…"
+      : "Update ready"
+    : undefined;
+
 /** The badge in the card's top right corner: the one thing to know about it. */
 function cardBadge(
   offline: boolean,
@@ -236,12 +244,8 @@ function cardBadge(
   thisComputer: boolean,
 ) {
   if (offline) return <Badge tone="danger">Offline</Badge>;
-  if (canOfferUpdate(update))
-    return (
-      <Badge tone="warning">
-        {isUpdating(update) ? "Updating…" : "Update ready"}
-      </Badge>
-    );
+  const updating = updateBadge(update);
+  if (updating) return <Badge tone="warning">{updating}</Badge>;
   return thisComputer ? <Badge>This computer</Badge> : null;
 }
 
@@ -292,7 +296,8 @@ function MachineNode({
   const Icon = thisComputer ? LaptopIcon : offline ? CloudOffIcon : MonitorIcon;
   const link = thisComputer ? undefined : machineLinkLabel(machine, status);
   // Another badge has the corner: "This computer" goes with the rows instead.
-  const cornerTaken = offline || canOfferUpdate(view.update);
+  const update = offline ? undefined : updateBadge(view.update);
+  const cornerTaken = offline || !!update;
   return (
     <>
       <SurfaceButton
@@ -309,8 +314,8 @@ function MachineNode({
         }
         aria-pressed={selected}
         aria-label={`${machine.name}${thisComputer ? ", this computer" : ""}, ${
-          thisComputer ? "hosting on" : EDGE_LABELS[state]
-        }${link ? `, ${link}` : ""}`}
+          thisComputer && !offline ? "hosting on" : EDGE_LABELS[state]
+        }${link ? `, ${link}` : ""}${update ? `, ${update}` : ""}`}
         title={link ? `Connection: ${link}` : undefined}
         data-this={thisComputer ? "" : undefined}
         data-dim={offline && !thisComputer ? "" : undefined}

@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import { resolveMachineWebSocketCandidates } from "../features/agents/iroh-tunnel";
 import { localBuzzHost } from "../features/agents/local-buzz-host";
 import type { MachinePairing } from "../features/agents/machine-pairing";
@@ -194,6 +195,11 @@ export function MachineEditorForm({
   const [tokenDetected, setTokenDetected] = useState(
     Boolean(machine?.token ?? pairing?.token),
   );
+  // A pairing link's token belongs to that link's address only.
+  const [tokenFromLink, setTokenFromLink] = useState(
+    !machine && Boolean(pairing?.token),
+  );
+  const [advanced, setAdvanced] = useState<string[]>([]);
   const [urlError, setUrlError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState("");
   const [probeFailed, setProbeFailed] = useState(false);
@@ -227,8 +233,18 @@ export function MachineEditorForm({
     setAddress("");
     setToken(parsed.token);
     setTokenDetected(true);
+    setTokenFromLink(true);
     clearErrors();
     return true;
+  };
+
+  /** The address was edited: a link's token must not go to another machine. */
+  const addressEdited = () => {
+    clearErrors();
+    if (!tokenFromLink) return;
+    setToken("");
+    setTokenDetected(false);
+    setTokenFromLink(false);
   };
 
   const handleUrlPaste = (event: ClipboardEvent<HTMLInputElement>) => {
@@ -316,22 +332,29 @@ export function MachineEditorForm({
   const save = async ({ skipCheck = false }: { skipCheck?: boolean } = {}) => {
     if (pending || !active) return;
     const field = address.trim() ? addressRef : urlInputRef;
+    const refuse = (reason: string) => {
+      // The address may sit under a closed Advanced, where neither the error
+      // nor the field exists yet.
+      flushSync(() => {
+        setUrlError(reason);
+        if (field === addressRef) setAdvanced(["advanced"]);
+      });
+      field.current?.focus();
+    };
     let cleanUrl = "";
     let cleanToken = token.trim();
     if (entered || !irohOnlyCapable) {
       const parsed = parseMachineInput(entered);
       if (parsed.error) {
-        setUrlError(parsed.error);
-        field.current?.focus();
+        refuse(parsed.error);
         return;
       }
       cleanUrl = parsed.url;
       cleanToken = (parsed.token ?? token).trim();
       if (machine && isInsecureDowngrade(primaryWssUrl(machine), cleanUrl)) {
-        setUrlError(
+        refuse(
           "This machine was paired over wss://, so Buzz won't switch it to ws://. Add this computer as a separate machine instead.",
         );
-        field.current?.focus();
         return;
       }
     }
@@ -385,7 +408,7 @@ export function MachineEditorForm({
     }
   };
 
-  const linked = tokenDetected && !!token.trim() && !!rawUrl.trim();
+  const linked = tokenFromLink && !!token.trim() && !!rawUrl.trim();
   const tokenField =
     tokenDetected && token.trim() ? (
       <div className="flex items-center justify-between gap-3">
@@ -407,6 +430,7 @@ export function MachineEditorForm({
           disabled={pending}
           onChange={(event) => {
             setToken(event.target.value);
+            setTokenFromLink(false);
             setSubmitError("");
             setProbeFailed(false);
           }}
@@ -461,7 +485,7 @@ export function MachineEditorForm({
             onChange={(event) => {
               setRawUrl(event.target.value);
               setAddress("");
-              clearErrors();
+              addressEdited();
             }}
           />
         </Field>
@@ -507,6 +531,8 @@ export function MachineEditorForm({
         ) : (
           <Accordion
             variant="form"
+            value={advanced}
+            onValueChange={setAdvanced}
             items={[
               {
                 value: "advanced",
@@ -532,7 +558,7 @@ export function MachineEditorForm({
                         onChange={(event) => {
                           setAddress(event.target.value);
                           setRawUrl("");
-                          clearErrors();
+                          addressEdited();
                         }}
                       />
                     </Field>

@@ -650,6 +650,31 @@ it("a waiting offer to a new person gets its own card, and Cancel withdraws it",
   );
 });
 
+it("says which of several unnamed devices it removes", async () => {
+  const unnamed = (nodeId: string) => ({
+    nodeId,
+    label: "",
+    added: "2026-12-18",
+    lastSeen: null,
+  });
+  const { client } = fakeClient(
+    listing({ pending: [], devices: [unnamed(LAPTOP), unnamed(PHONE)] }),
+  );
+  render0(client);
+  const [first] = await screen.findAllByTestId("approved-device");
+  fireEvent.click(
+    within(first as HTMLElement).getByRole("button", {
+      name: "Actions for Unnamed device",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  expect(
+    await screen.findByRole("alertdialog", {
+      name: "Remove Unnamed device (ee55-ff66-2222)?",
+    }),
+  ).toBeTruthy();
+});
+
 it("the ⋯ menu shows and hides the code, renames, and asks before removing", async () => {
   const { call, client } = fakeClient(listing({ pending: [] }));
   render0(client);

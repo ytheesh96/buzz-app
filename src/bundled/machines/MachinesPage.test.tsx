@@ -8,14 +8,40 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RelayData } from "../../features/relay/service";
-import type {
-  RemoteMachine,
-  RemoteMachineStatus,
+import {
+  addRemoteMachine,
+  type RemoteMachine,
+  type RemoteMachineStatus,
+  removeRemoteMachine,
 } from "../../features/agents/remote-machines";
+import { provideMachineService } from "./machine-services";
 import { MachinesPage, StatusPill } from "./MachinesPage";
 
+const statuses = vi.hoisted(() => ({
+  current: undefined as Record<string, object> | undefined,
+}));
+vi.mock("../../features/agents/remote-machines", async (original) => {
+  const real =
+    await original<typeof import("../../features/agents/remote-machines")>();
+  return {
+    ...real,
+    useRemoteMachineStatuses: () => {
+      const read = real.useRemoteMachineStatuses();
+      return statuses.current ?? read;
+    },
+  };
+});
+
 const DETAILS_WIDTH = 304;
-const connection = { status: "ready", session: {}, viewer: "ab".repeat(32) };
+const profiles = new Map();
+const session = {
+  profiles: {
+    snapshot: () => profiles,
+    subscribe: () => () => {},
+    ensure: async () => {},
+  },
+};
+const connection = { status: "ready", session, viewer: "ab".repeat(32) };
 const relay = {
   subscribe: () => () => {},
   snapshot: () => connection,
@@ -82,6 +108,35 @@ it("opens the details in place of a map they don't fit beside", () => {
   fireEvent.click(screen.getByRole("button", { name: "All machines" }));
   expect(details()).toBeNull();
   expect(thisComputer()).not.toBeNull();
+});
+
+it("says in a card's spoken name that an update is ready", async () => {
+  const machine = addRemoteMachine({
+    name: "Studio",
+    url: "wss://studio.example.org/_buzz-host",
+    token: "",
+  });
+  statuses.current = {
+    [machine.id]: { state: "online", activePath: "direct" },
+  };
+  const info = {
+    managed: true,
+    installed: "0.1.0",
+    latest: "0.2.0",
+    available: true,
+    inProgress: false,
+    state: "idle",
+  };
+  const stop = provideMachineService("client", {
+    call: async (method) => (method === "host.update.status" ? info : {}),
+  });
+  settle(989);
+  expect(
+    await screen.findByRole("button", { name: "Studio, Direct, Update ready" }),
+  ).toBeTruthy();
+  stop();
+  statuses.current = undefined;
+  act(() => removeRemoteMachine(machine.id));
 });
 
 it("counts machines only once one has answered", () => {

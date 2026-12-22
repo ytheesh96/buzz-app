@@ -86,6 +86,8 @@ it("lists the owner and pending invites by name, with no roles or host access to
   setup();
   expect(await screen.findByText("Hasn't accepted yet")).toBeInTheDocument();
   expect(screen.getByText("Vee (you)")).toBeInTheDocument();
+  // The list has no height of its own: it needs the fixed frame to show in.
+  expect(screen.getByRole("dialog")).toHaveAttribute("data-height", "stable");
   expect(screen.queryByText(/admin/i)).not.toBeInTheDocument();
   expect(
     screen.queryByText(/remote desktop|runs on host/i),
@@ -105,6 +107,7 @@ it("invites a member with limits, recording who invited them", async () => {
   const maxAgents = screen.getByRole("spinbutton", { name: "Max agents" });
   await user.tripleClick(maxAgents);
   await user.keyboard("3");
+  expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Send invite" }));
   await waitFor(() =>
     expect(sharing.invite).toHaveBeenCalledWith(machine, {
@@ -118,6 +121,7 @@ it("invites a member with limits, recording who invited them", async () => {
     }),
   );
   expect(await screen.findByText(/Invite sent to Cai/)).toBeInTheDocument();
+  expect(screen.getByRole("searchbox")).toHaveValue("");
 });
 
 it("changes a person's limits and removes them", async () => {

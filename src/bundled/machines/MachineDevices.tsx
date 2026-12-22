@@ -305,7 +305,8 @@ function ApprovedRow({
       )}
       {actions && mode === "remove" && (
         <AlertDialog
-          title={`Remove ${name}?`}
+          // Several devices can be unnamed: the code tells them apart.
+          title={`Remove ${name}${device.label ? "" : ` (${device.code})`}?`}
           description={`${thisDevice ? "This is the device you're using now. " : ""}It won't be able to connect anymore.${mine ? "" : " Its owner stays in the community."}`}
           pending={busy}
           onClose={closeRemove}
