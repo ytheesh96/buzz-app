@@ -4,6 +4,7 @@ import {
   localWorkMatchesThread,
   localWorkRoot,
 } from "./local-activity";
+import { turnPlace } from "./activity";
 import type { RelaySession } from "../relay/session";
 import type { TypingEntry } from "../relay/typing";
 import {
@@ -163,10 +164,10 @@ export function currentActivity(
     const tools: ToolItem[] = [];
     for (const evidence of working.filter((turn) => turn.agent === agent)) {
       const turn = transcript.find((turn) => turn.turnId === evidence.turnId);
-      // The record naming the thread may be dropped while the turn still runs.
+      // The record naming its place may be dropped while the turn still runs.
       const root =
         turn?.threadRootId === undefined
-          ? evidence.threadRootId
+          ? turnPlace(evidence)
           : turn.threadRootId;
       if (
         turn?.endedAt ||

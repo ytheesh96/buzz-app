@@ -5,6 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentsContext } from "../agents/react";
 import type { Agents } from "../agents/service";
+import { ACTIVITY_RECORD_LIMIT, createAgentActivity } from "../agents/activity";
+import { requestStopRoot } from "../agents/work-stop";
+import { requestWork } from "../agents/request-work";
 import {
   claimProfileTranscript,
   profileActivityViewTarget,
@@ -853,4 +856,187 @@ it("shows the step of the turn its Stop ends, never one already shown under a me
     hostedWork(shown, hostedTurn("turn-b", { request: "next", context: null })),
   );
   expect(screen.queryByRole("button", { name: /^Stop / })).toBeNull();
+});
+
+/** The session's own evidence, fed frame by frame, so old records drop. */
+function liveActivity(f: ReturnType<typeof fixture>) {
+  let generation = 0;
+  let serial = 0;
+  const activity = createAgentActivity(
+    true,
+    (value) => {
+      generation = value ?? generation;
+    },
+    () => true,
+  );
+  activity.queries.activate();
+  activity.state({
+    status: "connected",
+    routes: [{ id: "observer", status: "live", replay: "unknown" }],
+  });
+  const send = (
+    pubkey: string,
+    turnId: string,
+    kind: string,
+    payload: object = {},
+    channelId = "channel",
+  ) =>
+    activity.receive(
+      {
+        id: (++serial).toString(16).padStart(64, "0"),
+        agent: pubkey,
+        createdAt: Math.floor(Date.now() / 1000),
+        plaintext: JSON.stringify({
+          kind,
+          turnId,
+          channelId,
+          seq: serial,
+          timestamp: new Date().toISOString(),
+          payload,
+        }),
+      },
+      generation,
+    );
+  return {
+    activity,
+    session: { ...f.session, agentActivity: activity.queries },
+    send,
+    prompt: (turnId: string, context: string) =>
+      send(agent, turnId, "acp_write", {
+        method: "session/prompt",
+        params: {
+          prompt: [
+            { type: "text", text: `<context>\n${context}\n</context>\n\nHi` },
+          ],
+        },
+      }),
+    read: (turnId: string, file: string) =>
+      send(agent, turnId, "acp_read", {
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: file,
+            title: "Read file",
+            kind: "read",
+            status: "in_progress",
+            locations: [{ path: file }],
+          },
+        },
+      }),
+    /** Other agents' records, here and elsewhere, among this turn's own. */
+    flood(turnId: string) {
+      for (let i = 0; i < ACTIVITY_RECORD_LIMIT + 10; i++)
+        if (i % 3 === 0) send(agent, turnId, "turn_liveness");
+        else
+          send(
+            i % 3 === 1 ? other : "f".repeat(64),
+            `busy-${i % 3}`,
+            "turn_liveness",
+            {},
+            i % 3 === 1 ? "channel" : "elsewhere",
+          );
+    },
+  };
+}
+
+it.each(["dm", "channel"])(
+  "keeps the step and Stop of a top-level %s turn once its prompt's record is dropped",
+  async (scope) => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const { agents, interrupt } = hostedAgents();
+    const live = liveActivity(f);
+    const request = "1".repeat(64);
+    live.send(agent, "turn", "turn_started", {
+      triggeringEventIds: [request],
+    });
+    live.prompt("turn", `Scope: ${scope}`);
+    live.flood("turn");
+    live.read("turn", "late.ts");
+    render(
+      <AgentsContext.Provider value={agents}>
+        <TypingIndicator
+          session={live.session}
+          channelId="channel"
+          audience="agents"
+          inFlow
+          openActivity={() => true}
+          canOpenActivity={() => true}
+        />
+      </AgentsContext.Provider>,
+    );
+    const snapshot = live.activity.queries.snapshot("channel");
+    expect(snapshot.records.some((record) => record.kind === "acp_write")).toBe(
+      false,
+    );
+    act(() => live.send(other, "busy-1", "turn_completed"));
+    expect(
+      screen.getByRole("button", { name: "Reading late.ts" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith(
+      agent,
+      { channelId: "channel", threadRootId: null },
+      expect.anything(),
+    );
+    // The row under the request stops the same place.
+    const [work] = requestWork(snapshot, "channel", request).filter(
+      (entry) => entry.agent === agent,
+    );
+    expect(
+      work && requestStopRoot(work, snapshot.records, "channel", request),
+    ).toBeNull();
+    act(() => live.send(agent, "turn", "turn_completed"));
+    expect(screen.queryByRole("button", { name: /^Stop / })).toBeNull();
+    // Only a running turn remembers its place.
+    expect(
+      live.activity.queries
+        .snapshot("channel")
+        .turns.find((turn) => turn.turnId === "turn"),
+    ).not.toHaveProperty("topLevel");
+    live.activity.dispose();
+  },
+);
+
+it("keeps a thread's step and Stop in the thread, and an unknown turn's nowhere, once their records are dropped", () => {
+  const f = fixture();
+  const { agents } = hostedAgents();
+  const live = liveActivity(f);
+  const view = (threadRootId?: string) => (
+    <AgentsContext.Provider value={agents}>
+      <TypingIndicator
+        key={threadRootId}
+        session={live.session}
+        channelId="channel"
+        threadRootId={threadRootId}
+        inFlow
+        openActivity={() => true}
+        canOpenActivity={() => true}
+      />
+    </AgentsContext.Provider>
+  );
+  live.send(agent, "turn", "turn_started");
+  live.prompt("turn", `Scope: thread\nThread root: ${root}`);
+  live.flood("turn");
+  live.read("turn", "thread.ts");
+  live.send(other, "busy-1", "turn_completed");
+  const { rerender } = render(view());
+  expect(screen.queryByRole("button")).toBeNull();
+  rerender(view(root));
+  expect(
+    screen.getByRole("button", { name: "Reading thread.ts" }),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Stop Agent" })).toBeVisible();
+  act(() => {
+    live.send(agent, "turn", "turn_completed");
+    live.send(agent, "unknown", "turn_started");
+    live.read("unknown", "unknown.ts");
+  });
+  rerender(view());
+  expect(
+    screen.getByRole("button", { name: "Activity: Agent working" }),
+  ).toHaveTextContent("Thinking");
+  expect(screen.queryByRole("button", { name: /^Stop / })).toBeNull();
+  live.activity.dispose();
 });

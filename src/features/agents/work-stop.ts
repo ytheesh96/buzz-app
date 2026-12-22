@@ -1,3 +1,4 @@
+import { turnPlace } from "./activity";
 import type { RelaySession } from "../relay/session";
 import type { Agents } from "./service";
 import type { RequestWork } from "./request-work";
@@ -85,6 +86,7 @@ export function requestStopRoot(
     (turn) => turn.state === "working" && !turn.threadRootId,
   );
   if (!live.length) return root;
+  if (live.some((turn) => turn.topLevel)) return null;
   const { turns } = activityTranscript(records, {
     agent: work.agent,
     channelId,
@@ -137,25 +139,32 @@ export function conversationWorkStops(
     snapshot.status === "listening"
       ? activityTranscript(snapshot.records, { agent, channelId }).turns
       : [];
+  const live = snapshot.turns.filter(
+    (turn) =>
+      turn.agent === agent &&
+      turn.channelId === channelId &&
+      turn.state === "working",
+  );
+  // The record naming its place may be dropped while the turn still runs.
+  const placeOf = (turn: (typeof live)[number]) => {
+    const known = turns.find((raw) => raw.turnId === turn.turnId);
+    return known?.threadRootId === undefined
+      ? turnPlace(turn)
+      : known.threadRootId;
+  };
   // A turn confirmed at the channel's top level (null) stops there, naming
   // no thread; one of unknown scope names nowhere to stop.
-  const roots = new Set(
-    turns.flatMap((turn) =>
-      !turn.endedAt &&
-      (typeof turn.threadRootId === "string"
-        ? !threadRootId || turn.threadRootId === threadRootId
-        : turn.threadRootId === null && !threadRootId) &&
-      snapshot.turns.some(
-        (live) =>
-          live.agent === agent &&
-          live.channelId === channelId &&
-          live.turnId === turn.turnId &&
-          live.state === "working",
+  const roots = new Set<string | null>();
+  if (snapshot.status === "listening")
+    for (const turn of live) {
+      const place = placeOf(turn);
+      if (
+        place !== undefined &&
+        (!threadRootId || place === threadRootId) &&
+        !turns.some((raw) => raw.turnId === turn.turnId && raw.endedAt)
       )
-        ? [turn.threadRootId as string | null]
-        : [],
-    ),
-  );
+        roots.add(place);
+    }
   // An owner's agent on another device: where it types is where it works,
   // even when its telemetry doesn't reach here, its thread or the channel's
   // top level. Hosted agents stop by their telemetry.
@@ -174,22 +183,12 @@ export function conversationWorkStops(
         roots.add(entry.threadRootId ?? null);
   // A Stop pending on one turn is not pending on the next one there.
   const turnsAt = (root: string | null) =>
-    snapshot.turns
-      .filter((live) => {
-        if (
-          live.agent !== agent ||
-          live.channelId !== channelId ||
-          live.state !== "working"
-        )
-          return false;
-        const known = turns.find((turn) => turn.turnId === live.turnId);
-        const at =
-          known?.threadRootId === undefined
-            ? live.threadRootId
-            : known.threadRootId;
-        return at === undefined || at === root;
+    live
+      .filter((turn) => {
+        const place = placeOf(turn);
+        return place === undefined || place === root;
       })
-      .map((live) => live.turnId)
+      .map((turn) => turn.turnId)
       .sort();
   return [...roots].flatMap((root) => {
     const control = workStop(

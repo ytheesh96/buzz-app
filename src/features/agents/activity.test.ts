@@ -1058,3 +1058,35 @@ it("picks a request's local run in snapshot order, among many runs", () => {
   expect(requestWork(snapshot, "a", "message-900")).toEqual([]);
   expect(requestWork(snapshot, "c", ids)).toEqual([]);
 });
+
+it("learns a running turn's place from a prompt that arrives late, and forgets it at the end", () => {
+  const f = fixture();
+  const at = (ms: number) => ({
+    timestamp: new Date(Date.now() + ms).toISOString(),
+  });
+  const prompt = (context: string) => ({
+    ...at(-1000),
+    payload: {
+      method: "session/prompt",
+      params: {
+        prompt: [{ type: "text", text: `<context>\n${context}\n</context>` }],
+      },
+    },
+  });
+  const turn = () => f.snapshot().turns[0];
+  f.send(f.item("turn_liveness"));
+  const seen = turn()?.timestamp;
+  expect(turn()).not.toHaveProperty("topLevel");
+  f.send(f.item("acp_write", "one", prompt("Scope: dm")));
+  expect(turn()).toMatchObject({ topLevel: true, timestamp: seen });
+  // A thread it names later is where it runs, never the top level too.
+  f.send(f.item("acp_write", "one", prompt(`Thread root: ${"2".repeat(64)}`)));
+  expect(turn()).toMatchObject({ threadRootId: "2".repeat(64) });
+  expect(turn()).not.toHaveProperty("topLevel");
+  f.send(f.item("acp_write", "two", { ...prompt("Scope: dm"), ...at(0) }));
+  f.send(f.item("turn_completed", "two"));
+  f.send(f.item("acp_write", "two", prompt("Scope: dm")));
+  expect(f.snapshot().turns[1]).toMatchObject({ state: "ended" });
+  expect(f.snapshot().turns[1]).not.toHaveProperty("topLevel");
+  f.activity.dispose();
+});

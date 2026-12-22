@@ -39,6 +39,9 @@ export type ActivityTurn = Readonly<{
   turnId: string;
   sessionId?: string;
   threadRootId?: string;
+  /** This running turn is confirmed at its channel's or DM's top level. With
+   * neither this nor a threadRootId, where it runs is unknown. */
+  topLevel?: true;
   channelId: string | null;
   timestamp: number;
   state: "working" | "unknown" | "ended";
@@ -50,6 +53,11 @@ export type ActivityTurn = Readonly<{
   /** Roots established from retained signed triggering messages, not typing. */
   requests?: readonly Readonly<{ messageId: string; threadRootId: string }>[];
 }>;
+/** Where a turn runs, known without its records: its thread, null for the top
+ * level, or undefined when unknown. */
+export const turnPlace = (
+  turn: Pick<ActivityTurn, "threadRootId" | "topLevel">,
+) => turn.threadRootId ?? (turn.topLevel ? null : undefined);
 /** Published typing: a pulse that only refreshes its clock changes nothing. */
 type TypingEntry = Readonly<{
   agent: string;
@@ -399,6 +407,9 @@ export function createAgentActivity(
         turnId: turn.turnId,
         ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
         ...(turn.threadRootId ? { threadRootId: turn.threadRootId } : {}),
+        ...(turn.topLevel && !turn.ended && !turn.threadRootId
+          ? { topLevel: true as const }
+          : {}),
         ...(turn.ambiguous ? { ambiguous: true } : {}),
         channelId: turn.channelId,
         timestamp: turn.timestamp,
@@ -524,6 +535,21 @@ export function createAgentActivity(
       previous?.ended ||
       (previous && previous.timestamp > timestamp && !ends.has(item.kind))
     ) {
+      // A late prompt still names where its turn runs, without refreshing it.
+      if (
+        item.kind === "acp_write" &&
+        previous &&
+        !previous.ended &&
+        !previous.threadRootId
+      ) {
+        const place = activityPromptThread(payload);
+        if (place || (place === null && !previous.topLevel))
+          turns.set(key, {
+            ...previous,
+            ...(place ? { threadRootId: place } : { topLevel: true }),
+          });
+        return;
+      }
       // Membership is not progress: a late start or steer still names the
       // messages its turn ran for, without reviving or refreshing it. A late
       // second start makes the turn ambiguous, as one in order would.
@@ -570,7 +596,10 @@ export function createAgentActivity(
           ? { threadRootId: previous.threadRootId }
           : typeof legacyRoot === "string"
             ? { threadRootId: legacyRoot }
-            : {}),
+            : !ends.has(item.kind) &&
+                (legacyRoot === null || previous?.topLevel)
+              ? { topLevel: true }
+              : {}),
       ...(text(sessionId)
         ? { sessionId }
         : previous?.sessionId
