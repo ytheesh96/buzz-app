@@ -19,7 +19,7 @@ import type { Role } from "./roster";
  * identity's Nostr key, buzz-host checks the signature against the person
  * the offer was made for and confirms, and the route is saved like a
  * confirmed pairing route. Not now hides the popup but keeps a notice until
- * the offer expires (24 hours).
+ * the offer expires (24 hours) or the person dismisses it.
  */
 
 export const PERSON_PAIR_FENCE = "buzz-person-pair";
@@ -58,12 +58,21 @@ export function personPairingFailure(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   return Object.hasOwn(REASONS, text)
     ? (REASONS[text] as string)
-    : "Couldn't reach the machine's private connection. Check your connection and try again.";
+    : "Couldn't reach the machine's private link. Check your connection and try again.";
+}
+
+/** Whether trying the same offer again can help: not once the machine has
+ * turned the offer down, only when it was busy or didn't answer. */
+export function personPairingCanRetry(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return text === "busy" || !Object.hasOwn(REASONS, text);
 }
 
 export type PersonPairingOffer = Readonly<{
   messageId: string;
   sender: string;
+  /** What the sender's profile calls them: they choose it, so it is only ever
+   * shown as their profile's word. "" when unknown. */
   senderName: string;
   community: string;
   offer: PersonOffer;
@@ -73,7 +82,12 @@ export type PersonPairing = Readonly<
   | { phase: "ask"; entry: PersonPairingOffer }
   | { phase: "pairing"; entry: PersonPairingOffer }
   | { phase: "connected"; entry: PersonPairingOffer }
-  | { phase: "failed"; entry: PersonPairingOffer; reason: string }
+  | {
+      phase: "failed";
+      entry: PersonPairingOffer;
+      reason: string;
+      retry: boolean;
+    }
 >;
 
 export type PersonPairingSnapshot = Readonly<{
@@ -120,12 +134,33 @@ export function deviceWord(
   return /^mac/i.test(platform) ? "Mac" : "PC";
 }
 
-export function personPairingTitle() {
-  return "Keep Buzz connected";
+/**
+ * Who is asking, from what this app checked and not from what the sender says:
+ * the offer's author is the owner of this community (its member list), and the
+ * address is the one this app is connected to. The owner's display name isn't
+ * used here: it is self-chosen and could be someone else's.
+ */
+export function personPairingTitle(community: string) {
+  return `Allow a private link from the owner of ${communityHost(community)}?`;
 }
 
 export function personPairingBody(ownerName: string, word: DeviceWord) {
-  return `${ownerName} is moving this community to a more private connection. Allow this ${word} to use it?`;
+  const name = ownerName
+    // No quotes to close early, and no invisible or direction-changing marks.
+    .replace(/["\u201c\u201d]|\p{C}/gu, "")
+    .trim()
+    .slice(0, 60);
+  const ask = `Buzz on this ${word} will use it to reach the community.`;
+  return name ? `${ask} The owner's profile name is "${name}".` : ask;
+}
+
+/** The community's address as people see it: `studio.example.org`. */
+export function communityHost(community: string) {
+  try {
+    return new URL(community).host;
+  } catch {
+    return community;
+  }
 }
 
 const isOffer = (value: unknown): value is PersonOffer => {
@@ -208,8 +243,8 @@ function decisions(): Record<string, string> {
   }
 }
 
-/** Remembers that an offer was used, so a reload doesn't ask again. */
-function decide(offer: string, value: "connected") {
+/** Remembers that an offer was used or dismissed, so a reload doesn't ask again. */
+function decide(offer: string, value: "connected" | "dismissed") {
   try {
     const map = { ...decisions(), [offer]: value };
     const keys = Object.keys(map);
@@ -292,7 +327,7 @@ export async function admitPersonPairing(
   const entry: PersonPairingOffer = {
     messageId: incoming.messageId,
     sender,
-    senderName: incoming.name(sender) || "The community's owner",
+    senderName: incoming.name(sender),
     community: incoming.community,
     offer,
   };
@@ -313,6 +348,16 @@ export function notNowPersonPairing() {
   const { entry } = current;
   current = undefined;
   later = [entry, ...later.filter((e) => e.offer.offer !== entry.offer.offer)];
+  dropExpired();
+  emit();
+}
+
+/** Dismiss on the notice: this offer isn't shown again. Nothing is dialed. */
+export function dismissPersonPairingOffer(offer: string) {
+  const kept = later.filter((e) => e.offer.offer !== offer);
+  if (kept.length === later.length) return;
+  later = kept;
+  decide(offer, "dismissed");
   dropExpired();
   emit();
 }
@@ -342,6 +387,14 @@ export function dismissPersonPairing() {
   }
 }
 
+/** Try again after a failure: the person's Allow stands for the same offer,
+ * which goes through the same checks as the first time. */
+export async function retryPersonPairing() {
+  if (current?.phase !== "failed" || !current.retry) return;
+  current = { phase: "ask", entry: current.entry };
+  await allowPersonPairing();
+}
+
 /** Allow: pair (signing as this identity), save the route, say Connected. */
 export async function allowPersonPairing() {
   if (current?.phase !== "ask") return;
@@ -351,6 +404,7 @@ export async function allowPersonPairing() {
       phase: "failed",
       entry,
       reason: personPairingFailure("expired"),
+      retry: false,
     };
     emit();
     return;
@@ -367,7 +421,12 @@ export async function allowPersonPairing() {
     // A saved community with another route is asked about in its own dialog.
     current = saved === "asked" ? undefined : { phase: "connected", entry };
   } catch (error) {
-    current = { phase: "failed", entry, reason: personPairingFailure(error) };
+    current = {
+      phase: "failed",
+      entry,
+      reason: personPairingFailure(error),
+      retry: personPairingCanRetry(error),
+    };
   }
   emit();
 }

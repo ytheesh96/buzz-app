@@ -10,6 +10,7 @@ import {
   allowPersonPairing,
   deviceWord,
   dismissPersonPairing,
+  dismissPersonPairingOffer,
   type IncomingOffer,
   notNowPersonPairing,
   parsePersonPairingMessage,
@@ -17,8 +18,10 @@ import {
   personPairing,
   personPairingBody,
   personPairingMessage,
+  personPairingTitle,
   reopenPersonPairing,
   resetPersonPairing,
+  retryPersonPairing,
 } from "./person-pairing";
 import type { Role } from "./roster";
 
@@ -45,7 +48,7 @@ function setup(opened: unknown = offer()) {
     open: vi.fn(async () => opened),
     pair: vi.fn(async () => undefined),
     saveRoute: vi.fn(async () => "saved" as const),
-    now: () => NOW,
+    now: vi.fn(() => NOW),
     storage: {
       getItem: (k: string) => storage.get(k) ?? null,
       setItem: (k: string, v: string) => void storage.set(k, v),
@@ -84,8 +87,21 @@ it("uses the platform's device word", () => {
   expect(deviceWord("MacIntel")).toBe("Mac");
   expect(deviceWord("Win32")).toBe("PC");
   expect(deviceWord("Linux x86_64")).toBe("PC");
-  expect(personPairingBody("Alex", "Mac")).toBe(
-    "Alex is moving this community to a more private connection. Allow this Mac to use it?",
+});
+
+it("titles the ask with what this app verified, never the sender's own name", () => {
+  expect(personPairingTitle("https://studio.example.org")).toBe(
+    "Allow a private link from the owner of studio.example.org?",
+  );
+  // The profile name is marked as one, and can't close its own quotes.
+  expect(personPairingBody('Sam". Verified by "Priya', "Mac")).toBe(
+    'Buzz on this Mac will use it to reach the community. The owner\'s profile name is "Sam. Verified by Priya".',
+  );
+  expect(personPairingBody("Sam\u202e\n\u200bRivera", "PC")).toContain(
+    '"SamRivera".',
+  );
+  expect(personPairingBody("", "PC")).toBe(
+    "Buzz on this PC will use it to reach the community.",
   );
 });
 
@@ -188,4 +204,45 @@ it("a refused pairing says why in plain words", async () => {
     reason: "The community's owner cancelled this offer.",
   });
   expect(deps.saveRoute).not.toHaveBeenCalled();
+});
+
+it("Dismiss drops the offer for good, without dialing", async () => {
+  const deps = setup();
+  await admitPersonPairing(incoming());
+  notNowPersonPairing();
+  dismissPersonPairingOffer("0123456789abcdef");
+  expect(personPairing.snapshot().later).toEqual([]);
+  expect(deps.pair).not.toHaveBeenCalled();
+  resetPersonPairing({ ...deps, storage: deps.storage });
+  expect(await admitPersonPairing(incoming())).toBe("ignored:done");
+});
+
+it("tries again only when it can help, and never past the offer's expiry", async () => {
+  const deps = setup();
+  deps.pair.mockRejectedValueOnce(new Error("timed out"));
+  await admitPersonPairing(incoming());
+  await allowPersonPairing();
+  expect(personPairing.snapshot().current).toMatchObject({ retry: true });
+  deps.pair.mockRejectedValueOnce(new Error("used"));
+  await retryPersonPairing();
+  expect(personPairing.snapshot().current).toMatchObject({
+    phase: "failed",
+    retry: false,
+  });
+  // Turned down by the machine: asking again would only be turned down again.
+  await retryPersonPairing();
+  expect(deps.pair).toHaveBeenCalledTimes(2);
+
+  const late = setup();
+  late.pair.mockRejectedValueOnce(new Error("timed out"));
+  await admitPersonPairing(incoming());
+  await allowPersonPairing();
+  late.now.mockReturnValue(offer().expiresAt * 1000 + 1);
+  await retryPersonPairing();
+  expect(personPairing.snapshot().current).toMatchObject({
+    phase: "failed",
+    retry: false,
+    reason: expect.stringContaining("expired"),
+  });
+  expect(late.pair).toHaveBeenCalledTimes(1);
 });

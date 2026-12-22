@@ -84,9 +84,7 @@ function setup() {
 
 it("lists the owner and pending invites by name, with no roles or host access to grant", async () => {
   setup();
-  expect(
-    await screen.findByText("Invited · waiting for Anu to accept"),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hasn't accepted yet")).toBeInTheDocument();
   expect(screen.getByText("Vee (you)")).toBeInTheDocument();
   expect(screen.queryByText(/admin/i)).not.toBeInTheDocument();
   expect(
@@ -97,7 +95,7 @@ it("lists the owner and pending invites by name, with no roles or host access to
 it("invites a member with limits, recording who invited them", async () => {
   const user = userEvent.setup();
   const sharing = setup();
-  await screen.findByText("Invited · waiting for Anu to accept");
+  await screen.findByText("Hasn't accepted yet");
   await user.type(
     screen.getByRole("searchbox", { name: "Search people" }),
     "Cai",
@@ -125,7 +123,7 @@ it("invites a member with limits, recording who invited them", async () => {
 it("changes a person's limits and removes them", async () => {
   const user = userEvent.setup();
   const sharing = setup();
-  await screen.findByText("Invited · waiting for Anu to accept");
+  await screen.findByText("Hasn't accepted yet");
   await user.click(screen.getByRole("button", { name: "Actions for Anu" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Change limits" }),

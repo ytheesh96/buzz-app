@@ -53,7 +53,7 @@ function hasIrohRoute(machine: RemoteMachine | undefined): boolean {
 /** The add/edit header's supporting text. */
 function formSubtitle(machine: RemoteMachine | undefined): string {
   if (machine && hasIrohRoute(machine) && !primaryWssUrl(machine))
-    return "This machine connects over Iroh. Optionally add a wss:// fallback URL or update its access token.";
+    return "This machine connects over its private link. You can add a backup address or change its access token.";
   if (machine) return "Paste a new pairing link, or change its address.";
   return "Choose a computer to run your agents.";
 }
@@ -135,12 +135,12 @@ function PairingLinkHelp() {
             <div className="grid gap-2 text-body-sm text-secondary">
               <p className="m-0">
                 If the other computer runs Buzz, open Machines there, turn on
-                hosting for This computer, and choose Copy pairing link.
+                hosting for This computer, and choose Copy link next to Pairing
+                link.
               </p>
               <p className="m-0">
                 Otherwise, run this in a terminal on that computer (Linux or
-                macOS). It installs buzz-host, starts it, and prints a pairing
-                link:
+                macOS). It sets the computer up and prints a pairing link:
               </p>
               <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-surface-inset p-2 text-code">
                 {BUZZ_HOST_INSTALL_COMMAND}
@@ -184,6 +184,9 @@ export function MachineEditorForm({
   const [rawUrl, setRawUrl] = useState(
     machine ? primaryWssUrl(machine) : (pairing?.url ?? ""),
   );
+  /** Typed under Advanced instead of a link. Only one of the two is filled. */
+  const [address, setAddress] = useState("");
+  const addressRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(machine?.name ?? pairing?.name ?? "");
   const [token, setToken] = useState(machine?.token ?? pairing?.token ?? "");
   // A token that arrived with a pairing link, or that is already saved, is
@@ -221,6 +224,7 @@ export function MachineEditorForm({
     const parsed = parseMachineInput(value);
     if (parsed.error || !parsed.token) return false;
     setRawUrl(parsed.url);
+    setAddress("");
     setToken(parsed.token);
     setTokenDetected(true);
     clearErrors();
@@ -232,7 +236,8 @@ export function MachineEditorForm({
       event.preventDefault();
   };
 
-  const parsedPreview = parseMachineInput(rawUrl);
+  const entered = rawUrl.trim() || address.trim();
+  const parsedPreview = parseMachineInput(entered);
   const derivedName =
     !parsedPreview.error && parsedPreview.url
       ? deriveMachineName(parsedPreview.url)
@@ -310,14 +315,14 @@ export function MachineEditorForm({
 
   const save = async ({ skipCheck = false }: { skipCheck?: boolean } = {}) => {
     if (pending || !active) return;
-    const trimmedUrl = rawUrl.trim();
+    const field = address.trim() ? addressRef : urlInputRef;
     let cleanUrl = "";
     let cleanToken = token.trim();
-    if (trimmedUrl || !irohOnlyCapable) {
-      const parsed = parseMachineInput(rawUrl);
+    if (entered || !irohOnlyCapable) {
+      const parsed = parseMachineInput(entered);
       if (parsed.error) {
         setUrlError(parsed.error);
-        urlInputRef.current?.focus();
+        field.current?.focus();
         return;
       }
       cleanUrl = parsed.url;
@@ -326,7 +331,7 @@ export function MachineEditorForm({
         setUrlError(
           "This machine was paired over wss://, so Buzz won't switch it to ws://. Add this computer as a separate machine instead.",
         );
-        urlInputRef.current?.focus();
+        field.current?.focus();
         return;
       }
     }
@@ -358,7 +363,7 @@ export function MachineEditorForm({
         const candidate = candidates[0];
         if (!candidate) {
           throw new Error(
-            "Iroh tunnel is unavailable in this environment. Add a wss:// fallback URL or click Save anyway.",
+            "Buzz can't use this machine's private link from here. Add a backup address or choose Save anyway.",
           );
         }
         probe = await probeRemoteMachine({
@@ -380,6 +385,35 @@ export function MachineEditorForm({
     }
   };
 
+  const linked = tokenDetected && !!token.trim() && !!rawUrl.trim();
+  const tokenField =
+    tokenDetected && token.trim() ? (
+      <div className="flex items-center justify-between gap-3">
+        <p className="m-0 text-body-sm text-secondary">Access token detected</p>
+        <Button disabled={pending} onClick={() => setTokenDetected(false)}>
+          Change
+        </Button>
+      </div>
+    ) : (
+      <Field
+        label="Access token"
+        optional
+        description="Only needed if the machine asks for one. Pasting a pairing link fills it in."
+      >
+        <Input
+          type="password"
+          placeholder="Paste access token"
+          value={token}
+          disabled={pending}
+          onChange={(event) => {
+            setToken(event.target.value);
+            setSubmitError("");
+            setProbeFailed(false);
+          }}
+        />
+      </Field>
+    );
+
   return (
     <>
       <form
@@ -400,24 +434,33 @@ export function MachineEditorForm({
           />
         )}
         <Field
-          label="Pairing link or machine address"
+          label={editing ? "Pairing link or machine address" : "Pairing link"}
           optional={irohOnlyCapable}
           description={
             irohOnlyCapable
-              ? "Optional backup address. This machine already connects directly."
-              : "Paste the pairing link from that computer, or type its wss:// address."
+              ? "Optional backup address. This machine already has a private link."
+              : editing
+                ? "Paste a new pairing link, or type the machine's wss:// address."
+                : linked
+                  ? "Link added. Buzz connects to this address."
+                  : "Copy it in Buzz on the other computer."
           }
-          error={urlError}
+          error={address.trim() ? undefined : urlError}
         >
           <Input
             ref={urlInputRef}
-            placeholder="wss://host.example.org/_buzz-host"
+            placeholder={
+              editing
+                ? "wss://host.example.org/_buzz-host"
+                : "Paste a pairing link"
+            }
             value={rawUrl}
             disabled={pending}
             onPaste={handleUrlPaste}
             onBlur={(event) => splitPairingLink(event.currentTarget.value)}
             onChange={(event) => {
               setRawUrl(event.target.value);
+              setAddress("");
               clearErrors();
             }}
           />
@@ -459,38 +502,51 @@ export function MachineEditorForm({
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
-        {tokenDetected && token.trim() ? (
-          <div className="flex items-center justify-between gap-3">
-            <p className="m-0 text-body-sm text-secondary">
-              Access token detected
-            </p>
-            <Button disabled={pending} onClick={() => setTokenDetected(false)}>
-              Change
-            </Button>
-          </div>
+        {editing ? (
+          tokenField
         ) : (
-          <Field
-            label="Access token"
-            optional
-            description="Only needed if the machine asks for one. Pasting a pairing link fills it in."
-          >
-            <Input
-              type="password"
-              placeholder="Paste access token"
-              value={token}
-              disabled={pending}
-              onChange={(event) => {
-                setToken(event.target.value);
-                setSubmitError("");
-                setProbeFailed(false);
-              }}
-            />
-          </Field>
+          <Accordion
+            variant="form"
+            items={[
+              {
+                value: "advanced",
+                title: "Advanced",
+                triggerLabel: "Advanced",
+                content: (
+                  <div className="grid gap-4">
+                    <Field
+                      label="Machine address"
+                      optional
+                      description="Use this instead of a pairing link."
+                      error={address.trim() ? urlError : undefined}
+                    >
+                      <Input
+                        ref={addressRef}
+                        placeholder="wss://host.example.org/_buzz-host"
+                        value={address}
+                        disabled={pending}
+                        onPaste={handleUrlPaste}
+                        onBlur={(event) =>
+                          splitPairingLink(event.currentTarget.value)
+                        }
+                        onChange={(event) => {
+                          setAddress(event.target.value);
+                          setRawUrl("");
+                          clearErrors();
+                        }}
+                      />
+                    </Field>
+                    {tokenField}
+                  </div>
+                ),
+              },
+            ]}
+          />
         )}
         {pairing && !editing && (
           <p className="m-0 text-body-sm text-secondary">
-            Opened from a pairing link. Check the address, then connect to save
-            this machine.
+            Opened from a pairing link. Check the address, then choose Add
+            machine.
           </p>
         )}
       </form>
@@ -504,7 +560,7 @@ export function MachineEditorForm({
           Cancel
         </Button>
         <Button type="submit" form={formId} variant="primary" loading={pending}>
-          {editing ? "Save" : "Connect and save"}
+          {editing ? "Save" : "Add machine"}
         </Button>
       </ProviderDialogActions>
     </>

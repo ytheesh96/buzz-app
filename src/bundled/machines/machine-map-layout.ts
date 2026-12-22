@@ -1,18 +1,19 @@
 // Where the Machines map puts its cards and how it draws the lines between
 // them. This computer sits in the middle column; the other machines, then the
-// Add a machine card, fill the left and right columns row by row. Each line
+// Add machine card, fill the left and right columns row by row. Each line
 // leaves the side of This computer, runs out to a vertical lane halfway
 // between the columns, and enters the side of its card, with rounded corners.
 
 export const CARD_WIDTH = 216;
 export const CARD_HEIGHT = 156;
-export const THIS_CARD_HEIGHT = 184;
 const COLUMN_GAP = 144;
 const ROW_GAP = 48;
 const PADDING = 32;
+/** Between lines where they leave This computer. */
+const LINE_GAP = 36;
 /** A map wider than its area shrinks to fit, down to this scale; below it the
- * page shows a plain list instead. */
-const MAP_MIN_SCALE = 0.75;
+ * page shows a plain list instead, before small text gets hard to read. */
+const MAP_MIN_SCALE = 0.9;
 /** The details panel, when it sits beside the map. */
 export const DETAILS_WIDTH = 304;
 
@@ -47,16 +48,14 @@ export function layoutMap(centerId: string, ids: readonly string[]): MapLayout {
   const sideHeight = rows
     ? rows * CARD_HEIGHT + (rows - 1) * ROW_GAP
     : CARD_HEIGHT;
-  const contentHeight = Math.max(sideHeight, THIS_CARD_HEIGHT);
   const columnX = (column: number) =>
     PADDING + column * (CARD_WIDTH + COLUMN_GAP);
-  const top = PADDING + (contentHeight - sideHeight) / 2;
   const center: MapNode = {
     id: centerId,
     x: columnX(1),
-    y: PADDING + (contentHeight - THIS_CARD_HEIGHT) / 2,
+    y: PADDING + (sideHeight - CARD_HEIGHT) / 2,
     width: CARD_WIDTH,
-    height: THIS_CARD_HEIGHT,
+    height: CARD_HEIGHT,
   };
   // With one card it goes on the right, beside This computer.
   const nodes = ids.map((id, index): MapNode => {
@@ -64,7 +63,7 @@ export function layoutMap(centerId: string, ids: readonly string[]): MapLayout {
     return {
       id,
       x: columnX(side === 0 ? 0 : 2),
-      y: top + Math.floor(index / 2) * (CARD_HEIGHT + ROW_GAP),
+      y: PADDING + Math.floor(index / 2) * (CARD_HEIGHT + ROW_GAP),
       width: CARD_WIDTH,
       height: CARD_HEIGHT,
     };
@@ -72,16 +71,29 @@ export function layoutMap(centerId: string, ids: readonly string[]): MapLayout {
   const edges: MapEdge[] = [];
   for (const left of [true, false]) {
     const side = nodes.filter((node) => node.x < center.x === left);
+    // Spread where the lines leave This computer, so they stay apart. A card
+    // level with This computer gets a straight line, and the others move over.
+    const middle = center.y + center.height / 2;
+    const reach = center.height / 2 - 20;
+    const gap = Math.min(LINE_GAP, (2 * reach) / Math.max(1, side.length - 1));
+    const starts = side.map(
+      (_, index) => middle + (index - (side.length - 1) / 2) * gap,
+    );
+    const ends = side.map((node) => node.y + node.height / 2);
+    const level = ends.findIndex((y) => Math.abs(y - middle) < LINE_GAP);
+    const shift =
+      level < 0 ? 0 : (ends[level] as number) - (starts[level] as number);
     side.forEach((node, index) => {
-      // Spread where the lines leave This computer, and their lanes, so
-      // lines to cards above and below don't overlap.
-      const spread = index - (side.length - 1) / 2;
       const startY =
-        center.y + center.height / 2 + clamp(spread * 24, center.height / 3);
+        middle + clamp((starts[index] as number) + shift - middle, reach);
       const startX = left ? center.x : center.x + center.width;
       const endX = left ? node.x + node.width : node.x;
-      const endY = node.y + node.height / 2;
-      const laneX = (startX + endX) / 2 + clamp(spread * 16, 40);
+      const endY = ends[index] as number;
+      // The farther a card is up or down, the nearer to This computer its
+      // line turns, so the lines never cross.
+      const far = Math.abs(index - (level < 0 ? (side.length - 1) / 2 : level));
+      const lane = clamp((far - side.length / 4) * 20, 24);
+      const laneX = (startX + endX) / 2 + (left ? lane : -lane);
       const points: Point[] =
         Math.abs(startY - endY) < 1
           ? [
@@ -95,15 +107,13 @@ export function layoutMap(centerId: string, ids: readonly string[]): MapLayout {
               [endX, endY],
             ];
       const label: Point =
-        Math.abs(startY - endY) < 72
-          ? [laneX, endY]
-          : [laneX, (startY + endY) / 2];
+        points.length === 2 ? [laneX, endY] : [laneX, (startY + endY) / 2];
       edges.push({ id: node.id, points, label });
     });
   }
   return {
     width: columnX(2) + CARD_WIDTH + PADDING,
-    height: contentHeight + 2 * PADDING,
+    height: sideHeight + 2 * PADDING,
     center,
     nodes,
     edges,

@@ -425,6 +425,8 @@ export type PluginSettingsGroupProps = Readonly<{
  */
 export type PluginSettingsGroupExpandProps = Readonly<{
   open: boolean;
+  /** Line the rows up with the row title (default) or with its start. */
+  align?: "title" | "start" | undefined;
   children?: ReactNode;
 }>;
 

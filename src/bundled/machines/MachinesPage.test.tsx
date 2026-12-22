@@ -8,7 +8,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RelayData } from "../../features/relay/service";
-import { MachinesPage } from "./MachinesPage";
+import type {
+  RemoteMachine,
+  RemoteMachineStatus,
+} from "../../features/agents/remote-machines";
+import { MachinesPage, StatusPill } from "./MachinesPage";
 
 const DETAILS_WIDTH = 304;
 const connection = { status: "ready", session: {}, viewer: "ab".repeat(32) };
@@ -66,7 +70,7 @@ afterEach(() => {
 it.each([
   [749, false],
   [989, false],
-  [1054, true],
+  [1204, true],
 ])("settles on one layout in a page %ipx wide", (width, beside) => {
   expect(settle(width)).toEqual(Array(6).fill(beside));
 });
@@ -78,4 +82,26 @@ it("opens the details in place of a map they don't fit beside", () => {
   fireEvent.click(screen.getByRole("button", { name: "All machines" }));
   expect(details()).toBeNull();
   expect(thisComputer()).not.toBeNull();
+});
+
+it("counts machines only once one has answered", () => {
+  const machines = [{ id: "a" }, { id: "b" }] as unknown as RemoteMachine[];
+  const at = (states: Record<string, RemoteMachineStatus["state"]>) =>
+    Object.fromEntries(
+      Object.entries(states).map(([id, state]) => [id, { state }]),
+    ) as Record<string, RemoteMachineStatus>;
+  const view = render(<StatusPill machines={[]} statuses={{}} />);
+  expect(screen.queryByRole("status")).toBeNull();
+  const shows = (states: Parameters<typeof at>[0]) => {
+    view.rerender(<StatusPill machines={machines} statuses={at(states)} />);
+    return screen.getByRole("status").textContent;
+  };
+  expect(shows({})).toBe("Checking…");
+  expect(shows({ a: "online" })).toBe("1 machine online");
+  expect(shows({ a: "online", b: "offline" })).toBe(
+    "1 machine online· 1 offline",
+  );
+  expect(shows({ a: "offline", b: "offline" })).toBe(
+    "0 machines online· 2 offline",
+  );
 });

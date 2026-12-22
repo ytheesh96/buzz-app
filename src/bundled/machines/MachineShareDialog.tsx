@@ -46,11 +46,10 @@ export const DEFAULT_LIMITS: MachineShareLimits = Object.freeze({
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
-/** "Invited · waiting for Anu to accept", "2 agents", … */
-export function personStatus(person: MachineSharePerson, name: string): string {
-  if (person.state === "pending")
-    return `Invited · waiting for ${name} to accept`;
-  if (person.state === "link") return "Invite link · not used yet";
+/** The line under a person's name: "Hasn't accepted yet", "2 agents", … */
+export function personStatus(person: MachineSharePerson): string {
+  if (person.state === "pending") return "Hasn't accepted yet";
+  if (person.state === "link") return "Not used yet";
   return person.agentCount === 1 ? "1 agent" : `${person.agentCount} agents`;
 }
 
@@ -383,7 +382,6 @@ export function MachineShareDialog({
       open
       title={`Invite to ${machine.name}`}
       description="People you add run their own agents here, each in a sandbox with its own desktop. They never see your files or your agents."
-      height="stable"
       bodyLayout="flex"
       footerGap="compact"
       preventClose={busy}
@@ -453,8 +451,8 @@ export function MachineShareDialog({
         )}
         {state?.invitable === false && (
           <p className={`${styles.listNote} text-caption text-subtle`}>
-            This machine has no public guest address (publicGuestUrl in its
-            buzz-host config), so friends can't reach it yet.
+            Friends can't reach this machine yet. It needs a public address,
+            which is set up on the machine itself.
           </p>
         )}
         <div className={`${styles.memberList} buzz-thin-scrollbar`}>
@@ -536,7 +534,7 @@ export function MachineShareDialog({
                     person.pubkey
                       ? profiles.get(person.pubkey)?.picture
                       : undefined,
-                    personStatus(person, label),
+                    personStatus(person),
                     <MenuRoot>
                       <MenuTrigger
                         render={

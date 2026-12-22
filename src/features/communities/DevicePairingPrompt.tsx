@@ -15,7 +15,7 @@ export function PairingDigits({ code }: { code: string }) {
       <span className="sr-only">{code.split("").join(" ")}</span>
       <span
         aria-hidden="true"
-        className="font-mono text-title font-semibold tracking-widest"
+        className="font-mono text-title"
         data-testid="pairing-digits"
       >
         {code.slice(0, 3)} {code.slice(3)}

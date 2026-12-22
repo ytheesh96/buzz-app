@@ -240,6 +240,12 @@
     animation: buzz-settings-row-enter var(--duration-panel-enter)
       var(--easing-enter) both;
   }
+  .buzz-settings-group[data-layout="rows"]
+    .buzz-settings-group-expand[data-align="start"]
+    > .buzz-settings-group-expand-rows
+    > * {
+    margin-inline-start: 0;
+  }
   @keyframes buzz-settings-row-enter {
     from {
       opacity: 0;

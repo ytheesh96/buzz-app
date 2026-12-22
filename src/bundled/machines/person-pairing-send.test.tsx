@@ -279,14 +279,14 @@ it("only the community's owner is offered the picker: other members' apps ignore
   );
   expect(
     await screen.findByText(
-      "Only the community's owner can send a private connection offer.",
+      "Only the community's owner can send a private link offer.",
     ),
   ).toBeTruthy();
   expect(screen.queryByRole("list", { name: "Community members" })).toBeNull();
   expect(calls).toHaveLength(0);
 });
 
-it("Send to a person is its own panel; Add a device stays link or QR only", async () => {
+it("Send to a person is its own panel; Add device stays link or QR only", async () => {
   const { client, calls } = fakeClient();
   const { session } = fakeSession();
   const deps = {

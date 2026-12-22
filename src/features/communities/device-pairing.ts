@@ -7,7 +7,7 @@ import type { InviteLink } from "./invite-link";
 /**
  * Pairing this device with a machine's private link (its buzz-host iroh
  * gateway), from a pairing link the machine's owner made on a device of
- * theirs (Machines → Your devices → Add a device):
+ * theirs (Machines → Your devices → Add device):
  * `buzz://join?relay=…&code=…&iroh=<gateway>&pair=<secret>`.
  *
  * Opening the link dials nothing: the person is asked first. Once they agree,

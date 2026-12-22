@@ -72,10 +72,14 @@ it("shows nothing until an offer arrives", () => {
 it("asks with the fixed wording, focus on Not now", async () => {
   render(<PersonPairingPrompt word="Mac" />);
   await offerFromOwner();
-  expect(await screen.findByText("Keep Buzz connected")).toBeTruthy();
+  expect(
+    await screen.findByText(
+      "Allow a private link from the owner of relay.example?",
+    ),
+  ).toBeTruthy();
   expect(
     screen.getByText(
-      "Alex is moving this community to a more private connection. Allow this Mac to use it?",
+      'Buzz on this Mac will use it to reach the community. The owner\'s profile name is "Alex".',
     ),
   ).toBeTruthy();
   expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
@@ -90,7 +94,7 @@ it("asks with the fixed wording, focus on Not now", async () => {
 it("says PC on Windows and Linux", async () => {
   render(<PersonPairingPrompt word="PC" />);
   await offerFromOwner();
-  expect(await screen.findByText(/Allow this PC to use it\?$/)).toBeTruthy();
+  expect(await screen.findByText(/^Buzz on this PC/)).toBeTruthy();
 });
 
 it("Not now hides it behind a notice that opens it again", async () => {
@@ -100,10 +104,14 @@ it("Not now hides it behind a notice that opens it again", async () => {
   expect(screen.queryByRole("alertdialog")).toBeNull();
   const notice = screen.getByTestId("person-pairing-notice");
   expect(notice.textContent).toContain(
-    "Alex offered this Mac a more private connection.",
+    "For this Mac, from the owner of relay.example.",
   );
   fireEvent.click(screen.getByRole("button", { name: "Review" }));
-  expect(await screen.findByText("Keep Buzz connected")).toBeTruthy();
+  expect(
+    await screen.findByText(
+      "Allow a private link from the owner of relay.example?",
+    ),
+  ).toBeTruthy();
   expect(screen.queryByTestId("person-pairing-notice")).toBeNull();
 });
 
@@ -117,4 +125,39 @@ it("Allow connects and confirms", async () => {
   expect(pair).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(screen.queryByText("Connected")).toBeNull();
+});
+
+it("Dismiss closes the notice", async () => {
+  render(<PersonPairingPrompt word="Mac" />);
+  await offerFromOwner();
+  fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByTestId("person-pairing-notice")).toBeNull();
+  expect(pair).not.toHaveBeenCalled();
+});
+
+it("offers Try again when the machine didn't answer", async () => {
+  pair.mockRejectedValueOnce(new Error("timed out"));
+  render(<PersonPairingPrompt word="Mac" />);
+  await offerFromOwner();
+  await act(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+  });
+  expect(await screen.findByText("Couldn't connect")).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  });
+  expect(await screen.findByText("Connected")).toBeTruthy();
+  expect(pair).toHaveBeenCalledTimes(2);
+});
+
+it("offers only Close when the offer itself is no good", async () => {
+  pair.mockRejectedValueOnce(new Error("used"));
+  render(<PersonPairingPrompt word="Mac" />);
+  await offerFromOwner();
+  await act(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+  });
+  expect(await screen.findByText(/already used this offer/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });

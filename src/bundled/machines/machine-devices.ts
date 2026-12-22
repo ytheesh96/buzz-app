@@ -178,11 +178,11 @@ export function accessSentence(mode: GatewayMode): string {
     case "off":
       return "Anyone with this machine's address can connect.";
     case "not-installed":
-      return "This machine can't be reached privately yet.";
+      return "This machine has no private link yet.";
   }
 }
 
-export type DeviceKind = "phone" | "laptop" | "desktop";
+export type DeviceKind = "phone" | "laptop" | "desktop" | "unknown";
 
 /** A guess from the device's name, for its icon only. */
 export function deviceKind(label: string): DeviceKind {
@@ -190,7 +190,13 @@ export function deviceKind(label: string): DeviceKind {
     return "phone";
   if (/laptop|macbook|notebook|thinkpad|chromebook/i.test(label))
     return "laptop";
-  return "desktop";
+  if (
+    /desktop|computer|workstation|tower|imac|\b(?:mac|pc|linux|windows)\b/i.test(
+      label,
+    )
+  )
+    return "desktop";
+  return "unknown";
 }
 
 /**

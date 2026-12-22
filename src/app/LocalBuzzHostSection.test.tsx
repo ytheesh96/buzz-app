@@ -147,7 +147,7 @@ it("is off by default, shows download progress when turned on, then the running 
     ).getByRole("button", { name: "Turn on" }),
   );
   expect(
-    await screen.findByText("Downloading buzz-host · 50% (25.0 MB of 50.0 MB)"),
+    await screen.findByText("Downloading · 50% (25.0 MB of 50.0 MB)"),
   ).toBeInTheDocument();
   expect(host).toBeChecked();
   expect(host).toHaveAttribute("aria-disabled", "true");
@@ -155,7 +155,7 @@ it("is off by default, shows download progress when turned on, then the running 
   finishUp();
   expect(await screen.findByText("Running · v0.1.0")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
-  expect(screen.getByText(/connect to it directly/)).toBeInTheDocument();
+  expect(screen.getByText(/Over a private link/)).toBeInTheDocument();
   expect(screen.getByText("Install from local folder")).toBeInTheDocument();
 
   // Tailscale is an optional extra, inside Connection details.
@@ -200,7 +200,7 @@ it("shows a deploy.sh install read-only, reachable, with its source commit", asy
       "Running · from source (a62d5dd) · Set up outside Buzz, so Buzz doesn't start or stop it.",
     ),
   ).toBeInTheDocument();
-  expect(screen.getByText(/connect to it directly/)).toBeInTheDocument();
+  expect(screen.getByText(/Over a private link/)).toBeInTheDocument();
   expect(screen.getByText("Ready")).toBeInTheDocument();
   // A running deploy.sh host shows its state, not this profile's switch.
   expect(

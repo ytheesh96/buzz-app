@@ -1,6 +1,6 @@
 // The machine detail view's Your devices section: the devices that may use
 // this machine's private link (its iroh gateway), with rename, remove and
-// Add a device (pairing by link / QR code, MachinePairing.tsx). Owner only;
+// Add device (pairing by link / QR code, MachinePairing.tsx). Owner only;
 // state and wire calls live in machine-devices.ts. Devices that knock without
 // being added are only in the gateway's journal, not here.
 import {
@@ -25,6 +25,7 @@ import {
   CheckIcon,
   CopyIcon,
   DeviceMobileIcon,
+  DevicesIcon,
   DotsThreeIcon,
   LaptopIcon,
   MonitorIcon,
@@ -32,6 +33,8 @@ import {
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { useProfiles } from "../agents/AgentShareAccess";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
@@ -102,9 +105,10 @@ const KIND_ICONS = {
   phone: DeviceMobileIcon,
   laptop: LaptopIcon,
   desktop: MonitorIcon,
+  unknown: DevicesIcon,
 };
 
-/** A laptop, phone or desktop icon, guessed from the device's name. */
+/** An icon guessed from the device's name; a neutral one when it says nothing. */
 function DeviceIcon({ label }: { label: string }) {
   const Icon = KIND_ICONS[deviceKind(label)];
   return (
@@ -114,12 +118,11 @@ function DeviceIcon({ label }: { label: string }) {
   );
 }
 
-/** Icon, bold name and a grey second line; `end` sits on the right. */
+/** Icon, name and a grey second line; `end` sits on the right. */
 function DeviceLine({
   icon,
   name,
   muted = false,
-  wrap = false,
   thisDevice = false,
   detail,
   end,
@@ -127,8 +130,6 @@ function DeviceLine({
   icon: ReactNode;
   name: string;
   muted?: boolean;
-  /** Wrap a long name instead of cutting it off. */
-  wrap?: boolean;
   thisDevice?: boolean;
   detail?: ReactNode;
   end?: ReactNode;
@@ -139,17 +140,13 @@ function DeviceLine({
       <span className="grid min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1">
           <span
-            className={`min-w-0 text-body-sm ${wrap ? "" : "truncate"} ${muted ? "text-subtle" : "font-semibold"}`}
+            className={`min-w-0 truncate ${muted ? "text-body-sm text-subtle" : "text-label-sm"}`}
             title={name}
           >
             {name}
           </span>
           {/* Computed here from this app's own key, never from the host. */}
-          {thisDevice && (
-            <span className={`${styles.tag} text-caption font-medium`}>
-              This device
-            </span>
-          )}
+          {thisDevice && <Badge>This device</Badge>}
         </span>
         {detail && (
           <span className="min-w-0 truncate text-caption text-subtle">
@@ -234,10 +231,12 @@ function NameForm({
 function ApprovedRow({
   device,
   thisDevice,
+  mine,
   actions,
 }: {
   device: ApprovedDevice;
   thisDevice: boolean;
+  mine: boolean;
   actions: DeviceActions | undefined;
 }) {
   const [mode, setMode] = useState<"idle" | "rename" | "remove">("idle");
@@ -245,6 +244,10 @@ function ApprovedRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const name = device.label || "Unnamed device";
+  const closeRemove = () => {
+    setMode("idle");
+    setError(undefined);
+  };
   const menu = (
     <MenuRoot>
       <MenuTrigger
@@ -281,13 +284,13 @@ function ApprovedRow({
         thisDevice={thisDevice}
         detail={
           device.lastSeen
-            ? `used ${relativeTimestamp(device.lastSeen)}`
-            : "not used yet"
+            ? `Used ${relativeTimestamp(device.lastSeen)}`
+            : "Not used yet"
         }
-        end={mode === "idle" && menu}
+        end={mode !== "rename" && menu}
       />
       {showCode && (
-        <span className="pl-9">
+        <span className="pl-10">
           <DeviceCode code={device.code} nodeId={device.nodeId} />
         </span>
       )}
@@ -301,36 +304,45 @@ function ApprovedRow({
         />
       )}
       {actions && mode === "remove" && (
-        <div className="grid gap-1">
-          <p className="m-0 text-caption">
-            {`Remove ${name}? It won't be able to connect anymore${thisDevice ? ", including this device" : ""}. Its owner stays in the community.`}
-          </p>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="destructive"
-              loading={busy}
-              onClick={() => {
-                setBusy(true);
-                setError(undefined);
-                actions.remove(device.nodeId).catch((e) => {
-                  setBusy(false);
-                  setError(errorText(e));
-                });
-              }}
-            >
-              Remove
-            </Button>
-            <Button size="sm" variant="subtle" onClick={() => setMode("idle")}>
-              Cancel
-            </Button>
-          </div>
+        <AlertDialog
+          title={`Remove ${name}?`}
+          description={`${thisDevice ? "This is the device you're using now. " : ""}It won't be able to connect anymore.${mine ? "" : " Its owner stays in the community."}`}
+          pending={busy}
+          onClose={closeRemove}
+          actions={
+            <>
+              <Button disabled={busy} onClick={closeRemove}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                loading={busy}
+                onClick={() => {
+                  setBusy(true);
+                  setError(undefined);
+                  actions.remove(device.nodeId).then(
+                    () => {
+                      setBusy(false);
+                      setMode("idle");
+                    },
+                    (e) => {
+                      setBusy(false);
+                      setError(errorText(e));
+                    },
+                  );
+                }}
+              >
+                Remove
+              </Button>
+            </>
+          }
+        >
           {error && (
-            <p role="alert" className="m-0 text-caption text-danger">
+            <p role="alert" className="m-0 text-body-sm text-danger">
               {error}
             </p>
           )}
-        </div>
+        </AlertDialog>
       )}
     </li>
   );
@@ -360,8 +372,8 @@ function ThisDevice({
           actions &&
           !open && (
             <Button
-              size="caption"
-              variant="link"
+              size="sm"
+              variant="subtle"
               aria-label="Add this device…"
               onClick={() => setOpen(true)}
             >
@@ -442,7 +454,7 @@ export function personTargetOf(
   return { session: retained.session, community: communityOrigin, viewer };
 }
 
-/** An offer sent to a person: "Waiting for Alex to accept" and a Cancel link. */
+/** An offer sent to a person, under their name: "Invited" and Cancel. */
 function PersonRow({
   row,
   name,
@@ -461,18 +473,16 @@ function PersonRow({
       data-testid="person-pairing-row"
     >
       <DeviceLine
-        icon={<DeviceIcon label="phone" />}
-        name={
-          open ? `Waiting for ${name} to accept` : personPairingLine(row, name)
-        }
+        icon={<DeviceIcon label="" />}
+        name={open ? "Invited" : "Not connected"}
         muted
-        wrap
+        detail={open ? "Hasn't accepted yet" : personPairingLine(row, name)}
         end={
           open &&
           onCancel && (
             <Button
-              size="caption"
-              variant="link"
+              size="sm"
+              variant="subtle"
               loading={busy}
               aria-label={`Cancel the offer to ${name}`}
               onClick={() => {
@@ -559,7 +569,7 @@ export function MachineDevices({
   online: boolean;
   /** The host advertises `capabilities.gatewayDevices` (owner, recent buzz-host). */
   supported: boolean;
-  /** The host advertises `capabilities.gatewayPairing`: Add a device. */
+  /** The host advertises `capabilities.gatewayPairing`: Add device. */
   pairing?: boolean;
   /** The host advertises `capabilities.gatewayPersonPairing`: Send to a person. */
   personPairing?: boolean;
@@ -648,7 +658,7 @@ export function MachineDevices({
           {...(online && error ? { title: error } : {})}
         >
           {!online || !error
-            ? "Can't reach this machine; showing the last list."
+            ? "Showing the last list."
             : `Couldn't refresh: ${readFailure(error, machineName)} Showing the last list.`}
         </p>
       )}
@@ -659,7 +669,7 @@ export function MachineDevices({
         >
           {pairing
             ? "No devices yet. Devices show up here when people open your invites."
-            : "No devices yet. Update buzz-host on this machine to pair devices with a QR code."}
+            : "No devices yet. Update this machine to pair devices with a QR code."}
         </p>
       )}
       {groups.map((group) => {
@@ -674,6 +684,7 @@ export function MachineDevices({
                 key={device.nodeId}
                 device={device}
                 thisDevice={device.nodeId === thisNodeId}
+                mine={mine}
                 actions={live}
               />
             ))}
@@ -693,7 +704,7 @@ export function MachineDevices({
           ));
         if (mine)
           return (
-            <DeviceGroup key="" heading="You" label="Your devices">
+            <DeviceGroup key="" heading="Your own" label="Your devices">
               {items}
             </DeviceGroup>
           );
@@ -753,27 +764,24 @@ export function MachineDevices({
       )}
       {/* Devices arrive with invites; this is for the owner's own new computers. */}
       {canPair && !adding && !sending && (
-        <div className="-ml-1 mt-1 flex flex-wrap items-center gap-x-1 text-caption text-subtle">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button
-            size="inline"
-            variant="link"
-            aria-label="Add a device…"
+            size="sm"
+            variant="subtle"
+            aria-label="Add device…"
             onClick={() => setAdding(true)}
           >
-            Add a device
+            Add device
           </Button>
           {sendsToPeople && (
-            <>
-              <span aria-hidden="true">·</span>
-              <Button
-                size="inline"
-                variant="link"
-                aria-label="Send to a person…"
-                onClick={() => setSending(true)}
-              >
-                Send to a person
-              </Button>
-            </>
+            <Button
+              size="sm"
+              variant="subtle"
+              aria-label="Send to a person…"
+              onClick={() => setSending(true)}
+            >
+              Send to a person
+            </Button>
           )}
         </div>
       )}

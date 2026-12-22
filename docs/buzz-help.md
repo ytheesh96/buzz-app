@@ -545,13 +545,13 @@ if that desktop app is up and running.
     agent, with a switch that turns orchestration on (restarting the agent)
     and its worker tasks.
   - **Your devices** (Machines → a machine running the private link) lists
-    the devices that may use it, with rename and remove. **Add a device**
+    the devices that may use it, with rename and remove. **Add device**
     shows a QR code and a link that work once for 10 minutes (the link also
     invites the device to the community; closing or cancelling withdraws
     both): open it on the new device and choose **Pair**, check both screens
     show the same 6 digits, name the device and choose **Codes match**. The
     new device joins the community and uses the private link right away.
-    Add a device is for your own new devices. Other people rarely need
+    Add device is for your own new devices. Other people rarely need
     anything from you here: an invite link you make in **Community
     settings** also pairs the device of whoever joins with it (when a
     machine of yours runs the community's private link): right after they
@@ -560,11 +560,12 @@ if that desktop app is up and running.
     revoking the invite cancels it (if your machine can't be reached then,
     Buzz says so and keeps trying while it's open). For
     someone already in the community, **Send to a person** picks the member:
-    they get a **Keep Buzz connected** popup in Buzz and choose **Allow** (no
+    they get a popup in Buzz asking to allow a private link from the
+    community's owner and choose **Allow** (no
     link or digits; their device proves it's theirs with their key). The
-    offer lasts 24 hours, shows as "Waiting for <name>…" with **Cancel**
+    offer lasts 24 hours, shows as **Invited** under their name with **Cancel**
     until then, and **Not now** keeps a small notice on their side until it
-    expires.
+    expires or they dismiss it.
   - With a machine connected, the **Files** button in a conversation opens a
     tab beside its threads to browse and preview the machine's files. **Add
     folder…** and **Worktree location** offer **Browse
