@@ -1,0 +1,13 @@
+/* A row draws nothing while it has nothing to say, so the heading is first
+   exactly when no row shows. */
+.activity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+}
+.activity > h3 {
+  margin-block-end: calc(var(--space-3) - var(--space-6));
+}
+.activity > h3:first-child {
+  display: none;
+}

@@ -13,6 +13,7 @@ import { createClient } from "./client.js";
 import { createBuzzPrimitives, ui } from "./ui.js";
 import { createComposer } from "./composer.js";
 import { createActivity } from "./activity.js";
+import { createAbilities } from "./abilities.js";
 import { createAttention } from "./attention.js";
 import { isSelfHostedAgent } from "./config.js";
 import { createType } from "./type.js";
@@ -67,7 +68,7 @@ export function apply(ctx) {
 
   const { invalidateCatalog, hostedModels, hostedSessions, savePick } =
     createComposer({ client, ctx });
-  const { ActivityTab } = createActivity({ React, ctx });
+  const { ActivityTab } = createActivity({ React, ctx, client });
   const { InviteOverlay, InviteMessageCard, matchesInviteMessage } =
     createInviteFeature({
       React,
@@ -89,6 +90,7 @@ export function apply(ctx) {
     uiKit,
     invalidateCatalog,
     ActivityTab,
+    Abilities: createAbilities({ React, client }).Abilities,
     shareAccess,
     onShared,
     machineSharing,

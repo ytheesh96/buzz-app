@@ -9,15 +9,18 @@
 // removed when the service goes away.
 
 import { agentListFromClient } from "./agent-list.js";
+import { createPanelRows } from "./panel-rows.js";
 
 export const CLIENT_SERVICE = "buzzHostClient";
 
 /**
  * Members consumers may use. `close` is deliberately absent. `agents` is the
- * shared list of every machine's agents (agent-list.js).
+ * shared list of every machine's agents (agent-list.js); `panelRows` takes the
+ * rows consumers add to an agent's tabs (panel-rows.js).
  */
 export const CLIENT_FACADE_METHODS = Object.freeze([
   "agents",
+  "panelRows",
   "call",
   "snapshot",
   "sessionFor",
@@ -71,6 +74,7 @@ export function createClientService(client) {
       snapshot: () => list.snapshot(),
       subscribe: (listener, options) => list.subscribe(listener, options),
     }),
+    panelRows: createPanelRows(),
     call,
     snapshot: () => client.snapshot(),
     sessionFor: (machineId) => client.sessionFor(machineId),
