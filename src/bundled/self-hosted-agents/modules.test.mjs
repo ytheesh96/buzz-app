@@ -941,6 +941,12 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
   const ReviewViewer = () => null;
   const session = {
     viewer,
+    agentActivity: {
+      subscribe: () => () => {},
+      snapshot: () => ({
+        turns: [{ agent: pk, turnId: "turn", state: "working" }],
+      }),
+    },
     channels: {
       list: () => ({
         channels: [
@@ -987,7 +993,7 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
 
   // From a turn in a thread: the pane is that thread, with Stop.
   desktop.openDesktop(pk.toUpperCase(), {
-    turn: { channelId: "chan", threadRootId: "root" },
+    turn: { channelId: "chan", threadRootId: "root", turnId: "turn" },
   });
   let shown = render();
   assert.equal(shown.type, ReviewViewer);
@@ -996,24 +1002,23 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
     [chat.type, chat.props.channelId, chat.props.threadRootId],
     [Chat, "chan", "root"],
   );
-  const stopTurn = findElement(
-    shown.props.actions,
-    (n) => n.props?.["aria-label"] === "Stop the agent's turn",
-  );
+  // Each menu item is named for what it stops: a bare "Stop" beside "Take
+  // over" read as stopping the desktop.
+  const menuItem = (label) =>
+    findElement(
+      shown.props.actions,
+      (n) =>
+        n.props?.onClick && findElement(n, (row) => row.props?.label === label),
+    );
+  const stopTurn = menuItem("Stop turn");
   assert.ok(stopTurn);
-  // Named for what it stops: a bare "Stop" beside "Take over" read as
-  // stopping the desktop.
-  assert.deepEqual(stopTurn.props.children, ["Stop turn"]);
   await stopTurn.props.onClick();
   assert.deepEqual(calls.at(-1), [
     "interrupt",
     { pubkey: pk, channelId: "chan", threadRootId: "root" },
   ]);
-  const stopDesktop = findElement(
-    shown.props.actions,
-    (n) => n.props?.["aria-label"] === "Stop the desktop",
-  );
-  assert.deepEqual(stopDesktop.props.children, ["Stop desktop"]);
+  const stopDesktop = menuItem("Stop desktop");
+  assert.ok(stopDesktop);
   await stopDesktop.props.onClick();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls.at(-1), ["desktop.stop", { pubkey: pk }]);
@@ -1030,21 +1035,10 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
   // Stop turn, but Stop desktop.
   desktop.openDesktop(pk);
   shown = render();
-  assert.ok(
-    findElement(
-      shown.props.actions,
-      (n) => n.props?.["aria-label"] === "Stop the desktop",
-    ),
-  );
+  assert.ok(menuItem("Stop desktop"));
   assert.equal(paneContent(shown.props.aside).props.channelId, "dm");
   assert.equal(paneContent(shown.props.aside).props.threadRootId, undefined);
-  assert.equal(
-    findElement(
-      shown.props.actions,
-      (n) => n.props?.["aria-label"] === "Stop the agent's turn",
-    ),
-    undefined,
-  );
+  assert.equal(menuItem("Stop turn"), undefined);
 
   desktop.closeDesktop();
   assert.equal(desktop.DesktopPopupHost(), null);

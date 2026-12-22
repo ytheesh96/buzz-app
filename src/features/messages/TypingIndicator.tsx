@@ -736,7 +736,9 @@ export const TypingIndicator = memo(function TypingIndicator({
         onClick={() => void stop(control, name(pubkey))}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        {stopping && !inline ? "Stopping…" : "Stop"}
+        <span data-stop-label="">
+          {stopping && !inline ? "Stopping…" : "Stop"}
+        </span>
       </Button>
     );
   };
@@ -1060,7 +1062,7 @@ function AgentChooser({
     >
       <div
         ref={controls}
-        className={`${messageStyles.activityBubbleControls} ${inline ? styles.inlineControls : ""}`}
+        className={messageStyles.activityBubbleControls}
         data-stopping={inline?.stopping || undefined}
       >
         <PopoverTrigger
@@ -1110,19 +1112,14 @@ function AgentChooser({
                 popup.current?.focus();
               }}
             >
-              {inline ? (
-                <span className={styles.inlineContent}>{content}</span>
-              ) : (
-                content
-              )}
+              {content}
             </button>
           }
         />
         {inline && (
           <span
             ref={restoreFocusOnRemoval}
-            className={styles.inlineStop}
-            data-stopping={inline.stopping || undefined}
+            className={messageStyles.activityBubbleStop}
             data-focus-handoff-skip
           >
             {inline.stop}

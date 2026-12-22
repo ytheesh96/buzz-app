@@ -4973,6 +4973,23 @@ html[data-keyboard-navigation] .activityExpansion {
   align-self: stretch;
 }
 
+.activityBubbleControls:has(> .activityBubbleStop) > .activityBubbleTrigger {
+  padding-inline-end: var(--space-2);
+}
+
+/* One agent's Stop, always shown after its step, on the step's line. */
+.activityBubbleStop {
+  display: flex;
+  flex-shrink: 0;
+  padding-inline-end: var(--space-1);
+}
+/* A narrow pane keeps the room for the step: Stop is its icon alone. */
+@container messages (max-width: 22.5rem) {
+  .activityBubbleStop [data-stop-label] {
+    display: none;
+  }
+}
+
 /* Activity interactions paint their shared bubble, never a second pill inside it. */
 .message[data-agent-response-preview] .audienceLine:hover {
   background: none;

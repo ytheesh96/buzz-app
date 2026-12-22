@@ -619,14 +619,22 @@ it("shows local receipt and failure without requiring an ACP transcript, and ope
     );
     expect(bubble).toHaveTextContent("Reading notes.txt");
     expect(bubble.querySelector('[data-state="working"]')).not.toBeNull();
-    act(() => work.finish({ ok: false, error: "Provider unavailable" }));
-    expect(screen.getByText("Couldn’t finish")).toBeInTheDocument();
+    act(() =>
+      work.finish({
+        ok: false,
+        error: "Error: Provider unavailable: retry after 60s",
+      }),
+    );
+    // The bubble names the reason; its details follow in the open history.
+    expect(screen.getByText("Couldn’t finish").parentElement).toHaveTextContent(
+      /^Couldn’t finish: Provider unavailable$/,
+    );
     const details = screen.getByRole("button", {
       name: /(?:View agent activity|Show activity history|Collapse activity history): Blossom/,
     });
     expect(details.querySelector("[data-state]")).toBeNull();
     fireEvent.click(details);
-    expect(screen.getByText("Provider unavailable")).toBeInTheDocument();
+    expect(screen.getByText(/retry after 60s/)).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "View activity for Blossom" }),
     );
@@ -638,6 +646,52 @@ it("shows local receipt and failure without requiring an ACP transcript, and ope
     f.dispose();
   }
 });
+
+it.each([
+  [
+    "Claude isn't signed in: run `claude auth login`",
+    "Couldn’t finish: Claude isn't signed in",
+    "Claude isn't signed in: run `claude auth login`",
+  ],
+  [
+    "API Error: 401 bad key. Please run /login",
+    "Couldn’t finish: 401 bad key",
+    "401 bad key. Please run /login",
+  ],
+  // The reason is plain, but what follows names a file.
+  ["Disk full: /srv/work/notes.db", "Couldn’t finish: Disk full", null],
+  ["spawn /home/alex/.local/bin/claude ENOENT", "Couldn’t finish", null],
+  ["spawn C:\\Users\\alex\\claude.exe ENOENT", "Couldn’t finish", null],
+  ["connect ECONNREFUSED 192.0.2.7:8080", "Couldn’t finish", null],
+  ["getaddrinfo ENOTFOUND api.example.org", "Couldn’t finish", null],
+  ["Could not finish this request", "Couldn’t finish", null],
+])(
+  "a failure's bubble says %j without private details",
+  (error, text, hover) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const view = render(<ActivityAccessory {...f.props} />);
+    try {
+      act(() =>
+        local
+          .begin({
+            scope: "test",
+            channelId: "c",
+            threadRootId: root,
+            messageId: root,
+            agent: A,
+          })
+          .finish({ ok: false, error }),
+      );
+      const failure = screen.getByText("Couldn’t finish").parentElement;
+      expect(failure?.textContent).toBe(text);
+      expect(failure?.getAttribute("title") ?? null).toBe(hover);
+    } finally {
+      view.unmount();
+      f.dispose();
+    }
+  },
+);
 
 it("dismisses only that agent's error on this message, without changing other work", () => {
   const local = createLocalAgentActivity();
@@ -1296,17 +1350,22 @@ it("keeps a failure on its channel request while its thread has no replies", () 
 it("shows a threaded turn's live step in its channel request's thread summary", () => {
   const f = fixture();
   const { threadRootId: _, ...channel } = f.props;
+  let shown: readonly string[] | undefined;
   const view = render(
     <>
       <ActivityAccessory {...channel} messageLayout="timeline" />
       <ThreadStepSummary
         {...channel}
-        renderMessageSummary={(activity) => (
-          <button type="button">
-            {activity ? `View thread: ${activity.label}` : "View thread"}
-            {activity?.content}
-          </button>
-        )}
+        message={{ ...channel.message, participants: [viewer, B] }}
+        renderMessageSummary={(activity) => {
+          shown = activity?.participants;
+          return (
+            <button type="button">
+              {activity ? `View thread: ${activity.label}` : "View thread"}
+              {activity?.content}
+            </button>
+          );
+        }}
       />
     </>,
   );
@@ -1333,6 +1392,27 @@ it("shows a threaded turn's live step in its channel request's thread summary", 
         name: /^View thread: Blossom, Read file · Running/,
       }),
     ).toHaveTextContent("Read file · Running · file.ts");
+    // A step the agent describes shows that description instead.
+    f.send(A, "own", 3, "acp_read", {
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "bash",
+          title: "Bash",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: { command: "npm test" },
+          _meta: { buzz: { description: "Run the focused tests" } },
+        },
+      },
+    });
+    const described = screen.getByRole("button", {
+      name: "View thread: Blossom, Run the focused tests",
+    });
+    expect(described).not.toHaveTextContent("Bash");
+    // Only the working agent's picture stands beside its step.
+    expect(shown).toEqual([A, viewer]);
     expect(
       screen.queryByLabelText("Agent activity on this message"),
     ).toBeNull();
@@ -1344,7 +1424,7 @@ it("shows a threaded turn's live step in its channel request's thread summary", 
     expect(
       screen.getByRole("button", { name: /^View thread:/ }),
     ).not.toHaveAccessibleName(/Bubbles/);
-    f.send(A, "own", 3, "turn_completed");
+    f.send(A, "own", 4, "turn_completed");
     expect(
       screen.getByRole("button", { name: "View thread" }),
     ).toBeInTheDocument();

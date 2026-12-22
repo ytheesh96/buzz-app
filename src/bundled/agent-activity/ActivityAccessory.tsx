@@ -56,6 +56,10 @@ import {
   PopoverTrigger,
   PopoverPopup,
 } from "../../shared/design-system/ui/Popover";
+import {
+  compactDescription,
+  withoutControls,
+} from "../../features/agents/current-activity";
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
@@ -643,6 +647,41 @@ function currentStepText(
     : undefined;
 }
 
+/** A file path, or an address: a URL, an email, an IP, a host name or port.
+ * A lone `/login` is a command, not a path. */
+const PRIVATE_DETAIL = new RegExp(
+  [
+    /[\\/][\w.-]+[\\/]\S/,
+    /(?:^|\W)(?:~|\.{1,2}|[a-z]:)[\\/]\S/,
+    /\w:\/\/|\S@\S/,
+    /\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[\da-f]{0,4}:){2}[\da-f]{0,4}/,
+    /\blocalhost\b|\b[a-z][\w-]*:\d{2,5}\b/,
+    /\b[\w-]+\.(?!(?:js|json|txt)\b)[a-z]{2,}\b/,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "i",
+);
+
+/** What a failure's reason says in words, for text that shows without a click:
+ * `short` is its first clause, `full` all of it. Each is empty when it would
+ * show a path, an address or data, or only repeat that it couldn't finish. */
+function failureReason(reason: string | undefined) {
+  const words = (reason ?? "").replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "");
+  const plain = (text: string) =>
+    /^\s*[{[<]/.test(text) ||
+    /^\s*could(?: not|n[’']t) finish\b/i.test(text) ||
+    PRIVATE_DETAIL.test(text)
+      ? ""
+      : text;
+  return {
+    short: compactDescription(
+      plain(words.split(/[:;.!?](?:\s|$)|\n/, 1)[0] ?? ""),
+    ),
+    full: withoutControls(plain(words)),
+  };
+}
+
 type Entry = {
   agent: string;
   name: string;
@@ -922,6 +961,7 @@ function ActivityBubble({
       }))}
     />
   );
+  const failure = failureReason(failedEntries[0]?.reason);
   const content = (
     <span className={styles.summaryGroups}>
       {otherEntries.length > 0 && (
@@ -953,8 +993,18 @@ function ActivityBubble({
             failedEntries.filter((entry) => entry.agent !== entries[0]?.agent),
           )}
           <WarningCircleIcon size={12} aria-hidden="true" />
-          <span>
-            {failedCount === 1 ? "Couldn’t finish" : `${failedCount} failed`}
+          <span
+            className={styles.failureText}
+            title={(failedCount === 1 && failure.full) || undefined}
+          >
+            {failedCount > 1 ? (
+              `${failedCount} failed`
+            ) : (
+              <>
+                <span>Couldn’t finish</span>
+                {failure.short && `: ${failure.short}`}
+              </>
+            )}
           </span>
         </span>
       )}
@@ -984,7 +1034,7 @@ function ActivityBubble({
         }}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        <span>Stop</span>
+        <span data-stop-label="">Stop</span>
       </Button>
     );
   };
@@ -1144,7 +1194,7 @@ function ActivityBubble({
     >
       <div
         ref={controlsRoot}
-        className={`${messageStyles.activityBubbleControls} ${singleControl ? styles.overlayControls : ""}`}
+        className={messageStyles.activityBubbleControls}
         data-activity-controls=""
       >
         <PopoverTrigger
@@ -1174,15 +1224,11 @@ function ActivityBubble({
               className={messageStyles.activityBubbleTrigger}
               data-activity-summary=""
               aria-label={activityLabel}
+              // The bubble cuts a long step to one line.
+              title={single && !singleStopping ? stepText : undefined}
             >
-              {singleControl ? (
-                <span className={styles.overlayContent}>
-                  {singleStopping ? (
-                    <ShimmerText active>Stopping…</ShimmerText>
-                  ) : (
-                    content
-                  )}
-                </span>
+              {singleStopping ? (
+                <ShimmerText active>Stopping…</ShimmerText>
               ) : (
                 content
               )}
@@ -1192,8 +1238,7 @@ function ActivityBubble({
         {single && singleControl && (
           <span
             ref={restoreFocusOnRemoval}
-            className={styles.inlineStop}
-            data-stopping={singleStopping || undefined}
+            className={messageStyles.activityBubbleStop}
             data-focus-handoff-skip
           >
             {stopAction(single)}
@@ -1290,7 +1335,14 @@ export function ThreadStepSummary(props: ComposerAccessoryProps) {
   };
   const primary = steps.find((step) => step.text) ?? steps[0];
   return renderMessageSummary({
-    participants: steps.map((step) => step.agent),
+    // Beside the working agent, the thread's people step aside: two lone
+    // letters read as the same one twice.
+    participants: [
+      ...steps.map((step) => step.agent),
+      ...(message?.participants ?? []).filter(
+        (id) => !profiles.get(id)?.isAgent,
+      ),
+    ],
     label: steps
       .map(
         (step) =>
@@ -1303,6 +1355,7 @@ export function ThreadStepSummary(props: ComposerAccessoryProps) {
         className={`${styles.threadStep} buzz-arrive`}
         data-thread-step=""
         aria-hidden="true"
+        title={primary?.text}
       >
         <AvatarStack
           size="mini"

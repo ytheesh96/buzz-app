@@ -244,3 +244,17 @@
     transition: min-width var(--duration-fast) var(--ease-state);
   }
 }
+
+/* This fork always shows Stop beside the step (.activityBubbleStop in
+   Messages.module.css), so the rules above for an overlaid Stop
+   (.overlayControls, .overlayContent, .inlineStop) are unused; they stay as
+   upstream wrote them. */
+.failureText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.failure > svg {
+  flex-shrink: 0;
+}

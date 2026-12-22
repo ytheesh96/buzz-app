@@ -67,6 +67,75 @@ it("prefers the latest tool over later prose, including folded completions and f
   );
   expect(currentActivity(records, turns)?.title).toBe("Read file · Failed");
 });
+it("shows a step's own description, cleaned up, in place of its tool", () => {
+  const turns = [{ turnId: "t", state: "working" }];
+  const bash = {
+    ...tool,
+    title: "Bash",
+    kind: "execute",
+    rawInput: { command: "npm test" },
+    _meta: { buzz: { description: " Run focused\u202e tests\n" } },
+  };
+  const records = [frame("1", "t", bash)];
+  expect(currentActivity(records, turns)).toEqual({
+    title: "Run focused tests",
+    detail: "",
+  });
+  records.push(
+    frame("2", "t", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+    }),
+  );
+  expect(currentActivity(records, turns)?.title).toBe(
+    "Run focused tests · Failed",
+  );
+});
+it("says a step waits for permission until it is answered", () => {
+  const turns = [{ turnId: "t", state: "working" }];
+  const ask = (
+    id: string,
+    payload: object,
+    kind: "acp_read" | "acp_write" = "acp_read",
+  ): ActivityRecord => {
+    const record = frame(id, "t", {});
+    return {
+      ...record,
+      kind,
+      plaintext: JSON.stringify({
+        kind,
+        channelId: "c",
+        turnId: "t",
+        payload: { id: 7, ...payload },
+      }),
+    };
+  };
+  const records = [
+    frame("1", "t", {
+      ...tool,
+      title: "Bash",
+      kind: "execute",
+      _meta: { buzz: { description: "Run focused tests" } },
+    }),
+    ask("2", {
+      method: "session/request_permission",
+      params: {
+        toolCall: { toolCallId: "t" },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }],
+      },
+    }),
+  ];
+  expect(currentActivity(records, turns)?.title).toBe("Waiting for permission");
+  records.push(
+    ask(
+      "3",
+      { result: { outcome: { outcome: "selected", optionId: "yes" } } },
+      "acp_write",
+    ),
+  );
+  expect(currentActivity(records, turns)?.title).toBe("Run focused tests");
+});
 it("bounds long preview text without rendering it as markup", () => {
   const result = currentActivity(
     [
