@@ -81,7 +81,9 @@ pub(crate) async fn mini_app_room() -> bool {
     return std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|found| {
-            let line = found.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+            let line = found
+                .lines()
+                .find_map(|l| l.strip_prefix("MemAvailable:"))?;
             line.trim().trim_end_matches(" kB").parse::<u64>().ok()
         })
         .is_some_and(|free| free >= SPARE_KB);

@@ -11,7 +11,7 @@ Runs small interactive pages that agents and teammates post in messages, such as
 
 A mini app also ends when its message is deleted or edited, you leave the channel, you turn this plugin off or Buzz closes. One runs at a time, with at most 768 MB of memory and one processor core.
 
-An app that started by itself makes room for the next one once it is out of view, keeps its last picture, and starts again when you come back. One that you clicked, typed or scrolled in, or that is in a window, keeps running until you stop it or run another, and until then other apps show **Run**. They also do when the computer has less than 1 GB of memory to spare. After **Stop**, closing its window or a crash, an app starts again only with **Run**.
+An app that started by itself makes room for the next one once it is out of view, keeps its last picture, and starts again when you come back. One that you clicked or typed in, or that is in a window, keeps running until you stop it or run another, and until then other apps show **Run**. They also do when the computer has less than 1 GB of memory to spare. After **Stop**, closing its window or a crash, an app starts again only with **Run**.
 
 Press Shift+Escape to move the keyboard out of an app.
 

@@ -304,8 +304,9 @@ function grow(own: Run, wanted: number) {
   else set();
 }
 
-/** Lines that say the reader used it. Pointing at it isn't yet. */
-const USED = /^(button \d+ 1|key \d+ 1|text |paste |wheel )/;
+/** Lines that say the reader used it. Pointing at it isn't yet, nor is the
+ * wheel: scrolling the list turns it over every app on the way. */
+const USED = /^(button \d+ 1|key \d+ 1|text |paste )/;
 /** Lines that only a view the reader sees or uses says. */
 const HERE = /^(show$|move |focus)/;
 
