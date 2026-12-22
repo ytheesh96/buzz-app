@@ -146,7 +146,9 @@ impl Inline {
         }
         let mut state = lock(&self.state);
         match word {
-            "go" => state.due = true,
+            // The page an app has just moved to asks while the picture that the
+            // page before asked for is on its way. It gets that one.
+            "go" if std::mem::replace(&mut state.due, true) => return,
             "copy" => state.copy = Some(Instant::now()),
             _ => {}
         }
@@ -320,6 +322,23 @@ mod tests {
                 hears(&inline, format!("{bad}\n").as_bytes()).1.is_empty(),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn two_pages_asking_at_once_get_one_picture() {
+        let inline = Inline::new(Size {
+            w: 640,
+            h: 480,
+            scale: 1,
+        })
+        .unwrap();
+        let picture = b"frame 640 480 0 0 640 480\n";
+        for _ in 0..2 {
+            inline.order("go");
+            inline.order("go");
+            assert_eq!(lock(&inline.state).waiting.drain(..).count(), 1);
+            assert_eq!(hears(&inline, picture).1.len(), 1);
         }
     }
 

@@ -512,7 +512,9 @@ impl Screen {
                 self.wanted = false;
                 super::host::say(&format!("frame {w} {h} {x} {y} {dw} {dh}"));
             }
-        } else if std::mem::replace(&mut self.ahead, true) {
+        } else if !self.wanted && std::mem::replace(&mut self.ahead, true) {
+            // Never while Buzz waits for a picture: an app that has redrawn
+            // without a change would then wait for Buzz, and Buzz for it.
             return;
         }
         for layer in &layers {
