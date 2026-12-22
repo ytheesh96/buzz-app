@@ -685,6 +685,48 @@ it.each([
     "Couldn’t finish: permission denied",
     null,
   ],
+  // What people can do about it stays, wherever it names a command.
+  ...[
+    "Context limit reached · run /compact or /clear to continue",
+    "Use /compact to free space",
+    "Pick another with /model, or start over (/new)",
+    'MCP server "github" failed to start',
+    "Failed to connect to MCP server github",
+    "Unable to connect to API (ConnectionRefused)",
+    "Could not connect to the server",
+    "Bearer token expired",
+  ].map((said): [string, string, string] => [
+    said,
+    `Couldn’t finish: ${said}`,
+    said,
+  ]),
+  [
+    "Out of space: use /clear.",
+    "Couldn’t finish: Out of space",
+    "Out of space: use /clear.",
+  ],
+  ["cannot open /new/plans.txt", "Couldn’t finish", null],
+  ["cannot open /clear.txt", "Couldn’t finish", null],
+  // The whole key goes, its parts after a dot too.
+  ...Object.entries({
+    "Key sk-proj-abc.def.ghi rejected": "Key … rejected",
+    [`Key ${"a1".repeat(9)}.xyz.uvw rejected`]: "Key … rejected",
+    "Sent Bearer abcdef and failed": "Sent Bearer … and failed",
+    "Bad login password=hunter2, rejected": "Bad login password=…, rejected",
+    'Bad login token="a b" rejected': "Bad login token=… rejected",
+  }).map(([error, said]): [string, string, string] => [
+    error,
+    `Couldn’t finish: ${said}`,
+    said,
+  ]),
+  // A machine's name can be one plain word.
+  ["Failed to connect to studio", "Couldn’t finish", null],
+  ["Lost connection to studio, retrying", "Couldn’t finish", null],
+  [
+    "Tunnel failed: connect to host studio port 22: Connection refused",
+    "Couldn’t finish: Tunnel failed",
+    null,
+  ],
 ])(
   "a failure's bubble says %j without private details",
   (error, text, hover) => {

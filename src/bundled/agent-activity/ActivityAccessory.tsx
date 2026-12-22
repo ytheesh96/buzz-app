@@ -647,6 +647,10 @@ function currentStepText(
     : undefined;
 }
 
+/** What a connection is made to when no machine is named, as in "connect to the
+ * server" or "connect to API". */
+const NO_MACHINE_NAME =
+  /(?:an?|the|any|this|that|these|your|its?|our|their|my|all|another|both|them|us|him|me|you|is|was|has|not|failed|refused|timed|closed|lost|down|at|on|in|over|via|by|after|before|because|since|while|with|within|without|from|for|through|and|or|but|again|using|when|if|until|due|servers?|hosts?|machines?|devices?|computer|peers?|relay|daemon|remote|local|ports?|networks?|internet|proxy|gateway|databases?|services?|backend|upstream|endpoint|socket|provider|model|agents?|app|client|website|site|web|cloud|key|connection|unreachable|api|mcp|anthropic|claude|openai|github|docker|buzz)\b/;
 /** A file path, or an address: a URL, an email, an IP, a host name or port,
  * or a machine's name where the words around it say it is one. */
 const PRIVATE_DETAIL = new RegExp(
@@ -662,17 +666,26 @@ const PRIVATE_DETAIL = new RegExp(
     /\bhostname +\S/,
     /\b(?:host|machine|server|device|computer|peer|reach|resolve|connect(?:ed|ing|ion)? to) +(?:["'“‘`]|[a-z]+[-_\d])/,
     /\bhost +(?!(?:is|was|has|key|connection)\b)[\w-]+ +(?:is|was|refused|unreachable|down|offline|timed|closed|not)\b/,
+    `\\bconnect(?:ed|ing|ion)? to +(?:(?:the +)?host +)?(?!${NO_MACHINE_NAME.source})[a-z]`,
   ]
-    .map(({ source }) => source)
+    .map((part) => (typeof part === "string" ? part : part.source))
     .join("|"),
   "i",
 );
-/** An API key, or any run of characters long enough to be one. */
+/** What follows "Bearer", "password=" or "token=", but not words about a token,
+ * as in "bearer token expired". */
+const CREDENTIAL =
+  /(\bBearer:? +(?!(?:tokens?|auth|authentication|authorization|header|scheme|credentials?|keys?|is|was|not)(?!\.?[\w+/=~-]))|(?:password|token)=)(?:"[^"]*"?|'[^']*'?|\S*[^\s:;,.!?)]|\S+)/gi;
+/** An API key, or any run of characters long enough to be one, with any parts
+ * after a dot. */
 const SECRET =
-  /\b(?:(?:sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|tskey|bhg)[-_][\w-]{3,}|nsec1\w+|AKIA\w+|(?=[a-z]*\d)[a-z\d]{16,}|[\w+=-]{32,})/gi;
-/** A lone `/login` to run is a command, not a path. */
+  /\b(?:(?:sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|tskey|bhg)[-_](?=[\w.-]{3})[\w-]+|nsec1\w+|AKIA\w+|(?=[a-z]*\d)[a-z\d]{16,}|[\w+=-]{32,})(?:\.+[\w+=-]+)*/gi;
+/** A lone `/login` to run is a command, not a path. So is one people know, in
+ * any sentence. */
 const COMMAND =
-  /\b(?:run|type|try|enter) +["'“‘`]?\/[a-z][\w-]*(?![\w.\\/-])/gi;
+  /\b(?:run|type|try|enter) +["'“‘`]?\/[a-z][\w-]*(?!\.?[\w\\/-])|(?:^|[\s("'“‘`])\/(?:login|compact|clear|new|model)(?!\.?[\w\\/-])/gi;
+/** What follows names a tool, not a machine. */
+const MCP_SERVER = /\bMCP server\b/gi;
 const CLAUSE_END = /[:;.!?](?:\s|$)|\n/;
 /** The line that is already there: "Couldn't finish". */
 const ONLY_UNFINISHED =
@@ -687,11 +700,13 @@ const ONLY_CODE =
  * only repeat that it couldn't finish. */
 function failureReason(reason: string | undefined) {
   const plain = (text: string) =>
-    /^\s*[{[<]/.test(text) || PRIVATE_DETAIL.test(text.replace(COMMAND, ""))
+    /^\s*[{[<]/.test(text) ||
+    PRIVATE_DETAIL.test(text.replace(COMMAND, " ").replace(MCP_SERVER, "the"))
       ? ""
       : text;
   let full = (reason ?? "")
     .replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "")
+    .replace(CREDENTIAL, "$1…")
     .replace(SECRET, "…");
   const clauses = full.split(CLAUSE_END);
   if (ONLY_UNFINISHED.test(clauses[0] ?? ""))

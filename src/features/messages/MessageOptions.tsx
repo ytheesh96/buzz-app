@@ -160,9 +160,10 @@ function waitingFor(
   // The viewer is asked but can't post here: nobody else is holding this up.
   if (viewer && rule.addressed(viewer)) return CANNOT_CHOOSE;
   const people = [...new Set(row.mentions)].filter(rule.addressed);
-  const [first, second] = people.map(
-    (pubkey) => nameOf?.(pubkey) ?? "someone else",
-  );
+  const [first, second] = people.map((pubkey) => {
+    const name = quotableName(nameOf?.(pubkey) ?? "");
+    return name ? `"${name}"` : "someone else";
+  });
   if (!first) return CANNOT_CHOOSE;
   const names =
     people.length > 2

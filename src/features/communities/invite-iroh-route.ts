@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { resolveCommunity } from "./destination";
+import { openQuestion } from "./open-question";
 
 /**
  * A community invite (`buzz://join?…&iroh=<endpointAddr>`) can carry the
@@ -252,15 +253,27 @@ export type IrohRouteChange = Readonly<{
 let asked: IrohRouteChange | undefined;
 let asking = 0;
 const askListeners = new Set<() => void>();
+/** The dialog's turn among the popups that open by themselves: it has it while
+ * it asks and is mounted, straight from the pairing popup that led to it. */
+const ASKER = Object.freeze({ asks: "iroh-route" });
+const takeTurn = () =>
+  asked && askListeners.size
+    ? openQuestion.claimNext(ASKER)
+    : openQuestion.release(ASKER);
 const emitAsked = (next: IrohRouteChange | undefined) => {
   asked = next;
+  takeTurn();
   for (const listener of askListeners) listener();
 };
 
 export const irohRouteChanges = {
   subscribe(listener: () => void) {
     askListeners.add(listener);
-    return () => askListeners.delete(listener);
+    takeTurn();
+    return () => {
+      askListeners.delete(listener);
+      takeTurn();
+    };
   },
   snapshot: () => asked,
 };

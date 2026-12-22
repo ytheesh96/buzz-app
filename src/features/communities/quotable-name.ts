@@ -2,8 +2,9 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const MAX_NAME = 60;
 
 /** A self-chosen name, safe to show in quotes: it can't seem to close them and
- * go on in the app's own words, or hide or reorder text. */
-export function quotableName(raw: string) {
+ * go on in the app's own words, or hide or reorder text. Cut at `max`
+ * characters, where it ends in `cut`. */
+export function quotableName(raw: string, max = MAX_NAME, cut = "") {
   const name = raw
     // Invisible and direction-changing marks, and the letters that are blank
     // (Hangul fillers) or look like an apostrophe: they go first, or one would
@@ -30,7 +31,7 @@ export function quotableName(raw: string) {
     .trim();
   let kept = "";
   for (const { segment } of graphemes.segment(name)) {
-    if (kept.length + segment.length > MAX_NAME) break;
+    if (kept.length + segment.length > max) return kept.trim() + cut;
     kept += segment;
   }
   return kept.trim();

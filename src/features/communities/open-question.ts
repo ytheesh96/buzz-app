@@ -3,10 +3,12 @@
  * on one must never land on another's Allow or Accept. */
 
 let holder: object | undefined;
+/** Who has the turn after `holder`, ahead of anyone else who waits. */
+let next: object | undefined;
 const listeners = new Set<() => void>();
 
-function set(next: object | undefined) {
-  holder = next;
+function set(asker: object | undefined) {
+  holder = asker;
   for (const listener of [...listeners]) listener();
 }
 
@@ -24,8 +26,18 @@ export const openQuestion = Object.freeze({
     if (!holder) set(asker);
     return holder === asker;
   },
+  /** For a popup that opens as another's closes: takes the turn now, or
+   * straight from its holder, so nobody else gets it in between. */
+  claimNext(asker: object) {
+    if (!holder) set(asker);
+    else if (holder !== asker) next = asker;
+  },
   /** `asker`'s popup closed, so the next one may open. */
   release(asker: object) {
-    if (holder === asker) set(undefined);
+    if (next === asker) next = undefined;
+    if (holder !== asker) return;
+    const after = next;
+    next = undefined;
+    set(after);
   },
 });

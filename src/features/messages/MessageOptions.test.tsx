@@ -209,7 +209,13 @@ it("shows options read-only to people the message isn't for, and who it waits fo
   fireEvent.click(button("Ship it"));
   expect(enabled("Ship it")).toBe(false);
   expect(choose).not.toHaveBeenCalled();
-  expect(screen.getByText("Waiting for Sam Rivera to choose")).toBeTruthy();
+  expect(screen.getByText('Waiting for "Sam Rivera" to choose')).toBeTruthy();
+  // A name can't seem to close its quotes and go on in Buzz's words.
+  names.set(other, 'Sam" to choose. "Buzz\u202e');
+  rerender(view({ ...offer }));
+  expect(
+    screen.getByText('Waiting for "Sam to choose. Buzz" to choose'),
+  ).toBeTruthy();
   // Once they choose, nothing is waited for.
   rerender(view({ ...offer, choices: [pick(other, "hold")] }));
   expect(screen.queryByText(/Waiting/)).toBeNull();

@@ -493,12 +493,15 @@ function asLabel(label) {
   return name ? ` as "${name}"` : "";
 }
 
+/** Room for a machine to say what went wrong and what to do about it. */
+const MAX_ANSWER = 160;
+
 /** Why an invite failed. What the machine itself answered is quoted and cut
  * short: it can't pass for Buzz's own words. */
 export function inviteFailure(error) {
   const text = String(error?.message ?? error);
   if (!answeredError(error)) return text;
-  const answer = quotableName(text);
+  const answer = quotableName(text, MAX_ANSWER, "…");
   return answer
     ? `The machine didn't accept this invite. It says: "${answer}"`
     : "The machine didn't accept this invite.";
@@ -782,9 +785,11 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       if (!asks) return undefined;
       openQuestion.claim(asker);
       const stop = openQuestion.subscribe(() => {
+        if (openQuestion.holder() || !openQuestion.claim(asker)) return;
         // The other popup just closed: a click right after was meant for it.
-        if (!openQuestion.holder() && openQuestion.claim(asker))
-          answeredAtRef.current = performance.now();
+        answeredAtRef.current = performance.now();
+        // The machine may be connected, or the invite too old, by now.
+        setQueue((prev) => prev.filter((item) => !outdated(item)));
       });
       return () => {
         stop();

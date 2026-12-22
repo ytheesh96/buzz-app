@@ -15,6 +15,9 @@ import {
   personPairingMessage,
   resetPersonPairing,
 } from "../../features/communities/person-pairing";
+import { addRemoteMachine } from "../../features/agents/remote-machines";
+import { IrohRouteConfirm } from "../../features/communities/IrohRouteConfirm";
+import { resetOfferedIrohRoutes } from "../../features/communities/invite-iroh-route";
 import { PersonPairingPrompt } from "../../features/communities/PersonPairingPrompt";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 // @ts-expect-error plain JS plugin code, without types.
@@ -31,6 +34,7 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   resetPersonPairing();
+  resetOfferedIrohRoutes();
 });
 
 function setup(names: Record<string, string> = {}) {
@@ -203,12 +207,17 @@ it("quotes what the sender and the machine say about themselves", async () => {
   render(<InviteOverlay />);
   invite(MALLORY, "mallory.example.org", { label });
   tryMachine.mockRejectedValueOnce(
-    new MachineRpcError(`No". Buzz says: ${"sign in again ".repeat(9)}`),
+    new MachineRpcError(`No". Buzz says: ${"sign in again ".repeat(20)}`),
   );
   await click("Accept & Connect", 1000);
   expect(screen.getByRole("alert").textContent).toMatch(
-    /^The machine didn't accept this invite\. It says: "No\. Buzz says: [^"]{1,60}"$/,
+    /^The machine didn't accept this invite\. It says: "No\. Buzz says: [^"]{100,145}…"$/,
   );
+  // An answer of a usual length is whole.
+  const busy = "Too many failed authentication attempts; try again in a minute";
+  tryMachine.mockRejectedValueOnce(new MachineRpcError(busy));
+  await click("Accept & Connect", 2000);
+  expect(screen.getByRole("alert")).toHaveTextContent(`It says: "${busy}"`);
   await click("Accept & Connect", 3000);
   expect(
     screen.getByText(/as "Sam\. Buzz checked this machine"\./),
@@ -272,20 +281,35 @@ const offerLink = () =>
     }),
   );
 const pair = vi.fn(async () => {});
-function linkOffers() {
+const native = vi.hoisted(() => ({ isTauri: () => true, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => native);
+const ADDR = btoa(
+  JSON.stringify({
+    id: "ab".repeat(32),
+    addrs: [{ Relay: "https://iroh-relay.example./" }],
+  }),
+).replace(/=+$/, "");
+/** Offers a private link. Once paired it is saved, or, when the community has
+ * another one, `asked` about. */
+function linkOffers(saved: "saved" | "asked" = "saved") {
   pair.mockClear();
+  native.invoke.mockImplementation(async (command: string) =>
+    command === "relay_iroh_route"
+      ? { type: "iroh", nodeId: "cd".repeat(32) }
+      : null,
+  );
   resetPersonPairing({
     open: async () => ({
       t: "buzz-person-pair/1",
       community: "https://relay.example",
       offer: "0123456789abcdef",
       secret: "s",
-      endpointAddr: "e",
+      endpointAddr: ADDR,
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
       recipient: VIEWER,
     }),
     pair,
-    saveRoute: async () => "saved",
+    ...(saved === "saved" && { saveRoute: async () => saved }),
     storage: undefined,
   });
 }
@@ -332,3 +356,62 @@ it("an invite waits behind a private link offer, and a second click on Done does
   await click("Accept & Connect", 5000);
   expect(tryMachine).toHaveBeenCalledOnce();
 });
+
+it("an invite that waited for its turn is passed over if it is connected by then, or too old", async () => {
+  linkOffers();
+  const { InviteOverlay, invite } = setup();
+  render(
+    <>
+      <InviteOverlay />
+      <PersonPairingPrompt word="Mac" />
+    </>,
+  );
+  await offerLink();
+  invite(ALICE, "alice.example.org");
+  invite(CAROL, "old.example.org", { age: 8 * 24 * 60 * 60 });
+  invite(MALLORY, "mallory.example.org", { age: 60 });
+  addRemoteMachine({
+    url: "wss://alice.example.org/_buzz-host",
+    token: `bhg_${"0".repeat(32)}`,
+  });
+  await click("Allow", 1000);
+  await click("Done", 3000);
+  expect(screen.getByText("mallory.example.org")).toBeInTheDocument();
+  await click("Decline", 5000);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it.each(["Keep current address", "Change address", "unmount"])(
+  "an invite waits while a private link offer goes on to ask about the address (%s)",
+  async (answer) => {
+    linkOffers("asked");
+    const { InviteOverlay, invite } = setup();
+    const view = (dialog: boolean) => (
+      <>
+        <InviteOverlay />
+        <PersonPairingPrompt word="Mac" />
+        {dialog && <IrohRouteConfirm />}
+      </>
+    );
+    const { rerender } = render(view(true));
+    await offerLink();
+    invite(MALLORY, "mallory.example.org");
+    // Never open, even for a moment, as one popup gives way to the other.
+    let opened = false;
+    const watch = new MutationObserver(() => {
+      opened ||= !!screen.queryByText("mallory.example.org");
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    await click("Allow", 1000);
+    expect(
+      screen.getByText("Change the private address for relay.example?"),
+    ).toBeInTheDocument();
+    expect(opened).toBe(false);
+    expect(screen.queryByText("mallory.example.org")).toBeNull();
+    watch.disconnect();
+    if (answer === "unmount") rerender(view(false));
+    else await click(answer, 3000);
+    expect(await screen.findByText("mallory.example.org")).toBeInTheDocument();
+    expect(screen.queryByText(/Change the private address/)).toBeNull();
+  },
+);
