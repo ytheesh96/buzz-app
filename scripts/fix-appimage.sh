@@ -101,6 +101,18 @@ rm -f \
   "$LIBDIR"/libelf.so* \
   "$LIBDIR"/libffi.so*
 
+echo "==> Keeping WebKit's threads off real-time priority"
+# WebKitGTK 2.52 asks RealtimeKit to make some threads real-time, which comes with
+# a limit: 200 ms of CPU without sleeping, then the kernel sends SIGKILL. Such a
+# thread can wait for WebKit's allocator lock by spinning, and on a busy machine it
+# keeps the lock's holder off the CPU until Buzz is killed. WebKit removed both the
+# real-time threads (bug 319535) and the spinning lock in 2.54. Until we bundle that,
+# rename the D-Bus method it calls: RealtimeKit refuses, and WebKit carries on with
+# normal threads, as on a system without RealtimeKit. 2.54 doesn't have the name.
+for lib in "$LIBDIR"/libjavascriptcoregtk-4.1.so*; do
+  [[ -L "$lib" ]] || LC_ALL=C sed -i 's/MakeThreadRealtimeWithPID/MakeThreadRealtimeNotUsed/g' "$lib"
+done
+
 echo "==> Installing GStreamer launcher shim on the app binary"
 # AppRun.wrapped force-sets GST_PLUGIN_SYSTEM_PATH_1_0 (and the 0.10-era
 # GST_PLUGIN_SYSTEM_PATH) to $APPDIR/usr/lib/gstreamer-1.0 — a dir we bundle no
