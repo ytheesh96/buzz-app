@@ -541,6 +541,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
       saved = params;
       return { status: "active" };
     },
+    restart: { status: "active" },
   };
   const snap = {
     status: "ready",
@@ -636,6 +637,13 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     /Runs directly on the machine/,
     "and names what it holds",
   );
+  assert.equal(
+    r.container
+      .querySelector('[aria-label="Advanced"]')
+      .getAttribute("aria-description"),
+    "Runs directly on the machine",
+    "aloud too",
+  );
   await r.click("Advanced");
   assert.match(r.text(), /Sandbox runner/);
   assert.doesNotMatch(
@@ -656,6 +664,9 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   await r.click("Continue when the limit resets");
   await r.select("If the usage limit is reached, use", "hermes");
   await r.select("Parallel conversations", "2");
+  // Restarting before saving keeps the edits.
+  await r.click("Restart");
+  assert.match(r.text(), /Restarted\./);
   await submit();
   assert.deepEqual(saved?.quotaRecovery, {
     autoResume: true,

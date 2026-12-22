@@ -11,6 +11,7 @@ import {
   updateRemoteMachine,
 } from "../../features/agents/remote-machines";
 import { irohEndpointNodeId } from "../../features/communities/invite-iroh-route";
+import { quotableName } from "../../features/communities/quotable-name";
 
 export const INVITE_FENCE = "buzz-host-invite";
 export const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
@@ -20,6 +21,8 @@ export const HEX64 = /^[0-9a-f]{64}$/i;
 export const TOKEN_RE = /^bhg_[0-9a-fA-F]{16,}$/;
 const FENCE_RE = /```buzz-host-invite[ \t]*\r?\n([\s\S]*?)\r?\n```/;
 const MAX_STORED_DECISIONS = 100;
+/** A click this soon after an answer is still aimed at the answered popup. */
+const ANSWER_SETTLE_MS = 600;
 
 const decisionListeners = new Set();
 
@@ -481,12 +484,14 @@ function findChannel(session, channelId) {
   return session.channels.get?.(channelId);
 }
 
+/** Who sent an invite. A profile name is self-chosen, so it is cleaned and in
+ * quotes: it can't pass for Buzz's own words. */
 function senderDisplayName(session, pubkey) {
   if (!pubkey) return "A community member";
   const profile = session?.profiles?.snapshot?.()?.get(pubkey);
-  if (profile?.name) return profile.name;
-  if (profile?.username) return profile.username;
-  return `${pubkey.slice(0, 8)}…`;
+  const name =
+    quotableName(profile?.name || "") || quotableName(profile?.username || "");
+  return name ? `"${name}"` : `${pubkey.slice(0, 8)}…`;
 }
 
 export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
@@ -516,6 +521,19 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     return senderDisplayName(session, pubkey);
   }
 
+  /** Who invites, then the checked address on a line of its own. */
+  const invitation = (senderName, host) =>
+    h(
+      React.Fragment,
+      null,
+      `${senderName} invited you to run agents on this machine: `,
+      h(
+        "span",
+        { className: "mt-1 block text-mono-sm break-all text-primary" },
+        host,
+      ),
+    );
+
   function InviteOverlay() {
     const relaySnap = useRelaySnapshot();
     const session =
@@ -523,9 +541,11 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     const viewer = relaySnap?.status === "ready" ? relaySnap.viewer : undefined;
     const [queue, setQueue] = React.useState([]);
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState("");
+    // The invite it is about, so it never shows under another one.
+    const [failure, setFailure] = React.useState(null);
     const [connected, setConnected] = React.useState(null);
     const dismissedThisRunRef = React.useRef(new Set());
+    const answeredAtRef = React.useRef(Number.NEGATIVE_INFINITY);
 
     const enqueue = React.useCallback((entry) => {
       if (!entry?.messageId || dismissedThisRunRef.current.has(entry.messageId))
@@ -535,9 +555,15 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       setQueue((prev) => {
         if (prev.some((item) => item.messageId === entry.messageId))
           return prev;
-        return [entry, ...prev].sort(
-          (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
-        );
+        // The open invite stays until it is answered; the rest wait, newest first.
+        const [open, ...waiting] = prev;
+        if (!open) return [entry];
+        return [
+          open,
+          ...[entry, ...waiting].sort(
+            (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+          ),
+        ];
       });
     }, []);
 
@@ -715,27 +741,36 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     const active = queue[0];
     const senderName = useProfileName(session, active?.authorId);
 
-    const dismissForNow = React.useCallback(() => {
-      if (busy) return;
+    /** Whether an answer counts: not when it follows the last one so closely
+     * that it was meant for the popup this one replaced. */
+    const answers = (at) => {
+      if (busy || at - answeredAtRef.current <= ANSWER_SETTLE_MS) return false;
+      answeredAtRef.current = at;
+      return true;
+    };
+
+    const dismissForNow = (at = performance.now()) => {
+      if (!answers(at)) return;
+      setFailure(null);
       if (connected) {
         setConnected(null);
-        setError("");
         return;
       }
       if (!active) return;
       dismissedThisRunRef.current.add(active.messageId);
-      setError("");
       setQueue((prev) =>
         prev.filter((item) => item.messageId !== active.messageId),
       );
-    }, [active, busy, connected]);
+    };
 
     if (!active && !connected) return null;
+    const error =
+      failure && failure.messageId === active?.messageId ? failure.text : "";
 
-    const handleAccept = async () => {
-      if (!active || busy) return;
+    const handleAccept = async (at) => {
+      if (!active || !answers(at)) return;
       setBusy(true);
-      setError("");
+      setFailure(null);
       try {
         const { hello, name } = await acceptInvite(
           client,
@@ -746,20 +781,24 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           prev.filter((item) => item.messageId !== active.messageId),
         );
         setConnected({
+          messageId: active.messageId,
           host: name,
           label: hello?.label || active.invite.label || "",
         });
       } catch (e) {
-        setError(String(e?.message ?? e));
+        setFailure({
+          messageId: active.messageId,
+          text: String(e?.message ?? e),
+        });
       } finally {
         setBusy(false);
       }
     };
 
-    const handleDecline = () => {
-      if (!active || busy) return;
+    const handleDecline = (at) => {
+      if (!active || !answers(at)) return;
       setInviteDecision(active.messageId, "declined");
-      setError("");
+      setFailure(null);
       setQueue((prev) =>
         prev.filter((item) => item.messageId !== active.messageId),
       );
@@ -768,6 +807,9 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     return h(
       Dialog,
       {
+        // A popup of its own per invite, so a focused button is never reused
+        // for another one.
+        key: connected ? `connected:${connected.messageId}` : active.messageId,
         open: true,
         onOpenChange: (open) => !open && dismissForNow(),
         preventClose: busy,
@@ -777,19 +819,33 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           : "Self-hosted Agents invite",
         description: connected
           ? `Connected to ${connected.host}${connected.label ? ` as ${connected.label}` : ""}. You can now create agents on this machine in Agents → New agent.`
-          : `${senderName} invited you to run agents on the machine ${active.invite.host}.`,
+          : invitation(senderName, active.invite.host),
         actions: connected
-          ? h(Btn, { variant: "prominent", onClick: dismissForNow }, "Done")
+          ? h(
+              Btn,
+              {
+                variant: "prominent",
+                onClick: (event) => dismissForNow(event.timeStamp),
+              },
+              "Done",
+            )
           : h(
               React.Fragment,
               null,
-              h(Btn, { disabled: busy, onClick: handleDecline }, "Decline"),
+              h(
+                Btn,
+                {
+                  disabled: busy,
+                  onClick: (event) => handleDecline(event.timeStamp),
+                },
+                "Decline",
+              ),
               h(
                 Btn,
                 {
                   variant: "prominent",
                   loading: busy,
-                  onClick: () => void handleAccept(),
+                  onClick: (event) => void handleAccept(event.timeStamp),
                 },
                 "Accept & Connect",
               ),
@@ -941,7 +997,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                     null,
                     configuredNow
                       ? configuredInviteNote(invite, configured)
-                      : `${senderName} invited you to run agents on the machine ${invite.host}.`,
+                      : invitation(senderName, invite.host),
                   ),
                   okNote && h(Note, null, okNote),
                   error && h(Note, { tone: "error" }, error),

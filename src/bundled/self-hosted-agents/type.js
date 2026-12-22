@@ -703,6 +703,9 @@ export function createType({
             restart,
           );
         });
+      const advancedNow = advanced.length
+        ? undefined
+        : advancedSummary(draft, { denials: loaded.schedulerDenials });
       return h(
         "div",
         { className: "grid gap-4" },
@@ -734,6 +737,8 @@ export function createType({
                 onClick: () =>
                   act("restart", async () => {
                     const r = await client.call("restart", { pubkey });
+                    // Only the status changed: keep unsaved edits.
+                    keepDraft.current = true;
                     setLoaded({ ...loaded, status: r.status });
                     setNotice("Restarted.");
                   }),
@@ -842,17 +847,16 @@ export function createType({
               items: [
                 {
                   value: "Advanced",
+                  triggerDescription: advancedNow,
                   title: h(
                     "span",
                     { className: "grid text-body-sm" },
                     "Advanced",
-                    !advanced.length &&
+                    advancedNow &&
                       h(
                         "span",
                         { className: "text-caption text-subtle" },
-                        advancedSummary(draft, {
-                          denials: loaded.schedulerDenials,
-                        }),
+                        advancedNow,
                       ),
                   ),
                   content: h(

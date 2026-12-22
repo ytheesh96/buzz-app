@@ -76,6 +76,17 @@ it("lists wake-ups soonest first, in words, and opens the chat one runs in", asy
   );
 });
 
+it("shortens a long prompt in a row's spoken name only", async () => {
+  const prompt = `Check the build ${"and then the next one ".repeat(20)}`;
+  mount(() => ({ timers: [timer({ prompt })] }));
+  await screen.findByText("One time");
+  const [row] = rows();
+  expect(row).toHaveAccessibleName(
+    /^Check the build .{40,64}…, One time, in 5 min$/,
+  );
+  expect(row).toHaveTextContent(prompt.trim());
+});
+
 it("says a wake-up that outlived its agent's restart will still be delivered", async () => {
   mount(() => ({
     timers: [timer({ lost: true, nextFireAt: Date.now() - 5 * 60_000 })],
@@ -124,6 +135,12 @@ it("asks before cancelling, stays open with the reason on failure, and then refr
   expect(screen.queryByRole("alertdialog")).toBeNull();
   // Claude can't forget it, so the owner hears what happens if it fires.
   expect(screen.getByText(/Buzz stops that turn/)).toBeInTheDocument();
+  // Its button went away with it, so the keyboard lands on the section.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("heading", { name: "Scheduled wake-ups" }),
+    ).toHaveFocus(),
+  );
   expect(cancelled).toHaveBeenLastCalledWith({
     pubkey: AGENT,
     scopeKey: "s1",

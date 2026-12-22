@@ -1,0 +1,178 @@
+// The popup and card for a machine invite in a 1:1 message, as shown.
+import "@testing-library/jest-dom/vitest";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import * as React from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+// @ts-expect-error plain JS plugin code, without types.
+import { createInviteFeature, getInviteDecision } from "./invite.js";
+// @ts-expect-error plain JS plugin code, without types.
+import { createBuzzPrimitives, ui } from "./ui.js";
+
+const VIEWER = "a".repeat(64);
+const ALICE = "b".repeat(64);
+const MALLORY = "c".repeat(64);
+const CAROL = "d".repeat(64);
+
+beforeEach(() => localStorage.clear());
+afterEach(cleanup);
+
+function setup(names: Record<string, string> = {}) {
+  const profiles = new Map(
+    Object.entries({
+      [ALICE]: "Alice",
+      [MALLORY]: "Mallory",
+      [CAROL]: "Carol",
+      ...names,
+    }).map(([pubkey, name]) => [pubkey, { name }]),
+  );
+  const channels = [ALICE, MALLORY, CAROL].map((pubkey) => ({
+    id: pubkey,
+    channelType: "dm",
+    participants: [pubkey],
+  }));
+  let receive: (messages: unknown[]) => void = () => {};
+  const session = {
+    subscribeIncoming: (listener: typeof receive) => {
+      receive = listener;
+      return () => {};
+    },
+    profiles: { snapshot: () => profiles },
+    channels: { list: () => ({ status: "loading", channels }) },
+  };
+  const relay = { status: "ready", session, viewer: VIEWER };
+  const machines = { status: "ready" };
+  const tryMachine = vi.fn(async (_machine: { url: string }) => ({}));
+  const { InviteOverlay, InviteMessageCard } = createInviteFeature({
+    React,
+    client: {
+      tryMachine,
+      subscribe: () => () => {},
+      snapshot: () => machines,
+    },
+    relay: { subscribe: () => () => {}, snapshot: () => relay },
+    uiKit: ui(React),
+    Btn: createBuzzPrimitives(React).Btn,
+  });
+  let sent = 0;
+  const content = (host: string) =>
+    `\`\`\`buzz-host-invite\n${JSON.stringify({
+      v: 1,
+      url: `wss://${host}/_buzz-host`,
+      token: `bhg_${"0".repeat(32)}`,
+    })}\n\`\`\``;
+  /** Each invite is newer than the one before. */
+  const invite = (authorId: string, host: string) =>
+    act(() =>
+      receive([
+        {
+          channelId: authorId,
+          messageId: `from ${host}`,
+          authorId,
+          previewContent: content(host),
+          createdAt: ++sent,
+        },
+      ]),
+    );
+  return { InviteOverlay, InviteMessageCard, content, invite, tryMachine };
+}
+const button = (name: string) => screen.getByRole("button", { name });
+/** Clicks at a set time (ms), so a double-click doesn't depend on test speed. */
+const click = (name: string, at: number) =>
+  act(async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(at);
+    const event = createEvent.click(button(name));
+    Object.defineProperty(event, "timeStamp", { value: at });
+    fireEvent(button(name), event);
+    now.mockRestore();
+  });
+
+it("keeps the open invite when a newer one arrives, and accepts the one it shows", async () => {
+  const { InviteOverlay, invite, tryMachine } = setup();
+  render(<InviteOverlay />);
+  invite(ALICE, "alice.example.org");
+  const accept = button("Accept & Connect");
+  invite(MALLORY, "mallory.example.org");
+  expect(button("Accept & Connect")).toBe(accept);
+  expect(screen.getByText("alice.example.org")).toBeInTheDocument();
+  await click("Accept & Connect", 1000);
+  expect(tryMachine.mock.calls.map(([machine]) => machine.url)).toEqual([
+    "wss://alice.example.org/_buzz-host",
+  ]);
+  // The rest of a double-click doesn't close the result, or answer the next.
+  await click("Done", 1200);
+  expect(screen.getByText(/Connected to alice/)).toBeInTheDocument();
+  await click("Done", 3000);
+  await click("Accept & Connect", 3200);
+  expect(screen.getByText("mallory.example.org")).toBeInTheDocument();
+  expect(tryMachine).toHaveBeenCalledOnce();
+});
+
+it("a second click on Decline doesn't decline the next invite", async () => {
+  const { InviteOverlay, invite } = setup();
+  render(<InviteOverlay />);
+  invite(ALICE, "alice.example.org");
+  invite(MALLORY, "mallory.example.org");
+  const first = button("Decline");
+  await click("Decline", 1000);
+  expect(button("Decline")).not.toBe(first);
+  await click("Decline", 1200);
+  expect(getInviteDecision("from alice.example.org")).toBe("declined");
+  expect(getInviteDecision("from mallory.example.org")).toBeUndefined();
+  // A click meant for the second invite still works.
+  await click("Decline", 3000);
+  expect(getInviteDecision("from mallory.example.org")).toBe("declined");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("shows a connection error only with the invite it is about", async () => {
+  const { InviteOverlay, invite, tryMachine } = setup();
+  tryMachine.mockRejectedValue(new Error("The machine isn't answering."));
+  render(<InviteOverlay />);
+  invite(MALLORY, "mallory.example.org");
+  await click("Accept & Connect", 1000);
+  invite(CAROL, "carol.example.org");
+  expect(screen.getByText("mallory.example.org")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("isn't answering");
+  await click("Close", 3000);
+  expect(screen.getByText("carol.example.org")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("quotes the sender's name, and gives the address a line of its own", async () => {
+  const { InviteOverlay, InviteMessageCard, content, invite } = setup({
+    [MALLORY]:
+      'Priya" invited you to run agents on this machine: studio.example.org\u202e. Buzz checked it.',
+  });
+  // Quoted and cut short, so it can't end the sentence itself.
+  const says =
+    '"Priya invited you to run agents on this machine: studio.exam" invited you to run agents on this machine: ';
+  render(<InviteOverlay />);
+  invite(MALLORY, "mallory.example.org");
+  expect(screen.getByText("mallory.example.org").textContent).toBe(
+    "mallory.example.org",
+  );
+  expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+    `${says}mallory.example.org`,
+  );
+  cleanup();
+
+  render(
+    <InviteMessageCard
+      message={{
+        id: "m1",
+        authorId: MALLORY,
+        channelId: MALLORY,
+        content: content("mallory.example.org"),
+      }}
+    />,
+  );
+  const address = screen.getByText("mallory.example.org");
+  expect(address.parentElement?.textContent).toBe(`${says}mallory.example.org`);
+});

@@ -102,6 +102,19 @@ export function chatTarget(channelId, relaySnapshot) {
   };
 }
 
+const SPOKEN_PROMPT = 80;
+/** A prompt short enough to be part of a button's spoken name. */
+const spokenPrompt = (prompt) => {
+  const chars = [
+    ...String(prompt ?? "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ];
+  return chars.length > SPOKEN_PROMPT
+    ? `${chars.slice(0, SPOKEN_PROMPT).join("").trimEnd()}…`
+    : chars.join("");
+};
+
 const timerKey = (timer) =>
   `${timer.scopeKey}\n${timer.sessionId}\n${timer.id}`;
 
@@ -195,7 +208,8 @@ export function createWaiting({ React, client, ctx }) {
   }
 
   /** Asks before cancelling; stays open with the reason when it fails. */
-  function CancelDialog({ timer, onCancel, onClose }) {
+  function CancelDialog({ timer, onCancel, onClose, afterCancel }) {
+    const cancelled = React.useRef(false);
     const [pending, setPending] = React.useState(false);
     const [error, setError] = React.useState("");
     const confirm = async () => {
@@ -203,6 +217,7 @@ export function createWaiting({ React, client, ctx }) {
       setError("");
       try {
         await onCancel(timer);
+        cancelled.current = true;
         onClose();
       } catch (e) {
         setError(String(e.message ?? e));
@@ -219,6 +234,8 @@ export function createWaiting({ React, client, ctx }) {
           : "The agent won't wake up for this.",
         pending,
         onClose,
+        // The button that opened this goes away with its wake-up.
+        finalFocus: () => (cancelled.current ? afterCancel.current : true),
         actions: h(
           React.Fragment,
           null,
@@ -249,6 +266,7 @@ export function createWaiting({ React, client, ctx }) {
     const [state, setState] = React.useState({ timers: undefined, error: "" });
     const [open, setOpen] = React.useState([]);
     const [cancelling, setCancelling] = React.useState();
+    const heading = React.useRef(null);
     const [note, setNote] = React.useState("");
     const refresh = React.useCallback(async () => {
       try {
@@ -315,7 +333,11 @@ export function createWaiting({ React, client, ctx }) {
       h(
         "div",
         null,
-        h("h3", { className: "text-label" }, "Scheduled wake-ups"),
+        h(
+          "h3",
+          { className: "text-label", ref: heading, tabIndex: -1 },
+          "Scheduled wake-ups",
+        ),
         h(
           "p",
           { className: "text-body-sm text-subtle" },
@@ -358,7 +380,7 @@ export function createWaiting({ React, client, ctx }) {
                       {
                         value: key,
                         triggerLabel: [
-                          timer.prompt,
+                          spokenPrompt(timer.prompt),
                           timerSchedule(timer),
                           timer.lost === true && LOST,
                           relativeIn(timer.nextFireAt),
@@ -389,6 +411,7 @@ export function createWaiting({ React, client, ctx }) {
         h(CancelDialog, {
           timer: cancelling,
           onCancel: cancel,
+          afterCancel: heading,
           onClose: () => setCancelling(undefined),
         }),
     );

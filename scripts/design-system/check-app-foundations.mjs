@@ -7,7 +7,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../../src", import.meta.url));
+const root =
+  process.argv[2] ?? fileURLToPath(new URL("../../src", import.meta.url));
 const rules = [
   ["literal color", /#[\da-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\(/gi],
   ["custom text size", /font-size\s*:(?!\s*(?:var\(|inherit\b))\s*[^;\n]+/g],
@@ -66,6 +67,9 @@ function files(dir) {
   });
 }
 
+// Strings match first, so an address such as "https://…" isn't cut.
+const lineComments = /(["'`])(?:\\.|(?!\1)[^\\\n])*\1|(?<!:)\/\/[^\n]*/g;
+
 const failures = [];
 // Product artwork retains its literal hues. Exceptions name exact files and
 // colors; all other values and foundation rules remain checked.
@@ -90,10 +94,13 @@ for (const path of files(root)) {
   if (script && uncheckedScripts.has(relative(root, path))) continue;
   // Ignore comments without changing reported line numbers. Plain TS is included
   // because Emoji Mart's shadow-root stylesheet lives in its adapter module.
-  const source = readFileSync(path, "utf8").replace(
+  const text = readFileSync(path, "utf8").replace(
     /\/\*[\s\S]*?\*\//g,
     (comment) => comment.replace(/[^\n]/g, " "),
   );
+  const source = script
+    ? text.replace(lineComments, (match, quote) => (quote ? match : ""))
+    : text;
   for (const [rule, pattern] of script ? scriptRules : rules) {
     for (const match of source.matchAll(pattern)) {
       if (
