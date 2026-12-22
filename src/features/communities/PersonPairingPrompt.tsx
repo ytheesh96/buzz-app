@@ -20,6 +20,7 @@ import {
   reopenPersonPairing,
   retryPersonPairing,
 } from "./person-pairing";
+import { openQuestion } from "./open-question";
 import { invitePairing, runInvitePairing } from "./invite-pairing";
 import { readRoster, type Role } from "./roster";
 
@@ -44,11 +45,16 @@ export function PersonPairingPrompt({
     personPairing.subscribe,
     personPairing.snapshot,
   );
+  // A machine invite's popup is open: the notice shows once it closes.
+  const otherOpen = !!useSyncExternalStore(
+    openQuestion.subscribe,
+    openQuestion.holder,
+  );
   const notNow = useRef<HTMLButtonElement>(null);
   const dismissedAt = useRef(Number.NEGATIVE_INFINITY);
   const waiting = later[0];
   const settled = (at: number) => at - dismissedAt.current > NOTICE_SETTLE_MS;
-  const notice = !current && waiting && (
+  const notice = !current && !otherOpen && waiting && (
     <aside
       key={waiting.offer.offer}
       aria-label="Private link offer"

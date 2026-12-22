@@ -343,7 +343,7 @@ it("keeps both stops in the popup's menu, and asks before stopping the desktop",
   fireEvent.click(await screen.findByRole("menuitem", { name: /^Stop turn/ }));
   await waitFor(() =>
     expect(called("interrupt")).toMatchObject([
-      { pubkey: agent, channelId: "c" },
+      { pubkey: agent, channelId: "c", turnId: "t1" },
     ]),
   );
 
@@ -359,6 +359,19 @@ it("keeps both stops in the popup's menu, and asks before stopping the desktop",
   await waitFor(() =>
     expect(called("desktop.stop")).toMatchObject([{ pubkey: agent }]),
   );
+});
+
+it("says so when the turn it would stop had already ended", async () => {
+  const { desktop } = setup({
+    answers: {
+      interrupt: () => ({ stopped: false, reason: "turn-changed" }),
+    },
+  });
+  await openPopup(desktop);
+  fireEvent.click(await button("More desktop actions"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Stop turn/ }));
+  expect(await screen.findByText("That turn already ended.")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("says why the desktop can't be shown, and tries again", async () => {

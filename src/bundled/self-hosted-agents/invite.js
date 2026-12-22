@@ -11,6 +11,7 @@ import {
   updateRemoteMachine,
 } from "../../features/agents/remote-machines";
 import { irohEndpointNodeId } from "../../features/communities/invite-iroh-route";
+import { openQuestion } from "../../features/communities/open-question";
 import { quotableName } from "../../features/communities/quotable-name";
 
 export const INVITE_FENCE = "buzz-host-invite";
@@ -287,7 +288,8 @@ export const unverifiedMachineName = (iroh) =>
  */
 export function connectedMachineName(invite, hello, iroh) {
   if (!iroh) return invite.host;
-  const says = hello?.host ? ` — says it is “${hello.host}”` : "";
+  const host = quotableName(String(hello?.host ?? ""));
+  const says = host ? ` — says it is “${host}”` : "";
   return `Unverified machine (${nodeLabel(iroh)}, via private link)${says}`;
 }
 
@@ -484,6 +486,39 @@ function findChannel(session, channelId) {
   return session.channels.get?.(channelId);
 }
 
+/** ` as "LABEL"`: the label is the sender's or the machine's word, so it is
+ * cleaned and in quotes. */
+function asLabel(label) {
+  const name = quotableName(String(label ?? ""));
+  return name ? ` as "${name}"` : "";
+}
+
+/** Room for a machine to say what went wrong and what to do about it. */
+const MAX_ANSWER = 160;
+
+/** Why an invite failed. What the machine itself answered is quoted and cut
+ * short: it can't pass for Buzz's own words. */
+export function inviteFailure(error) {
+  const text = String(error?.message ?? error);
+  if (!answeredError(error)) return text;
+  const answer = quotableName(text, MAX_ANSWER, "…");
+  return answer
+    ? `The machine didn't accept this invite. It says: "${answer}"`
+    : "The machine didn't accept this invite.";
+}
+
+/** Whether a waiting invite is no longer worth asking about. */
+const outdated = ({ invite, createdAt }) =>
+  isAlreadyConfigured(invite) ||
+  (createdAt > 0 && Date.now() / 1000 - createdAt > INVITE_MAX_AGE_SECS);
+
+/** `queue` without the entries `gone`. When that brings up another invite, it
+ * is one still worth asking about. */
+function advance(queue, gone) {
+  const left = queue.filter((item) => !gone(item));
+  return left[0] === queue[0] ? left : left.filter((item) => !outdated(item));
+}
+
 /** Who sent an invite. A profile name is self-chosen, so it is cleaned and in
  * quotes: it can't pass for Buzz's own words. */
 function senderDisplayName(session, pubkey) {
@@ -572,7 +607,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       () =>
         subscribeInviteDecisions(() => {
           setQueue((prev) =>
-            prev.filter((item) => !getInviteDecision(item.messageId)),
+            advance(prev, (item) => getInviteDecision(item.messageId)),
           );
         }),
       [],
@@ -739,12 +774,35 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     }, [session, viewer, enqueue]);
 
     const active = queue[0];
+    // It waits while a private link offer's popup is open.
+    const asks = Boolean(active || connected);
+    const [asker] = React.useState(() => ({ asks: "machine-invite" }));
+    const holder = React.useSyncExternalStore(
+      openQuestion.subscribe,
+      openQuestion.holder,
+    );
+    React.useLayoutEffect(() => {
+      if (!asks) return undefined;
+      openQuestion.claim(asker);
+      const stop = openQuestion.subscribe(() => {
+        if (openQuestion.holder() || !openQuestion.claim(asker)) return;
+        // The other popup just closed: a click right after was meant for it.
+        answeredAtRef.current = performance.now();
+        // The machine may be connected, or the invite too old, by now.
+        setQueue((prev) => prev.filter((item) => !outdated(item)));
+      });
+      return () => {
+        stop();
+        openQuestion.release(asker);
+      };
+    }, [asks, asker]);
     const senderName = useProfileName(session, active?.authorId);
 
     /** Whether an answer counts: not when it follows the last one so closely
      * that it was meant for the popup this one replaced. */
     const answers = (at) => {
-      if (busy || at - answeredAtRef.current <= ANSWER_SETTLE_MS) return false;
+      const since = at - answeredAtRef.current;
+      if (busy || (since >= 0 && since <= ANSWER_SETTLE_MS)) return false;
       answeredAtRef.current = at;
       return true;
     };
@@ -759,11 +817,11 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       if (!active) return;
       dismissedThisRunRef.current.add(active.messageId);
       setQueue((prev) =>
-        prev.filter((item) => item.messageId !== active.messageId),
+        advance(prev, (item) => item.messageId === active.messageId),
       );
     };
 
-    if (!active && !connected) return null;
+    if (!asks || holder !== asker) return null;
     const error =
       failure && failure.messageId === active?.messageId ? failure.text : "";
 
@@ -778,7 +836,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           active.messageId,
         );
         setQueue((prev) =>
-          prev.filter((item) => item.messageId !== active.messageId),
+          advance(prev, (item) => item.messageId === active.messageId),
         );
         setConnected({
           messageId: active.messageId,
@@ -788,7 +846,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       } catch (e) {
         setFailure({
           messageId: active.messageId,
-          text: String(e?.message ?? e),
+          text: inviteFailure(e),
         });
       } finally {
         setBusy(false);
@@ -800,7 +858,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       setInviteDecision(active.messageId, "declined");
       setFailure(null);
       setQueue((prev) =>
-        prev.filter((item) => item.messageId !== active.messageId),
+        advance(prev, (item) => item.messageId === active.messageId),
       );
     };
 
@@ -818,7 +876,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           ? "Connected to Self-hosted Agents"
           : "Self-hosted Agents invite",
         description: connected
-          ? `Connected to ${connected.host}${connected.label ? ` as ${connected.label}` : ""}. You can now create agents on this machine in Agents → New agent.`
+          ? `Connected to ${connected.host}${asLabel(connected.label)}. You can now create agents on this machine in Agents → New agent.`
           : invitation(senderName, active.invite.host),
         actions: connected
           ? h(
@@ -912,10 +970,10 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       try {
         const { hello, name } = await acceptInvite(client, invite, message.id);
         setOkNote(
-          `Connected to ${name}${hello?.label ? ` as ${hello.label}` : ""}. Create agents in Agents → New agent.`,
+          `Connected to ${name}${asLabel(hello?.label)}. Create agents in Agents → New agent.`,
         );
       } catch (e) {
-        setError(String(e?.message ?? e));
+        setError(inviteFailure(e));
       } finally {
         setBusy(false);
       }

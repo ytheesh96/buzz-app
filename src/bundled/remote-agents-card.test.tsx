@@ -223,7 +223,7 @@ it("accepts a passive invite with Self-hosted Agents", async () => {
   await userEvent.click(
     await screen.findByRole("button", { name: "Accept & Connect" }),
   );
-  expect(await screen.findByText(/Connected to .* as Me/)).toBeVisible();
+  expect(await screen.findByText(/Connected to .* as "Me"/)).toBeVisible();
   expect(calls.map(({ method }) => method)).toEqual(
     expect.arrayContaining(["auth", "hello"]),
   );

@@ -251,7 +251,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
             r.viewOnly = true;
             r.scaleViewport = true;
             r.resizeSession = false;
-            r.background = "#000";
+            r.background = "black";
             r.addEventListener("connect", () => {
               if (rfb !== r) return;
               connected = true;
@@ -492,6 +492,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     const [paneOpen, setPaneOpen] = React.useState(true);
     const [stopping, setStopping] = React.useState(false);
     const [stopError, setStopError] = React.useState("");
+    const [stopNote, setStopNote] = React.useState("");
     const [stoppingDesktop, setStoppingDesktop] = React.useState(false);
     const [confirmStop, setConfirmStop] = React.useState(false);
     const relay = relaySnapshot();
@@ -543,16 +544,21 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
       if (!turnRuns()) return;
       setStopping(true);
       setStopError("");
+      setStopNote("");
       try {
-        await client.call(
+        const answer = await client.call(
           "interrupt",
           {
             pubkey,
             channelId: turn.channelId,
             threadRootId: turn.threadRootId || undefined,
+            // The host stops only this turn. Older ones ignore it.
+            turnId: turn.turnId,
           },
           { timeoutMs: 20000 },
         );
+        if (answer?.reason === "turn-changed")
+          setStopNote("That turn already ended.");
       } catch (e) {
         setStopError(String(e.message ?? e));
       } finally {
@@ -565,6 +571,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     const stopDesktop = async () => {
       setStoppingDesktop(true);
       setStopError("");
+      setStopNote("");
       try {
         viewer.disconnect();
         await client.call("desktop.stop", { pubkey }, { timeoutMs: 30000 });
@@ -750,7 +757,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
       // Errors while the desktop is up (a paste that failed, a take-over or
       // hand-back that didn't go through) show over the stage; the off state
       // shows the viewer's own error above.
-      ((view.status !== "off" && view.error) || stopError) &&
+      ((view.status !== "off" && view.error) || stopError || stopNote) &&
         h(
           "div",
           { className: styles.stageErrors },
@@ -758,6 +765,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
             view.error &&
             h(Note, { tone: "error" }, view.error),
           stopError && h(Note, { tone: "error" }, stopError),
+          stopNote && h("div", { role: "status" }, h(Note, null, stopNote)),
         ),
     );
 

@@ -647,38 +647,93 @@ function currentStepText(
     : undefined;
 }
 
-/** A file path, or an address: a URL, an email, an IP, a host name or port.
- * A lone `/login` is a command, not a path. */
+/** What a connection is made to when no machine is named, as in "connect to the
+ * server" or "connect to API". */
+const NO_MACHINE_NAME =
+  /(?:an?|the|any|this|that|these|your|its?|our|their|my|all|another|both|them|us|him|me|you|is|was|has|not|failed|refused|timed|closed|lost|down|at|on|in|over|via|by|after|before|because|since|while|with|within|without|from|for|through|and|or|but|again|using|when|if|until|due|servers?|hosts?|machines?|devices?|computer|peers?|relay|daemon|remote|local|ports?|networks?|internet|proxy|gateway|databases?|services?|backend|upstream|endpoint|socket|provider|model|agents?|app|client|website|site|web|cloud|key|connection|unreachable|api|mcp|anthropic|claude|openai|github|docker|buzz|browser|session|chat|bridge|right|now|anymore|unexpectedly|properly|could|can|cannot|will|would|did|does|may|might|please|try|check|running|stopped|exited|responded|returned|rejected|reset|error)(?![\w-])/;
+/** A file path, or an address: a URL, an email, an IP, a host name or port,
+ * or a machine's name where the words around it say it is one. */
 const PRIVATE_DETAIL = new RegExp(
   [
     /[\\/][\w.-]+[\\/]\S/,
+    /(?:^|[^\w\\/<])[\\/][^\s\\/]/,
     /(?:^|\W)(?:~|\.{1,2}|[a-z]:)[\\/]\S/,
     /\w:\/\/|\S@\S/,
     /\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[\da-f]{0,4}:){2}[\da-f]{0,4}/,
     /\blocalhost\b|\b[a-z][\w-]*:\d{2,5}\b/,
     /\b[\w-]+\.(?!(?:js|json|txt)\b)[a-z]{2,}\b/,
+    /\b(?:ENOTFOUND|EAI_AGAIN|ECONN[A-Z]+|EHOST[A-Z]+|ETIMEDOUT) +[\w-]/,
+    /\bhostname +\S/,
+    /\b(?:host|machine|server|device|computer|peer|reach|resolve|(?:re)?connect(?:ed|ing|ion)? to) +(?:["'“‘`]|[a-z]+[-_\d])/,
+    /\bhost +(?!(?:is|was|has|key|connection)\b)[\w-]+ +(?:is|was|refused|unreachable|down|offline|timed|closed|not)\b/,
+    `\\b(?:re)?connect(?:ed|ing|ion)? to +(?:the +)?(?:remote +)?(?:(?:host|server|machine|device|computer|peer) +)?(?!${NO_MACHINE_NAME.source})[a-z]`,
   ]
-    .map(({ source }) => source)
+    .map((part) => (typeof part === "string" ? part : part.source))
     .join("|"),
   "i",
 );
+/** A word that says what is wrong with a token or a password, as in "token:
+ * expired", rather than being one. */
+const NOT_A_VALUE =
+  /(?:an?|the|this|that|your?|it|its|are|(?:is|was|has|does|did|could)n?|have|had|not|no|none|must|may|can|cannot|should|expire[ds]|invalid|missing|required|revoked|rejected|refused|denied|incorrect|wrong|empty|unknown|malformed|unauthorized|forbidden|failed|failure|error|expected|unexpected|unsupported|mismatch|signature|jwt|for|from|in|on|at|of|to|with|without|and|or|but|if|when|please|check|set|use|try|run|see|too)(?!\.?[\w+/=~-])/;
+/** A word that goes with "Bearer" itself, as in "bearer format". */
+const ABOUT_BEARER =
+  /realm\b|(?:tokens?|auth|authentication|authorization|header|scheme|format|prefix|credentials?|keys?)(?!\.?[\w+/=~-])/;
+/** What follows "Bearer", "Bearer token", or a name such as "password" with ":"
+ * or "=", but not words about it, as in "bearer token expired". */
+const CREDENTIAL = new RegExp(
+  [
+    `(\\bBearer:? +(?:token +)?(?!${NOT_A_VALUE.source}|${ABOUT_BEARER.source})`,
+    `|(?:password|passwd|token|secret|api[ _-]?key)["']?(?: *= *| *: *(?!${NOT_A_VALUE.source})))`,
+    /(?:"[^"]*"?|'[^']*'?|\S*[^\s:;,.!?)]|\S+)/.source,
+  ].join(""),
+  "gi",
+);
+/** An API key, or any run of characters long enough to be one, with any parts
+ * after a dot. */
+const SECRET =
+  /\b(?:(?:sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|tskey|bhg)[-_](?=[\w.-]{3})[\w-]+|nsec1\w+|AKIA\w+|(?=[a-z]*\d)[a-z\d]{16,}|[\w+=-]{32,})(?:\.+[\w+=-]+)*/gi;
+/** A lone `/login` to run is a command, not a path. So is one people know, in
+ * any sentence. */
+const COMMAND =
+  /\b(?:run|type|try|enter) +["'“‘`]?\/[a-z][\w-]*(?!\.?[\w\\/-])|(?:^|[\s("'“‘`])\/(?:login|compact|clear|new|model|upgrade|extra-usage|usage|status|mcp|rewind|resume)(?!\.?[\w\\/-])/gi;
+/** What follows names a tool, not a machine. */
+const MCP_SERVER = /\bMCP server\b/gi;
+const CLAUSE_END = /[:;.!?](?:\s|$)|\n/;
+/** The line that is already there: "Couldn't finish". */
+const ONLY_UNFINISHED =
+  /^\s*(?:I )?could(?: not|n[’']t) finish(?: (?:this|that|the)(?: (?:request|turn|message))?)?\s*$/i;
+/** An error code alone, such as "EACCES" or "exit code 1". */
+const ONLY_CODE =
+  /^\s*(?:E[A-Z\d]{3,}|[A-Z][A-Z\d]*(?:_[A-Z\d]+)+|(?:(?:[Ee]xit )?[Cc]ode |[Ss]tatus |errno |HTTP )?-?\d+|[Ee]rror)?\s*$/;
 
 /** What a failure's reason says in words, for text that shows without a click:
- * `short` is its first clause, `full` all of it. Each is empty when it would
- * show a path, an address or data, or only repeat that it couldn't finish. */
+ * `short` is its first clause that says something, `full` all of it. Keys are
+ * cut out. Each is empty when it would show a path, an address or data, or
+ * only repeat that it couldn't finish. */
 function failureReason(reason: string | undefined) {
-  const words = (reason ?? "").replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "");
   const plain = (text: string) =>
     /^\s*[{[<]/.test(text) ||
-    /^\s*could(?: not|n[’']t) finish\b/i.test(text) ||
-    PRIVATE_DETAIL.test(text)
+    PRIVATE_DETAIL.test(text.replace(COMMAND, " ").replace(MCP_SERVER, "MCP"))
       ? ""
       : text;
+  let full = (reason ?? "")
+    .replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "")
+    .replace(CREDENTIAL, "$1…")
+    .replace(SECRET, "…");
+  const clauses = full.split(CLAUSE_END);
+  if (ONLY_UNFINISHED.test(clauses[0] ?? ""))
+    full = full.slice((clauses.shift() ?? "").length + 1);
+  const first =
+    clauses.find(
+      (clause) => !ONLY_CODE.test(clause) && !ONLY_UNFINISHED.test(clause),
+    ) ?? "";
   return {
+    // "permission denied, open '/srv/…'" is plain up to its comma.
     short: compactDescription(
-      plain(words.split(/[:;.!?](?:\s|$)|\n/, 1)[0] ?? ""),
+      plain(first) || plain(first.split(/,\s/, 1)[0] ?? ""),
     ),
-    full: withoutControls(plain(words)),
+    full: withoutControls(plain(full)),
   };
 }
 

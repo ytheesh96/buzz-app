@@ -76,7 +76,7 @@ it("lists wake-ups soonest first, in words, and opens the chat one runs in", asy
   );
 });
 
-it("shortens a long prompt in a row's spoken name only", async () => {
+it("shortens a long prompt in a row's spoken name, and has all of it inside", async () => {
   const prompt = `Check the build ${"and then the next one ".repeat(20)}`;
   mount(() => ({ timers: [timer({ prompt })] }));
   await screen.findByText("One time");
@@ -85,6 +85,11 @@ it("shortens a long prompt in a row's spoken name only", async () => {
     /^Check the build .{40,64}…, One time, in 5 min$/,
   );
   expect(row).toHaveTextContent(prompt.trim());
+  // The spoken name replaces that text, so the open row says all of it.
+  await userEvent.click(row as HTMLElement);
+  expect(await screen.findByText(/^Full prompt: /)).toHaveTextContent(
+    prompt.trim(),
+  );
 });
 
 it("says a wake-up that outlived its agent's restart will still be delivered", async () => {

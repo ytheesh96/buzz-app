@@ -1015,7 +1015,7 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
   await stopTurn.props.onClick();
   assert.deepEqual(calls.at(-1), [
     "interrupt",
-    { pubkey: pk, channelId: "chan", threadRootId: "root" },
+    { pubkey: pk, channelId: "chan", threadRootId: "root", turnId: "turn" },
   ]);
   const stopDesktop = menuItem("Stop desktop");
   assert.ok(stopDesktop);
