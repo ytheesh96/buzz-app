@@ -430,6 +430,7 @@ fn main() {
             "browser_action",
             "browser_status",
             "mini_app_available",
+            "mini_app_room",
             "mini_app_run",
             "mini_app_stop",
             "mini_app_order",

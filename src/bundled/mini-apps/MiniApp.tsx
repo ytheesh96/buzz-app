@@ -1,4 +1,11 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useSyncExternalStore } from "react";
 import { LinkMessageIdContext } from "../../features/conversation/LinkLabelContext";
 import type { RelayData } from "../../features/relay/service";
@@ -11,16 +18,21 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { AppPlace } from "./AppPlace";
+import * as autostart from "./autostart";
 import { Cover } from "./Cover";
 import { pageTitle, tooLarge } from "./document";
 import { useLook } from "./look";
 import { author, followMessage } from "./message";
 import styles from "./MiniApp.module.css";
 import { SEALED, STUCK } from "./native";
+import { useOwn } from "./own";
+import { heightOf, isHalted } from "./remembered";
 import {
   attach,
   bringBack,
   changeLook,
+  HEIGHT,
+  lastPicture,
   openWindow,
   painted,
   run,
@@ -37,8 +49,20 @@ const REFUSED = {
     "This computer can't seal a mini app off, so Buzz won't run it. This is its code.",
 };
 
-/** A `mini-app` block: a cover, then the running app, with Buzz's own line
- * below. The page draws only in its picture (`AppPlace`). */
+/** Why an app of the reader's own agent waits. */
+const WAITS = {
+  soon: "Starting…",
+  seen: "One app runs at a time, and another is in view.",
+  used: "One app runs at a time, and you're using another.",
+  memory: "Didn't start by itself: this computer is low on memory.",
+};
+/** Buzz's line below the app, as high as `.foot`. */
+const FOOT = 38;
+
+/** A `mini-app` block: the running app, with Buzz's own line below. The page
+ * draws only in its picture (`AppPlace`). An app by one of the reader's own
+ * agents starts when it comes into view (`autostart.ts`); any other has a cover
+ * with Run first. */
 export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const block = useRef<HTMLDivElement>(null);
   const messageId = useContext(LinkMessageIdContext);
@@ -57,12 +81,26 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     snapshot,
   );
   const active = mine(running) ? running : undefined;
+  const { own: ours, unsure } = useOwn(relay, messageId);
+  const turn = useSyncExternalStore(autostart.subscribe, autostart.snapshot);
+  // What an agent quotes is someone else's.
+  const [quoted, setQuoted] = useState(false);
+  useLayoutEffect(() => setQuoted(!!block.current?.closest("blockquote")), []);
+  const height = useRef(heightOf(code));
+  const large = tooLarge(code);
+  const alone = ours && !quoted && !large && !refusal && !isHalted(home, code);
+  const waits = alone && refusal === null && !active;
+  const begin = useRef<(alone: boolean) => void>(undefined);
+  useEffect(() => {
+    if (waits && block.current)
+      return autostart.whenSeen(block.current, () => begin.current?.(true));
+  }, [waits]);
   useEffect(() => {
     if (active?.id !== undefined && block.current)
       changeLook(block.current, look);
   }, [active?.id, look]);
   const title = <bdi className={styles.title}>{pageTitle(code)}</bdi>;
-  const why = tooLarge(code)
+  const why = large
     ? "This is too large to run (64 KB at most). This is its code."
     : refusal && REFUSED[refusal];
   if (why)
@@ -76,15 +114,16 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       </div>
     );
 
-  const start = () => {
+  begin.current = (alone) => {
     if (!block.current) return;
-    void run(home, code, block.current, look, (gone) => {
+    const follow = (gone: () => void) => {
       if (messageId) return followMessage(relay, messageId, code, gone);
       left.current = gone;
       return () => {
         left.current = undefined;
       };
-    });
+    };
+    void run(home, code, block.current, look, follow, alone);
   };
   const float = () => {
     if (!block.current) return;
@@ -97,6 +136,29 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     );
   };
   const ready = active?.ready;
+  const starting = active ? active.alone && !ready : alone && turn === "soon";
+  const picture = lastPicture(home, code);
+  // The room it will take, so nothing moves when it starts. The same code may
+  // run in another message meanwhile, and that shouldn't move this one.
+  if (active || picture) height.current = heightOf(code) ?? height.current;
+  const known = height.current;
+  const room =
+    known ?? ((ours || unsure) && !quoted ? HEIGHT.first : undefined);
+  const ended = note && mine(note) ? note.text : undefined;
+  const waiting =
+    ended ??
+    (waits || starting
+      ? WAITS[active ? "soon" : turn]
+      : "Runs sealed off: no internet, no access to Buzz");
+  const viewCode = (
+    <IconButton
+      aria-label="View code"
+      title="View code"
+      aria-pressed={open}
+      icon={<CodeIcon size={16} />}
+      onClick={() => setOpen(!open)}
+    />
+  );
   return (
     <div ref={block} className={styles.block}>
       {active?.away ? (
@@ -117,46 +179,69 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
               <AppPlace attach={attach} painted={painted} />
             </div>
           )}
-          {ready ? (
-            <div className={styles.foot}>
-              <span
-                className={styles.note}
-                role="status"
-                data-stuck={active.stuck || undefined}
-              >
-                {active.stuck ? STUCK : SEALED}
-              </span>
-              <div className={styles.actions}>
-                <IconButton
-                  aria-label="View code"
-                  title="View code"
-                  aria-pressed={open}
-                  icon={<CodeIcon size={16} />}
-                  onClick={() => setOpen(!open)}
-                />
-                <IconButton
-                  aria-label="Stop"
-                  title="Stop"
-                  icon={<StopIcon size={16} />}
-                  onClick={stopRunning}
-                />
-                <IconButton
-                  aria-label="Open in a window"
-                  title="Open in a window"
-                  icon={<ArrowSquareOutIcon size={16} />}
-                  onClick={float}
-                />
+          {ready || starting || picture ? (
+            <>
+              {!ready && (
+                <div
+                  className={styles.still}
+                  style={{ height: room ?? HEIGHT.first }}
+                >
+                  {picture ? <img src={picture} alt="" /> : title}
+                </div>
+              )}
+              <div className={styles.foot}>
+                <span
+                  className={styles.note}
+                  role={starting ? undefined : "status"}
+                  data-stuck={active?.stuck || undefined}
+                >
+                  {ready ? (active.stuck ? STUCK : SEALED) : waiting}
+                </span>
+                <div className={styles.actions}>
+                  {!active && !starting && refusal === null && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => begin.current?.(false)}
+                    >
+                      <PlayFilledIcon size={12} aria-hidden="true" /> Run
+                    </Button>
+                  )}
+                  {viewCode}
+                  {active && (
+                    <IconButton
+                      aria-label="Stop"
+                      title="Stop"
+                      icon={<StopIcon size={16} />}
+                      onClick={stopRunning}
+                    />
+                  )}
+                  {ready && (
+                    <IconButton
+                      aria-label="Open in a window"
+                      title="Open in a window"
+                      icon={<ArrowSquareOutIcon size={16} />}
+                      onClick={float}
+                    />
+                  )}
+                </div>
               </div>
-            </div>
+            </>
           ) : (
-            <div className={styles.poster}>
+            <div
+              className={styles.poster}
+              style={
+                room === undefined ? undefined : { minHeight: room + FOOT }
+              }
+            >
               <Cover code={code} />
               <div className={styles.words}>
                 {title}
                 <div className={styles.note} role="status">
-                  {note && mine(note)
-                    ? note.text
-                    : "Interactive. Runs sealed off: no internet, no access to Buzz."}
+                  {ended ??
+                    (waits
+                      ? waiting
+                      : "Interactive. Runs sealed off: no internet, no access to Buzz.")}
                 </div>
               </div>
               <div className={styles.go}>
@@ -166,7 +251,11 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                   </Button>
                 ) : (
                   refusal === null && (
-                    <Button size="md" variant="primary" onClick={start}>
+                    <Button
+                      size="md"
+                      variant="primary"
+                      onClick={() => begin.current?.(false)}
+                    >
                       <PlayFilledIcon size={14} aria-hidden="true" /> Run
                     </Button>
                   )

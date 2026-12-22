@@ -4,16 +4,18 @@ Runs small interactive pages that agents and teammates post in messages, such as
 
 ## Getting started
 
-1. When a message has a code block marked `mini-app`, it appears as a cover with the page's title and a **Run** button. Nothing runs until you choose it.
+1. A code block marked `mini-app` is a mini app. When one of your own agents posted it, it starts by itself a moment after it comes into view. Anyone else's appears as a cover with the page's title and a **Run** button, and nothing runs until you choose it.
 2. The mini app runs in the message. It has no internet and can't reach Buzz, your files, clipboard, camera or microphone. Below it are **View code**, **Stop** and **Open in a window**.
 3. **Open in a window** moves the running app to a floating window, and **Put back** or **Bring back** returns it. The bar at the top of that window is Buzz's and says who the app is from. Whatever is below the bar comes from the app, even if it looks like Buzz.
 4. **Stop**, or closing the window, ends it, even when it has stopped responding.
 
 A mini app also ends when its message is deleted or edited, you leave the channel, you turn this plugin off or Buzz closes. One runs at a time, with at most 768 MB of memory and one processor core.
 
+An app that started by itself makes room for the next one once it is out of view, keeps its last picture, and starts again when you come back. One that you clicked, typed or scrolled in, or that is in a window, keeps running until you stop it or run another, and until then other apps show **Run**. They also do when the computer has less than 1 GB of memory to spare. After **Stop**, closing its window or a crash, an app starts again only with **Run**.
+
 Press Shift+Escape to move the keyboard out of an app.
 
-Mini apps run in the Linux desktop app so far, on systems with systemd and Bubblewrap. Buzz checks the box each time. Elsewhere, and where the box can't be closed, the message shows the page's code and no **Run**.
+Mini apps run in the Linux desktop app so far, on systems with systemd and Bubblewrap. Buzz checks the box each time. Elsewhere, and where the box can't be closed, the message shows the page's code and nothing runs.
 
 ## Writing one
 

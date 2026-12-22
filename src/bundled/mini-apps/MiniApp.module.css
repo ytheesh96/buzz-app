@@ -61,6 +61,25 @@
   gap: var(--space-1);
 }
 
+/* Before its first picture, and after its end: the last one. */
+.still {
+  display: grid;
+  place-items: center;
+  overflow: clip;
+  background: var(--surface-panel);
+}
+.still > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+}
+.still > .title {
+  color: var(--text-subtle);
+  font-size: var(--text-body-sm);
+  font-weight: inherit;
+}
+
 /* Running. The picture can't reach out of this box, and nothing of Buzz's is
    ever inside it. */
 .app {

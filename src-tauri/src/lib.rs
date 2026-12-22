@@ -1597,6 +1597,7 @@ pub fn run() {
                 browser_action,
                 browser_status,
                 mini_app::mini_app_available,
+                mini_app::mini_app_room,
                 mini_app::mini_app_run,
                 mini_app::mini_app_stop,
                 mini_app::mini_app_order,

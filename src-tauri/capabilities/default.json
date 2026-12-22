@@ -315,6 +315,7 @@
     "allow-browser-action",
     "allow-browser-status",
     "allow-mini-app-available",
+    "allow-mini-app-room",
     "allow-mini-app-run",
     "allow-mini-app-stop",
     "allow-mini-app-order",

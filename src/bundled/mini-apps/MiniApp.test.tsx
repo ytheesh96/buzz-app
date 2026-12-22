@@ -34,12 +34,16 @@ vi.stubGlobal("buzzFrameCopy", () => true);
 // jsdom has no layout.
 HTMLElement.prototype.checkVisibility = () => true;
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+HTMLCanvasElement.prototype.toBlob = () => {};
 /** What the session shows of the message, and how it says that changed. */
 let events: { id: string; kind: number; pubkey: string; content?: string }[] =
   [];
 let changed = () => {};
+const profiles = new Map([["p", { name: "Scout" }]]);
+const choices = { identities: [] };
 const session = {
-  profiles: { snapshot: () => new Map([["p", { name: "Scout" }]]) },
+  profiles: { snapshot: () => profiles, subscribe: () => () => {} },
+  agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
   names: { resolve: (_: string, name: string) => name },
   media: () => undefined,
   observe: () => ({
@@ -52,8 +56,9 @@ const session = {
     dispose() {},
   }),
 };
+const shot = { session };
 const relay = {
-  snapshot: () => ({ session }),
+  snapshot: () => shot,
   subscribe: () => () => {},
 } as unknown as RelayData;
 

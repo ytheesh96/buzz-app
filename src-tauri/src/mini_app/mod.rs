@@ -69,6 +69,26 @@ pub(crate) async fn mini_app_available() -> Option<&'static str> {
     Some("system")
 }
 
+/// An app may start by itself only with this much memory to spare: more than
+/// the most that a box may take.
+#[cfg(target_os = "linux")]
+const SPARE_KB: u64 = 1024 * 1024;
+
+/// Whether this computer has memory to spare for an app nobody pressed Run for.
+#[tauri::command]
+pub(crate) async fn mini_app_room() -> bool {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|found| {
+            let line = found.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+            line.trim().trim_end_matches(" kB").parse::<u64>().ok()
+        })
+        .is_some_and(|free| free >= SPARE_KB);
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// Runs `html` and returns its id. `on_event` hears all there is to know of it.
 #[tauri::command]
 pub(crate) async fn mini_app_run(

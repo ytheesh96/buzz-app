@@ -1,6 +1,6 @@
 import type { PluginModule } from "../../plugins/api";
 import { MiniApp } from "./MiniApp";
-import { stopRunning } from "./runner";
+import { leaveRunning } from "./runner";
 
 export const inject = ["conversation", "relay"];
 export const apply: PluginModule["apply"] = (ctx) => {
@@ -11,5 +11,5 @@ export const apply: PluginModule["apply"] = (ctx) => {
     frameless: true,
     component: ({ code }) => <MiniApp code={code} relay={ctx.relay} />,
   });
-  ctx.effect(() => stopRunning);
+  ctx.effect(() => leaveRunning);
 };

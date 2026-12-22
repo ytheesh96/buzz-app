@@ -1,5 +1,6 @@
 import { EDITING, KEYS, typedByBox } from "./keys";
 import { copyOut, type AppEvent } from "./native";
+import { sight } from "./sight";
 import { noteClipboardWrite } from "../../shared/clipboard";
 
 /** `wp_cursor_shape_device_v1`, in its order from 1. */
@@ -132,6 +133,17 @@ export class AppView {
   /** The reader can see it. */
   visible() {
     return this.onScreen() && document.visibilityState === "visible";
+  }
+
+  /** The reader sees any of its picture. `visible` is a little wider, so that
+   * an app is drawn by the time it scrolls in. */
+  seen() {
+    return sight(this.place).seen;
+  }
+
+  /** Another height would push what the reader reads below it. */
+  cut() {
+    return this.visible() && sight(this.place).cut;
   }
 
   private onScreen() {

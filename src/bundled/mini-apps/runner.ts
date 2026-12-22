@@ -9,14 +9,18 @@ import {
   type AppEvent,
   type WindowView,
 } from "./native";
+import { halt, heightOf, keepHeight } from "./remembered";
 import type { AppView } from "./view";
 
 /** In CSS pixels, whatever the page asks for. */
-const HEIGHT = { least: 160, most: 640, first: 320 };
+export const HEIGHT = { least: 160, most: 640, first: 320 };
 /** So an app can't make the list jump about, or keep its Stop from under the
  * pointer: after a few changes in a row, each waits twice as long. */
 const GROW = { every: 250, freely: 6, most: 8000 };
 const ASK_WITHIN = 1200;
+/** A page may say a first height before its script has drawn it, so another one
+ * than last time must stand this long, and any for an app nobody asked for. */
+const SETTLES = { known: 1200, alone: 400 };
 
 /** Why nothing runs here: another system, or a box that can't be sealed. */
 type Refusal = "system" | "sealing";
@@ -38,6 +42,8 @@ export type RunnerState = Readonly<{
     /** Shown in a window of its own. */
     away: boolean;
     stuck: boolean;
+    /** Nobody pressed Run. */
+    alone: boolean;
   }>;
   /** Why the last one ended. */
   note?: Readonly<{ home: string; code: string; text: string }>;
@@ -48,6 +54,48 @@ const listeners = new Set<() => void>();
 function update(next: RunnerState) {
   state = next;
   for (const listener of listeners) listener();
+}
+
+/** The last picture of an app that ended, by message and code. */
+const pictures = new Map<string, string>();
+const MOST_PICTURES = 8;
+const nameOf = (it: { home: string; code: string }) => `${it.home}\n${it.code}`;
+export const lastPicture = (home: string, code: string) =>
+  pictures.get(nameOf({ home, code }));
+function keepPicture(name: string, canvas: HTMLCanvasElement) {
+  canvas.toBlob(
+    (blob) => {
+      if (!blob) return;
+      const drop = (old: string) => {
+        URL.revokeObjectURL(pictures.get(old) ?? "");
+        pictures.delete(old);
+      };
+      if (pictures.has(name)) drop(name);
+      pictures.set(name, URL.createObjectURL(blob));
+      for (const old of pictures.keys()) {
+        if (pictures.size <= MOST_PICTURES) break;
+        drop(old);
+      }
+      update({ ...state });
+    },
+    "image/jpeg",
+    0.85,
+  );
+}
+/** Only before its end: then its memory is emptied for the next app. */
+function takePicture(own: Run) {
+  const { w, h } = own.picture;
+  if (own.kept || !w || !h) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const context = canvas.getContext("2d", { alpha: false });
+  const image = new ImageData(w, h);
+  if (!context || !globalThis.buzzFrameCopy?.(image.data.buffer, w, 0, 0, w, h))
+    return;
+  context.putImageData(image, 0, 0);
+  own.kept = true;
+  keepPicture(nameOf(own), canvas);
 }
 
 /** Null when a mini app can run here. */
@@ -76,6 +124,14 @@ export function subscribe(listener: () => void) {
 export type Follow = (gone: () => void) => () => void;
 
 type Run = {
+  home: string;
+  code: string;
+  /** The reader started it or used it. */
+  touched: boolean;
+  /** It ends for another reason than the reader's wish or its own fault. */
+  excused: boolean;
+  /** Its last picture is saved. */
+  kept: boolean;
   id?: number;
   send?: (line: string) => void;
   /** Where it is painted, and which of them speaks for it. */
@@ -100,18 +156,43 @@ const change = (part: Partial<Running>) => {
     update({ ...state, running: { ...state.running, ...part } });
 };
 
+/** What keeps an app from starting by itself: one that the reader sees or used,
+ * or one that is still starting. An app that started by itself, was never used
+ * and is out of view makes room. */
+export function holder(): "seen" | "used" | undefined {
+  const own = current;
+  if (!own) return undefined;
+  if (own.touched || state.running?.away) return "used";
+  return own.id === undefined || own.views.some((view) => view.seen())
+    ? "seen"
+    : undefined;
+}
+
 /** Runs `code` from message `home` for as long as `follow` says it has a place in Buzz. `node` is
- * that place, and `look` names its colors. */
+ * that place, and `look` names its colors. `alone` if nobody pressed Run. */
 export async function run(
   home: string,
   code: string,
   node: HTMLElement,
   look: string,
   follow: Follow,
+  alone = false,
 ) {
-  // Opening one ends the one before it.
-  current?.release();
+  // Opening one ends the one before it. If nobody used that one, it may start
+  // again when the reader comes back to it.
+  if (current) {
+    takePicture(current);
+    if (current.touched && !current.excused)
+      halt(current.home, current.code, true);
+    current.release();
+  }
+  if (!alone) halt(home, code, false);
   const own: Run = {
+    home,
+    code,
+    touched: !alone,
+    excused: false,
+    kept: false,
     picture: { w: 0, h: 0 },
     cancelled: false,
     changes: 0,
@@ -121,15 +202,17 @@ export async function run(
     release: () => {},
   };
   current = own;
+  const first = heightOf(code) ?? HEIGHT.first;
   update({
     refusal: state.refusal,
     running: {
       home,
       code,
       ready: false,
-      height: HEIGHT.first,
+      height: first,
       away: false,
       stuck: false,
+      alone,
     },
   });
   const ended = (text?: string, why = state.refusal) => {
@@ -137,6 +220,9 @@ export async function run(
     current = undefined;
     clearTimeout(own.grow);
     own.release();
+    if (!own.excused) halt(home, code, true);
+    const canvas = own.front?.canvas;
+    if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
     update({ refusal: why, ...(text && { note: { home, code, text } }) });
   };
   const hear = (event: AppEvent) => {
@@ -161,14 +247,14 @@ export async function run(
   };
   const context = hostContext(node);
   try {
-    own.release = follow(stopRunning);
+    own.release = follow(leaveRunning);
     const id = await invoke<number>("mini_app_run", {
       html: miniAppDocument(code, context),
       context,
       dark: context.theme === "dark",
       size: {
         w: Math.min(800, Math.max(40, Math.round(node.clientWidth))),
-        h: HEIGHT.first,
+        h: first,
         scale: Math.min(2, Math.max(1, Math.ceil(devicePixelRatio))),
       },
       onEvent: listen(hear),
@@ -179,7 +265,7 @@ export async function run(
     change({ id });
     // A page that never says its height is shown as it is.
     setTimeout(() => current === own && change({ ready: true }), ASK_WITHIN);
-    if (own.cancelled) stopRunning();
+    if (own.cancelled) stopApp(id);
   } catch {
     if (current !== own) return;
     // Something may have changed since the first look. Then there's no Run.
@@ -199,16 +285,27 @@ function grow(own: Run, wanted: number) {
   );
   const since = performance.now() - own.grown;
   if (since > 2 * pause) own.changes = 0;
-  const wait = pause - since;
+  let wait = pause - since;
+  if (own.grown < 0 && state.running?.height !== height)
+    wait = heightOf(own.code) ? SETTLES.known : own.touched ? 0 : SETTLES.alone;
   const set = () => {
+    // Nobody asked for this one, so it may not push what is being read.
+    if (!own.touched && own.front?.cut()) {
+      own.grow = setTimeout(set, GROW.every);
+      return;
+    }
     own.grown = performance.now();
     own.changes++;
-    if (current === own) change({ height });
+    if (current !== own) return;
+    keepHeight(own.code, height);
+    change({ height });
   };
   if (wait > 0) own.grow = setTimeout(set, wait);
   else set();
 }
 
+/** Lines that say the reader used it. Pointing at it isn't yet. */
+const USED = /^(button \d+ 1|key \d+ 1|text |paste |wheel )/;
 /** Lines that only a view the reader sees or uses says. */
 const HERE = /^(show$|move |focus)/;
 
@@ -226,6 +323,7 @@ export function attach(make: (send: (line: string) => void) => AppView) {
   };
   const next = () => views.find((view) => view.visible());
   const view: AppView = make((line) => {
+    own.touched ||= USED.test(line);
     if (own.front !== view) {
       if (!HERE.test(line)) return;
       lead(view);
@@ -262,11 +360,19 @@ export function painted(height: number) {
     change({ ready: true });
 }
 
-/** Also ends one that is still starting. */
+/** The reader's Stop. Also ends one that is still starting. */
 export function stopRunning() {
   if (!current) return;
+  takePicture(current);
   current.cancelled = true;
   stopApp(current.id ?? null);
+}
+
+/** Ends it because its place in Buzz is gone, which says nothing against
+ * starting it by itself another time. */
+export function leaveRunning() {
+  if (current) current.excused = true;
+  stopRunning();
 }
 
 /** Tells the app of Buzz's look at `node`, where its message is, if it changed. */
@@ -288,7 +394,8 @@ export async function openWindow(
   who: { from: string; picture: string | null },
 ) {
   const { running } = state;
-  if (running?.id === undefined) return;
+  if (running?.id === undefined || !current) return;
+  current.touched = true;
   const view: WindowView = {
     ...who,
     title: pageTitle(running.code),
