@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  html,
+  body,
+  iframe {
+    display: block;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    border: 0;
+  }
+</style>
+<iframe sandbox="allow-scripts" title="Mini app" src="mini-app://box/app"></iframe>
+<script type="application/json" id="context">
+  "__CONTEXT__"
+</script>
+<script>
+  "use strict";
+  // The only page that hears the mini app. It has no channel to Buzz: the one
+  // thing it passes on is a height, as this page's title, which the window
+  // reads and bounds. Message names and shapes are MCP Apps' (2026-01-26).
+  (() => {
+    const frame = document.querySelector("iframe");
+    const hostContext = JSON.parse(
+      document.getElementById("context").textContent,
+    );
+    let height = 0;
+    let waiting = false;
+    const reply = (id, body) =>
+      frame.contentWindow.postMessage({ jsonrpc: "2.0", id, ...body }, "*");
+    addEventListener("message", (event) => {
+      if (event.source !== frame.contentWindow) return;
+      const message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === "ui/notifications/size-changed") {
+        const wanted = Math.ceil(Number(message.params?.height));
+        if (!(wanted > 0 && wanted < 100000)) return;
+        height = wanted;
+        if (waiting) return;
+        waiting = true;
+        setTimeout(() => {
+          waiting = false;
+          document.title = String(height);
+        }, 300);
+        return;
+      }
+      const id = message.id;
+      if (typeof id !== "number" && typeof id !== "string") return;
+      if (message.method === "ui/initialize")
+        reply(id, {
+          result: {
+            protocolVersion: "2026-01-26",
+            hostCapabilities: {},
+            hostInfo: { name: "Buzz", version: "1" },
+            hostContext,
+          },
+        });
+      else
+        reply(id, { error: { code: -32601, message: "Method not found" } });
+    });
+  })();
+</script>

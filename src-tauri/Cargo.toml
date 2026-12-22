@@ -134,6 +134,8 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] 
 futures-lite = "=2.7.0"
 gtk = "0.19"
 webkit2gtk = "=3.1.0"
+# WebKit takes a custom scheme's response headers as this crate's type.
+soup3 = "0.9"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 user-idle = { version = "0.6", default-features = false }

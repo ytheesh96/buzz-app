@@ -89,6 +89,7 @@ mod managed_unpack;
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
 mod microphone;
+mod mini_app;
 #[cfg(target_os = "macos")]
 mod mouse_nav;
 #[cfg(target_os = "macos")]
@@ -1593,7 +1594,10 @@ pub fn run() {
                 browser_detach,
                 browser_navigate,
                 browser_action,
-                browser_status
+                browser_status,
+                mini_app::mini_app_available,
+                mini_app::mini_app_run,
+                mini_app::mini_app_stop
             ];
             let mesh_commands = mesh_compute::commands();
             // Browser embeds a real native view; existing commands also support MockRuntime.
@@ -1601,7 +1605,9 @@ pub fn run() {
                 if request.message.command().starts_with("mesh_compute_") {
                     return mesh_commands(request);
                 }
-                if request.message.command().starts_with("browser_") {
+                if request.message.command().starts_with("browser_")
+                    || request.message.command().starts_with("mini_app_")
+                {
                     browser_commands(request)
                 } else {
                     application_commands(request)
@@ -1621,6 +1627,7 @@ pub fn run() {
             if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 #[cfg(target_os = "macos")]
                 page_recovery::started();
+                mini_app::stop_all();
                 webview.state::<HostSecrets>().page_load();
                 webview.state::<HostCalls>().page_load();
                 webview.state::<pairing::Pairing>().cancel_all();
@@ -1764,6 +1771,7 @@ pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.state::<HostMcpServers>().stop_all();
     app.state::<HostForward>().stop_all();
     browser::shutdown();
+    mini_app::stop_all();
     if let Err(error) = app.state::<Terminals>().shutdown() {
         eprintln!("Terminal shutdown failed: {error}");
     }
