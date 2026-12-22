@@ -1,0 +1,95 @@
+/* The tasks an agent handed out, on its Activity tab. */
+.row {
+  display: grid;
+  grid-template-columns: var(--space-6) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding-block: var(--space-3);
+}
+.finished > .row:first-child {
+  padding-block-start: var(--space-2);
+}
+.finished > .row:last-of-type {
+  padding-block-end: 0;
+}
+.avatar {
+  display: grid;
+  place-items: center;
+}
+/* The task's name and line, as one button that opens its details. */
+.summary {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: none;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.line {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.summary:hover .title {
+  text-decoration: underline;
+}
+.more {
+  display: inline-block;
+  margin-inline-start: var(--space-1);
+  color: var(--text-subtle);
+  vertical-align: middle;
+}
+.summary[aria-expanded="true"] .more {
+  rotate: 180deg;
+}
+.summary[aria-expanded="true"] :is(.title, .line) {
+  display: block;
+}
+.when {
+  white-space: nowrap;
+}
+.details {
+  grid-column: 2 / -1;
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-block-start: var(--space-1);
+}
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-half) var(--space-3);
+  margin: 0;
+}
+.facts > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.time {
+  font-variant-numeric: tabular-nums;
+}
+.result {
+  max-block-size: 20rem;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

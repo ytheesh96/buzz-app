@@ -15,6 +15,16 @@
 .dot[data-control] {
   background: var(--text-subtle);
 }
+/* The dot and its words, and a row's buttons, on the agent's tabs. */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+}
+.buttons {
+  display: flex;
+  gap: var(--space-2);
+}
 
 .card {
   box-sizing: border-box;

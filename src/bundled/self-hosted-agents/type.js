@@ -47,6 +47,7 @@ import {
 } from "./recovery.js";
 import { RuntimeSchedulerRows, formatDenials } from "./schedulers.js";
 import { createMcpSection } from "./mcp.js";
+import { plainProblem } from "./problems.js";
 
 /** Service states buzz-host reports, in words, with their badge tone. */
 const SERVICE_STATUS = {
@@ -66,6 +67,8 @@ export function createType({
   uiKit,
   invalidateCatalog,
   ActivityTab,
+  Abilities,
+  useSwitching = () => false,
   shareAccess,
   onShared,
   machineSharing,
@@ -540,9 +543,9 @@ export function createType({
   }
 
   // Identity holds what makes the agent who it is (Harness, Hermes profile,
-  // Model, Instructions); Settings holds what it can use and how it runs (MCP
-  // servers, Server, Restart, Logs, Access, Sessions, Usage limits,
-  // Advanced). Each tab saves only its own fields, so a stale copy on one tab
+  // Model, Instructions); Settings holds what it can do and use and how it
+  // runs (its switches, MCP servers, Server, Restart, Logs, Access, Sessions,
+  // Usage limits, Advanced). Each tab saves only its own fields, so a stale copy on one tab
   // never overwrites the other's.
   function AgentSettings({
     ui,
@@ -558,6 +561,8 @@ export function createType({
     const { loaded, setLoaded, error: loadError, retry } = useHosted(pubkey);
     const [draft, setDraft] = React.useState();
     const [busy, setBusy] = React.useState("");
+    // Saving waits for a switch being changed (abilities.js).
+    const switching = useSwitching(pubkey);
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const [logs, setLogs] = React.useState();
@@ -620,7 +625,7 @@ export function createType({
         h(
           "p",
           { role: "alert", className: "buzz-field-error" },
-          error || loadError,
+          plainProblem(error || loadError),
         ),
       notice &&
         h(
@@ -649,7 +654,7 @@ export function createType({
       );
     const submit = (dirty, save) => (event) => {
       event.preventDefault();
-      if (dirty && !busy) void save();
+      if (dirty && !busy && !switching) void save();
     };
     // The machine restarts an agent that is mid-turn once the turn ends
     // ("when-idle"), so a save never cuts a reply short.
@@ -710,6 +715,16 @@ export function createType({
         "div",
         { className: "grid gap-4" },
         messages,
+        Abilities &&
+          h(Abilities, {
+            agent,
+            access: {
+              guest: serverInfo?.role === "guest",
+              limits: serverInfo?.limits ?? {},
+              sandboxed: (loaded.runner || "host") !== "host",
+            },
+            saving: busy === "save",
+          }),
         // Buzz's own MCP servers section (agentUi version 2), kept on the agent's machine.
         h(McpServersSection, {
           ui,
@@ -885,7 +900,7 @@ export function createType({
             form,
             saving: busy === "save",
             dirty,
-            disabled: !dirty || !!busy,
+            disabled: !dirty || !!busy || switching,
           }),
         ),
         settingsContent,
@@ -978,7 +993,7 @@ export function createType({
         form,
         saving: busy === "save",
         dirty,
-        disabled: !dirty || !!busy,
+        disabled: !dirty || !!busy || switching,
       }),
     );
   }

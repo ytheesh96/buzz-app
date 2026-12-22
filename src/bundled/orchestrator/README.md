@@ -7,10 +7,10 @@ Self-hosted Agents is off, Orchestrator adds nothing.
 
 ## Getting started
 
-1. Open a self-hosted agent and go to its **Orchestrator** tab.
-2. Turn on **Orchestrator** for that agent. It is off for every agent until
+1. Open a self-hosted agent and go to its **Settings** tab.
+2. Turn on **Hand out tasks** for that agent. It is off for every agent until
    you turn it on; turning it on or off restarts the agent.
-3. Ask the agent to delegate work. Its worker tasks show up in the tab.
+3. Ask the agent to delegate work. Its tasks show up on its **Activity** tab.
 
 ## What it adds
 
@@ -25,19 +25,16 @@ Self-hosted Agents is off, Orchestrator adds nothing.
   task and the chat name take you back to the message that asked for it.
   They are local to the app: nothing is posted. Needs a Buzz build with
   timeline items.
-- **Orchestrator** tab on self-hosted agents, laid out like Buzz's Attention
-  tab: the per-agent switch, then one card per worker task with the worker's
-  avatar and name, runtime, when it started and how long it ran, and a status
-  chip (Queued, Running, Done, Failed, Cancelled; the time is in the card's
-  Elapsed / Took column).
-  A live card shows the worker's latest step; a finished one its result or
-  error. The chip's menu has **Open worker chat**, **Cancel task** (while it
-  runs) and **Retry** / **Run again** (once it ended: the same brief, worker
-  and runtime, as a new task in the same chat). **Stop all** stops running or
-  queued workers. The tab re-reads every few seconds only while a worker is
-  live and the window is visible. The worker's name opens its agent profile.
-  Needs a Buzz build whose `agentUi` exposes the Attention controls; older
-  builds get a plainer layout.
+- **Tasks it handed out**, at the top of the agent's **Activity** tab, once
+  it has handed out any: running and waiting tasks with who works on them,
+  for how long and the latest step, each with **Stop**; **Stop all** asks
+  first. Finished tasks fold into one line that always says how many failed.
+  Choose a task's name for the app that ran it, its exact running time, its
+  result, **Open chat** and, once it ended, **Run again** (**Try again** on
+  the row of a failed one): the same brief, worker and app, as a new task in
+  the same chat. The list re-reads every few seconds only while a worker is
+  live and the window is visible.
+- **Hand out tasks** on its **Settings** tab: the switch.
 - **Workers on any machine:** calls go to the machine that hosts the agent,
   so an agent on one machine can use workers on another.
 - **Sandboxed agents too:** an agent in the Docker sandbox, including one on

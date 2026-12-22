@@ -17,13 +17,8 @@ test("Self-hosted Agents has no Orchestrator UI and keeps Parallel conversations
   assert.doesNotMatch(core, /createOrchestrator|OrchestratorTab/);
 });
 
-test("Orchestrator registers a filtered tab, keeps per-agent opt-in, and has no in-chat card or worker picker", () => {
-  assert.match(
-    orchestrator,
-    /registerTab\(\{\s*id:\s*"orchestrator",\s*title:\s*"Orchestrator",\s*when:/,
-  );
-  assert.match(orchestrator, /function OrchestratorSettings/);
-  assert.match(orchestrator, /h\(OrchestratorSettings,\s*\{\s*ui,\s*agent\b/);
+test("Orchestrator keeps per-agent opt-in, and has no tab, in-chat card or worker picker", () => {
+  assert.doesNotMatch(orchestrator, /registerTab\(/);
   assert.match(
     orchestrator,
     /"orchestrator\.set",\s*\{\s*pubkey,\s*enabled\s*\}/,
@@ -33,7 +28,6 @@ test("Orchestrator registers a filtered tab, keeps per-agent opt-in, and has no 
     /"orchestrator\.cancel",\s*\{\s*pubkey,\s*taskId\s*\}/,
   );
   assert.match(orchestrator, /"orchestrator\.tasks",\s*\{\s*pubkey\s*\}/);
-  assert.doesNotMatch(orchestrator, /id:\s*"orchestrator-tasks"/);
   assert.doesNotMatch(orchestrator, /function OrchestratorCard/);
   assert.doesNotMatch(orchestrator, /function eligibleWorkerAgents/);
   assert.doesNotMatch(orchestrator, /title:\s*"Worker agent"/);
