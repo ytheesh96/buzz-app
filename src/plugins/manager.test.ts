@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Context, Service } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 import * as React from "react";
 import * as orchestrator from "../bundled/orchestrator";
 import orchestratorManifest from "../bundled/orchestrator/manifest.json";
@@ -11,7 +11,6 @@ import {
 } from "./manager";
 import { PagesService } from "../features/pages/service";
 import { SettingsCardsService } from "../features/settings/service";
-import { createContributions } from "./contributions";
 import type { PluginStorage } from "./storage";
 import type { StorageResult } from "./types";
 import { pluginInstalled } from "./installation-status";
@@ -569,18 +568,7 @@ it("activates deferred companions without the client and scopes their contributi
   });
   const root = new Context();
   roots.push(root);
-  // Scopes tabs to the registering plugin, as AgentsService does.
-  class Tabs extends Service {
-    readonly added = createContributions<{ id: string; title: string }>(
-      this.ctx,
-    );
-    constructor(ctx: Context) {
-      super(ctx, "agents");
-    }
-    registerTab(tab: { id: string; title: string }) {
-      this.added.register(this.ctx, tab);
-    }
-  }
+  root.provide("agents", {} as never);
   root.provide("navigation", { open: vi.fn() } as never);
   const plugins = createPluginManager(root, {
     bundled: [
@@ -598,19 +586,22 @@ it("activates deferred companions without the client and scopes their contributi
   });
   managers.push(plugins);
   const cards = new SettingsCardsService(root);
-  const tabs = new Tabs(root);
-  const tabKeys = () => tabs.added.snapshot().map(({ key }) => key);
   await vi.advanceTimersByTimeAsync(0);
   expect(plugins.snapshot().activation).toMatchObject({
     "example.companion": { status: "active" },
     "local.buzz-host.orchestrator": { status: "active" },
   });
   expect(cards.snapshot()).toEqual([]);
-  expect(tabKeys()).toEqual([]);
 
+  // The rows it has on an agent's own tabs.
+  const rows = new Set<string>();
+  const add = (slot: string, { id }: { id: string }) => {
+    rows.add(`${slot}/${id}`);
+    return () => rows.delete(`${slot}/${id}`);
+  };
   const provideClient = () =>
     root.plugin((ctx) => {
-      ctx.provide("buzzHostClient" as never, {});
+      ctx.provide("buzzHostClient" as never, { panelRows: { add } } as never);
     });
   const provider = provideClient();
   await provider.await();
@@ -618,14 +609,12 @@ it("activates deferred companions without the client and scopes their contributi
   expect(cards.snapshot().map(({ key }) => key)).toEqual([
     "example.companion/card",
   ]);
-  expect(tabs.added.snapshot()).toMatchObject([
-    { key: "local.buzz-host.orchestrator/orchestrator", title: "Orchestrator" },
-  ]);
+  expect([...rows]).toEqual(["activity/tasks", "settings/tasks"]);
 
   await provider.dispose();
   await vi.advanceTimersByTimeAsync(0);
   expect(cards.snapshot()).toEqual([]);
-  expect(tabKeys()).toEqual([]);
+  expect(rows.size).toBe(0);
 
   const restored = provideClient();
   await restored.await();
@@ -633,10 +622,10 @@ it("activates deferred companions without the client and scopes their contributi
   expect(cards.snapshot().map(({ key }) => key)).toEqual([
     "example.companion/card",
   ]);
-  expect(tabKeys()).toEqual(["local.buzz-host.orchestrator/orchestrator"]);
+  expect([...rows]).toEqual(["activity/tasks", "settings/tasks"]);
   await restored.dispose();
   await vi.advanceTimersByTimeAsync(0);
-  expect(tabKeys()).toEqual([]);
+  expect(rows.size).toBe(0);
 });
 
 it.each(["resolve", "reject"] as const)(

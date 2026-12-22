@@ -82,7 +82,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       AgentSaveButton,
       // Local patch: Switch, Menu, EmptyState, ProfileAvatar, AttentionSonar,
       // a few icons and the Attention tab's layout classes, so an agent tab
-      // can match Buzz's Attention tab (buzz-host's Orchestrator tab does).
+      // can match Buzz's Attention tab.
       ...pluginAgentUi(relay),
     }),
   );

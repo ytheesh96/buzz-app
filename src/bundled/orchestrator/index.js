@@ -1,7 +1,6 @@
-// Orchestrator: an Orchestrator tab in each self-hosted agent's settings —
-// the per-agent switch (off until you turn it on for that agent), its
-// Solo-chat worker tasks with their live step and elapsed time, an Open
-// action for each worker's Solo chat, and cancel / stop-all; plus delegation
+// Orchestrator: the tasks a self-hosted agent handed to other agents, at the
+// top of its Activity tab, and the switch for it in "What <agent> can do" on
+// its Settings tab (off until you turn it on for that agent); plus delegation
 // lines in each chat's timeline ("Giraffe started Po on …", "Po finished …"),
 // mirrored in each worker's Solo chat ("Giraffe delegated … from <chat>").
 //
@@ -9,15 +8,13 @@
 // constructs or closes a client. While Self-hosted Agents is disabled this
 // plugin stays loaded but contributes nothing.
 
-import { ui } from "../self-hosted-agents/ui.js";
-import { isSelfHostedAgent } from "../self-hosted-agents/config.js";
 import { withBuzzHostClient } from "../self-hosted-agents/service.js";
 import {
   ORCH_LIVE_STATUSES,
   chatTarget,
-  createOrchestrator,
   workerChatTarget,
 } from "./orchestrator.js";
+import { createTasks } from "./tasks.js";
 import { createDelegationLines } from "./timeline.js";
 
 export { ORCH_LIVE_STATUSES };
@@ -26,11 +23,9 @@ export const inject = ["react", "agents", "navigation"];
 
 export function apply(ctx) {
   const React = ctx.react;
-  const uiKit = ui(React);
-  const agentUi = () => {
+  const avatar = () => {
     try {
-      const value = ctx.reflect?.get?.("agentUi");
-      return value?.version >= 1 ? value : undefined;
+      return ctx.reflect?.get?.("agentUi")?.ProfileAvatar;
     } catch {
       return undefined;
     }
@@ -62,21 +57,19 @@ export function apply(ctx) {
     navigate(chatTarget(task?.channelId, relaySnapshot()));
 
   withBuzzHostClient(ctx, (scope, client) => {
-    const { OrchestratorTab } = createOrchestrator({
+    const { TasksRow, HandOutRow } = createTasks({
       React,
       client,
-      uiKit,
-      agentUi,
       openChat,
       canOpenChat,
-      isEligible: isSelfHostedAgent,
+      avatar,
     });
-    scope.agents.registerTab({
-      id: "orchestrator",
-      title: "Orchestrator",
-      when: (agent) => isSelfHostedAgent(agent),
-      component: OrchestratorTab,
-    });
+    const addRow = (slot, order, component) =>
+      scope.effect?.(() =>
+        client.panelRows?.add(slot, { id: "tasks", order, component }),
+      );
+    addRow("activity", 20, TasksRow);
+    addRow("settings", 10, HandOutRow);
 
     // Delegation lines in chat timelines. `conversation` is optional so the
     // plugin still loads where it is absent, and hosts without timeline
