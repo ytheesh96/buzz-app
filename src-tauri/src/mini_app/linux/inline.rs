@@ -46,18 +46,41 @@ impl Size {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Event {
     /// The picture's size, then the part that changed, in device pixels.
-    Frame { w: i32, h: i32, x: i32, y: i32, dw: i32, dh: i32 },
+    Frame {
+        w: i32,
+        h: i32,
+        x: i32,
+        y: i32,
+        dw: i32,
+        dh: i32,
+    },
     /// A `wp_cursor_shape_device_v1` shape.
-    Cursor { shape: u32 },
-    Height { height: i32 },
+    Cursor {
+        shape: u32,
+    },
+    Height {
+        height: i32,
+    },
     /// Whether what's under the pointer can scroll up, down, left, right.
-    Reach { sides: u32 },
+    Reach {
+        sides: u32,
+    },
     /// Tab went past the last field, or back past the first.
-    Out { forward: bool },
+    Out {
+        forward: bool,
+    },
     /// Where text is being typed, for an input method's window.
-    Caret { x: i32, y: i32, h: i32 },
-    Copied { text: String },
-    Stuck { stuck: bool },
+    Caret {
+        x: i32,
+        y: i32,
+        h: i32,
+    },
+    Copied {
+        text: String,
+    },
+    Stuck {
+        stuck: bool,
+    },
 }
 
 /// Memory for pictures. One is enough: Buzz runs one app at a time.
@@ -107,7 +130,11 @@ pub struct Inline {
 impl Inline {
     pub fn new(size: Size) -> Option<Arc<Self>> {
         size.sane().then(|| {
-            Arc::new(Self { state: Mutex::default(), more: Condvar::new(), size })
+            Arc::new(Self {
+                state: Mutex::default(),
+                more: Condvar::new(),
+                size,
+            })
         })
     }
 
@@ -123,7 +150,11 @@ impl Inline {
             return;
         }
         if word == "size" {
-            let parts: Vec<i32> = line.split(' ').skip(1).filter_map(|part| part.parse().ok()).collect();
+            let parts: Vec<i32> = line
+                .split(' ')
+                .skip(1)
+                .filter_map(|part| part.parse().ok())
+                .collect();
             if !matches!(parts[..], [w, h, scale] if (Size { w, h, scale }).sane()) {
                 return;
             }
@@ -135,7 +166,12 @@ impl Inline {
             _ => {}
         }
         // Only the last of several moves in a row matters.
-        if word == "move" && state.waiting.back().is_some_and(|last| last.starts_with("move ")) {
+        if word == "move"
+            && state
+                .waiting
+                .back()
+                .is_some_and(|last| last.starts_with("move "))
+        {
             state.waiting.pop_back();
         }
         if state.waiting.len() < WAITING || word == "go" {
@@ -149,7 +185,10 @@ impl Inline {
         loop {
             let mut state = lock(&self.state);
             while state.waiting.is_empty() && !state.ended {
-                state = self.more.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = self
+                    .more
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
             if state.ended {
                 return;
@@ -175,7 +214,12 @@ impl Inline {
         let mut before = Instant::now();
         loop {
             let mut line = String::new();
-            if output.by_ref().take(super::LONGEST_LINE).read_line(&mut line).is_err() {
+            if output
+                .by_ref()
+                .take(super::LONGEST_LINE)
+                .read_line(&mut line)
+                .is_err()
+            {
                 return String::new();
             }
             if lock(&self.state).ended {
@@ -217,10 +261,18 @@ impl Inline {
                 }
                 Event::Frame { w, h, x, y, dw, dh }
             }
-            ("cursor", &[shape @ 1..=40]) => Event::Cursor { shape: shape as u32 },
-            ("height", &[height]) => Event::Height { height: height.clamp(40, SIDE) },
-            ("reach", &[sides @ 0..=15]) => Event::Reach { sides: sides as u32 },
-            ("past", &[forward @ 0..=1]) => Event::Out { forward: forward == 1 },
+            ("cursor", &[shape @ 1..=40]) => Event::Cursor {
+                shape: shape as u32,
+            },
+            ("height", &[height]) => Event::Height {
+                height: height.clamp(40, SIDE),
+            },
+            ("reach", &[sides @ 0..=15]) => Event::Reach {
+                sides: sides as u32,
+            },
+            ("past", &[forward @ 0..=1]) => Event::Out {
+                forward: forward == 1,
+            },
             ("caret", &[x, y, _, h]) => Event::Caret {
                 x: x.clamp(0, SIDE),
                 y: y.clamp(0, SIDE),
@@ -231,10 +283,14 @@ impl Inline {
                 // The reader's clipboard changes only when the reader copies.
                 let asked = lock(&self.state).copy.take();
                 asked.filter(|at| at.elapsed() < Duration::from_secs(2))?;
-                let length = usize::try_from(length).ok().filter(|length| *length <= COPY_AT_MOST)?;
+                let length = usize::try_from(length)
+                    .ok()
+                    .filter(|length| *length <= COPY_AT_MOST)?;
                 let mut bytes = vec![0; length];
                 output.read_exact(&mut bytes).ok()?;
-                Event::Copied { text: String::from_utf8(bytes).ok()? }
+                Event::Copied {
+                    text: String::from_utf8(bytes).ok()?,
+                }
             }
             _ => return None,
         }))
@@ -253,7 +309,12 @@ mod tests {
 
     #[test]
     fn takes_only_the_pictures_it_asked_for_and_only_inside_the_memory() {
-        let inline = Inline::new(Size { w: 640, h: 480, scale: 2 }).unwrap();
+        let inline = Inline::new(Size {
+            w: 640,
+            h: 480,
+            scale: 2,
+        })
+        .unwrap();
         let good = b"frame 1280 960 0 0 1280 960\n";
         assert!(hears(&inline, good).1.is_empty());
         inline.order("go");
@@ -270,13 +331,21 @@ mod tests {
             "frame 99999999999 100 0 0 10 10",
         ] {
             inline.order("go");
-            assert!(hears(&inline, format!("{bad}\n").as_bytes()).1.is_empty(), "{bad}");
+            assert!(
+                hears(&inline, format!("{bad}\n").as_bytes()).1.is_empty(),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn takes_a_copy_only_after_the_reader_copies() {
-        let inline = Inline::new(Size { w: 640, h: 480, scale: 1 }).unwrap();
+        let inline = Inline::new(Size {
+            w: 640,
+            h: 480,
+            scale: 1,
+        })
+        .unwrap();
         assert!(hears(&inline, b"copied 2\nhi").1.is_empty());
         inline.order("copy");
         let (_, events) = hears(&inline, b"copied 2\nhicopied 2\nno");
@@ -287,7 +356,12 @@ mod tests {
 
     #[test]
     fn a_box_that_reads_nothing_costs_a_bounded_queue() {
-        let inline = Inline::new(Size { w: 640, h: 480, scale: 1 }).unwrap();
+        let inline = Inline::new(Size {
+            w: 640,
+            h: 480,
+            scale: 1,
+        })
+        .unwrap();
         for at in 0..10_000 {
             inline.order(&format!("move {at} 0"));
             inline.order("key 30 1 0");

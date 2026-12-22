@@ -147,7 +147,6 @@ class AppView {
     const took = performance.now() - began;
     this.cost = this.cost * 0.8 + took * 0.2;
     this.frames++;
-    this.picture = { w, h };
     this.onframe?.({ image, x, y, w: dw, h: dh, took });
     this.go();
   }
@@ -165,7 +164,10 @@ class AppView {
       case "away": this.away = true; this.canvas.style.opacity = 0.25; this.keys.blur(); break;
       case "here": this.away = false; this.canvas.style.opacity = ""; this.whole = true; this.live = true; this.shown = true;
         if (this.size?.w) this.order(`size ${this.size.w} ${this.size.h} ${this.scale}`);
-        if (this.picture || event.w) this.frame({ ...(this.picture ?? event), x: 0, y: 0, dw: 1, dh: 1 });
+        // The picture as the other window left it, then a new one at this size.
+        if (event.w) void this.frame({ w: event.w, h: event.h, x: 0, y: 0, dw: event.w, dh: event.h });
+        this.waiting = false;
+        this.go();
         break;
       // The app before may still report its end.
       case "ended": if (event.run !== undefined && event.run !== this.number) break; this.live = false; this.waiting = false; break;

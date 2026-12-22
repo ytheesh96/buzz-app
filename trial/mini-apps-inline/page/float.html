@@ -19,7 +19,7 @@
   const size = () => { if (!view.away && place.clientWidth > 100) view.resize(place.clientWidth, place.clientHeight); };
   function hear(event) {
     view.hear(event);
-    if (event.kind === "here") { view.waiting = false; view.size = { w: 0, h: 0 }; size(); view.go(); }
+    if (event.kind === "here") { view.size = { w: 0, h: 0 }; size(); }
   }
   new ResizeObserver(size).observe(place);
   document.getElementById("stop").onclick = () => say("stop");

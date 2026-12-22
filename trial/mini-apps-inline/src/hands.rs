@@ -1,22 +1,30 @@
 //! Real pointer input for the bench's own headless desktop: one step a line on
 //! stdin. `move x y [ms]` glides, `down`, `up`, `wheel dy [steps]`, `wait ms`.
 use std::io::BufRead;
+use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
-use std::os::fd::AsFd;
 use wayland_client::protocol::{wl_pointer, wl_registry, wl_seat};
+use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 struct Hands;
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Hands {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 delegate_noop!(Hands: ZwlrVirtualPointerManagerV1);
 delegate_noop!(Hands: ZwlrVirtualPointerV1);
@@ -33,21 +41,34 @@ const ROWS: [(u32, &str, &str); 5] = [
 ];
 fn key_for(letter: char) -> Option<(u32, bool)> {
     ROWS.iter().find_map(|(first, plain, shifted)| {
-        let at = |row: &str| row.chars().position(|found| found == letter).map(|at| first + at as u32);
-        at(plain).map(|code| (code, false)).or(at(shifted).map(|code| (code, true)))
+        let at = |row: &str| {
+            row.chars()
+                .position(|found| found == letter)
+                .map(|at| first + at as u32)
+        };
+        at(plain)
+            .map(|code| (code, false))
+            .or(at(shifted).map(|code| (code, true)))
     })
 }
 fn layout() -> std::fs::File {
     use std::io::Write;
     use std::os::fd::FromRawFd;
-    let text = std::process::Command::new("xkbcli").args(["compile-keymap", "--layout", "us"]).output().unwrap().stdout;
+    let text = std::process::Command::new("xkbcli")
+        .args(["compile-keymap", "--layout", "us"])
+        .output()
+        .unwrap()
+        .stdout;
     let mut file = unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"keymap".as_ptr(), 0)) };
     file.write_all(&text).unwrap();
     file.write_all(&[0]).unwrap();
     file
 }
 fn main() {
-    let side: Vec<u32> = std::env::args().skip(1).filter_map(|part| part.parse().ok()).collect();
+    let side: Vec<u32> = std::env::args()
+        .skip(1)
+        .filter_map(|part| part.parse().ok())
+        .collect();
     let (across, down) = (side[0], side[1]);
     let connection = Connection::connect_to_env().unwrap();
     let (globals, mut queue) = registry_queue_init::<Hands>(&connection).unwrap();
@@ -100,7 +121,11 @@ fn main() {
                 }
             }
             "down" | "up" => {
-                let state = if word == "down" { wl_pointer::ButtonState::Pressed } else { wl_pointer::ButtonState::Released };
+                let state = if word == "down" {
+                    wl_pointer::ButtonState::Pressed
+                } else {
+                    wl_pointer::ButtonState::Released
+                };
                 pointer.button(now(), 0x110, state);
                 pointer.frame();
             }

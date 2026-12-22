@@ -52,8 +52,13 @@ fn main() {
             std::process::exit(0)
         }
     });
-    v.connect_web_process_terminated(|_, r| { println!("renderer ended {r:?}"); std::process::exit(1) });
-    if let Some(s) = WebViewExt::settings(&v) { s.set_property("enable-write-console-messages-to-stdout", true); }
+    v.connect_web_process_terminated(|_, r| {
+        println!("renderer ended {r:?}");
+        std::process::exit(1)
+    });
+    if let Some(s) = WebViewExt::settings(&v) {
+        s.set_property("enable-write-console-messages-to-stdout", true);
+    }
     w.show_all();
     v.load_uri("bench://localhost/");
     gtk::main();

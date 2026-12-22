@@ -336,10 +336,18 @@ fn walls(display: Option<&Path>) -> std::io::Result<Vec<OsString>> {
     if let Some(display) = display {
         let inside = "/tmp/run/wayland";
         add(&["--ro-bind".as_ref(), display.as_ref(), inside.as_ref()]);
-        add(&["--setenv".as_ref(), "WAYLAND_DISPLAY".as_ref(), "wayland".as_ref()]);
+        add(&[
+            "--setenv".as_ref(),
+            "WAYLAND_DISPLAY".as_ref(),
+            "wayland".as_ref(),
+        ]);
     } else {
         // Its own screen (`screen.rs`) takes text from other layouts this way.
-        add(&["--setenv".as_ref(), "GTK_IM_MODULE".as_ref(), "wayland".as_ref()]);
+        add(&[
+            "--setenv".as_ref(),
+            "GTK_IM_MODULE".as_ref(),
+            "wayland".as_ref(),
+        ]);
     }
     for name in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
         if let Ok(target) = std::fs::read_link(name) {

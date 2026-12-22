@@ -75,8 +75,9 @@ const MEASURE = {
       let on = true;
       stop(c, w, h, (step) => { if (on) requestAnimationFrame(step); });
       await wait(700);
-      const { cpuBuzz, cpuPage } = await watch(2500, undefined, false);
-      log({ name: `anim drawn by Buzz's own page ${w}x${h}@${devicePixelRatio}`, cpuBuzz, cpuPage });
+      const { listFps, listGap95 } = await watch(2000);
+      const { cpuBuzz, cpuPage } = await watch(2000, undefined, false);
+      log({ name: `anim drawn by Buzz's own page ${w}x${h}@${devicePixelRatio}`, listFps, listGap95, cpuBuzz, cpuPage });
       on = false;
     }
   },

@@ -13,9 +13,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::exit;
-use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -173,8 +173,14 @@ pub fn run() -> ! {
 /// memory to draw in, width, height and scale.
 fn look_of(look: &str) -> Option<(serde_json::Value, bool, Option<[i32; 4]>)> {
     let look: Vec<serde_json::Value> = serde_json::from_str(look).ok()?;
-    let inside = look.get(2).map(|inside| serde_json::from_value(inside.clone()));
-    Some((look.first()?.clone(), look.get(1)?.as_bool()?, inside.transpose().ok()?))
+    let inside = look
+        .get(2)
+        .map(|inside| serde_json::from_value(inside.clone()));
+    Some((
+        look.first()?.clone(),
+        look.get(1)?.as_bool()?,
+        inside.transpose().ok()?,
+    ))
 }
 
 /// Loads the shell, whose frame then asks for the app. That starts a renderer
@@ -308,7 +314,11 @@ fn show(view: &WebView, dark: bool) {
     let resized = Cell::new(None::<Instant>);
     view.connect_title_notify(move |view| {
         let title = view.title().unwrap_or_default();
-        let Some(height) = title.split(' ').next().and_then(|part| part.parse::<i32>().ok()) else {
+        let Some(height) = title
+            .split(' ')
+            .next()
+            .and_then(|part| part.parse::<i32>().ok())
+        else {
             return;
         };
         if resized.get().is_some_and(|at| at.elapsed() < RESIZE_EVERY) {
@@ -356,7 +366,11 @@ fn show_inside(view: &WebView, dark: bool) {
     all.pack_start(&edge(true), false, false, 0);
     window.add(&all);
     view.connect_is_web_process_responsive_notify(|view| {
-        say(if view.is_web_process_responsive() { "stuck 0" } else { "stuck 1" });
+        say(if view.is_web_process_responsive() {
+            "stuck 0"
+        } else {
+            "stuck 1"
+        });
     });
     let told = Cell::new((0, 0));
     view.connect_title_notify(move |view| {
@@ -365,7 +379,10 @@ fn show_inside(view: &WebView, dark: bool) {
         let (height, reach) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         let before = told.replace((height, reach));
         if height > 0 && height != before.0 {
-            say(&format!("height {}", height.clamp(*HEIGHT.start(), *HEIGHT.end())));
+            say(&format!(
+                "height {}",
+                height.clamp(*HEIGHT.start(), *HEIGHT.end())
+            ));
         }
         if reach != before.1 {
             say(&format!("reach {}", reach & 15));

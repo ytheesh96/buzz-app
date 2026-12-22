@@ -73,7 +73,12 @@ impl Rect {
         let bottom = self.y.saturating_add(self.h);
         let w = right.min(other.x.saturating_add(other.w)) - x;
         let h = bottom.min(other.y.saturating_add(other.h)) - y;
-        Self { x, y, w: w.max(0), h: h.max(0) }
+        Self {
+            x,
+            y,
+            w: w.max(0),
+            h: h.max(0),
+        }
     }
     fn with(self, other: Self) -> Self {
         if self.empty() {
@@ -112,9 +117,19 @@ impl Mapped {
     fn new(fd: &impl AsRawFd, size: usize, write: bool) -> Option<Self> {
         let how = libc::PROT_READ | if write { libc::PROT_WRITE } else { 0 };
         let at = unsafe {
-            libc::mmap(std::ptr::null_mut(), size, how, libc::MAP_SHARED, fd.as_raw_fd(), 0)
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                how,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
         };
-        (at != libc::MAP_FAILED).then_some(Self { at: at.cast(), size })
+        (at != libc::MAP_FAILED).then_some(Self {
+            at: at.cast(),
+            size,
+        })
     }
 }
 impl Drop for Mapped {
@@ -297,7 +312,13 @@ fn keymap() -> Option<(OwnedFd, u32)> {
         ) -> *mut libc::c_void;
         fn xkb_keymap_get_as_string(keymap: *mut libc::c_void, format: i32) -> *mut libc::c_char;
     }
-    let names = [c"evdev".as_ptr(), c"pc105".as_ptr(), c"us".as_ptr(), c"".as_ptr(), c"".as_ptr()];
+    let names = [
+        c"evdev".as_ptr(),
+        c"pc105".as_ptr(),
+        c"us".as_ptr(),
+        c"".as_ptr(),
+        c"".as_ptr(),
+    ];
     let text = unsafe {
         let context = xkb_context_new(0);
         if context.is_null() {
@@ -329,7 +350,10 @@ impl Screen {
 
     fn obey(&mut self, line: &str) {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let numbers: Vec<f64> = rest.split(' ').filter_map(|part| part.parse().ok()).collect();
+        let numbers: Vec<f64> = rest
+            .split(' ')
+            .filter_map(|part| part.parse().ok())
+            .collect();
         match (word, numbers.as_slice()) {
             ("go", _) => self.wanted = true,
             ("size", &[w, h, scale]) => {
@@ -374,10 +398,13 @@ impl Screen {
             return;
         };
         // Told it fills the screen, GTK takes the size as it is.
-        let states = [xdg_toplevel::State::Maximized, xdg_toplevel::State::Activated]
-            .iter()
-            .flat_map(|state| (*state as u32).to_ne_bytes())
-            .collect();
+        let states = [
+            xdg_toplevel::State::Maximized,
+            xdg_toplevel::State::Activated,
+        ]
+        .iter()
+        .flat_map(|state| (*state as u32).to_ne_bytes())
+        .collect();
         window.configure(self.w, self.h, states);
         surface.configure(serial);
     }
@@ -405,7 +432,10 @@ impl Screen {
 
     fn commit(&mut self, surface: &WlSurface) {
         let window = self.window.as_ref().map(|(window, ..)| window.id());
-        let parent = self.surfaces.get(&surface.id()).and_then(|state| state.parent.clone());
+        let parent = self
+            .surfaces
+            .get(&surface.id())
+            .and_then(|state| state.parent.clone());
         let shown = window == Some(surface.id()) || parent.is_some();
         let Some(state) = self.surfaces.get_mut(&surface.id()) else {
             return;
@@ -426,7 +456,12 @@ impl Screen {
         }
         let mut damage = std::mem::take(&mut state.damage);
         if whole {
-            damage = Rect { x: 0, y: 0, w: 1 << 14, h: 1 << 14 };
+            damage = Rect {
+                x: 0,
+                y: 0,
+                w: 1 << 14,
+                h: 1 << 14,
+            };
         }
         if shown {
             damage.x += place.0 * self.scale;
@@ -464,8 +499,9 @@ impl Screen {
         };
         let fits = (w as usize) * (h as usize) * 4 <= self.frames.size;
         let dirty = self.dirty.and(Rect { x: 0, y: 0, w, h });
-        let layers: Vec<WlSurface> =
-            std::iter::once(window).chain(self.above.iter().cloned()).collect();
+        let layers: Vec<WlSurface> = std::iter::once(window)
+            .chain(self.above.iter().cloned())
+            .collect();
         if self.wanted && fits && !dirty.empty() {
             self.dirty = Rect::default();
             self.ahead = false;
@@ -492,7 +528,9 @@ impl Screen {
         for y in dirty.y..dirty.y + dirty.h {
             // Mostly there is one layer, which can be read where it is.
             let line = match layers {
-                [only] => self.row(only, y, dirty).filter(|(at, row)| *at == 0 && row.len() == mixed.len()),
+                [only] => self
+                    .row(only, y, dirty)
+                    .filter(|(at, row)| *at == 0 && row.len() == mixed.len()),
                 _ => None,
             };
             let line = if let Some((_, row)) = line {
@@ -525,7 +563,12 @@ impl Screen {
         if bottom == 0 {
             return Rect::default();
         }
-        Rect { x: dirty.x + left as i32, y: top, w: (right - left) as i32, h: bottom - top }
+        Rect {
+            x: dirty.x + left as i32,
+            y: top,
+            w: (right - left) as i32,
+            h: bottom - top,
+        }
     }
 
     /// Where in `dirty` one row of a layer starts, and its pixels there.
@@ -533,14 +576,25 @@ impl Screen {
         let state = self.surfaces.get(&layer.id())?;
         let pixels = state.buffer.as_ref()?.data::<Pixels>()?;
         let (left, top) = (state.place.0 * self.scale, state.place.1 * self.scale);
-        let part = Rect { y, h: 1, ..dirty }.and(Rect { x: left, y: top, w: pixels.w, h: pixels.h });
+        let part = Rect { y, h: 1, ..dirty }.and(Rect {
+            x: left,
+            y: top,
+            w: pixels.w,
+            h: pixels.h,
+        });
         if part.empty() {
             return None;
         }
         // `CreateBuffer` checked that the rows are inside the memory.
         let row = unsafe {
-            let start = pixels.memory.at.add(pixels.offset + (y - top) as usize * pixels.stride);
-            std::slice::from_raw_parts(start.cast::<u32>().add((part.x - left) as usize), part.w as usize)
+            let start = pixels
+                .memory
+                .at
+                .add(pixels.offset + (y - top) as usize * pixels.stride);
+            std::slice::from_raw_parts(
+                start.cast::<u32>().add((part.x - left) as usize),
+                part.w as usize,
+            )
         };
         Some(((part.x - dirty.x) as usize, row))
     }
@@ -572,7 +626,12 @@ impl Screen {
             let state = self.surfaces.get(&surface.id())?;
             let (w, h) = size(state.buffer.as_ref())?;
             let (x, y) = (x - f64::from(state.place.0), y - f64::from(state.place.1));
-            let all = Rect { x: 0, y: 0, w: w / state.scale.max(1), h: h / state.scale.max(1) };
+            let all = Rect {
+                x: 0,
+                y: 0,
+                w: w / state.scale.max(1),
+                h: h / state.scale.max(1),
+            };
             let wants = state
                 .region
                 .as_ref()
@@ -586,7 +645,10 @@ impl Screen {
         let found = match &self.over {
             // A drag stays with what it began on.
             Some(over) if self.held > 0 => {
-                let place = self.surfaces.get(&over.id()).map_or((0, 0), |state| state.place);
+                let place = self
+                    .surfaces
+                    .get(&over.id())
+                    .map_or((0, 0), |state| state.place);
                 Some((over.clone(), x - f64::from(place.0), y - f64::from(place.1)))
             }
             _ => self.under(x, y),
@@ -625,7 +687,11 @@ impl Screen {
         if !(0x110..=0x112).contains(&button) || self.over.is_none() {
             return;
         }
-        self.held = if down { self.held + 1 } else { self.held.saturating_sub(1) };
+        self.held = if down {
+            self.held + 1
+        } else {
+            self.held.saturating_sub(1)
+        };
         let (serial, now) = (self.next(), self.now());
         let state = if down {
             wl_pointer::ButtonState::Pressed
@@ -782,18 +848,34 @@ macro_rules! on {
     };
 }
 
-on!(WlCompositor, (), |screen, object, request, its, init| match request {
-    wl_compositor::Request::CreateSurface { id } => {
-        let surface = init.init(id, ());
-        screen.surfaces.insert(surface.id(), Surface { scale: 1, ..Surface::default() });
+on!(
+    WlCompositor,
+    (),
+    |screen, object, request, its, init| match request {
+        wl_compositor::Request::CreateSurface { id } => {
+            let surface = init.init(id, ());
+            screen.surfaces.insert(
+                surface.id(),
+                Surface {
+                    scale: 1,
+                    ..Surface::default()
+                },
+            );
+        }
+        wl_compositor::Request::CreateRegion { id } => {
+            init.init(id, Regions::default());
+        }
+        _ => {}
     }
-    wl_compositor::Request::CreateRegion { id } => {
-        init.init(id, Regions::default());
-    }
-    _ => {}
-});
+);
 on!(WlRegion, Regions, |screen, object, request, its, init| {
-    if let wl_region::Request::Add { x, y, width: w, height: h } = request {
+    if let wl_region::Request::Add {
+        x,
+        y,
+        width: w,
+        height: h,
+    } = request
+    {
         super::lock(its).push(Rect { x, y, w, h });
     }
 });
@@ -818,10 +900,25 @@ impl Dispatch<WlSurface, ()> for Screen {
         };
         match request {
             Request::Attach { buffer, .. } => state.attach = Some(buffer),
-            Request::DamageBuffer { x, y, width: w, height: h } => {
-                state.damage = state.damage.with(Rect { x, y, w: w.min(1 << 14), h: h.min(1 << 14) });
+            Request::DamageBuffer {
+                x,
+                y,
+                width: w,
+                height: h,
+            } => {
+                state.damage = state.damage.with(Rect {
+                    x,
+                    y,
+                    w: w.min(1 << 14),
+                    h: h.min(1 << 14),
+                });
             }
-            Request::Damage { x, y, width, height } => {
+            Request::Damage {
+                x,
+                y,
+                width,
+                height,
+            } => {
                 let scale = state.next_scale.unwrap_or(state.scale).max(1);
                 let part = Rect {
                     x: x.saturating_mul(scale),
@@ -834,8 +931,11 @@ impl Dispatch<WlSurface, ()> for Screen {
             Request::Frame { callback } => state.callbacks.push(init.init(callback, ())),
             Request::SetBufferScale { scale } => state.next_scale = Some(scale),
             Request::SetInputRegion { region } => {
-                state.region = region
-                    .and_then(|region| region.data::<Regions>().map(|parts| super::lock(parts).clone()));
+                state.region = region.and_then(|region| {
+                    region
+                        .data::<Regions>()
+                        .map(|parts| super::lock(parts).clone())
+                });
             }
             _ => {}
         }
@@ -843,7 +943,12 @@ impl Dispatch<WlSurface, ()> for Screen {
     fn destroyed(screen: &mut Self, _: ClientId, object: &WlSurface, (): &()) {
         if let Some(state) = screen.surfaces.remove(&object.id()) {
             if state.parent.is_some() {
-                screen.dirty = Rect { x: 0, y: 0, w: 1 << 15, h: 1 << 15 };
+                screen.dirty = Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1 << 15,
+                    h: 1 << 15,
+                };
             }
         }
         screen.above.retain(|surface| surface != object);
@@ -851,14 +956,23 @@ impl Dispatch<WlSurface, ()> for Screen {
             screen.over = None;
             screen.held = 0;
         }
-        if screen.window.as_ref().is_some_and(|(window, ..)| window == object) {
+        if screen
+            .window
+            .as_ref()
+            .is_some_and(|(window, ..)| window == object)
+        {
             screen.window = None;
         }
     }
 }
 
 on!(WlSubcompositor, (), |screen, object, request, its, init| {
-    if let wl_subcompositor::Request::GetSubsurface { id, surface, parent } = request {
+    if let wl_subcompositor::Request::GetSubsurface {
+        id,
+        surface,
+        parent,
+    } = request
+    {
         init.init(id, surface.clone());
         if let Some(state) = screen.surfaces.get_mut(&surface.id()) {
             state.parent = Some(parent);
@@ -866,22 +980,43 @@ on!(WlSubcompositor, (), |screen, object, request, its, init| {
         screen.above.push(surface);
     }
 });
-on!(WlSubsurface, WlSurface, |screen, object, request, its, init| match request {
-    wl_subsurface::Request::SetPosition { x, y } => {
-        if let Some(state) = screen.surfaces.get_mut(&its.id()) {
-            state.place = (x.clamp(-10_000, 10_000), y.clamp(-10_000, 10_000));
+on!(
+    WlSubsurface,
+    WlSurface,
+    |screen, object, request, its, init| match request {
+        wl_subsurface::Request::SetPosition { x, y } => {
+            if let Some(state) = screen.surfaces.get_mut(&its.id()) {
+                state.place = (x.clamp(-10_000, 10_000), y.clamp(-10_000, 10_000));
+            }
+            screen.dirty = Rect {
+                x: 0,
+                y: 0,
+                w: 1 << 15,
+                h: 1 << 15,
+            };
         }
-        screen.dirty = Rect { x: 0, y: 0, w: 1 << 15, h: 1 << 15 };
+        wl_subsurface::Request::Destroy => {
+            screen.above.retain(|surface| surface != its);
+            screen.dirty = Rect {
+                x: 0,
+                y: 0,
+                w: 1 << 15,
+                h: 1 << 15,
+            };
+        }
+        _ => {}
     }
-    wl_subsurface::Request::Destroy => {
-        screen.above.retain(|surface| surface != its);
-        screen.dirty = Rect { x: 0, y: 0, w: 1 << 15, h: 1 << 15 };
-    }
-    _ => {}
-});
+);
 
 impl GlobalDispatch<WlShm, ()> for Screen {
-    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlShm>, (): &(), init: &mut DataInit<'_, Self>) {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlShm>,
+        (): &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
         let shm = init.init(new, ());
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
@@ -891,44 +1026,90 @@ on!(WlShm, (), |screen, object, request, its, init| {
     if let wl_shm::Request::CreatePool { id, fd, size } = request {
         match Mapped::new(&fd, size.max(1) as usize, false) {
             Some(mapped) => {
-                init.init(id, Pool { fd, mapped: Mutex::new(Arc::new(mapped)) });
+                init.init(
+                    id,
+                    Pool {
+                        fd,
+                        mapped: Mutex::new(Arc::new(mapped)),
+                    },
+                );
             }
             None => std::process::exit(1),
         }
     }
 });
-on!(WlShmPool, Pool, |screen, object, request, its, init| match request {
-    wl_shm_pool::Request::CreateBuffer { id, offset, width: w, height: h, stride, .. } => {
-        let memory = super::lock(&its.mapped).clone();
-        let (offset, stride) = (offset.max(0) as usize, stride.max(0) as usize);
-        let fits = w > 0 && h > 0 && w as usize * 4 <= stride && offset + stride * h as usize <= memory.size;
-        if !fits {
-            std::process::exit(1);
+on!(
+    WlShmPool,
+    Pool,
+    |screen, object, request, its, init| match request {
+        wl_shm_pool::Request::CreateBuffer {
+            id,
+            offset,
+            width: w,
+            height: h,
+            stride,
+            ..
+        } => {
+            let memory = super::lock(&its.mapped).clone();
+            let (offset, stride) = (offset.max(0) as usize, stride.max(0) as usize);
+            let fits = w > 0
+                && h > 0
+                && w as usize * 4 <= stride
+                && offset + stride * h as usize <= memory.size;
+            if !fits {
+                std::process::exit(1);
+            }
+            init.init(
+                id,
+                Pixels {
+                    memory,
+                    offset,
+                    w,
+                    h,
+                    stride,
+                },
+            );
         }
-        init.init(id, Pixels { memory, offset, w, h, stride });
-    }
-    wl_shm_pool::Request::Resize { size } => {
-        if let Some(mapped) = Mapped::new(&its.fd, size.max(1) as usize, false) {
-            *super::lock(&its.mapped) = Arc::new(mapped);
+        wl_shm_pool::Request::Resize { size } => {
+            if let Some(mapped) = Mapped::new(&its.fd, size.max(1) as usize, false) {
+                *super::lock(&its.mapped) = Arc::new(mapped);
+            }
         }
+        _ => {}
     }
-    _ => {}
-});
+);
 impl Dispatch<WlBuffer, Pixels> for Screen {
-    fn request(_: &mut Self, _: &Client, _: &WlBuffer, _: wl_buffer::Request, _: &Pixels, _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlBuffer,
+        _: wl_buffer::Request,
+        _: &Pixels,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
 }
 
-on!(XdgWmBase, (), |screen, object, request, its, init| match request {
-    xdg_wm_base::Request::GetXdgSurface { id, surface } => {
-        init.init(id, surface);
+on!(
+    XdgWmBase,
+    (),
+    |screen, object, request, its, init| match request {
+        xdg_wm_base::Request::GetXdgSurface { id, surface } => {
+            init.init(id, surface);
+        }
+        xdg_wm_base::Request::CreatePositioner { id } => {
+            init.init(id, ());
+        }
+        _ => {}
     }
-    xdg_wm_base::Request::CreatePositioner { id } => {
-        init.init(id, ());
-    }
-    _ => {}
-});
+);
 on!(XdgPositioner, (), |screen, object, request, its, init| {});
-on!(XdgSurface, WlSurface, |screen, object, request, its, init| match request {
+on!(XdgSurface, WlSurface, |screen,
+                            object,
+                            request,
+                            its,
+                            init| match request {
     xdg_surface::Request::GetToplevel { id } => {
         let window = init.init(id, ());
         // The box has one window. Others would never show.
@@ -944,7 +1125,14 @@ on!(XdgToplevel, (), |screen, object, request, its, init| {});
 on!(XdgPopup, (), |screen, object, request, its, init| {});
 
 impl GlobalDispatch<WlOutput, ()> for Screen {
-    fn bind(screen: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlOutput>, (): &(), init: &mut DataInit<'_, Self>) {
+    fn bind(
+        screen: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlOutput>,
+        (): &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
         let output = init.init(new, ());
         screen.describe(&output);
         screen.outputs.push(output);
@@ -953,7 +1141,14 @@ impl GlobalDispatch<WlOutput, ()> for Screen {
 on!(WlOutput, (), |screen, object, request, its, init| {});
 
 impl GlobalDispatch<WlSeat, ()> for Screen {
-    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, (): &(), init: &mut DataInit<'_, Self>) {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        new: New<WlSeat>,
+        (): &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
         let seat = init.init(new, ());
         seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Keyboard);
         if seat.version() >= 2 {
@@ -961,93 +1156,159 @@ impl GlobalDispatch<WlSeat, ()> for Screen {
         }
     }
 }
-on!(WlSeat, (), |screen, object, request, its, init| match request {
-    wl_seat::Request::GetPointer { id } => screen.pointers.push(init.init(id, ())),
-    wl_seat::Request::GetKeyboard { id } => {
-        let keyboard = init.init(id, ());
-        keyboard.keymap(wl_keyboard::KeymapFormat::XkbV1, screen.keymap.0.as_fd(), screen.keymap.1);
-        if keyboard.version() >= 4 {
-            // Buzz's own repeats come as presses.
-            keyboard.repeat_info(0, 0);
+on!(
+    WlSeat,
+    (),
+    |screen, object, request, its, init| match request {
+        wl_seat::Request::GetPointer { id } => screen.pointers.push(init.init(id, ())),
+        wl_seat::Request::GetKeyboard { id } => {
+            let keyboard = init.init(id, ());
+            keyboard.keymap(
+                wl_keyboard::KeymapFormat::XkbV1,
+                screen.keymap.0.as_fd(),
+                screen.keymap.1,
+            );
+            if keyboard.version() >= 4 {
+                // Buzz's own repeats come as presses.
+                keyboard.repeat_info(0, 0);
+            }
+            screen.keyboards.push(keyboard);
         }
-        screen.keyboards.push(keyboard);
+        _ => {}
     }
-    _ => {}
-});
+);
 on!(WlPointer, (), |screen, object, request, its, init| {});
 on!(WlKeyboard, (), |screen, object, request, its, init| {});
 
-on!(WpCursorShapeManagerV1, (), |screen, object, request, its, init| {
-    if let shapes::Request::GetPointer { cursor_shape_device: id, .. } = request {
-        init.init(id, ());
+on!(
+    WpCursorShapeManagerV1,
+    (),
+    |screen, object, request, its, init| {
+        if let shapes::Request::GetPointer {
+            cursor_shape_device: id,
+            ..
+        } = request
+        {
+            init.init(id, ());
+        }
     }
-});
-on!(WpCursorShapeDeviceV1, (), |screen, object, request, its, init| {
-    if let shape::Request::SetShape { shape: WEnum::Value(shape), .. } = request {
-        super::host::say(&format!("cursor {}", shape as u32));
+);
+on!(
+    WpCursorShapeDeviceV1,
+    (),
+    |screen, object, request, its, init| {
+        if let shape::Request::SetShape {
+            shape: WEnum::Value(shape),
+            ..
+        } = request
+        {
+            super::host::say(&format!("cursor {}", shape as u32));
+        }
     }
-});
+);
 
-on!(WlDataDeviceManager, (), |screen, object, request, its, init| match request {
-    wl_data_device_manager::Request::CreateDataSource { id } => {
-        init.init(id, ());
+on!(
+    WlDataDeviceManager,
+    (),
+    |screen, object, request, its, init| match request {
+        wl_data_device_manager::Request::CreateDataSource { id } => {
+            init.init(id, ());
+        }
+        wl_data_device_manager::Request::GetDataDevice { id, .. } =>
+            screen.data.push(init.init(id, ())),
+        _ => {}
     }
-    wl_data_device_manager::Request::GetDataDevice { id, .. } => screen.data.push(init.init(id, ())),
-    _ => {}
-});
+);
 on!(WlDataSource, (), |screen, object, request, its, init| {});
-on!(WlDataDevice, (), |screen, object, request, its, init| match request {
-    // The app copied something. It goes on only if the reader just asked for it.
-    wl_data_device::Request::SetSelection { source: Some(source), .. } => {
-        let asked = screen.copying.take().is_some_and(|at| at.elapsed().as_millis() < 1000);
-        if let (true, Ok((mut from, to))) = (asked, std::io::pipe()) {
-            source.send(TEXT.into(), to.as_fd());
+on!(
+    WlDataDevice,
+    (),
+    |screen, object, request, its, init| match request {
+        // The app copied something. It goes on only if the reader just asked for it.
+        wl_data_device::Request::SetSelection {
+            source: Some(source),
+            ..
+        } => {
+            let asked = screen
+                .copying
+                .take()
+                .is_some_and(|at| at.elapsed().as_millis() < 1000);
+            if let (true, Ok((mut from, to))) = (asked, std::io::pipe()) {
+                source.send(TEXT.into(), to.as_fd());
+                std::thread::spawn(move || {
+                    let mut text = Vec::new();
+                    let _ = from
+                        .by_ref()
+                        .take(COPY_AT_MOST as u64)
+                        .read_to_end(&mut text);
+                    super::host::say_bytes("copied", &text);
+                });
+            }
+        }
+        wl_data_device::Request::StartDrag {
+            source: Some(source),
+            ..
+        } => source.cancelled(),
+        _ => {}
+    }
+);
+on!(
+    WlDataOffer,
+    Arc<String>,
+    |screen, object, request, its, init| {
+        if let wl_data_offer::Request::Receive { fd, .. } = request {
+            let text = its.clone();
             std::thread::spawn(move || {
-                let mut text = Vec::new();
-                let _ = from.by_ref().take(COPY_AT_MOST as u64).read_to_end(&mut text);
-                super::host::say_bytes("copied", &text);
+                let _ = std::fs::File::from(fd).write_all(text.as_bytes());
             });
         }
     }
-    wl_data_device::Request::StartDrag { source: Some(source), .. } => source.cancelled(),
-    _ => {}
-});
-on!(WlDataOffer, Arc<String>, |screen, object, request, its, init| {
-    if let wl_data_offer::Request::Receive { fd, .. } = request {
-        let text = its.clone();
-        std::thread::spawn(move || {
-            let _ = std::fs::File::from(fd).write_all(text.as_bytes());
-        });
-    }
-});
+);
 
-on!(ZwpTextInputManagerV3, (), |screen, object, request, its, init| {
-    if let inputs::Request::GetTextInput { id, .. } = request {
-        let input = init.init(id, ());
-        if let (true, Some((window, ..))) = (screen.focused, &screen.window) {
-            input.enter(window);
-        }
-        screen.inputs.push((input, 0));
-    }
-});
-on!(ZwpTextInputV3, (), |screen, object, request, its, init| match request {
-    input::Request::SetCursorRectangle { x, y, width: w, height: h } => screen.caret = Rect { x, y, w, h },
-    input::Request::Commit => {
-        for (input, commits) in &mut screen.inputs {
-            if input == object {
-                *commits = commits.wrapping_add(1);
+on!(
+    ZwpTextInputManagerV3,
+    (),
+    |screen, object, request, its, init| {
+        if let inputs::Request::GetTextInput { id, .. } = request {
+            let input = init.init(id, ());
+            if let (true, Some((window, ..))) = (screen.focused, &screen.window) {
+                input.enter(window);
             }
+            screen.inputs.push((input, 0));
         }
-        let Rect { x, y, w, h } = screen.caret;
-        super::host::say(&format!("caret {x} {y} {w} {h}"));
     }
-    _ => {}
-});
+);
+on!(
+    ZwpTextInputV3,
+    (),
+    |screen, object, request, its, init| match request {
+        input::Request::SetCursorRectangle {
+            x,
+            y,
+            width: w,
+            height: h,
+        } => screen.caret = Rect { x, y, w, h },
+        input::Request::Commit => {
+            for (input, commits) in &mut screen.inputs {
+                if input == object {
+                    *commits = commits.wrapping_add(1);
+                }
+            }
+            let Rect { x, y, w, h } = screen.caret;
+            super::host::say(&format!("caret {x} {y} {w} {h}"));
+        }
+        _ => {}
+    }
+);
 
 /// Lines from Buzz, on a thread of their own so that a busy box still takes them.
-pub fn orders() -> std::io::Result<(mpsc::Sender<Order>, mpsc::Receiver<Order>, UnixStream, UnixStream)> {
+pub fn orders() -> std::io::Result<(
+    mpsc::Sender<Order>,
+    mpsc::Receiver<Order>,
+    UnixStream,
+    UnixStream,
+)> {
     let (send, receive) = mpsc::channel();
     let (poke, wake) = UnixStream::pair()?;
     Ok((send, receive, poke, wake))
 }
-
