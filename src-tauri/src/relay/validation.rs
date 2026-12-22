@@ -1194,7 +1194,8 @@ mod tests {
                 &format!(":{}:", "a".repeat(64)),
                 vec![tag(&["h", CHAN]), tag(&["e", &a])],
             ),
-            // A tap-to-choose pick: the option's label, naming the option.
+            // A tap-to-choose pick: the option's label, naming the option,
+            // with the text of a draft the message offered.
             ev(
                 7,
                 NOW,
@@ -1204,6 +1205,7 @@ mod tests {
                     tag(&["p", &b]),
                     tag(&["h", CHAN]),
                     tag(&["choice", "tonight"]),
+                    tag(&["draft", "body", "Hi,\n\nShipping tonight."]),
                     tag(&["client-id", CLIENT]),
                 ],
             ),

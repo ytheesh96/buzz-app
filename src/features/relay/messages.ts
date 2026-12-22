@@ -19,7 +19,14 @@ import {
   type ChannelMessage,
 } from "./contracts";
 import { messageAuthor, threadTitleDecision } from "./fold";
-import { choiceTags } from "./message-choices";
+import {
+  choiceTags,
+  draftRecord,
+  draftValue,
+  MAX_DRAFT_TEXT,
+  overLimitField,
+  reactionChoice,
+} from "./message-choices";
 import { isThreadContent, threadReference } from "./thread-reference";
 import { threadExcerpt } from "../markdown/plain-text";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
@@ -615,6 +622,13 @@ export function createMessages(
         item.delivery !== "unknown"
       )
         continue;
+      // A failed pick shows on its options, which offer the next try.
+      if (
+        item.delivery === "failed" &&
+        item.event.kind === 7 &&
+        reactionChoice(item.event.tags)
+      )
+        continue;
       const target = reactionTargetOf(item.event);
       if (target === undefined) continue;
       const items = byTarget.get(target);
@@ -855,10 +869,20 @@ export function createMessages(
     /** Picks `optionId` of `row`'s options: a reaction to `row` whose
      * content is the option's label, with a `choice` tag naming the option.
      * It posts no message; `row` shows the pick, and the author is told by
-     * the reaction's `p` tag. */
-    choose(row: ChannelMessage, optionId: string) {
+     * the reaction's `p` tag. A message with a draft gets `draft`, the text
+     * of each of its fields as the picker left it (its own text if unset). */
+    choose(
+      row: ChannelMessage,
+      optionId: string,
+      draft?: Readonly<Record<string, string>>,
+    ) {
       const option = row.options?.find(({ id }) => id === optionId);
       if (!option) throw new Error("That option is no longer offered.");
+      const tooLong = row.draft && overLimitField(row.draft, draft);
+      if (tooLong)
+        throw new Error(
+          `The draft's ${tooLong.name} is over ${MAX_DRAFT_TEXT} characters.`,
+        );
       return writer(7, row.channelId).send({
         kind: 7,
         content: option.label,
@@ -866,7 +890,17 @@ export function createMessages(
           ["e", row.id],
           ["p", row.authorId],
           ["h", row.channelId],
-          ...choiceTags(option.id),
+          ...choiceTags(
+            option.id,
+            row.draft?.length
+              ? draftRecord(
+                  row.draft.map(({ name, text }) => [
+                    name,
+                    draftValue(draft, name) ?? text,
+                  ]),
+                )
+              : undefined,
+          ),
         ],
       });
     },

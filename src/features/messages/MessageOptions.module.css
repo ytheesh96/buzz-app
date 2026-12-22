@@ -1,44 +1,134 @@
-/* The footer of an agent's message bubble: its options as compact pills on
-   the bubble's own background, then the pick. */
+/* The footer of an agent's message bubble: its options as pills on the
+   bubble's own background, then what they wait for. */
 .options {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  margin-top: var(--space-2);
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  /* Half a one-line pill's height, so a pill whose label wraps is a rounded
+     box. */
+  --radius-capsule: calc(var(--size-control-sm) / 2);
 }
 
 /* Labels are at most 40 characters, but a narrow pane (a thread panel, a
    small window) can still be narrower than one: let a long label wrap
    inside its pill instead of running past the bubble's edge. */
-.row > button {
+.pill {
+  display: flex;
+  max-width: 100%;
+  border-radius: var(--radius-capsule);
+}
+.pill > button {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: start;
 }
-.row > button > span {
+.pill > button > span {
   white-space: normal;
 }
 
-/* The pick: the chosen pill keeps its outline and gains a check; the other
-   options are disabled and step back. */
-.row > button[data-option-dimmed] {
-  opacity: 0.8;
+/* The pick is the filled pill; the other options are only disabled. */
+.pill:has(> [data-option-chosen]) {
+  background: var(--surface-panel);
 }
 
-.check {
-  flex-shrink: 0;
-  margin-inline-end: var(--space-half);
-}
-
-.chosen {
+.note {
   margin: 0;
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
+}
+
+/* A draft reads as one email: a header, then its fields as rows of the same
+   card, above the pills at the bubble's full width. */
+.draft {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-control);
+  background: var(--surface-panel);
+  /* Wide enough to edit in, even under a one-line message; a narrow pane
+     still fits it. */
+  width: 36rem;
+  max-width: 100%;
+  container-type: inline-size;
+}
+.draft > * + * {
+  border-top: 1px solid var(--border-standard);
+}
+
+.draftHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-subtle);
+}
+
+.draftField {
+  min-width: 0;
+}
+.draftLabel,
+.draftField label {
+  color: var(--text-subtle);
+}
+
+.draftField > [data-buzz-ui] {
+  gap: 0;
+}
+/* A short field sits beside its name, as an email's subject does. */
+.draftField:not([data-multiline]) > [data-buzz-ui] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  padding-inline-start: var(--space-4);
+}
+/* What stops a field from being sent, under it. */
+.draftField [role="alert"] {
+  padding: 0 var(--space-4) var(--space-3);
+}
+.draftField:not([data-multiline]) > [data-buzz-ui] > :nth-child(n + 3) {
+  grid-column: 1 / -1;
+  margin-inline-start: calc(-1 * var(--space-4));
+}
+
+/* The body grows with its text, up to a screenful, then scrolls. */
+.draftField textarea {
+  field-sizing: content;
+  min-height: calc(2lh + 2 * var(--space-control-inset));
+  max-height: 20lh;
+  resize: none;
+}
+
+/* A field as it was sent, or as someone else is asked about it. */
+.readField {
+  display: flex;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+}
+.readText {
+  margin: 0;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* In a narrow pane a short field's text keeps the card's whole width. */
+@container (max-width: 20rem) {
+  .draftField:not([data-multiline]) > [data-buzz-ui] {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: var(--space-2);
+  }
+  .draftField:not([data-multiline]) input {
+    margin-inline-start: calc(-1 * var(--space-4));
+    width: calc(100% + var(--space-4));
+  }
+  .readField {
+    flex-direction: column;
+    gap: 0;
+  }
 }
