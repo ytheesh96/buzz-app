@@ -53,7 +53,6 @@ export class AppView {
   private streak = 0;
   private moving = false;
   private still = 0;
-  private seen = true;
   private readonly watch: number;
   private shown = true;
 
@@ -75,7 +74,6 @@ export class AppView {
     // a row out of sight and then moves it in, which neither a scroll event nor
     // WebKit's observer reports dependably. So this looks for itself.
     this.watch = window.setInterval(() => {
-      this.seen = this.onScreen();
       this.look();
     }, 200);
     this.on(document, "visibilitychange", () => this.look());
@@ -120,6 +118,11 @@ export class AppView {
     this.go();
   }
 
+  /** The reader can see it. */
+  visible() {
+    return this.onScreen() && document.visibilityState === "visible";
+  }
+
   private onScreen() {
     const { top, bottom } = this.place.getBoundingClientRect();
     return (
@@ -128,7 +131,7 @@ export class AppView {
   }
 
   private look() {
-    const shown = this.seen && document.visibilityState === "visible";
+    const shown = this.visible();
     if (shown === this.shown) return;
     this.shown = shown;
     this.send(shown ? "show" : "hide");
@@ -169,8 +172,7 @@ export class AppView {
    * left it, then new ones. */
   resume(w: number, h: number) {
     if (w && h) this.paint(w, h, 0, 0, w, h);
-    this.seen = this.onScreen();
-    this.shown = this.seen && document.visibilityState === "visible";
+    this.shown = this.visible();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
     this.size = { w: 0, h: 0, scale: 0 };
@@ -202,6 +204,12 @@ export class AppView {
     if (!globalThis.buzzFrameCopy?.(buffer, w, x, y, dw, dh)) return;
     this.context?.putImageData(this.image, x, y);
     this.painted(Number.parseFloat(canvas.style.height));
+  }
+
+  /** The picture, while another view of the app is in charge. */
+  copy(event: AppEvent & { kind: "frame" }) {
+    if (this.shown)
+      this.paint(event.w, event.h, event.x, event.y, event.dw, event.dh);
   }
 
   hear(event: AppEvent) {

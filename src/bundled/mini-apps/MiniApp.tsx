@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { useSyncExternalStore } from "react";
 import { LinkMessageIdContext } from "../../features/conversation/LinkLabelContext";
 import type { RelayData } from "../../features/relay/service";
@@ -42,6 +42,10 @@ const REFUSED = {
 export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const block = useRef<HTMLDivElement>(null);
   const messageId = useContext(LinkMessageIdContext);
+  const own = useId();
+  const home = messageId ?? own;
+  const mine = (it?: { home: string; code: string }) =>
+    it?.home === home && it.code === code;
   const [open, setOpen] = useState(false);
   const look = useLook();
   /** Ends an app that has no message, such as one in a canvas, with its card. */
@@ -52,7 +56,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     snapshot,
     snapshot,
   );
-  const active = running?.code === code ? running : undefined;
+  const active = mine(running) ? running : undefined;
   useEffect(() => {
     if (active?.id !== undefined && block.current)
       changeLook(block.current, look);
@@ -74,7 +78,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
 
   const start = () => {
     if (!block.current) return;
-    void run(code, block.current, look, (gone) => {
+    void run(home, code, block.current, look, (gone) => {
       if (messageId) return followMessage(relay, messageId, code, gone);
       left.current = gone;
       return () => {
@@ -150,7 +154,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
               <div className={styles.words}>
                 {title}
                 <div className={styles.note} role="status">
-                  {note?.code === code
+                  {note && mine(note)
                     ? note.text
                     : "Interactive. Runs sealed off: no internet, no access to Buzz."}
                 </div>

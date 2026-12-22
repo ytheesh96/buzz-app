@@ -199,30 +199,87 @@ it("keeps running while its message is scrolled away", async () => {
   expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
 });
 
-it("stays in sight when the list draws its row again", async () => {
-  events = [{ id: "m", kind: 9, pubkey: "p" }];
-  await card(CODE, null, "m");
-  await runIt();
+/** The views the runner has, each as the reader sees it. */
+async function views() {
   const { attach } = await import("./runner");
   const said: string[] = [];
-  const view = (send: (line: string) => void) =>
-    ({
-      resume: () => send("show"),
-      hear() {},
-      destroy: () => send("blur"),
-    }) as never;
   vi.mocked(invoke).mockImplementation(async (_, args) => {
     said.push(...((args as { lines?: string[] }).lines ?? []));
   });
-  // Whichever goes first, the app stays with one that is still there.
-  const all = [attach(view), attach(view), attach(view)];
-  all[0]?.();
-  await vi.waitFor(() => expect(said).toEqual(["show", "show", "show"]));
-  all[2]?.();
-  await vi.waitFor(() => expect(said.slice(3)).toEqual(["blur", "show"]));
-  all[1]?.();
-  // The card itself is the last one left.
-  await vi.waitFor(() => expect(said.slice(5)).toEqual(["blur", "show", "go"]));
+  const view = (name: string, seen: boolean) => {
+    const own = {
+      seen,
+      say: (_: string) => {},
+      copied: 0,
+      release: () => {},
+    };
+    own.release = attach((send) => {
+      own.say = send;
+      return {
+        visible: () => own.seen,
+        resume: () => send(own.seen ? "show" : "hide"),
+        copy: () => own.copied++,
+        hear: () => send(name),
+        destroy() {},
+      } as never;
+    });
+    return own;
+  };
+  const front = async () => {
+    said.length = 0;
+    say?.({ kind: "frame", w: 64, h: 30, x: 0, y: 0, dw: 64, dh: 30 });
+    await vi.waitFor(() => expect(said).not.toHaveLength(0));
+    return said.at(-1);
+  };
+  return { view, front, said };
+}
+
+it("keeps showing where the reader is when a copy is out of sight", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const card_ = await card(CODE, null, "m");
+  await runIt();
+  const { view, front, said } = await views();
+  const a = view("a", true);
+  card_.unmount();
+  expect(await front()).toBe("a");
+  // The list draws the row again, out of sight, and that says so.
+  const b = view("b", false);
+  b.say("hide");
+  expect(await front()).toBe("a");
+  expect(said).not.toContain("hide");
+  // The reader scrolls to that one, away from the first.
+  a.seen = false;
+  b.seen = true;
+  b.say("show");
+  expect(await front()).toBe("b");
+  // In sight twice, as in a thread: both have the picture, and the one that is
+  // used gets the hands.
+  a.seen = true;
+  await front();
+  expect(a.copied).toBeGreaterThan(0);
+  a.say("move 1 1");
+  expect(await front()).toBe("a");
+  a.release();
+  expect(await front()).toBe("b");
+  // The last one going out of sight does stop the drawing.
+  b.seen = false;
+  b.say("hide");
+  await vi.waitFor(() => expect(said).toContain("hide"));
+});
+
+it("runs in its own message, not in another with the same code", async () => {
+  events = [
+    { id: "m", kind: 9, pubkey: "p" },
+    { id: "n", kind: 9, pubkey: "p" },
+  ];
+  const first = await card(CODE, null, "m");
+  await runIt();
+  first.unmount();
+  const second = await card(CODE, null, "n");
+  expect(button("Run")).toBeVisible();
+  second.unmount();
+  await card(CODE, null, "m");
+  expect(button("Stop")).toBeVisible();
 });
 
 it("ends with its card outside a message", async () => {

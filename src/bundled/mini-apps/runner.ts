@@ -20,12 +20,14 @@ const ASK_WITHIN = 1200;
 /** Why nothing runs here: another system, or a box that can't be sealed. */
 type Refusal = "system" | "sealing";
 
-/** The one mini app that runs, by its code: a message row can leave the list
- * and come back while its app keeps running. */
+/** The one mini app that runs, by where it was started: a message row can leave
+ * the list and come back while its app keeps running. */
 export type RunnerState = Readonly<{
   /** Undefined until the native side answers; null when one can run. */
   refusal: Refusal | null | undefined;
   running?: Readonly<{
+    /** Its message. Another one can hold the very same code. */
+    home: string;
     code: string;
     /** Unset while the box starts. */
     id?: number;
@@ -37,7 +39,7 @@ export type RunnerState = Readonly<{
     stuck: boolean;
   }>;
   /** Why the last one ended. */
-  note?: Readonly<{ code: string; text: string }>;
+  note?: Readonly<{ home: string; code: string; text: string }>;
 }>;
 
 let state: RunnerState = { refusal: undefined };
@@ -71,8 +73,9 @@ export type Follow = (gone: () => void) => () => void;
 type Run = {
   id?: number;
   send?: (line: string) => void;
-  /** Where it is painted. The last one is in charge. */
+  /** Where it is painted, and which of them speaks for it. */
   views: AppView[];
+  front?: AppView | undefined;
   /** The size of the last picture, for a view that comes later. */
   picture: { w: number; h: number };
   cancelled: boolean;
@@ -91,9 +94,10 @@ const change = (part: Partial<Running>) => {
     update({ ...state, running: { ...state.running, ...part } });
 };
 
-/** Runs `code` for as long as `follow` says it has a place in Buzz. `node` is
+/** Runs `code` from message `home` for as long as `follow` says it has a place in Buzz. `node` is
  * that place, and `look` names its colors. */
 export async function run(
+  home: string,
   code: string,
   node: HTMLElement,
   look: string,
@@ -113,6 +117,7 @@ export async function run(
   update({
     refusal: state.refusal,
     running: {
+      home,
       code,
       ready: false,
       height: HEIGHT.first,
@@ -125,7 +130,7 @@ export async function run(
     current = undefined;
     clearTimeout(own.grow);
     own.release();
-    update({ refusal: why, ...(text && { note: { code, text } }) });
+    update({ refusal: why, ...(text && { note: { home, code, text } }) });
   };
   const hear = (event: AppEvent) => {
     if (current !== own) return;
@@ -141,7 +146,11 @@ export async function run(
     else if (event.kind === "here") {
       change({ away: false });
       if (event.height) grow(own, event.height);
-    } else own.views.at(-1)?.hear(event);
+    } else {
+      own.front?.hear(event);
+      if (event.kind === "frame")
+        for (const view of own.views) if (view !== own.front) view.copy(event);
+    }
   };
   const context = hostContext(node);
   try {
@@ -185,25 +194,44 @@ function grow(own: Run, wanted: number) {
   else set();
 }
 
-/** Shows the running app in `view`, until the returned release. */
+/** Lines that only a view the reader sees or uses says. */
+const HERE = /^(show$|move |focus)/;
+
+/** Shows the running app in `view`, until the returned release. A message can
+ * be drawn more than once: in the list and in its thread, or twice for a moment
+ * while the list moves. One view speaks for the app at a time, and it is always
+ * one the reader can see, if there is any. */
 export function attach(make: (send: (line: string) => void) => AppView) {
   const own = current;
   if (!own?.send) return () => {};
   const { send, views } = own;
-  // The list can have a row twice for a moment, and take either away first. One
-  // view speaks for the app at a time, or a row that goes would hide it for good.
+  const lead = (view: AppView) => {
+    own.front = view;
+    view.resume(own.picture.w, own.picture.h);
+  };
+  const next = () => views.find((view) => view.visible());
   const view: AppView = make((line) => {
-    if (views.at(-1) === view) send(line);
+    if (own.front !== view) {
+      if (!HERE.test(line)) return;
+      lead(view);
+    } else if (line === "hide") {
+      const other = next();
+      if (other && other !== view) {
+        lead(other);
+        return;
+      }
+    }
+    send(line);
   });
   views.push(view);
-  view.resume(own.picture.w, own.picture.h);
+  if (!own.front || view.visible()) lead(view);
   return () => {
-    const last = views.at(-1) === view;
     view.destroy();
     views.splice(views.indexOf(view), 1);
-    if (!last) return;
-    const next = views.at(-1);
-    if (next) next.resume(own.picture.w, own.picture.h);
+    if (own.front !== view) return;
+    own.front = undefined;
+    const other = next() ?? views.at(-1);
+    if (other) lead(other);
     else send("hide");
   };
 }
