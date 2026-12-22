@@ -73,7 +73,7 @@ it("parses the status buzz-host reports and ignores anything else", () => {
     const info = parseUpdateInfo(raw);
     return updateLine(info ? { phase: "idle", info } : undefined);
   };
-  expect(line(available)).toBe("Update available (v0.1.0 → v0.2.0)");
+  expect(line(available)).toBe("Update ready: v0.2.0");
   expect(line({ ...available, available: false })).toBe("");
 });
 
@@ -269,9 +269,7 @@ it("offers Update on the card and shows the run", async () => {
       client={client}
     />,
   );
-  expect(
-    screen.getByText("Update available (v0.1.0 → v0.2.0)"),
-  ).toBeInTheDocument();
+  expect(screen.getByText("Update ready: v0.2.0")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Update omarchy" }));
   expect(starts(call)).toBe(1);
   await act(async () => {});
@@ -301,37 +299,42 @@ const machine = (id: string, name: string, role?: "guest") =>
     ...(role ? { role } : {}),
   }) as RemoteMachine;
 
-it("offers the page's Update button only for machines with a release ready", async () => {
-  const { client, call } = fakeClient([available]);
-  const fromSource = fakeClient([
-    { managed: false, installed: "0.1.0", latest: null, available: false },
-  ]);
-  const machines = [machine("m_m1", "m1"), machine("m_omarchy", "Omarchy")];
+it("offers the page's Update button only when two or more machines need it", async () => {
+  const first = fakeClient([available]);
+  const second = fakeClient([available]);
+  const call = vi.fn(
+    async (method: string, params?: object, options?: object) =>
+      (options as { machineId?: string } | undefined)?.machineId === "m_m1"
+        ? first.client.call(method, params as never, options)
+        : second.client.call(method, params as never, options),
+  );
+  const client = { call } as unknown as typeof first.client;
+  const machines = [machine("m_m1", "m1"), machine("m_studio", "Studio")];
   const view = render(
     <MachinesUpdateAction machines={machines} client={client} />,
   );
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 
-  await act(() => loadMachineUpdate(fromSource.client, "m_omarchy"));
+  // One machine: the button in its details is enough.
+  await act(() => loadMachineUpdate(client, "m_m1", undefined, instant));
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 
-  await act(() => loadMachineUpdate(client, "m_m1", undefined, instant));
-  const button = screen.getByRole("button", {
-    name: "Update ready for m1 (v0.1.0 → v0.2.0)",
-  });
-  expect(button).toHaveTextContent("Update");
+  await act(() => loadMachineUpdate(client, "m_studio", undefined, instant));
+  expect(
+    screen.getByRole("button", { name: "Updates ready for m1, Studio" }),
+  ).toHaveTextContent("Update 2 machines");
 
-  // A guest can't update a machine shared with them.
+  // A guest can't update a machine shared with them, so it doesn't count.
   view.rerender(
     <MachinesUpdateAction
-      machines={[machine("m_m1", "m1", "guest")]}
+      machines={[machine("m_m1", "m1", "guest"), machines[1] as RemoteMachine]}
       client={client}
     />,
   );
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 
   view.rerender(<MachinesUpdateAction machines={machines} client={client} />);
-  await userEvent.click(screen.getByRole("button", { name: /m1/ }));
-  expect(starts(call)).toBe(1);
-  expect(starts(fromSource.call)).toBe(0);
+  await userEvent.click(screen.getByRole("button", { name: /m1, Studio/ }));
+  expect(starts(first.call)).toBe(1);
+  expect(starts(second.call)).toBe(1);
 });

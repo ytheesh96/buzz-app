@@ -84,10 +84,10 @@ function setup() {
 
 it("lists the owner and pending invites by name, with no roles or host access to grant", async () => {
   setup();
-  expect(
-    await screen.findByText("Invited · waiting for Anu to accept"),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hasn't accepted yet")).toBeInTheDocument();
   expect(screen.getByText("Vee (you)")).toBeInTheDocument();
+  // The list has no height of its own: it needs the fixed frame to show in.
+  expect(screen.getByRole("dialog")).toHaveAttribute("data-height", "stable");
   expect(screen.queryByText(/admin/i)).not.toBeInTheDocument();
   expect(
     screen.queryByText(/remote desktop|runs on host/i),
@@ -97,7 +97,7 @@ it("lists the owner and pending invites by name, with no roles or host access to
 it("invites a member with limits, recording who invited them", async () => {
   const user = userEvent.setup();
   const sharing = setup();
-  await screen.findByText("Invited · waiting for Anu to accept");
+  await screen.findByText("Hasn't accepted yet");
   await user.type(
     screen.getByRole("searchbox", { name: "Search people" }),
     "Cai",
@@ -107,6 +107,7 @@ it("invites a member with limits, recording who invited them", async () => {
   const maxAgents = screen.getByRole("spinbutton", { name: "Max agents" });
   await user.tripleClick(maxAgents);
   await user.keyboard("3");
+  expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Send invite" }));
   await waitFor(() =>
     expect(sharing.invite).toHaveBeenCalledWith(machine, {
@@ -120,12 +121,13 @@ it("invites a member with limits, recording who invited them", async () => {
     }),
   );
   expect(await screen.findByText(/Invite sent to Cai/)).toBeInTheDocument();
+  expect(screen.getByRole("searchbox")).toHaveValue("");
 });
 
 it("changes a person's limits and removes them", async () => {
   const user = userEvent.setup();
   const sharing = setup();
-  await screen.findByText("Invited · waiting for Anu to accept");
+  await screen.findByText("Hasn't accepted yet");
   await user.click(screen.getByRole("button", { name: "Actions for Anu" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Change limits" }),

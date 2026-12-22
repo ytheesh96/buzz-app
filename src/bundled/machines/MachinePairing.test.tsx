@@ -348,3 +348,25 @@ it("keeps the invite when the machine says the offer was already confirmed", asy
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(revokeInvite).not.toHaveBeenCalled();
 });
+
+it("says so when the QR code can't be drawn, and the link still copies", async () => {
+  tauri.invoke.mockImplementation(async (command: string) => {
+    if (command === "qr_code") throw new Error("too long");
+    return undefined;
+  });
+  render(
+    <AddDevice
+      machineId="m1"
+      client={fakeHost().client}
+      communities={[{ id: "https://relay.example", name: "Team" }]}
+      onPaired={() => {}}
+      onClose={() => {}}
+      deps={{ mintInvite: async () => "v2.code", revokeInvite: async () => {} }}
+    />,
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Couldn't draw the code. Copy the link instead.",
+  );
+  expect(screen.queryByAltText(/Scan this QR code/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+});

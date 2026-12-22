@@ -19,16 +19,19 @@ export function SettingsGroup({
 
 /**
  * Rows that a choice in the row above reveals in place, inside a `rows`
- * group. They line up with that row's title, after its icon. They mount
+ * group. They line up with that row's title, after its icon, or with the
+ * row's start when it has no icon (`align="start"`). They mount
  * when first opened, so their work waits for the choice that shows them;
  * closed again, they leave the tab order and the accessibility tree, and
  * keep their state.
  */
 export function SettingsGroupExpand({
   open,
+  align = "title",
   children,
 }: {
   open: boolean;
+  align?: "title" | "start";
   children: ReactNode;
 }) {
   const [opened, setOpened] = useState(open);
@@ -38,6 +41,7 @@ export function SettingsGroupExpand({
       data-buzz-ui=""
       className="buzz-settings-group-expand"
       data-open={open || undefined}
+      data-align={align}
       inert={!open}
     >
       <div className="buzz-settings-group-expand-rows">
@@ -54,5 +58,9 @@ export const plugin = {
   }),
   SettingsGroupExpand: pluginProps<
     ComponentProps<typeof SettingsGroupExpand>
-  >()({ open: bool.or(false), children: node }),
+  >()({
+    open: bool.or(false),
+    align: oneOf("title", "start").or("title"),
+    children: node,
+  }),
 };

@@ -59,6 +59,7 @@ import { MachineDevices } from "./MachineDevices";
 import { MachineCardUpdate } from "./MachineUpdate";
 import {
   type MachineUpdate,
+  updateLine,
   useMachineUpdate,
   versionLabel,
 } from "./machine-update";
@@ -70,8 +71,8 @@ export type Navigator = Readonly<{ open(target: OpenTarget): unknown }>;
 const SHARE_HINT = "Let a friend run their own agents on this machine";
 
 const ROUTE_LABELS: Record<MachineRouteType, string> = {
-  iroh: "direct connection (Iroh)",
-  wss: "web address (WSS)",
+  iroh: "Private link (Iroh)",
+  wss: "Web address (WSS)",
 };
 
 /** An agent's desktop in Viewport; Viewport offers to turn it on when it is off. */
@@ -92,13 +93,18 @@ const AGENTS_PAGE: OpenTarget = {
 
 export function Row({
   label,
+  size = "caption",
   children,
 }: {
   label: string;
+  /** Cards use the small size, the details panel the regular one. */
+  size?: "caption" | "body";
   children: ReactNode;
 }) {
   return (
-    <span className={`${styles.row} text-caption`}>
+    <span
+      className={`${styles.row} ${size === "body" ? "text-body-sm" : "text-caption"}`}
+    >
       <span>{label}</span>
       <span>{children}</span>
     </span>
@@ -236,43 +242,56 @@ function hostLabel(machine: RemoteMachine): string {
   }
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({
+  title,
+  aside,
+  children,
+}: {
+  title: string;
+  /** A count or a short fact, at the end of the heading's line. */
+  aside?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <section className="grid gap-1">
-      <h3 className="m-0 mt-3 text-label font-medium">{title}</h3>
+    <section className="grid grid-cols-1 gap-1">
+      <div className={styles.sectionHead}>
+        <h3 className="m-0 text-label-sm">{title}</h3>
+        {aside && <span className="text-caption text-subtle">{aside}</span>}
+      </div>
       {children}
     </section>
   );
 }
 
-function StatusValue({ status }: { status: RemoteMachineStatus | undefined }) {
+/** "● Online · direct · 24 ms": all of a machine's status, in one line. */
+function StatusLine({
+  status,
+  thisComputer,
+}: {
+  status: RemoteMachineStatus | undefined;
+  thisComputer: boolean;
+}) {
   const state = status?.state;
+  const online = state === "online";
+  const facts = [
+    online ? "Online" : state === "offline" ? "Offline" : "Checking…",
+    online && !thisComputer && status?.activePath === "direct" && "direct",
+    online && !thisComputer && status?.activePath === "relay" && "via relay",
+    online &&
+      !thisComputer &&
+      status?.rttMs !== undefined &&
+      `${status.rttMs} ms`,
+  ].filter(Boolean);
   return (
-    <>
+    <p className="m-0 flex items-center gap-2 text-body-sm text-subtle">
       <span
         className={styles.dot}
         data-off={state === "offline" ? "" : undefined}
-        data-checking={
-          state !== "online" && state !== "offline" ? "" : undefined
-        }
+        data-checking={!online && state !== "offline" ? "" : undefined}
       />
-      {state === "online"
-        ? "Online"
-        : state === "offline"
-          ? "Can't reach"
-          : "Checking…"}
-    </>
+      {facts.join(" · ")}
+    </p>
   );
-}
-
-function pathLabel(status: RemoteMachineStatus | undefined): string {
-  if (status?.state === "offline") return "Not connected";
-  if (status?.state !== "online") return "Checking…";
-  if (status.activePath === "direct")
-    return status.activeRoute === "iroh" ? "Direct" : "Direct to the machine";
-  if (status.activePath === "relay") return "Via relay";
-  if (status.activePath === "none") return "Not measured";
-  return "Checking…";
 }
 
 function versionValue(update: MachineUpdate | undefined): string | undefined {
@@ -316,9 +335,7 @@ function InspectorMenu({
         <MenuItem onClick={() => void refreshRemoteMachine(machine.id)}>
           Check now
         </MenuItem>
-        {canShare && (
-          <MenuItem onClick={onShare}>Invite to this machine…</MenuItem>
-        )}
+        {canShare && <MenuItem onClick={onShare}>Invite someone…</MenuItem>}
         {onEdit && <MenuItem onClick={onEdit}>Edit configuration</MenuItem>}
         <MenuItem tone="danger" onClick={onRemove}>
           Remove from this app
@@ -353,6 +370,7 @@ export function MachineInspector({
 }) {
   const { agents, agentsError, sharing, update, profiles, nameOf } = view;
   const online = status?.state === "online";
+  const offline = status?.state === "offline";
   const link = machineLinkLabel(machine, status);
   const guest = machine.role === "guest";
   const { sharing: adapter } = useMachineServices();
@@ -372,12 +390,16 @@ export function MachineInspector({
       ? `From source (${here.sourceRevision})`
       : versionValue(update);
   const running = agents?.filter(isRunning).length ?? 0;
+  const platform = formatPlatformLabel(machine.platform);
   const Icon = thisComputer ? LaptopIcon : MonitorIcon;
   return (
-    <div className="grid gap-1 px-4 pt-3 pb-6">
+    <div className="grid grid-cols-1 gap-1 px-4 pt-3 pb-6">
       <div className="flex items-center gap-2">
         <Icon size={20} aria-hidden="true" />
-        <h2 className="m-0 min-w-0 flex-1 truncate text-body font-medium">
+        <h2
+          className="m-0 min-w-0 flex-1 truncate text-label"
+          title={machine.name}
+        >
           {machine.name}
         </h2>
         <InspectorMenu
@@ -388,40 +410,47 @@ export function MachineInspector({
           onRemove={onRemove}
         />
       </div>
+      <StatusLine status={status} thisComputer={thisComputer} />
+      {/* The one message for a machine that isn't answering; below it, only
+          what still works without it. */}
+      {offline && (
+        <p className="m-0 text-body-sm text-subtle">
+          {status.error || "The machine isn't answering. Check that it's on."}
+        </p>
+      )}
       {thisComputer && (
         <p className="m-0 text-caption text-subtle">
           This computer hosts agents, so they keep running after Buzz closes.
         </p>
       )}
 
-      <Section title="Status">
-        <Row label="Status">
-          <StatusValue status={status} />
-        </Row>
-        {version && <Row label="Version">{version}</Row>}
-        {machine.platform && (
-          <Row label="Platform">{formatPlatformLabel(machine.platform)}</Row>
-        )}
-        {status?.state === "offline" && status.error && (
-          <p className="m-0 text-caption text-subtle">{status.error}</p>
-        )}
-        <MachineCardUpdate
-          machineId={machine.id}
-          machineName={machine.name}
-          update={update}
-          client={client}
-        />
-      </Section>
+      {(platform || version || updateLine(update)) && (
+        <Section title="About">
+          {platform && (
+            <Row label="System" size="body">
+              {platform}
+            </Row>
+          )}
+          {version && (
+            <Row label="Version" size="body">
+              {version}
+            </Row>
+          )}
+          <MachineCardUpdate
+            machineId={machine.id}
+            machineName={machine.name}
+            update={update}
+            client={client}
+          />
+        </Section>
+      )}
 
       {thisComputer ? (
-        <LocalBuzzHostSection title="Hosting" subtitle="" compact />
+        <div className="mt-4">
+          <LocalBuzzHostSection title="Hosting" subtitle="" compact />
+        </div>
       ) : (
-        <Section title="Connection">
-          {link && <Row label="Connection">{link}</Row>}
-          <Row label="Path">{pathLabel(status)}</Row>
-          {online && status?.rttMs !== undefined && (
-            <Row label="Round trip">{`${status.rttMs} ms`}</Row>
-          )}
+        <Section title="Connection" aside={link}>
           <Accordion
             variant="settings"
             items={[
@@ -433,35 +462,14 @@ export function MachineInspector({
                   <div className="grid gap-1">
                     <PreferenceRow
                       title="Address"
-                      subtitle={
-                        hostLabel(machine) || "Direct connection (Iroh)"
-                      }
+                      subtitle={hostLabel(machine) || "Private link (Iroh)"}
                     />
-                    <PreferenceRow
-                      title="Connected"
-                      subtitle={
-                        status?.state === "online"
-                          ? status.activeRoute
-                            ? `Yes, over ${ROUTE_LABELS[status.activeRoute]}`
-                            : "Yes"
-                          : status?.state === "offline"
-                            ? `No${status.error ? ` · ${status.error}` : ""}`
-                            : "Checking…"
-                      }
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        onClick={() => void refreshRemoteMachine(machine.id)}
-                      >
-                        Check now
-                      </Button>
-                      {!guest && (
-                        <Button size="sm" onClick={onEdit}>
-                          Edit configuration
-                        </Button>
-                      )}
-                    </div>
+                    {online && status.activeRoute && (
+                      <PreferenceRow
+                        title="Connected over"
+                        subtitle={ROUTE_LABELS[status.activeRoute]}
+                      />
+                    )}
                   </div>
                 ),
               },
@@ -470,32 +478,34 @@ export function MachineInspector({
         </Section>
       )}
 
-      <Section title={guest ? "Your agents" : "Agents"}>
-        {!online ? (
-          <p className="m-0 text-caption text-subtle">
-            {status?.state === "offline"
-              ? `Can't reach ${machine.name} right now.`
-              : "Checking…"}
-          </p>
-        ) : agentsError ? (
-          <p role="alert" className="m-0 text-caption text-danger">
-            {agentsError}
-          </p>
-        ) : !agents ? (
-          <p className="m-0 text-caption text-subtle">Loading agents…</p>
-        ) : agents.length === 0 ? (
-          <p className="m-0 text-caption text-subtle">
-            No agents yet. Create one in Agents → New agent and pick{" "}
-            {machine.name} under Run on.
-          </p>
-        ) : (
-          <>
-            <Row label="Agents">{`${running} running`}</Row>
-            <ul className="m-0 grid list-none gap-0.5 p-0">
+      {!offline && (
+        <Section
+          title={guest ? "Your agents" : "Agents"}
+          aside={
+            agents?.length && !agentsError
+              ? running === agents.length
+                ? `${running} running`
+                : `${running} of ${agents.length} running`
+              : undefined
+          }
+        >
+          {agentsError ? (
+            <p role="alert" className="m-0 text-body-sm text-danger">
+              {agentsError}
+            </p>
+          ) : !agents ? (
+            <p className="m-0 text-body-sm text-subtle">Loading agents…</p>
+          ) : agents.length === 0 ? (
+            <p className="m-0 text-body-sm text-subtle">
+              No agents yet. Create one in Agents → New agent and pick{" "}
+              {machine.name} under Run on.
+            </p>
+          ) : (
+            <ul className="m-0 grid list-none grid-cols-1 gap-0.5 p-0">
               {agents.map((agent) => (
                 <li key={agent.pubkey} className="flex items-center gap-1">
                   <SurfaceButton
-                    className={`${styles.agentButton} text-caption`}
+                    className={`${styles.agentButton} text-body-sm`}
                     title={`Open ${agent.name}`}
                     onClick={() =>
                       void navigator.open(agentTarget(agent.pubkey))
@@ -511,12 +521,16 @@ export function MachineInspector({
                     <span className="min-w-0 flex-1 truncate">
                       {agent.name}
                     </span>
-                    <span className="inline-flex items-center gap-1 text-subtle">
+                    <span className="inline-flex flex-none items-center gap-1 text-caption text-subtle">
                       <span
                         className={styles.dot}
                         data-checking={isRunning(agent) ? undefined : ""}
                       />
-                      {isRunning(agent) ? "Running" : "Stopped"}
+                      {isRunning(agent) ? (
+                        <span className="sr-only">Running</span>
+                      ) : (
+                        "Stopped"
+                      )}
                     </span>
                   </SurfaceButton>
                   {desktops && (
@@ -524,7 +538,7 @@ export function MachineInspector({
                       aria-label={`Open ${agent.name}'s desktop`}
                       title="Open desktop"
                       variant="ghost"
-                      size="xs"
+                      size="sm"
                       icon={<MonitorIcon aria-hidden="true" />}
                       onClick={() =>
                         void navigator.open(desktopTarget(agent.pubkey))
@@ -534,16 +548,16 @@ export function MachineInspector({
                 </li>
               ))}
             </ul>
-          </>
-        )}
-        <Button
-          size="sm"
-          variant="subtle"
-          onClick={() => void navigator.open(AGENTS_PAGE)}
-        >
-          Open agents
-        </Button>
-      </Section>
+          )}
+          <Button
+            size="sm"
+            variant="subtle"
+            onClick={() => void navigator.open(AGENTS_PAGE)}
+          >
+            Open agents
+          </Button>
+        </Section>
+      )}
 
       {!guest && (
         <MachineDevices
@@ -566,67 +580,69 @@ export function MachineInspector({
         />
       )}
 
-      <Section title="Sharing">
-        {guest ? (
-          <p className="m-0 text-caption text-subtle">
-            {sharing?.sharedBy
-              ? `${nameOf(sharing.sharedBy)} shared this machine with you`
-              : "This machine is shared with you"}
-            . You see only your own agents here.
-          </p>
-        ) : sharing?.role !== "admin" ? (
-          <p className="m-0 text-caption text-subtle">
-            {!online
-              ? "Shown when the machine is online."
-              : view.sharingFailed
+      {(guest || !offline) && (
+        <Section title="Sharing">
+          {guest ? (
+            <p className="m-0 text-body-sm text-subtle">
+              {sharing?.sharedBy
+                ? `${nameOf(sharing.sharedBy)} shared this machine with you`
+                : "This machine is shared with you"}
+              . You see only your own agents here.
+            </p>
+          ) : sharing?.role !== "admin" ? (
+            <p className="m-0 text-body-sm text-subtle">
+              {view.sharingFailed
                 ? "Couldn't load who it's shared with."
                 : "Loading…"}
-          </p>
-        ) : sharing.people.length === 0 ? (
-          <Row label="Shared with">{muted("No one")}</Row>
-        ) : (
-          <ul className="m-0 grid list-none gap-1 p-0">
-            {sharing.people.map((person) => {
-              const name = nameOf(person.pubkey, person.label);
-              return (
-                <li
-                  key={person.id}
-                  className="flex items-center gap-2 text-caption"
-                  title={personStatus(person, name)}
-                >
-                  <Avatar
-                    src={
-                      person.pubkey
-                        ? profiles.get(person.pubkey)?.picture
-                        : undefined
-                    }
-                    alt=""
-                    fallback={name}
-                    shape="circle"
-                    size="tiny"
-                  />
-                  <span className="min-w-0 flex-1 truncate">{name}</span>
-                  <span className="text-subtle">
-                    {personStatus(person, name)}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {canShare && (
-          <Button
-            ref={shareButton}
-            size="sm"
-            variant="subtle"
-            title={SHARE_HINT}
-            onClick={() => setSharingOpen(true)}
-          >
-            <ShareIcon size={16} aria-hidden="true" />
-            Invite to this machine…
-          </Button>
-        )}
-      </Section>
+            </p>
+          ) : sharing.people.length === 0 ? (
+            <Row label="Shared with" size="body">
+              {muted("No one")}
+            </Row>
+          ) : (
+            <ul className="m-0 mb-1 grid list-none grid-cols-1 gap-2 p-0">
+              {sharing.people.map((person) => {
+                const name = nameOf(person.pubkey, person.label);
+                return (
+                  <li key={person.id} className="flex items-center gap-2">
+                    <Avatar
+                      src={
+                        person.pubkey
+                          ? profiles.get(person.pubkey)?.picture
+                          : undefined
+                      }
+                      alt=""
+                      fallback={name}
+                      shape="circle"
+                      size="compact"
+                    />
+                    <span className="grid min-w-0 flex-1">
+                      <span className="truncate text-body-sm" title={name}>
+                        {name}
+                      </span>
+                      <span className="truncate text-caption text-subtle">
+                        {personStatus(person)}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {canShare && (
+            <Button
+              ref={shareButton}
+              size="sm"
+              variant="subtle"
+              title={SHARE_HINT}
+              onClick={() => setSharingOpen(true)}
+            >
+              <ShareIcon size={16} aria-hidden="true" />
+              Invite someone…
+            </Button>
+          )}
+        </Section>
+      )}
       {sharingOpen && adapter && (
         <MachineShareDialog
           machine={machine}
@@ -651,10 +667,10 @@ export function ThisComputerInspector({
   snapshot: LocalBuzzHostSnapshot;
 }) {
   return (
-    <div className="grid gap-2 px-4 pt-3 pb-6">
+    <div className="grid grid-cols-1 gap-2 px-4 pt-3 pb-6">
       <div className="flex items-center gap-2">
         <LaptopIcon size={20} aria-hidden="true" />
-        <h2 className="m-0 min-w-0 flex-1 truncate text-body font-medium">
+        <h2 className="m-0 min-w-0 flex-1 truncate text-label">
           This computer
         </h2>
       </div>

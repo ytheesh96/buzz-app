@@ -30,7 +30,7 @@
 
 .edge {
   fill: none;
-  stroke: var(--text-categorical-blue);
+  stroke: var(--text-subtle);
   stroke-width: 1.6;
 }
 
@@ -66,7 +66,7 @@
 }
 
 .pill svg {
-  color: var(--text-categorical-blue);
+  color: var(--status-online);
 }
 
 .pill[data-path="offline"],
@@ -84,9 +84,9 @@
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border-standard);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-control);
   background: var(--surface-popover);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-xs);
   color: var(--text-primary);
   text-align: start;
   cursor: pointer;
@@ -97,45 +97,37 @@
 }
 
 .card[data-this] {
-  border-color: var(--text-categorical-blue);
+  border-color: var(--border-prominent);
 }
 
 .card[aria-pressed="true"] {
-  border-color: var(--text-categorical-blue);
-  box-shadow:
-    0 0 0 4px var(--surface-categorical-blue),
-    var(--shadow-card);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 
+/* Offline: a quieter surface. The text keeps its full contrast. */
 .card[data-dim] {
-  opacity: 0.62;
-}
-
-.band {
-  padding: var(--space-half) 0 var(--space-1);
-  border-bottom: 1px solid var(--border-standard);
-  background: linear-gradient(
-    90deg,
-    var(--surface-categorical-blue) 0%,
-    var(--surface-categorical-purple) 100%
-  );
-  color: var(--text-secondary);
-  text-align: center;
+  background: var(--surface-panel);
+  box-shadow: none;
 }
 
 .body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-half);
-  padding: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--space-5);
 }
 
 .title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1h);
-  min-width: 0;
-  margin: var(--space-1) 0 var(--space-1);
+  margin: var(--space-half) 0;
 }
 
 .row {
@@ -151,10 +143,6 @@
   white-space: nowrap;
 }
 
-.row > :last-child > span {
-  flex: none;
-}
-
 .row > :last-child {
   display: inline-flex;
   align-items: center;
@@ -165,23 +153,6 @@
   white-space: nowrap;
 }
 
-.tag {
-  flex: none;
-  padding: 0 var(--space-1h);
-  border-radius: var(--radius-pill);
-  background: var(--surface-categorical-blue);
-  color: var(--text-categorical-blue);
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-1h) 0 var(--space-half);
-  border-radius: var(--radius-pill);
-  background: var(--surface-inset);
-}
-
 .ghost {
   display: flex;
   flex-direction: column;
@@ -189,8 +160,8 @@
   justify-content: center;
   gap: var(--space-1);
   padding: var(--space-4) var(--space-4);
-  border: 1.5px dashed var(--border-prominent);
-  border-radius: var(--radius-card);
+  border: 1px dashed var(--border-prominent);
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-primary);
   text-align: center;
@@ -205,7 +176,7 @@
   margin-bottom: var(--space-1);
   border-radius: var(--radius-pill);
   background: var(--surface-inset);
-  color: var(--text-categorical-blue);
+  color: var(--text-primary);
 }
 
 /* The narrow-window list: the same cards, stacked. */
@@ -235,6 +206,22 @@
   border-left: 1px solid var(--border-standard);
 }
 
+/* How many machines are online, in the header or above the list. */
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-pill);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-xs);
+}
+
+.list .statusPill {
+  justify-self: start;
+}
+
 .dot {
   flex: none;
   width: 7px;
@@ -251,12 +238,21 @@
   background: var(--text-subtle);
 }
 
+/* A details section's title, with a count or a short fact at its end. */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
 .agentButton {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  min-height: 28px;
+  min-height: 36px;
   padding: var(--space-half) var(--space-1);
   border-radius: var(--radius-row);
   color: var(--text-primary);
@@ -276,7 +272,18 @@
   border: 1px solid var(--border-standard);
   border-radius: var(--radius-chip);
   background: var(--surface-popover);
-  box-shadow: var(--shadow-card);
+}
+
+/* Add device and Send to a person: the same card, opened in the section. */
+.pairPanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-chip);
+  background: var(--surface-popover);
 }
 
 .deviceRow {
@@ -294,8 +301,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-pill);
   background: var(--surface-inset);
   color: var(--text-secondary);

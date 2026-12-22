@@ -548,7 +548,7 @@ export function createServices() {
   const rejectedLinks = createRejectedLinks();
   const deepLinks = {
     ...navigationHost,
-    // A pairing link (Machines → Add a device) pairs this device with the
+    // A pairing link (Machines → Add device) pairs this device with the
     // machine's private link first; the join goes on as for any invite.
     invite: (invite: JoinRequest, viewer: string) =>
       invites.open(takeDevicePairing(invite), viewer),

@@ -19,7 +19,7 @@ const QUIET_ANSWER_MS = 5_000;
 const CLOSED = "Connection to buzz-host closed";
 /** A refused or unanswered connection: nothing to sign in to. */
 export const NOT_ANSWERING_MESSAGE =
-  "Nothing answered at this address. Is buzz-host running there?";
+  "Nothing answered at this address. Check that the machine is on and set up to run agents.";
 /** A subscribed socket that sends nothing (not even its heartbeat) for this
  * many heartbeats is dead. */
 const MISSED_HEARTBEATS = 2.5;

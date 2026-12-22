@@ -68,7 +68,7 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
   checking: "Checking for the release…",
   downloading: "Downloading…",
   installing: "Installing…",
-  restarting: "Restarting buzz-host…",
+  restarting: "Restarting the machine's service…",
   "rolling-back": "Rolling back…",
   "restarting-agents": "Restarting agents as they go idle…",
 };
@@ -91,7 +91,7 @@ export function updateLine(update: MachineUpdate | undefined): string {
       : `Update failed${why}`;
   }
   if (info?.managed && info.available && info.installed && info.latest)
-    return `Update available (${versionLabel(info.installed)} → ${versionLabel(info.latest)})`;
+    return `Update ready: ${versionLabel(info.latest)}`;
   return "";
 }
 

@@ -32,9 +32,9 @@ import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreference
 
 const BUSY_LABELS: Partial<Record<LocalBuzzHostPhase, string>> = {
   checking: "Checking this computer…",
-  downloading: "Downloading buzz-host…",
+  downloading: "Downloading…",
   verifying: "Verifying the download…",
-  installing: "Installing buzz-host…",
+  installing: "Installing…",
   starting: "Starting the background service…",
   adopting: "Connecting…",
   restarting: "Restarting…",
@@ -56,8 +56,8 @@ function hostSubtitle(snapshot: LocalBuzzHostSnapshot): string {
   if (phase === "downloading" && download) {
     const total = download.totalBytes;
     return total && total > 0
-      ? `Downloading buzz-host · ${Math.min(100, Math.round((download.downloadedBytes / total) * 100))}% (${megabytes(download.downloadedBytes)} of ${megabytes(total)})`
-      : `Downloading buzz-host · ${megabytes(download.downloadedBytes)}`;
+      ? `Downloading · ${Math.min(100, Math.round((download.downloadedBytes / total) * 100))}% (${megabytes(download.downloadedBytes)} of ${megabytes(total)})`
+      : `Downloading · ${megabytes(download.downloadedBytes)}`;
   }
   const busy = BUSY_LABELS[phase];
   if (busy) return busy;
@@ -78,21 +78,20 @@ function hostSubtitle(snapshot: LocalBuzzHostSnapshot): string {
     .join(" · ");
 }
 
-/** Whether other devices can connect, in plain words. Iroh is the main way
- * in; Tailscale Serve only adds an extra address (see Connection details). */
+/** Whether other devices can connect, in plain words. The private link (Iroh)
+ * is the main way in; Tailscale Serve only adds an extra address (see Connection details). */
 function reachableSubtitle(status: LocalHostStatus): string {
-  if (status.irohNodeId)
-    return "Yes. Your other computers running Buzz connect to it directly, wherever they are.";
+  if (status.irohNodeId) return "Over a private link, from anywhere.";
   if (status.running) return "Getting ready…";
-  return "Not while buzz-host is stopped.";
+  return "Not while hosting is stopped.";
 }
 
 function tailscaleSubtitle(status: LocalHostStatus): string {
   if (status.tailscaleServeActive && status.publicGuestUrl)
     return `On · ${status.publicGuestUrl}`;
   if (!status.tailscaleAvailable)
-    return "Install Tailscale to use this. Not needed for direct connections.";
-  return "Adds a private address that only devices on your Tailscale network can use. Not needed for direct connections.";
+    return "Install Tailscale to use this. Not needed for the private link.";
+  return "Adds a private address that only devices on your Tailscale network can use. Not needed for the private link.";
 }
 
 function shortId(id: string): string {
@@ -120,7 +119,7 @@ export function HostingConfirmDialog({
       }
       description={
         on
-          ? "Buzz downloads buzz-host (about 65 MB) and runs it in the background, so agents here keep running after Buzz closes. When it's ready, choose This computer in Run on when you create an agent."
+          ? "Buzz downloads a service (about 65 MB) and runs it in the background, so agents here keep running after Buzz closes. When it's ready, choose This computer in Run on when you create an agent."
           : "Agents on this computer stop, including any reply in progress, until you turn this on again. Their settings are kept."
       }
       onClose={onCancel}
@@ -249,7 +248,7 @@ export function LocalBuzzHostSection({
                   />
                 )}
                 <PreferenceRow
-                  title="Direct connection (Iroh)"
+                  title="Private link (Iroh)"
                   subtitle={
                     status.irohNodeId
                       ? `Node ID ${shortId(status.irohNodeId)}`
@@ -378,7 +377,10 @@ export function LocalBuzzHostSection({
             }}
           />
         )}
-        <SettingsGroupExpand open={showDetails}>
+        <SettingsGroupExpand
+          open={showDetails}
+          align={compact ? "start" : "title"}
+        >
           {status && (
             <>
               {portable && running && (
@@ -389,7 +391,7 @@ export function LocalBuzzHostSection({
                     )
                   }
                   title="Restart service"
-                  subtitle="Restart buzz-host on this computer."
+                  subtitle="Agents stop for a moment."
                   trailing={
                     <Button
                       size="sm"
@@ -424,12 +426,12 @@ export function LocalBuzzHostSection({
                   }
                   title="Pairing link"
                   subtitle={
-                    copyError ??
-                    "Connect another computer or phone to this computer with one paste."
+                    copyError ?? "Paste it in Buzz on your other device."
                   }
                   trailing={
                     <Button
                       size="sm"
+                      aria-label="Copy pairing link"
                       disabled={busy || pairPending || !running}
                       onClick={() => void copyPairingLink()}
                     >
@@ -439,7 +441,7 @@ export function LocalBuzzHostSection({
                           Copied
                         </>
                       ) : (
-                        "Copy pairing link"
+                        "Copy link"
                       )}
                     </Button>
                   }

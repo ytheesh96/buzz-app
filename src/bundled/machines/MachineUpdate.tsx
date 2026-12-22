@@ -1,6 +1,6 @@
 // The Machines page's release update UI (buzz-host #51): a line plus an Update
-// button for a machine, a Version row, and the page's Update button for every
-// machine with a release ready. State and wire calls live in machine-update.ts.
+// button for a machine, a Version row, and the page's Update button for two or
+// more machines with a release ready. State and wire calls live in machine-update.ts.
 import type { RemoteMachine } from "../../features/agents/remote-machines";
 import { DownloadIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -129,7 +129,10 @@ export function MachineVersionRow({
   );
 }
 
-/** The app's Update button, for machines with a release update ready. */
+/**
+ * The page's Update button, when two or more machines have an update ready.
+ * For one machine, the button in its details is enough.
+ */
 export function MachinesUpdateAction({
   machines,
   client,
@@ -144,18 +147,14 @@ export function MachinesUpdateAction({
       ? [{ machine, update }]
       : [];
   });
-  if (!client || !ready.length) return null;
+  if (!client || ready.length < 2) return null;
   const updating = ready.every(({ update }) => isUpdating(update));
-  const [first] = ready;
-  const label =
-    ready.length === 1 && first
-      ? `${updating ? "Updating" : "Update ready for"} ${first.machine.name} (${versionLabel(first.update.info?.installed)} → ${versionLabel(first.update.target ?? first.update.info?.latest)})`
-      : `${updating ? "Updating" : "Updates ready for"} ${ready.map(({ machine }) => machine.name).join(", ")}`;
+  const label = `${updating ? "Updating" : "Updates ready for"} ${ready.map(({ machine }) => machine.name).join(", ")}`;
   return (
     <Button
       type="button"
       size="sm"
-      variant="prominent"
+      variant="subtle"
       aria-label={label}
       title={label}
       loading={updating}
@@ -165,7 +164,7 @@ export function MachinesUpdateAction({
       }}
     >
       <DownloadIcon size={16} />
-      {ready.length === 1 ? "Update" : `Update ${ready.length} machines`}
+      {`Update ${ready.length} machines`}
     </Button>
   );
 }

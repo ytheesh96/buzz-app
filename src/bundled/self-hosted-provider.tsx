@@ -117,7 +117,7 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
         communityReader: ctx.reflect.get("communityReader"),
       };
       ctx.effect(() => startRemoteMachineDiscovery(sources));
-      // The communities a device pairing link can invite to (Add a device).
+      // The communities a device pairing link can invite to (Add device).
       const { communityReader } = sources;
       if (communityReader)
         ctx.effect(() => provideMachineService("communities", communityReader));

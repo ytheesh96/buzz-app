@@ -1,17 +1,27 @@
-// "Add a device" in a machine's Your devices section: a QR code and a link
+// "Add device" in a machine's Your devices section: a QR code and a link
 // for the owner's new device, the code both screens show, a name, and Codes
 // match; and "Send to a person" beside it. The pairing state and wire calls
 // live in machine-pairing.ts and person-pairing-send.ts.
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { PairingDigits } from "../../features/communities/DevicePairingPrompt";
 import { readRoster } from "../../features/communities/roster";
 import type { RelaySession } from "../../features/relay/session";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { useProfiles } from "../agents/AgentShareAccess";
+import { avatarMedia } from "../../shared/avatar-source";
 import { writeClipboardText } from "../../shared/clipboard";
-import { useCopyFeedback } from "../../shared/CopyFeedback";
-import { CheckIcon } from "../../shared/design-system/icons";
+import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
+import { CheckIcon, XIcon } from "../../shared/design-system/icons";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
 import { QrCode, renderQrCode, useQrVariant } from "../../shared/QrCode";
@@ -24,6 +34,7 @@ import {
 } from "./machine-pairing";
 import type { MachineClient } from "./machine-services";
 import { sendPairingToPerson, type SendDeps } from "./person-pairing-send";
+import styles from "./MachinesMap.module.css";
 
 export type PairingCommunity = Readonly<{ id: string; name: string }>;
 
@@ -37,12 +48,44 @@ export type PersonTarget = Readonly<{
 
 type Person = Readonly<{ pubkey: string; name: string }>;
 
+/** A titled card with an X, for a task inside Your devices. */
+function PairPanel({
+  title,
+  testId,
+  onClose,
+  children,
+}: {
+  title: string;
+  testId: string;
+  onClose?: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <div className={styles.pairPanel} data-testid={testId}>
+      <div className="flex min-h-8 items-center justify-between gap-2">
+        <h4 className="m-0 text-label-sm">{title}</h4>
+        {onClose && (
+          <IconButton
+            size="sm"
+            variant="ghost"
+            aria-label="Close"
+            title="Close"
+            icon={<XIcon aria-hidden="true" />}
+            onClick={onClose}
+          />
+        )}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 /** Most members listed at once; typing narrows the list. */
 const MAX_LISTED = 40;
 
 /**
  * "Send to a person": lists the community's members (from its member list)
- * and sends the chosen one a private connection offer.
+ * and sends the chosen one a private link offer.
  */
 export function SendToPerson({
   machineId,
@@ -98,7 +141,7 @@ export function SendToPerson({
   if (owner === false)
     return (
       <p className="m-0 text-caption text-subtle">
-        Only the community's owner can send a private connection offer.
+        Only the community's owner can send a private link offer.
       </p>
     );
   return (
@@ -133,7 +176,7 @@ export function SendToPerson({
 }
 
 /**
- * "Send to a person" in Your devices, apart from Add a device (which is for
+ * "Send to a person" in Your devices, apart from Add device (which is for
  * the owner's own new devices): pick the community, then the member.
  */
 export function SendPairing({
@@ -164,16 +207,7 @@ export function SendPairing({
     if (preferred) setCommunity(preferred);
   }, [preferred]);
   return (
-    <div
-      className="grid min-w-0 gap-3 rounded-xl border border-shell-edge p-3"
-      data-testid="send-pairing"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <h4 className="m-0 text-caption font-medium">Send to a person</h4>
-        <Button size="sm" variant="subtle" onClick={onClose}>
-          Close
-        </Button>
-      </div>
+    <PairPanel title="Send to a person" testId="send-pairing" onClose={onClose}>
       {!preferred && communities.length > 1 && (
         <Select
           label="Community"
@@ -198,7 +232,7 @@ export function SendPairing({
           onClose();
         }}
       />
-    </div>
+    </PairPanel>
   );
 }
 
@@ -228,6 +262,7 @@ function PersonList({
     return (members ?? [])
       .map((pubkey) => ({
         pubkey,
+        picture: avatarMedia(profiles.get(pubkey)?.picture, session.media),
         name:
           profiles.get(pubkey)?.name ||
           abbreviatedPublicKey(pubkey) ||
@@ -236,11 +271,11 @@ function PersonList({
       .filter((p) => !text || p.name.toLowerCase().includes(text))
       .sort((a, b) => a.name.localeCompare(b.name))
       .slice(0, MAX_LISTED);
-  }, [members, profiles, query]);
+  }, [members, profiles, query, session]);
   return (
     <div className="grid min-w-0 gap-2" data-testid="send-to-person">
       <p className="m-0 text-caption text-subtle">
-        They get a popup in Buzz and tap Allow. No link or code to share.
+        They tap Allow in Buzz. There's no code to share.
       </p>
       <label htmlFor={id} className="sr-only">
         Search members
@@ -274,7 +309,18 @@ function PersonList({
               key={person.pubkey}
               className="flex min-w-0 items-center justify-between gap-2"
             >
-              <span className="truncate text-caption">{person.name}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <Avatar
+                  src={person.picture}
+                  alt=""
+                  fallback={person.name}
+                  shape="circle"
+                  size="compact"
+                />
+                <span className="truncate text-body-sm" title={person.name}>
+                  {person.name}
+                </span>
+              </span>
               <Button
                 size="sm"
                 variant="subtle"
@@ -316,7 +362,7 @@ function Steps({ phase }: { phase: OwnerPairing["phase"] }) {
   const steps = [
     {
       id: "scan",
-      title: "Scan or open the link on the new device",
+      title: "Scan this with the new device, or open the link there",
       complete: claimed,
     },
     {
@@ -324,7 +370,7 @@ function Steps({ phase }: { phase: OwnerPairing["phase"] }) {
       title: "Check both screens show the same code",
       complete: done,
     },
-    { id: "name", title: "Name it and tap Codes match", complete: done },
+    { id: "name", title: "Name it, then tap Codes match", complete: done },
   ];
   return (
     <ol aria-label="Pairing steps" className="m-0 grid list-none gap-2 p-0">
@@ -352,33 +398,42 @@ function Steps({ phase }: { phase: OwnerPairing["phase"] }) {
 function PairingQr({ link }: { link: string }) {
   const variant = useQrVariant();
   const [svg, setSvg] = useState<string>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
     setSvg(undefined);
+    setFailed(false);
     renderQrCode(link, variant).then(
       (next) => live && setSvg(next),
-      () => live && setSvg(undefined),
+      () => live && setFailed(true),
     );
     return () => {
       live = false;
     };
   }, [link, variant]);
-  const { copied, copy, status } = useCopyFeedback({ reportsRefusal: true });
+  const {
+    copied,
+    failed: copyFailed,
+    copy,
+    status,
+  } = useCopyFeedback({ reportsRefusal: true });
   return (
     <div className="grid justify-items-center gap-2">
       {svg ? (
         <QrCode svg={svg} alt="Scan this QR code with Buzz on the new device" />
+      ) : failed ? (
+        <p role="alert" className="m-0 text-center text-body-sm text-subtle">
+          Couldn't draw the code. Copy the link instead.
+        </p>
       ) : (
-        <div
-          className="size-60 max-w-full rounded-xl bg-surface"
-          aria-hidden="true"
-        />
+        <div className="size-60 max-w-full" aria-hidden="true" />
       )}
       <Button
         size="sm"
+        aria-label="Copy link"
         onClick={() => void copy(() => writeClipboardText(link))}
       >
-        {copied ? "Link copied" : "Copy link"}
+        <CopyLabel label="Copy link" copied={copied} failed={copyFailed} />
       </Button>
       {status}
     </div>
@@ -462,7 +517,7 @@ function Verify({
 }
 
 /**
- * The Add a device panel. Starts right away when there is one community to
+ * The Add device panel. Starts right away when there is one community to
  * invite to (or the one already routed through this machine is known), else
  * asks which community first.
  */
@@ -513,18 +568,11 @@ export function AddDevice({
     onClose();
   };
   return (
-    <div
-      className="grid min-w-0 gap-3 rounded-xl border border-shell-edge p-3"
-      data-testid="add-device"
+    <PairPanel
+      title="Add device"
+      testId="add-device"
+      onClose={state.phase === "done" ? undefined : close}
     >
-      <div className="flex items-center justify-between gap-2">
-        <h4 className="m-0 text-caption font-medium">Add a device</h4>
-        {state.phase !== "done" && (
-          <Button size="sm" variant="subtle" onClick={close}>
-            Close
-          </Button>
-        )}
-      </div>
       {state.phase === "idle" &&
         (communities.length === 0 ? (
           <p className="m-0 text-caption text-subtle">
@@ -613,6 +661,6 @@ export function AddDevice({
           </div>
         </div>
       )}
-    </div>
+    </PairPanel>
   );
 }

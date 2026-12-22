@@ -1,4 +1,4 @@
-// "Add a device" on the Machines page: pair a new device with a machine's
+// "Add device" on the Machines page: pair a new device with a machine's
 // private link (its iroh gateway) by link / QR code and a matching code,
 // backed by buzz-host's owner-only `gateway.pair.*` RPCs (buzz-host
 // docs/iroh-gateway.md "Pairing a device"). Only for hosts that advertise
@@ -174,7 +174,7 @@ const defaultDeps: PairingDeps = {
 };
 
 /**
- * One "Add a device" session for a machine: `start(community)` mints the
+ * One "Add device" session for a machine: `start(community)` mints the
  * offer and the invite, then the status is polled until a device claims it
  * (the code to compare), it ends, or the owner confirms or cancels. Closing
  * (unmount) cancels an offer no device was confirmed for. Whenever a pairing

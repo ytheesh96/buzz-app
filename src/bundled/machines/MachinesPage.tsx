@@ -51,6 +51,7 @@ import {
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { FullPageSurface } from "../../shared/design-system/ui/FullPageSurface";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -118,7 +119,7 @@ const EDGE_LABELS: Record<EdgeState, string> = {
   relay: "Via relay",
   connected: "Connected",
   checking: "Checking…",
-  offline: "Can't reach",
+  offline: "Offline",
 };
 
 function EdgeIcon({ state }: { state: EdgeState }) {
@@ -166,8 +167,8 @@ function agentsValue(
   return (
     <>
       <AvatarStack
-        // Three faces and a "+N" keep the count readable on a 216px card.
-        max={3}
+        // Two faces and a "+N" leave room for the count on a 216px card.
+        max={2}
         items={agents.map((agent) => ({
           id: agent.pubkey,
           name: agent.name,
@@ -175,11 +176,7 @@ function agentsValue(
           shape: "squircle" as const,
         }))}
       />
-      <span>
-        {running === agents.length
-          ? `${running} running`
-          : `${running} of ${agents.length} running`}
-      </span>
+      <span>{running ? `${running} running` : "None running"}</span>
     </>
   );
 }
@@ -190,41 +187,66 @@ function sharedValue(view: MachineView, guest: boolean) {
     return sharing?.sharedBy ? nameOf(sharing.sharedBy) : muted("Someone");
   if (sharing?.role !== "admin")
     return muted(view.sharingFailed ? "Unknown" : "…");
-  if (!sharing.people.length) return muted("No one");
-  const people = sharing.people;
+  // An invite link nobody has used yet isn't a person.
+  const people = sharing.people.filter((p) => p.state !== "link");
+  const [first] = people;
+  if (!first) return muted(sharing.people.length ? "Invite link" : "No one");
+  if (people.length === 1) {
+    const name = nameOf(first.pubkey, first.label);
+    return (
+      <>
+        <Avatar
+          src={
+            first.pubkey ? view.profiles.get(first.pubkey)?.picture : undefined
+          }
+          alt=""
+          fallback={name}
+          shape="circle"
+          size="tiny"
+        />
+        <span className="truncate" title={name}>
+          {name}
+        </span>
+      </>
+    );
+  }
   return (
     <>
-      {people.slice(0, 2).map((person) => {
-        const name = nameOf(person.pubkey, person.label);
-        return (
-          <span key={person.id} className={styles.chip}>
-            <Avatar
-              src={
-                person.pubkey
-                  ? view.profiles.get(person.pubkey)?.picture
-                  : undefined
-              }
-              alt=""
-              fallback={name}
-              shape="circle"
-              size="tiny"
-            />
-            {name}
-          </span>
-        );
-      })}
-      {people.length > 2 && <span>+{people.length - 2}</span>}
+      <AvatarStack
+        max={3}
+        size="mini"
+        items={people.map((person) => ({
+          id: person.id,
+          name: nameOf(person.pubkey, person.label),
+          src: person.pubkey
+            ? view.profiles.get(person.pubkey)?.picture
+            : undefined,
+          shape: "circle" as const,
+        }))}
+      />
+      <span>{`${people.length} people`}</span>
     </>
   );
 }
 
-function updateTag(update: MachineUpdate | undefined) {
-  if (!canOfferUpdate(update)) return null;
-  return (
-    <span className={`${styles.tag} text-caption font-medium`}>
-      {isUpdating(update) ? "Updating…" : "Update ready"}
-    </span>
-  );
+/** What a machine's update badge says, or undefined when there is none. */
+const updateBadge = (update: MachineUpdate | undefined) =>
+  canOfferUpdate(update)
+    ? isUpdating(update)
+      ? "Updating…"
+      : "Update ready"
+    : undefined;
+
+/** The badge in the card's top right corner: the one thing to know about it. */
+function cardBadge(
+  offline: boolean,
+  update: MachineUpdate | undefined,
+  thisComputer: boolean,
+) {
+  if (offline) return <Badge tone="danger">Offline</Badge>;
+  const updating = updateBadge(update);
+  if (updating) return <Badge tone="warning">{updating}</Badge>;
+  return thisComputer ? <Badge>This computer</Badge> : null;
 }
 
 function lastSeen(
@@ -273,6 +295,9 @@ function MachineNode({
   const offline = status?.state === "offline";
   const Icon = thisComputer ? LaptopIcon : offline ? CloudOffIcon : MonitorIcon;
   const link = thisComputer ? undefined : machineLinkLabel(machine, status);
+  // Another badge has the corner: "This computer" goes with the rows instead.
+  const update = offline ? undefined : updateBadge(view.update);
+  const cornerTaken = offline || !!update;
   return (
     <>
       <SurfaceButton
@@ -289,21 +314,23 @@ function MachineNode({
         }
         aria-pressed={selected}
         aria-label={`${machine.name}${thisComputer ? ", this computer" : ""}, ${
-          thisComputer ? "hosting on" : EDGE_LABELS[state]
-        }${link ? `, ${link}` : ""}`}
+          thisComputer && !offline ? "hosting on" : EDGE_LABELS[state]
+        }${link ? `, ${link}` : ""}${update ? `, ${update}` : ""}`}
         title={link ? `Connection: ${link}` : undefined}
         data-this={thisComputer ? "" : undefined}
         data-dim={offline && !thisComputer ? "" : undefined}
         onClick={onSelect}
       >
-        {thisComputer && (
-          <span className={`${styles.band} text-caption`}>This computer</span>
-        )}
         <span className={styles.body}>
-          <Icon size={22} aria-hidden="true" />
-          <span className={`${styles.title} text-body font-medium`}>
-            <span className="truncate">{machine.name}</span>
-            {updateTag(view.update)}
+          <span className={styles.cardTop}>
+            <Icon size={20} aria-hidden="true" />
+            {cardBadge(offline, view.update, thisComputer)}
+          </span>
+          <span
+            className={`${styles.title} truncate text-label`}
+            title={machine.name}
+          >
+            {machine.name}
           </span>
           {offline && !thisComputer ? (
             <>
@@ -319,7 +346,13 @@ function MachineNode({
                 {agentsValue(view, status)}
               </Row>
               {thisComputer ? (
-                <Row label="Hosting">On</Row>
+                <Row label={cornerTaken ? "This computer" : "Hosting"}>
+                  {offline
+                    ? muted("Not answering")
+                    : cornerTaken
+                      ? "Hosting"
+                      : "On"}
+                </Row>
               ) : (
                 <Row label="Platform">
                   {formatPlatformLabel(machine.platform) || muted("Unknown")}
@@ -330,7 +363,7 @@ function MachineNode({
               </Row>
             </>
           )}
-          {list && !thisComputer && (
+          {list && !thisComputer && !offline && (
             <EdgePill state={state} className={styles.listPath} />
           )}
         </span>
@@ -398,10 +431,12 @@ function ThisComputerNode({
         data-this=""
         onClick={onSelect}
       >
-        <span className={`${styles.band} text-caption`}>This computer</span>
         <span className={styles.body}>
-          <LaptopIcon size={22} aria-hidden="true" />
-          <span className={`${styles.title} text-body font-medium`}>
+          <span className={styles.cardTop}>
+            <LaptopIcon size={20} aria-hidden="true" />
+            <Badge>This computer</Badge>
+          </span>
+          <span className={`${styles.title} truncate text-label`}>
             Your computer
           </span>
           <Row label="Hosting">
@@ -446,7 +481,7 @@ function AddMachineNode({
       <span className={styles.plus}>
         <PlusIcon size={20} aria-hidden="true" />
       </span>
-      <span className="text-body font-medium">Add a machine</span>
+      <span className="text-label">Add machine</span>
       <span className="text-caption text-subtle">
         Connect another computer to run agents on, even while this one is off.
       </span>
@@ -454,29 +489,38 @@ function AddMachineNode({
   );
 }
 
-/** "● 3 machines online · 1 can't be reached" */
-function StatusPill({
+/**
+ * "● 3 machines online · 1 offline", "Checking…" until the first machine
+ * answers or fails, and nothing when there are no machines to count.
+ */
+export function StatusPill({
   statuses,
   machines,
 }: {
   statuses: Readonly<Record<string, RemoteMachineStatus>>;
   machines: readonly RemoteMachine[];
 }) {
-  const online = machines.filter(
-    (m) => statuses[m.id]?.state === "online",
-  ).length;
-  const offline = machines.filter(
-    (m) => statuses[m.id]?.state === "offline",
-  ).length;
+  const count = (state: RemoteMachineStatus["state"]) =>
+    machines.filter((m) => statuses[m.id]?.state === state).length;
+  const online = count("online");
+  const offline = count("offline");
+  if (!machines.length) return null;
+  const checking = !online && offline < machines.length;
   return (
     <span
       role="status"
-      className="pointer-events-auto inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--border-standard)] bg-[var(--surface-popover)] px-4 py-1 text-caption shadow-[var(--shadow-xs)]"
+      className={`${styles.statusPill} pointer-events-auto text-caption`}
     >
-      <span className={styles.dot} data-off={online ? undefined : ""} />
-      {`${online} ${online === 1 ? "machine" : "machines"} online`}
+      <span
+        className={styles.dot}
+        data-checking={checking ? "" : undefined}
+        data-off={!checking && !online ? "" : undefined}
+      />
+      {checking
+        ? "Checking…"
+        : `${online} ${online === 1 ? "machine" : "machines"} online`}
       {offline > 0 && (
-        <span className="text-subtle">{`· ${offline} can't be reached`}</span>
+        <span className="text-subtle">{`· ${offline} offline`}</span>
       )}
     </span>
   );

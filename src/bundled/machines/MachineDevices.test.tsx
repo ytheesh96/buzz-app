@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -292,7 +293,7 @@ it("lists your devices only: no waiting list, rename and remove in reach", async
   expect(screen.queryByText(/Waiting for approval/)).toBeNull();
   const row = screen.getByTestId("approved-device");
   expect(row.textContent).toContain("Laptop");
-  expect(row.textContent).toContain("used 2 minutes ago");
+  expect(row.textContent).toContain("Used 2 minutes ago");
   // The code stays out of the way until Show code.
   expect(row.textContent).not.toContain("ee55-ff66-2222");
 
@@ -315,10 +316,24 @@ it("removes after a confirmation, and shows a host error", async () => {
   render0(client);
   await screen.findByTestId("approved-device");
   await openMenu("Laptop", "Remove");
-  expect(
-    screen.getByText(/Remove Laptop\? It won't be able to connect anymore/),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Remove Laptop?",
+  });
+  expect(call).not.toHaveBeenCalledWith(
+    "gateway.devices.remove",
+    expect.anything(),
+    expect.anything(),
+  );
+  // A refusal is shown in the dialog, which stays open to try again.
+  call.mockImplementationOnce(async () => {
+    throw new Error("The allow list is locked");
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+  expect((await within(dialog).findByRole("alert")).textContent).toBe(
+    "The allow list is locked",
+  );
+  expect(screen.getByTestId("approved-device")).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
   await waitFor(() =>
     expect(call).toHaveBeenCalledWith(
       "gateway.devices.remove",
@@ -409,7 +424,7 @@ it("keeps the list when the machine goes offline, without actions", async () => 
     />,
   );
   expect(screen.getByTestId("devices-stale").textContent).toMatch(
-    /Can't reach this machine/,
+    /Showing the last list/,
   );
   expect(screen.getByTestId("approved-device")).toBeTruthy();
   expect(
@@ -463,9 +478,9 @@ it("says how to pair when the list is empty, or to update an older host", async 
   expect((await screen.findByTestId("devices-empty")).textContent).toBe(
     "No devices yet. Devices show up here when people open your invites.",
   );
-  // No empty "You" card: just the line and the small Add a device link.
+  // No empty card for your own devices: just the line and Add device.
   expect(screen.queryByTestId("device-group")).toBeNull();
-  expect(screen.getByRole("button", { name: "Add a device…" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add device…" })).toBeTruthy();
   rerender(
     <MachineDevices
       machineId="m2"
@@ -477,9 +492,9 @@ it("says how to pair when the list is empty, or to update an older host", async 
     />,
   );
   expect((await screen.findByTestId("devices-empty")).textContent).toMatch(
-    /Update buzz-host on this machine/,
+    /Update this machine/,
   );
-  expect(screen.queryByRole("button", { name: "Add a device…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add device…" })).toBeNull();
 });
 
 const ANU = "ab".repeat(32);
@@ -585,13 +600,13 @@ it("groups devices by person, names them from profiles, and puts a waiting offer
     render0(client, { pairing: true, personPairing: true });
     const anu = await screen.findByRole("list", { name: "Anu's devices" });
     await waitFor(() =>
-      expect(anu.textContent).toContain("Waiting for Anu to accept"),
+      expect(anu.textContent).toContain("Hasn't accepted yet"),
     );
     expect(anu.textContent).toContain("Anu's phone");
     const groups = screen.getAllByTestId("device-group");
-    // You first, then each person; Robin has no profile name here.
+    // Your own first, then each person; Robin has no profile name here.
     expect(groups.map((g) => g.firstChild?.textContent)).toEqual([
-      "You",
+      "Your own",
       "Anu",
       expect.stringMatching(/^npub1|^cdcdcdcd/),
     ]);
@@ -619,7 +634,7 @@ it("a waiting offer to a new person gets its own card, and Cancel withdraws it",
   );
   render0(client, { pairing: true, personPairing: true });
   const robin = await screen.findByRole("list", { name: "Robin's devices" });
-  expect(robin.textContent).toContain("Waiting for Robin to accept");
+  expect(robin.textContent).toContain("Hasn't accepted yet");
   fireEvent.click(
     screen.getByRole("button", { name: "Cancel the offer to Robin" }),
   );
@@ -635,7 +650,32 @@ it("a waiting offer to a new person gets its own card, and Cancel withdraws it",
   );
 });
 
-it("the ⋯ menu shows and hides the code, renames and removes", async () => {
+it("says which of several unnamed devices it removes", async () => {
+  const unnamed = (nodeId: string) => ({
+    nodeId,
+    label: "",
+    added: "2026-12-18",
+    lastSeen: null,
+  });
+  const { client } = fakeClient(
+    listing({ pending: [], devices: [unnamed(LAPTOP), unnamed(PHONE)] }),
+  );
+  render0(client);
+  const [first] = await screen.findAllByTestId("approved-device");
+  fireEvent.click(
+    within(first as HTMLElement).getByRole("button", {
+      name: "Actions for Unnamed device (ee55-ff66-2222)",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  expect(
+    await screen.findByRole("alertdialog", {
+      name: "Remove Unnamed device (ee55-ff66-2222)?",
+    }),
+  ).toBeTruthy();
+});
+
+it("the ⋯ menu shows and hides the code, renames, and asks before removing", async () => {
   const { call, client } = fakeClient(listing({ pending: [] }));
   render0(client);
   const row = await screen.findByTestId("approved-device");
@@ -653,14 +693,15 @@ it("the ⋯ menu shows and hides the code, renames and removes", async () => {
     screen.queryByRole("button", { name: "Actions for Laptop" }),
   ).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  // Remove asks in a dialog; Cancel leaves the device alone.
   await openMenu("Laptop", "Remove");
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-  await waitFor(() =>
-    expect(call).toHaveBeenCalledWith(
-      "gateway.devices.remove",
-      { device: LAPTOP },
-      { machineId: "m1" },
-    ),
+  await screen.findByRole("alertdialog", { name: "Remove Laptop?" });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(call).not.toHaveBeenCalledWith(
+    "gateway.devices.remove",
+    expect.anything(),
+    expect.anything(),
   );
 });
 
@@ -685,13 +726,13 @@ it("offline, the menu only shows the code", async () => {
   ).toEqual(["Show code"]);
 });
 
-it("says who can connect in one sentence; Add a device and Send to a person sit at the end", async () => {
+it("says who can connect in one sentence; Add device and Send to a person sit at the end", async () => {
   const { client } = peopleClient([device(LAPTOP, "Laptop")], [], "enforce");
   render0(client, { pairing: true, personPairing: true });
   expect((await screen.findByTestId("devices-mode")).textContent).toBe(
     "Only the devices below can connect.",
   );
-  expect(screen.getByRole("button", { name: "Add a device…" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add device…" })).toBeTruthy();
   expect(
     screen.getByRole("button", { name: "Send to a person…" }),
   ).toBeTruthy();

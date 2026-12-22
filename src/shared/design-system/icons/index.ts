@@ -294,6 +294,8 @@ import TablerLaptopIcon from "@tabler/icons-react/dist/esm/icons/IconDeviceLapto
 export const LaptopIcon = defineIcon("tabler", TablerLaptopIcon);
 import TablerDeviceMobileIcon from "@tabler/icons-react/dist/esm/icons/IconDeviceMobile.mjs";
 export const DeviceMobileIcon = defineIcon("tabler", TablerDeviceMobileIcon);
+import TablerDevicesIcon from "@tabler/icons-react/dist/esm/icons/IconDevices.mjs";
+export const DevicesIcon = defineIcon("tabler", TablerDevicesIcon);
 import TablerNoteIcon from "@tabler/icons-react/dist/esm/icons/IconNote.mjs";
 export const NoteIcon = defineIcon("tabler", TablerNoteIcon);
 import TablerNotionLogoIcon from "@tabler/icons-react/dist/esm/icons/IconBrandNotion.mjs";

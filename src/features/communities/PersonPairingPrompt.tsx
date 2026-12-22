@@ -7,15 +7,18 @@ import type { RelaySession } from "../relay/session";
 import {
   admitPersonPairing,
   allowPersonPairing,
+  communityHost,
   type DeviceWord,
   deviceWord,
   dismissPersonPairing,
+  dismissPersonPairingOffer,
   notNowPersonPairing,
   parsePersonPairingMessage,
   personPairing,
   personPairingBody,
   personPairingTitle,
   reopenPersonPairing,
+  retryPersonPairing,
 } from "./person-pairing";
 import { invitePairing, runInvitePairing } from "./invite-pairing";
 import { readRoster, type Role } from "./roster";
@@ -23,12 +26,14 @@ import { readRoster, type Role } from "./roster";
 /** How far back the startup scan looks: a person offer lives 24 hours. */
 const SCAN_SECS = 24 * 60 * 60;
 const SCAN_DMS = 8;
+/** A second click this soon after Dismiss is still aimed at the old notice. */
+const NOTICE_SETTLE_MS = 600;
 
 /**
  * The popup a community member gets when the community's owner sends this
- * device a private connection offer (person-pairing.ts), the Connected
+ * device a private link offer (person-pairing.ts), the Connected
  * confirmation, and the small notice that keeps an offer put off with Not
- * now within reach until it expires.
+ * now within reach until it expires or is dismissed.
  */
 export function PersonPairingPrompt({
   word = deviceWord(),
@@ -40,21 +45,38 @@ export function PersonPairingPrompt({
     personPairing.snapshot,
   );
   const notNow = useRef<HTMLButtonElement>(null);
-  const notice = !current && later[0] && (
+  const dismissedAt = useRef(Number.NEGATIVE_INFINITY);
+  const waiting = later[0];
+  const settled = (at: number) => at - dismissedAt.current > NOTICE_SETTLE_MS;
+  const notice = !current && waiting && (
     <aside
-      aria-label={personPairingTitle()}
-      className="fixed right-4 bottom-4 z-40 grid w-76 max-w-[calc(100vw-2rem)] gap-2 rounded-xl border border-shell-edge bg-surface p-3 shadow-lg"
+      key={waiting.offer.offer}
+      aria-label="Private link offer"
+      className="fixed right-4 bottom-4 z-40 grid w-76 max-w-[calc(100vw-2rem)] gap-1 rounded-[var(--radius-control)] border border-[var(--border-standard)] bg-[var(--surface-popover)] p-4 shadow-[var(--shadow-card)]"
       data-testid="person-pairing-notice"
     >
-      <p className="m-0 text-caption font-medium">{personPairingTitle()}</p>
-      <p className="m-0 text-caption text-subtle">
-        {`${later[0].senderName} offered this ${word} a more private connection.`}
+      <p className="m-0 text-label-sm">Private link offer</p>
+      <p className="m-0 text-body-sm break-words text-subtle">
+        {`For this ${word}, from the owner of ${communityHost(waiting.community)}.`}
       </p>
-      <div>
+      <div className="mt-2 flex justify-end gap-2">
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={({ timeStamp }) => {
+            if (!settled(timeStamp)) return;
+            dismissedAt.current = timeStamp;
+            dismissPersonPairingOffer(waiting.offer.offer);
+          }}
+        >
+          Dismiss
+        </Button>
         <Button
           size="sm"
           variant="prominent"
-          onClick={() => reopenPersonPairing(later[0]?.offer.offer ?? "")}
+          onClick={({ timeStamp }) => {
+            if (settled(timeStamp)) reopenPersonPairing(waiting.offer.offer);
+          }}
         >
           Review
         </Button>
@@ -63,10 +85,14 @@ export function PersonPairingPrompt({
   );
   if (!current) return notice || null;
   const { entry } = current;
+  // A popup of its own for each phase and offer, so a focused button is never
+  // reused for another question and focus starts over.
+  const popup = `${current.phase}:${entry.offer.offer}`;
   if (current.phase === "ask")
     return (
       <AlertDialog
-        title={personPairingTitle()}
+        key={popup}
+        title={personPairingTitle(entry.community)}
         description={personPairingBody(entry.senderName, word)}
         // It opens over whatever the person is doing: a stray Enter must
         // not agree, so focus starts on Not now.
@@ -90,7 +116,8 @@ export function PersonPairingPrompt({
   if (current.phase === "pairing")
     return (
       <AlertDialog
-        title={personPairingTitle()}
+        key={popup}
+        title={personPairingTitle(entry.community)}
         description="Connecting…"
         pending
         onClose={() => undefined}
@@ -104,8 +131,9 @@ export function PersonPairingPrompt({
   if (current.phase === "connected")
     return (
       <AlertDialog
+        key={popup}
         title="Connected"
-        description={`This ${word} now uses the community's private connection.`}
+        description={`This ${word} now uses the community's private link.`}
         onClose={dismissPersonPairing}
         actions={
           <Button variant="prominent" onClick={dismissPersonPairing}>
@@ -116,13 +144,26 @@ export function PersonPairingPrompt({
     );
   return (
     <AlertDialog
+      key={popup}
       title="Couldn't connect"
       description={current.reason}
       onClose={dismissPersonPairing}
       actions={
-        <Button variant="prominent" onClick={dismissPersonPairing}>
-          Done
-        </Button>
+        current.retry ? (
+          <>
+            <Button onClick={dismissPersonPairing}>Close</Button>
+            <Button
+              variant="prominent"
+              onClick={() => void retryPersonPairing()}
+            >
+              Try again
+            </Button>
+          </>
+        ) : (
+          <Button variant="prominent" onClick={dismissPersonPairing}>
+            Close
+          </Button>
+        )
       }
     />
   );
