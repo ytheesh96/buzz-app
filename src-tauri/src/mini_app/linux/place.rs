@@ -88,9 +88,16 @@ fn tell(id: u32, event: Event) {
 }
 
 fn ended(id: u32, why: &'static str) {
-    let Some(shown) = lock(&SHOWN).take_if(|shown| shown.id == id) else {
+    let mut place = lock(&SHOWN);
+    let Some(shown) = place.take_if(|shown| shown.id == id) else {
         return;
     };
+    // Its box is gone, and the next app can't start drawing before it has
+    // this place.
+    if let Some(frames) = pictures::frames() {
+        frames.clear();
+    }
+    drop(place);
     let _ = shown.message.send(Event::Ended { why });
     match shown.window {
         // It says what happened, and goes when the reader closes it.

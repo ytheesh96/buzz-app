@@ -39,7 +39,11 @@ export class AppView {
   private readonly gone = new AbortController();
   private readonly sized = new ResizeObserver(() => this.resize());
   private image: ImageData | undefined;
+  /** What the app was last told to be, and what before that. */
   private size = { w: 0, h: 0, scale: 0 };
+  private before = this.size;
+  /** Device pixels per CSS pixel of the picture on the canvas. */
+  private drawn = 0;
   /** Which ways what's under the pointer can scroll. */
   private sides = 0;
   /** A picture was asked for and hasn't come. */
@@ -73,8 +77,10 @@ export class AppView {
     // Out of sight, the app is told so and draws nothing. The message list draws
     // a row out of sight and then moves it in, which neither a scroll event nor
     // WebKit's observer reports dependably. So this looks for itself.
+    // Nor does every move to a screen of another density report itself.
     this.watch = window.setInterval(() => {
       this.look();
+      if (this.shown) this.resize();
     }, 200);
     this.on(document, "visibilitychange", () => this.look());
     this.on(window, "resize", () => this.resize());
@@ -107,12 +113,14 @@ export class AppView {
   private resize() {
     const sharp = Math.min(2, Math.max(1, Math.ceil(devicePixelRatio)));
     const scale = this.moving ? 1 : sharp;
-    const most = Math.floor(SIDE / sharp);
+    // The app may still draw as for the denser screen it came from.
+    const most = Math.floor(SIDE / Math.max(sharp, this.drawn));
     const w = Math.min(most, this.place.clientWidth);
     const h = Math.min(most, this.place.clientHeight);
     if (w < 40 || h < 40) return;
     const { size } = this;
     if (size.w === w && size.h === h && size.scale === scale) return;
+    this.before = size;
     this.size = { w, h, scale };
     this.send(`size ${w} ${h} ${scale}`);
     this.go();
@@ -171,13 +179,25 @@ export class AppView {
   /** From now on the app is shown here: first the picture as another view of it
    * left it, then new ones. */
   resume(w: number, h: number) {
-    if (w && h) this.paint(w, h, 0, 0, w, h);
     this.shown = this.visible();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
-    this.size = { w: 0, h: 0, scale: 0 };
+    this.before = this.size = { w: 0, h: 0, scale: 0 };
     this.resize();
     this.go();
+    // Only now does this view know how large the picture should look.
+    if (w && h) this.paint(w, h, 0, 0, w, h);
+  }
+
+  /** Device pixels per CSS pixel of a picture. It may be from before the last
+   * size, or drawn for another view of the app. */
+  private scaleOf(w: number, h: number) {
+    for (const size of [this.size, this.before])
+      if (size.w * size.scale === w && size.h * size.scale === h)
+        return size.scale;
+    const { w: across } = this.size;
+    if (!across) return devicePixelRatio > 1 ? 2 : 1;
+    return Math.min(2, Math.max(1, Math.round(w / across)));
   }
 
   private paint(
@@ -193,8 +213,11 @@ export class AppView {
       canvas.width = w;
       canvas.height = h;
       [x, y, dw, dh] = [0, 0, w, h];
-      // A picture from before a new width keeps its own size.
-      const scale = Math.max(1, Math.round(w / (this.size.w || w)));
+      this.drawn = 0;
+    }
+    const scale = this.scaleOf(w, h);
+    if (this.drawn !== scale) {
+      this.drawn = scale;
       canvas.style.width = `${w / scale}px`;
       canvas.style.height = `${h / scale}px`;
     }
