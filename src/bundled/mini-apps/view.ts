@@ -37,7 +37,7 @@ export class AppView {
   private readonly context = this.canvas.getContext("2d", { alpha: false });
   private readonly down = new Set<number>();
   private readonly gone = new AbortController();
-  private readonly watching: { disconnect(): void }[] = [];
+  private readonly sized = new ResizeObserver(() => this.resize());
   private image: ImageData | undefined;
   private size = { w: 0, h: 0, scale: 0 };
   /** Which ways what's under the pointer can scroll. */
@@ -54,6 +54,7 @@ export class AppView {
   private moving = false;
   private still = 0;
   private seen = true;
+  private readonly watch: number;
   private shown = true;
 
   constructor(
@@ -69,19 +70,14 @@ export class AppView {
     place.append(this.canvas, this.keys);
     this.pointer();
     this.keyboard();
-    const sized = new ResizeObserver(() => this.resize());
-    sized.observe(place);
-    // Out of sight, the app is told so and draws nothing. While the message list
-    // settles, WebKit's observer can take a row in plain sight for one that
-    // isn't, and leaves it at that. So it only says when to look.
-    const look = () => {
+    this.sized.observe(place);
+    // Out of sight, the app is told so and draws nothing. The message list draws
+    // a row out of sight and then moves it in, which neither a scroll event nor
+    // WebKit's observer reports dependably. So this looks for itself.
+    this.watch = window.setInterval(() => {
       this.seen = this.onScreen();
       this.look();
-    };
-    const seen = new IntersectionObserver(look, { rootMargin: "100px" });
-    this.on(document, "scroll", look, { capture: true, passive: true });
-    seen.observe(place);
-    this.watching.push(sized, seen);
+    }, 200);
     this.on(document, "visibilitychange", () => this.look());
     this.on(window, "resize", () => this.resize());
   }
@@ -91,7 +87,8 @@ export class AppView {
     this.gone.abort();
     clearTimeout(this.later);
     clearTimeout(this.still);
-    for (const watcher of this.watching) watcher.disconnect();
+    clearInterval(this.watch);
+    this.sized.disconnect();
     this.canvas.remove();
     this.keys.remove();
   }
