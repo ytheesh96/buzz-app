@@ -29,6 +29,11 @@ static APP: Mutex<Option<(Arc<inline::Inline>, u32)>> = Mutex::new(None);
 
 fn main() {
     linux::run_if_asked();
+    if let [_, flag, kind] = &std::env::args().collect::<Vec<_>>()[..] {
+        if flag == "--evil" {
+            evil(kind);
+        }
+    }
     // For the "frame in Buzz's own page" comparisons nothing is changed here.
     gtk::init().unwrap();
     let frames = Arc::new(inline::Frames::new().unwrap());
@@ -158,7 +163,24 @@ fn hear(web: &WebContext, from: &'static str, said: &str, frames: &Arc<inline::F
             }
         }
         "run" => run(rest, frames.clone()),
+        "evil" => run_evil(rest),
+        // For the bench: ends the fake box from outside.
+        "endevil" => {
+            if let Some((app, _)) = &*APP.lock().unwrap() {
+                app.end();
+            }
+            for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+                let line = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+                if String::from_utf8_lossy(&line).contains("release/bench\0--evil") {
+                    let id = entry.file_name().to_string_lossy().parse().unwrap_or(0);
+                    if id > 0 { unsafe { libc::kill(id, libc::SIGKILL) }; }
+                }
+            }
+        }
         "stop" => {
+            if let Some((app, _)) = &*APP.lock().unwrap() {
+                app.end();
+            }
             let id = APP.lock().unwrap().as_ref().map(|(_, id)| *id);
             linux::stop(id);
         }
@@ -194,6 +216,7 @@ fn run(asked: &str, frames: Arc<inline::Frames>) {
         #[serde(default)]
         context: serde_json::Value,
         look: String,
+        run: u32,
     }
     let asked: Asked = serde_json::from_str(asked).unwrap();
     let Some(app) = inline::Inline::new(asked.size) else {
@@ -207,8 +230,8 @@ fn run(asked: &str, frames: Arc<inline::Frames>) {
             frames,
             tell: Box::new(|event| tell_shown(serde_json::to_string(&event).unwrap())),
         };
-        let opened = linux::open_inline(&html, &asked.context, asked.dark, inside, |why| {
-            tell_shown(format!("{{\"kind\":\"ended\",\"why\":{why:?}}}"));
+        let opened = linux::open_inline(&html, &asked.context, asked.dark, inside, move |why| {
+            tell_shown(format!("{{\"kind\":\"ended\",\"why\":{why:?},\"run\":{}}}", asked.run));
         });
         match opened {
             Ok(id) => {
@@ -217,6 +240,61 @@ fn run(asked: &str, frames: Arc<inline::Frames>) {
             }
             Err(why) => tell_shown(format!("{{\"kind\":\"ended\",\"why\":{why:?}}}")),
         }
+    });
+}
+
+/// A box that someone has taken over: it says what it likes, as fast as it can.
+fn evil(kind: &str) -> ! {
+    use std::io::{BufRead, Write};
+    let mut out = std::io::BufWriter::new(std::io::stdout());
+    let mut input = std::io::stdin().lock();
+    let mut at = 0_u64;
+    let mut line = String::new();
+    loop {
+        at += 1;
+        let said = match kind {
+            "unasked" => "frame 1600 1600 0 0 1600 1600\n".to_owned(),
+            // Keeps to the protocol, with the largest picture each time.
+            "largest" => {
+                line.clear();
+                let _ = input.read_line(&mut line);
+                if line != "go\n" {
+                    continue;
+                }
+                "frame 1600 1600 0 0 1600 1600\n".to_owned()
+            }
+            "lines" => format!("cursor {}\nheight {}\ncaret {} 1 1 1\nstuck {}\n", at % 30 + 1, at % 600 + 40, at % 500, at % 2),
+            "endless" => "x".repeat(4096),
+            _ => "copied 60000\n".to_owned(),
+        };
+        if out.write_all(said.as_bytes()).is_err() || (kind == "largest" && out.flush().is_err()) {
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Listens to it with the same code as for a real box.
+fn run_evil(kind: &str) {
+    let app = inline::Inline::new(inline::Size { w: 640, h: 480, scale: 1 }).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--evil", kind])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let feed = app.clone();
+    std::thread::spawn(move || feed.feed(input));
+    *APP.lock().unwrap() = Some((app.clone(), 0));
+    tell_shown("{\"kind\":\"started\",\"ms\":0}".into());
+    std::thread::spawn(move || {
+        let mut output = std::io::BufReader::new(output);
+        let last = app.hear(&mut output, &|event| tell_shown(serde_json::to_string(&event).unwrap()));
+        app.end();
+        let _ = child.kill();
+        let _ = child.wait();
+        let last: String = last.chars().take(40).collect();
+        tell_shown(format!("{{\"kind\":\"ended\",\"why\":{:?}}}", format!("refused: {last}")));
     });
 }
 

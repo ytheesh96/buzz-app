@@ -23,8 +23,8 @@ pub const COPY_AT_MOST: usize = 64 * 1024;
 pub const TEXT: &str = "text/plain;charset=utf-8";
 /// Lines waiting for a box that doesn't read. More are dropped.
 const WAITING: usize = 256;
-/// Lines a second, a few times what an honest box sends.
-const LINES: f64 = 600.0;
+/// Lines a second. An honest box sends one a picture and a few more.
+const LINES: f64 = 200.0;
 
 /// A place in message layout for an app: CSS pixels, and device pixels in each.
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -162,6 +162,7 @@ impl Inline {
         }
     }
 
+    /// Also what Stop calls first, so that nothing more is heard of the app.
     pub fn end(&self) {
         lock(&self.state).ended = true;
         self.more.notify_one();
@@ -175,6 +176,9 @@ impl Inline {
         loop {
             let mut line = String::new();
             if output.by_ref().take(super::LONGEST_LINE).read_line(&mut line).is_err() {
+                return String::new();
+            }
+            if lock(&self.state).ended {
                 return String::new();
             }
             let line = line.trim_end();

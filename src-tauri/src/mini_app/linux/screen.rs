@@ -134,8 +134,6 @@ struct Pixels {
     w: i32,
     h: i32,
     stride: usize,
-    /// No transparency in it.
-    solid: bool,
 }
 
 #[derive(Default)]
@@ -175,6 +173,10 @@ struct Screen {
     dirty: Rect,
     /// Buzz wants a picture.
     wanted: bool,
+    /// The app may already be drawing the one after the picture in `dirty`.
+    ahead: bool,
+    /// The size of the picture that Buzz has.
+    shown: (i32, i32),
     pointers: Vec<WlPointer>,
     over: Option<WlSurface>,
     held: u32,
@@ -238,6 +240,8 @@ pub fn start(
         window: None,
         dirty: Rect::default(),
         wanted: false,
+        ahead: false,
+        shown: (0, 0),
         pointers: Vec::new(),
         over: None,
         held: 0,
@@ -252,7 +256,8 @@ pub fn start(
         caret: Rect::default(),
         window_orders: Box::new(window_orders),
     };
-    std::thread::spawn(move || {
+    let thread = std::thread::Builder::new().name("screen".into());
+    let run = move || {
         let _ = wake.set_nonblocking(true);
         let mut wake = wake;
         loop {
@@ -276,8 +281,8 @@ pub fn start(
             }
             screen.draw();
         }
-    });
-    Ok(())
+    };
+    thread.spawn(run).map(drop).map_err(|error| failed(&error))
 }
 
 /// The keyboard is always this one. Buzz sends what other layouts type as text.
@@ -444,7 +449,8 @@ impl Screen {
         }
     }
 
-    /// Puts what changed where Buzz sees it, if Buzz has asked.
+    /// Puts what changed where Buzz sees it, if Buzz has asked. The app may be
+    /// one picture ahead of Buzz, which keeps an animation smooth, and no more.
     fn draw(&mut self) {
         let Some((window, ..)) = self.window.clone() else {
             return;
@@ -456,64 +462,105 @@ impl Screen {
         else {
             return;
         };
-        if !self.wanted {
-            return;
-        }
+        let fits = (w as usize) * (h as usize) * 4 <= self.frames.size;
+        let dirty = self.dirty.and(Rect { x: 0, y: 0, w, h });
         let layers: Vec<WlSurface> =
             std::iter::once(window).chain(self.above.iter().cloned()).collect();
-        let screen = Rect { x: 0, y: 0, w, h };
-        let dirty = std::mem::take(&mut self.dirty).and(screen);
-        if (w as usize) * (h as usize) * 4 <= self.frames.size && !dirty.empty() {
-            for (index, layer) in layers.iter().enumerate() {
-                self.paint(layer, index == 0, dirty, w);
+        if self.wanted && fits && !dirty.empty() {
+            self.dirty = Rect::default();
+            self.ahead = false;
+            let whole = std::mem::replace(&mut self.shown, (w, h)) != (w, h);
+            let changed = self.paint(&layers, dirty, w);
+            let Rect { x, y, w: dw, h: dh } = if whole { dirty } else { changed };
+            if dw > 0 {
+                self.wanted = false;
+                super::host::say(&format!("frame {w} {h} {x} {y} {dw} {dh}"));
             }
-            self.wanted = false;
-            super::host::say(&format!(
-                "frame {w} {h} {} {} {} {}",
-                dirty.x, dirty.y, dirty.w, dirty.h
-            ));
+        } else if std::mem::replace(&mut self.ahead, true) {
+            return;
         }
         for layer in &layers {
             self.call_back(layer);
         }
     }
 
-    fn paint(&self, layer: &WlSurface, solid: bool, dirty: Rect, across: i32) {
-        let Some(state) = self.surfaces.get(&layer.id()) else {
-            return;
-        };
-        let Some(pixels) = state.buffer.as_ref().and_then(|buffer| buffer.data::<Pixels>()) else {
-            return;
-        };
-        let (left, top) = (state.place.0 * self.scale, state.place.1 * self.scale);
-        let part = dirty.and(Rect { x: left, y: top, w: pixels.w, h: pixels.h });
-        for y in part.y..part.y + part.h {
-            unsafe {
-                let from = pixels
-                    .memory
-                    .at
-                    .add(pixels.offset + (y - top) as usize * pixels.stride)
-                    .cast::<u32>()
-                    .add((part.x - left) as usize);
-                let to = self
-                    .frames
-                    .at
-                    .cast::<u32>()
-                    .add(y as usize * across as usize + part.x as usize);
-                if solid || pixels.solid {
-                    std::ptr::copy_nonoverlapping(from, to, part.w as usize);
-                    continue;
+    /// Returns what is different now. WebKit says all of it is, every time.
+    fn paint(&self, layers: &[WlSurface], dirty: Rect, across: i32) -> Rect {
+        let mut mixed = vec![0_u32; dirty.w as usize];
+        let (mut top, mut bottom) = (i32::MAX, 0);
+        let (mut left, mut right) = (mixed.len(), 0);
+        for y in dirty.y..dirty.y + dirty.h {
+            // Mostly there is one layer, which can be read where it is.
+            let line = match layers {
+                [only] => self.row(only, y, dirty).filter(|(at, row)| *at == 0 && row.len() == mixed.len()),
+                _ => None,
+            };
+            let line = if let Some((_, row)) = line {
+                row
+            } else {
+                for (index, layer) in layers.iter().enumerate() {
+                    self.put(layer, index == 0, y, dirty, &mut mixed);
                 }
-                for x in 0..part.w as usize {
-                    let (over, under) = (*from.add(x), *to.add(x));
-                    let rest = 255 - (over >> 24);
-                    let mix = |shift: u32| {
-                        let sum = (over >> shift & 255) + ((under >> shift & 255) * rest + 127) / 255;
-                        sum.min(255) << shift
-                    };
-                    *to.add(x) = mix(0) | mix(8) | mix(16) | 0xff00_0000;
-                }
+                &mixed
+            };
+            let at = y as usize * across as usize + dirty.x as usize;
+            // Buzz only reads this, and nothing else in the box writes it.
+            let shown = unsafe {
+                std::slice::from_raw_parts_mut(self.frames.at.cast::<u32>().add(at), line.len())
+            };
+            if *shown == *line {
+                continue;
             }
+            let differs = |(old, new): (&u32, &u32)| old != new;
+            // Only what makes the rectangle wider matters.
+            if let Some(first) = shown[..left].iter().zip(&line[..left]).position(differs) {
+                left = first;
+            }
+            if let Some(last) = shown[right..].iter().zip(&line[right..]).rposition(differs) {
+                right += last + 1;
+            }
+            shown.copy_from_slice(line);
+            (top, bottom) = (top.min(y), y + 1);
+        }
+        if bottom == 0 {
+            return Rect::default();
+        }
+        Rect { x: dirty.x + left as i32, y: top, w: (right - left) as i32, h: bottom - top }
+    }
+
+    /// Where in `dirty` one row of a layer starts, and its pixels there.
+    fn row(&self, layer: &WlSurface, y: i32, dirty: Rect) -> Option<(usize, &[u32])> {
+        let state = self.surfaces.get(&layer.id())?;
+        let pixels = state.buffer.as_ref()?.data::<Pixels>()?;
+        let (left, top) = (state.place.0 * self.scale, state.place.1 * self.scale);
+        let part = Rect { y, h: 1, ..dirty }.and(Rect { x: left, y: top, w: pixels.w, h: pixels.h });
+        if part.empty() {
+            return None;
+        }
+        // `CreateBuffer` checked that the rows are inside the memory.
+        let row = unsafe {
+            let start = pixels.memory.at.add(pixels.offset + (y - top) as usize * pixels.stride);
+            std::slice::from_raw_parts(start.cast::<u32>().add((part.x - left) as usize), part.w as usize)
+        };
+        Some(((part.x - dirty.x) as usize, row))
+    }
+
+    /// One layer's part of one row, over what is there.
+    fn put(&self, layer: &WlSurface, solid: bool, y: i32, dirty: Rect, line: &mut [u32]) {
+        let Some((at, from)) = self.row(layer, y, dirty) else {
+            return;
+        };
+        let to = &mut line[at..][..from.len()];
+        if solid {
+            return to.copy_from_slice(from);
+        }
+        for (to, over) in to.iter_mut().zip(from) {
+            let rest = 255 - (over >> 24);
+            let mix = |shift: u32| {
+                let sum = (over >> shift & 255) + ((*to >> shift & 255) * rest + 127) / 255;
+                sum.min(255) << shift
+            };
+            *to = mix(0) | mix(8) | mix(16) | 0xff00_0000;
         }
     }
 
@@ -851,15 +898,14 @@ on!(WlShm, (), |screen, object, request, its, init| {
     }
 });
 on!(WlShmPool, Pool, |screen, object, request, its, init| match request {
-    wl_shm_pool::Request::CreateBuffer { id, offset, width: w, height: h, stride, format } => {
+    wl_shm_pool::Request::CreateBuffer { id, offset, width: w, height: h, stride, .. } => {
         let memory = super::lock(&its.mapped).clone();
         let (offset, stride) = (offset.max(0) as usize, stride.max(0) as usize);
         let fits = w > 0 && h > 0 && w as usize * 4 <= stride && offset + stride * h as usize <= memory.size;
         if !fits {
             std::process::exit(1);
         }
-        let solid = format == WEnum::Value(wl_shm::Format::Xrgb8888);
-        init.init(id, Pixels { memory, offset, w, h, stride, solid });
+        init.init(id, Pixels { memory, offset, w, h, stride });
     }
     wl_shm_pool::Request::Resize { size } => {
         if let Some(mapped) = Mapped::new(&its.fd, size.max(1) as usize, false) {

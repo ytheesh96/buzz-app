@@ -18,6 +18,10 @@ path = "spike/main.rs"
 name = "hands"
 path = "src/hands.rs"
 
+[[bin]]
+name = "raf"
+path = "spike/raf.rs"
+
 [dependencies]
 gtk = "0.19"
 libc = "0.2"

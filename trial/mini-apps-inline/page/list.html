@@ -60,8 +60,8 @@ const listeners = new Set();
 function hear(event) {
   view.hear(event);
   for (const listener of [...listeners]) listener(event);
-  if (event.kind === "ended") state.textContent = `Ended: ${event.why}`;
-  if (event.kind === "started") state.textContent = "No internet, no access to Buzz";
+  if (event.kind === "ended" && (event.run ?? view.number) === view.number) state.textContent = `Ended: ${event.why}`;
+  if (event.kind === "started" || event.kind === "here") state.textContent = "No internet, no access to Buzz";
   if (event.kind === "stuck") state.textContent = event.stuck ? "Not responding. Stop ends it" : "No internet, no access to Buzz";
   if (event.kind === "away") state.textContent = "Open in its own window";
 }

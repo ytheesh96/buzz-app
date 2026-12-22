@@ -71,7 +71,8 @@ class AppView {
     const style = getComputedStyle(document.documentElement);
     const look = ["--color-background-primary", "--color-background-secondary", "--color-text-primary", "--color-text-secondary", "--color-border-primary", "--color-border-secondary", "--color-ring-primary", "--font-sans"]
       .map((name) => `${name}: ${style.getPropertyValue(name)};`).join(" ");
-    say("run", JSON.stringify({ html, size: { w, h, scale: this.scale }, dark: false, look }));
+    this.number = (this.number ?? 0) + 1;
+    say("run", JSON.stringify({ run: this.number, html, size: { w, h, scale: this.scale }, dark: false, look }));
   }
 
   fit() {
@@ -84,6 +85,17 @@ class AppView {
     this.size = { w, h };
     this.fit();
     this.order(`size ${w} ${h} ${this.scale}`);
+  }
+
+  /** At most four times a second, so an app can't make the list jump about. */
+  grow(height) {
+    if (this.fixed) return;
+    this.wanted = height;
+    this.growing ??= setTimeout(() => {
+      this.growing = undefined;
+      if (this.live) this.resize(this.size.w, Math.min(640, Math.max(160, this.wanted)));
+    }, this.grown ? 250 : 0);
+    this.grown = true;
   }
 
   look() {
@@ -142,19 +154,21 @@ class AppView {
 
   hear(event) {
     switch (event.kind) {
-      case "started": this.go(); break;
+      case "started": this.waiting = false; this.go(); break; // Not for the app before.
       case "frame": void this.frame(event); break;
       case "cursor": if (this.verbose) log(`cursor ${CURSORS[event.shape - 1]}`); this.canvas.style.cursor = CURSORS[event.shape - 1] ?? "default"; break;
       case "reach": this.sides = event.sides; break;
-      case "height": if (!this.fixed) this.resize(this.size.w, event.height); break;
+      case "height": this.grow(event.height); break;
       case "caret": Object.assign(this.keys.style, { left: `${Math.min(event.x, this.size.w)}px`, top: `${Math.min(event.y, this.size.h)}px` }); break;
       case "copied": if (this.verbose) log(`copied ${event.text}`); say("clipboard", event.text); break;
       case "out": this.leave(event.forward); break;
-      case "away": this.away = true; this.keys.blur(); break;
-      case "here": this.away = false; this.whole = true; this.live = true; this.shown = true;
+      case "away": this.away = true; this.canvas.style.opacity = 0.25; this.keys.blur(); break;
+      case "here": this.away = false; this.canvas.style.opacity = ""; this.whole = true; this.live = true; this.shown = true;
+        if (this.size?.w) this.order(`size ${this.size.w} ${this.size.h} ${this.scale}`);
         if (this.picture || event.w) this.frame({ ...(this.picture ?? event), x: 0, y: 0, dw: 1, dh: 1 });
         break;
-      case "ended": this.live = false; this.waiting = false; break;
+      // The app before may still report its end.
+      case "ended": if (event.run !== undefined && event.run !== this.number) break; this.live = false; this.waiting = false; break;
     }
   }
 
