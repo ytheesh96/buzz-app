@@ -37,6 +37,7 @@ import {
 } from "../profiles/target";
 import {
   currentActivity,
+  remoteStopTurnsKey,
   workingRequests,
   type CurrentActivity,
 } from "../agents/current-activity";
@@ -104,6 +105,24 @@ const sameActivity = (
       other.roots.every((root, i) => root === value.roots[i])
     );
   });
+
+/** Without the hosted turns a mounted row already shows: the conversation's
+ * step and Stop are for the others. */
+const withoutPresented = (
+  snapshot: ReturnType<RelaySession["agentActivity"]["snapshot"]> | undefined,
+  presented: ReadonlySet<string>,
+) =>
+  snapshot && presented.size
+    ? {
+        ...snapshot,
+        turns: snapshot.turns.filter(
+          (turn) =>
+            !turn.triggeringEventIds?.some((id) =>
+              presented.has(`${turn.agent}\n${id}`),
+            ),
+        ),
+      }
+    : snapshot;
 
 type AgentSession = ComposerSession &
   Partial<Pick<RelaySession, "agentActivity">>;
@@ -318,6 +337,26 @@ export function useConversationAgents(
     getDetails,
     getDetails,
   );
+  // The same without the turns shown on messages, for the cue's own step.
+  const lastSteps = useRef(last.current);
+  const getSteps = () => {
+    if (!presentedRequests.size) return getDetails();
+    const next = currentActivity(
+      withoutPresented(
+        session.agentActivity?.snapshot(channelId),
+        presentedRequests,
+      ),
+      entries,
+      knownAgents,
+      channelId,
+      threadRootId,
+      includeThreads,
+      channelThreadRoots,
+    );
+    if (!sameActivity(lastSteps.current, next)) lastSteps.current = next;
+    return lastSteps.current;
+  };
+  const steps = useSyncExternalStore(subscribeActivity, getSteps, getSteps);
   // The latest message's live bubble is the agent's working indicator, as is
   // mounted history presenting every request it is working on here. Uncovered
   // work keeps the conversation's busy cue.
@@ -348,6 +387,7 @@ export function useConversationAgents(
   return {
     activity,
     details,
+    steps,
     entries,
     presentedRequests,
     replaced,
@@ -404,6 +444,7 @@ export const TypingIndicator = memo(function TypingIndicator({
   const {
     activity,
     details,
+    steps,
     entries,
     presentedRequests,
     replaced,
@@ -437,6 +478,22 @@ export const TypingIndicator = memo(function TypingIndicator({
   };
   useSyncExternalStore(subscribeActivity, getLocal, getLocal);
   const agents = audience === "humans" ? [] : activeAgents;
+  const remoteStopTurns = useSyncExternalStore(
+    subscribeActivity,
+    () => {
+      const agent = agents.length === 1 ? agents[0] : undefined;
+      return agent
+        ? remoteStopTurnsKey(
+            session.agentActivity?.snapshot(channelId),
+            agent,
+            channelId,
+            threadRootId,
+            presentedRequests,
+          )
+        : "";
+    },
+    () => "",
+  );
   // The cue in flow shows these agents working below the conversation's
   // messages, so a request they have since replied to leaves them to it.
   useEndCue(session, channelId, threadRootId, inFlow ? agents : noRows);
@@ -446,7 +503,7 @@ export const TypingIndicator = memo(function TypingIndicator({
     agents.map((agent) => [
       agent,
       conversationWorkStops(
-        activity,
+        withoutPresented(activity, presentedRequests),
         agent,
         channelId,
         threadRootId,
@@ -620,13 +677,13 @@ export const TypingIndicator = memo(function TypingIndicator({
   ) => {
     const detail = workRoot
       ? currentActivity(
-          activity,
+          withoutPresented(activity, presentedRequests),
           entries,
           knownAgents,
           channelId,
           workRoot,
         ).get(pubkey)
-      : details.get(pubkey);
+      : (steps.get(pubkey) ?? details.get(pubkey));
     if (!detail) return null;
     const request = activityRequest(pubkey, work, workRoot);
     const knownRoots = detail.roots.filter(
@@ -712,7 +769,7 @@ export const TypingIndicator = memo(function TypingIndicator({
       ? localWorkLabel(uncovered)
       : undefined;
   const firstStep =
-    uncoveredStep ?? (firstAgent ? details.get(firstAgent)?.label : undefined);
+    uncoveredStep ?? (firstAgent ? steps.get(firstAgent)?.label : undefined);
   const previewText =
     firstStep === "Working" ||
     firstStep === "Received · waiting to start" ||
@@ -775,7 +832,12 @@ export const TypingIndicator = memo(function TypingIndicator({
   const inline =
     firstAgent && single && singleOpen
       ? {
+          key: single.work
+            ? single.control.key
+            : `${single.control.key}:${remoteStopTurns}`,
           stopping: singleStopping,
+          // The bubble cuts a long step to one line.
+          title: singleStopping ? undefined : previewText,
           stop: stopButton(
             firstAgent,
             single.control,
@@ -1002,8 +1064,10 @@ function AgentChooser({
   /** One stoppable request: the bubble shows its Stop, and no chooser. */
   inline?:
     | {
+        key: string;
         stop: ReactNode;
         stopping: boolean;
+        title: string | undefined;
       }
     | undefined;
   children(navigate: NavigateActivity): ReactNode;
@@ -1108,6 +1172,7 @@ function AgentChooser({
               data-buzz-ui=""
               className={messageStyles.activityBubbleTrigger}
               aria-label={label}
+              title={inline?.title}
               data-agent-activity-trigger=""
               aria-keyshortcuts={chooserShortcut ? "ArrowDown" : undefined}
               aria-description={
@@ -1144,6 +1209,7 @@ function AgentChooser({
         />
         {inline && (
           <span
+            key={inline.key}
             ref={restoreFocusOnRemoval}
             className={styles.inlineStop}
             data-stopping={inline.stopping || undefined}

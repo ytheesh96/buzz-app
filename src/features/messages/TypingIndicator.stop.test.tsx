@@ -10,6 +10,10 @@ import {
   profileActivityViewTarget,
 } from "../profiles/target";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+import {
+  ActivityIndicatorPresentation,
+  useActivityTypingReplacement,
+} from "../conversation/typing-presentation";
 import { TypingIndicator } from "./TypingIndicator";
 import {
   agent,
@@ -603,4 +607,250 @@ it("stops a turn confirmed at the channel's top level, and offers nothing for on
     { channelId: "channel", threadRootId: null },
     expect.anything(),
   );
+});
+
+/** A hosted turn at the channel's top level, or of the given scope. */
+const hostedTurn = (
+  turnId: string,
+  {
+    file,
+    pubkey = agent,
+    request,
+    context = "Scope: channel",
+  }: {
+    file?: string;
+    pubkey?: string;
+    request?: string;
+    context?: string | null;
+  } = {},
+) => ({
+  turn: {
+    agent: pubkey,
+    channelId: "channel",
+    turnId,
+    state: "working" as const,
+    timestamp: 100,
+    ...(request ? { triggeringEventIds: [request] } : {}),
+  },
+  records: [
+    ["turn_started", {}] as const,
+    ...(context
+      ? [
+          [
+            "acp_write",
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "session/prompt",
+              params: {
+                sessionId: turnId,
+                prompt: [
+                  {
+                    type: "text",
+                    text: `<context>\n${context}\n</context>\n\nHi`,
+                  },
+                ],
+              },
+            },
+          ] as const,
+        ]
+      : []),
+    ...(file
+      ? [
+          [
+            "acp_read",
+            {
+              method: "session/update",
+              params: {
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: file,
+                  title: "Read file",
+                  kind: "read",
+                  status: "in_progress",
+                  locations: [{ path: file }],
+                },
+              },
+            },
+          ] as const,
+        ]
+      : []),
+  ].map(([kind, payload], seq) => ({
+    id: `${turnId}${seq}`,
+    agent: pubkey,
+    channelIds: ["channel"],
+    createdAt: 1,
+    receivedAt: 100 + seq,
+    kind: kind as string,
+    plaintext: JSON.stringify({
+      kind,
+      channelId: "channel",
+      turnId,
+      seq,
+      timestamp: "2026-10-29T12:00:00Z",
+      payload,
+    }),
+  })),
+});
+const hostedWork = (...turns: ReturnType<typeof hostedTurn>[]) => ({
+  turns: turns.map((item) => item.turn),
+  records: turns.flatMap((item) => item.records),
+});
+const noTyping: never[] = [];
+function hostedAgents() {
+  const interrupt = vi.fn(async () => true);
+  return {
+    interrupt,
+    agents: {
+      subscribe: () => () => {},
+      snapshot: () => undefined,
+      interruptible: () => true,
+      interrupt,
+    } as unknown as Agents,
+  };
+}
+
+const handovers = [
+  [
+    "the same agent's next turn",
+    { local: [localWork(agent, "first")] },
+    { local: [localWork(agent, "second")] },
+  ],
+  [
+    "a hosted agent's next turn",
+    hostedWork(hostedTurn("turn-a")),
+    hostedWork(hostedTurn("turn-b")),
+  ],
+  [
+    "another agent's turn",
+    { local: [localWork(agent, "first")] },
+    { local: [localWork(other, "second")] },
+  ],
+] as const;
+it.each(
+  handovers.flatMap(([next, before, after]) =>
+    (["mouse", "keyboard"] as const).map(
+      (input) => [input, next, before, after] as const,
+    ),
+  ),
+)(
+  "never stops, by %s, %s when it takes the bubble over from the one Stop was aimed at",
+  async (input, _next, before, after) => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const { interrupt, session } = stoppableSession(f);
+    const hosted = hostedAgents();
+    const open = vi.fn(() => true);
+    f.update(noTyping, before);
+    render(
+      <AgentsContext.Provider value={hosted.agents}>
+        <TypingIndicator
+          session={session}
+          channelId="channel"
+          openActivity={open}
+          canOpenActivity={() => true}
+        />
+      </AgentsContext.Provider>,
+    );
+    const stop = () => screen.getByRole("button", { name: /^Stop / });
+    if (input === "mouse")
+      await user.pointer({ keys: "[MouseLeft>]", target: stop() });
+    else act(() => stop().focus());
+    f.update(noTyping, after);
+    if (input === "mouse")
+      await user.pointer({ keys: "[/MouseLeft]", target: stop() });
+    else {
+      expect(
+        screen.getByRole("button", { name: /^Activity: .* working$/ }),
+      ).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(open).toHaveBeenCalledOnce();
+    }
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(hosted.interrupt).not.toHaveBeenCalled();
+    // Stop still ends the turn it now shows.
+    await user.click(stop());
+    expect(
+      interrupt.mock.calls.length + hosted.interrupt.mock.calls.length,
+    ).toBe(1);
+  },
+);
+
+it("does not carry Stopping… over to a hosted agent's next turn", async () => {
+  const f = fixture();
+  const user = userEvent.setup();
+  const { agents, interrupt } = hostedAgents();
+  f.update(noTyping, hostedWork(hostedTurn("turn-a")));
+  render(
+    <AgentsContext.Provider value={agents}>
+      <TypingIndicator
+        session={f.session}
+        channelId="channel"
+        openActivity={() => true}
+        canOpenActivity={() => true}
+      />
+    </AgentsContext.Provider>,
+  );
+  await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+  expect(
+    screen.getByRole("button", { name: "Activity: Agent stopping" }),
+  ).toBeVisible();
+  f.update(noTyping, hostedWork(hostedTurn("turn-b")));
+  expect(
+    screen.getByRole("button", { name: "Activity: Agent working" }),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+  expect(interrupt).toHaveBeenCalledTimes(2);
+});
+
+it("shows the step of the turn its Stop ends, never one already shown under a message", () => {
+  const f = fixture();
+  const { agents } = hostedAgents();
+  function Presented() {
+    useActivityTypingReplacement(
+      {
+        session: f.session,
+        channelId: "channel",
+        threadRootId: undefined,
+        pubkey: agent,
+        requestId: "shown",
+        presence: true,
+      },
+      true,
+    );
+    return null;
+  }
+  const shown = hostedTurn("turn-a", { file: "shown.ts", request: "shown" });
+  const next = (file?: string) =>
+    hostedTurn("turn-b", { ...(file ? { file } : {}), request: "next" });
+  f.update(noTyping, hostedWork(shown, next()));
+  render(
+    <AgentsContext.Provider value={agents}>
+      <ActivityIndicatorPresentation>
+        <Presented />
+        <TypingIndicator
+          session={f.session}
+          channelId="channel"
+          inFlow
+          openActivity={() => true}
+          canOpenActivity={() => true}
+        />
+      </ActivityIndicatorPresentation>
+    </AgentsContext.Provider>,
+  );
+  expect(
+    screen.getByRole("button", { name: "Activity: Agent working" }),
+  ).toHaveTextContent("Thinking");
+  expect(screen.getByRole("button", { name: "Stop Agent" })).toBeVisible();
+  // Both now run a tool: the bubble names its own turn's, in full on hover.
+  f.update(noTyping, hostedWork(shown, next("next.ts")));
+  expect(
+    screen.getByRole("button", { name: "Reading next.ts" }),
+  ).toHaveAttribute("title", "Reading next.ts");
+  // The shown turn is the only stoppable one: its Stop is not this bubble's.
+  f.update(
+    noTyping,
+    hostedWork(shown, hostedTurn("turn-b", { request: "next", context: null })),
+  );
+  expect(screen.queryByRole("button", { name: /^Stop / })).toBeNull();
 });

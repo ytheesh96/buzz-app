@@ -2742,7 +2742,19 @@ it.each(["remote", "local"] as const)(
         act(() => work.step("Read", "file.ts"));
       } else {
         f.send(A, "here", 1, "turn_started", { triggeringEventIds: [root] });
-        f.send(A, "here", 2, "acp_read", {
+        // Its prompt places it in the channel, so its step shows there.
+        f.send(A, "here", 2, "acp_write", {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "session/prompt",
+          params: {
+            sessionId: "here",
+            prompt: [
+              { type: "text", text: "<context>\nScope: channel\n</context>" },
+            ],
+          },
+        });
+        f.send(A, "here", 3, "acp_read", {
           method: "session/update",
           params: {
             update: {

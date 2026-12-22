@@ -172,6 +172,25 @@ export function conversationWorkStops(
         (!threadRootId || entry.threadRootId === threadRootId)
       )
         roots.add(entry.threadRootId ?? null);
+  // A Stop pending on one turn is not pending on the next one there.
+  const turnsAt = (root: string | null) =>
+    snapshot.turns
+      .filter((live) => {
+        if (
+          live.agent !== agent ||
+          live.channelId !== channelId ||
+          live.state !== "working"
+        )
+          return false;
+        const known = turns.find((turn) => turn.turnId === live.turnId);
+        const at =
+          known?.threadRootId === undefined
+            ? live.threadRootId
+            : known.threadRootId;
+        return at === undefined || at === root;
+      })
+      .map((live) => live.turnId)
+      .sort();
   return [...roots].flatMap((root) => {
     const control = workStop(
       { agent, lifecycle: false, working: true, state: "working" },
@@ -179,6 +198,16 @@ export function conversationWorkStops(
       activity,
       agents,
     );
-    return control ? [{ control, threadRootId: root ?? undefined }] : [];
+    return control
+      ? [
+          {
+            control: {
+              ...control,
+              key: JSON.stringify([control.key, ...turnsAt(root)]),
+            },
+            threadRootId: root ?? undefined,
+          },
+        ]
+      : [];
   });
 }

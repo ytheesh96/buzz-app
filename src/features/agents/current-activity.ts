@@ -163,15 +163,20 @@ export function currentActivity(
     const tools: ToolItem[] = [];
     for (const evidence of working.filter((turn) => turn.agent === agent)) {
       const turn = transcript.find((turn) => turn.turnId === evidence.turnId);
+      // The record naming the thread may be dropped while the turn still runs.
+      const root =
+        turn?.threadRootId === undefined
+          ? evidence.threadRootId
+          : turn.threadRootId;
       if (
         turn?.endedAt ||
-        (threadRootId
-          ? turn?.threadRootId !== threadRootId
-          : !includeThreads && !!turn?.threadRootId)
+        (threadRootId ? root !== threadRootId : !includeThreads && !!root)
       )
         continue;
-      const detail = add(agent, turn?.threadRootId);
+      const detail = add(agent, root);
       detail.detailAvailability = "no-current-step";
+      // A step that may be a thread's is not the channel's to show.
+      if (!threadRootId && !includeThreads && root === undefined) continue;
       tools.push(
         ...(turn?.items.filter(
           (item): item is ToolItem =>
@@ -259,4 +264,41 @@ export function workingRequests(
           : includeThreads || !turn.threadRootId),
     )
     .map((turn) => [...(turn.triggeringEventIds ?? [])]);
+}
+
+/** Live unpresented remote turn IDs covered by a conversation's remote Stop,
+ * before indicator deduplication, so inline Stop moves focus whenever the set
+ * of turns Stop can interrupt changes. */
+export function remoteStopTurnsKey(
+  snapshot: Snapshot | undefined,
+  agent: string,
+  channelId: string,
+  threadRootId?: string,
+  presentedRequests?: ReadonlySet<string>,
+): string {
+  if (snapshot?.status !== "listening") return "";
+  if (
+    (snapshot.local ?? []).some(
+      (row) =>
+        row.agent === agent &&
+        row.channelId === channelId &&
+        (!threadRootId || localWorkMatchesThread(row, threadRootId)),
+    )
+  )
+    return "";
+  return snapshot.turns
+    .filter((turn) => {
+      if (
+        turn.agent !== agent ||
+        turn.state !== "working" ||
+        turn.channelId !== channelId ||
+        (threadRootId ? turn.threadRootId !== threadRootId : false)
+      )
+        return false;
+      const ids = turn.triggeringEventIds ?? [];
+      return !ids.some((id) => presentedRequests?.has(`${agent}\n${id}`));
+    })
+    .map((turn) => turn.turnId)
+    .sort()
+    .join("\n");
 }
