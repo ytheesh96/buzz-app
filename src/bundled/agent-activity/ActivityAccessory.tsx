@@ -56,7 +56,10 @@ import {
   PopoverTrigger,
   PopoverPopup,
 } from "../../shared/design-system/ui/Popover";
-import { compactDescription } from "../../features/agents/current-activity";
+import {
+  compactDescription,
+  withoutControls,
+} from "../../features/agents/current-activity";
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
@@ -644,13 +647,40 @@ function currentStepText(
     : undefined;
 }
 
-/** A failure's reason in a few words: its first clause, without the details
- * that follow. Empty when it is data rather than words. */
-const shortReason = (reason: string | undefined) => {
-  const words = reason?.replace(/^\s*\w*error:\s*/i, "");
-  const clause = compactDescription(words?.split(/[:;.!?](?:\s|$)|\n/, 1)[0]);
-  return /^[{[<]/.test(clause) ? "" : clause;
-};
+/** A file path, or an address: a URL, an email, an IP, a host name or port.
+ * A lone `/login` is a command, not a path. */
+const PRIVATE_DETAIL = new RegExp(
+  [
+    /[\\/][\w.-]+[\\/]\S/,
+    /(?:^|\W)(?:~|\.{1,2}|[a-z]:)[\\/]\S/,
+    /\w:\/\/|\S@\S/,
+    /\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[\da-f]{0,4}:){2}[\da-f]{0,4}/,
+    /\blocalhost\b|\b[a-z][\w-]*:\d{2,5}\b/,
+    /\b[\w-]+\.(?!(?:js|json|txt)\b)[a-z]{2,}\b/,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "i",
+);
+
+/** What a failure's reason says in words, for text that shows without a click:
+ * `short` is its first clause, `full` all of it. Each is empty when it would
+ * show a path, an address or data, or only repeat that it couldn't finish. */
+function failureReason(reason: string | undefined) {
+  const words = (reason ?? "").replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "");
+  const plain = (text: string) =>
+    /^\s*[{[<]/.test(text) ||
+    /^\s*could(?: not|n[’']t) finish\b/i.test(text) ||
+    PRIVATE_DETAIL.test(text)
+      ? ""
+      : text;
+  return {
+    short: compactDescription(
+      plain(words.split(/[:;.!?](?:\s|$)|\n/, 1)[0] ?? ""),
+    ),
+    full: withoutControls(plain(words)),
+  };
+}
 
 type Entry = {
   agent: string;
@@ -931,7 +961,7 @@ function ActivityBubble({
       }))}
     />
   );
-  const failure = shortReason(failedEntries[0]?.reason);
+  const failure = failureReason(failedEntries[0]?.reason);
   const content = (
     <span className={styles.summaryGroups}>
       {otherEntries.length > 0 && (
@@ -965,14 +995,14 @@ function ActivityBubble({
           <WarningCircleIcon size={12} aria-hidden="true" />
           <span
             className={styles.failureText}
-            title={failedCount === 1 ? failedEntries[0]?.reason : undefined}
+            title={(failedCount === 1 && failure.full) || undefined}
           >
             {failedCount > 1 ? (
               `${failedCount} failed`
             ) : (
               <>
                 <span>Couldn’t finish</span>
-                {failure && `: ${failure}`}
+                {failure.short && `: ${failure.short}`}
               </>
             )}
           </span>

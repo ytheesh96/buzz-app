@@ -647,6 +647,52 @@ it("shows local receipt and failure without requiring an ACP transcript, and ope
   }
 });
 
+it.each([
+  [
+    "Claude isn't signed in: run `claude auth login`",
+    "Couldn’t finish: Claude isn't signed in",
+    "Claude isn't signed in: run `claude auth login`",
+  ],
+  [
+    "API Error: 401 bad key. Please run /login",
+    "Couldn’t finish: 401 bad key",
+    "401 bad key. Please run /login",
+  ],
+  // The reason is plain, but what follows names a file.
+  ["Disk full: /srv/work/notes.db", "Couldn’t finish: Disk full", null],
+  ["spawn /home/alex/.local/bin/claude ENOENT", "Couldn’t finish", null],
+  ["spawn C:\\Users\\alex\\claude.exe ENOENT", "Couldn’t finish", null],
+  ["connect ECONNREFUSED 192.0.2.7:8080", "Couldn’t finish", null],
+  ["getaddrinfo ENOTFOUND api.example.org", "Couldn’t finish", null],
+  ["Could not finish this request", "Couldn’t finish", null],
+])(
+  "a failure's bubble says %j without private details",
+  (error, text, hover) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const view = render(<ActivityAccessory {...f.props} />);
+    try {
+      act(() =>
+        local
+          .begin({
+            scope: "test",
+            channelId: "c",
+            threadRootId: root,
+            messageId: root,
+            agent: A,
+          })
+          .finish({ ok: false, error }),
+      );
+      const failure = screen.getByText("Couldn’t finish").parentElement;
+      expect(failure?.textContent).toBe(text);
+      expect(failure?.getAttribute("title") ?? null).toBe(hover);
+    } finally {
+      view.unmount();
+      f.dispose();
+    }
+  },
+);
+
 it("dismisses only that agent's error on this message, without changing other work", () => {
   const local = createLocalAgentActivity();
   const f = fixture(local);

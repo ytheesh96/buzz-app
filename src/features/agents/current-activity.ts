@@ -32,13 +32,15 @@ const UNSAFE_TEXT =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: Strip control characters from untrusted tool descriptions.
   /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 
+/** Untrusted text on one line, without control, zero-width and bidi
+ * characters. */
+export const withoutControls = (value: string) =>
+  value.replace(UNSAFE_TEXT, " ").replace(/\s+/g, " ").trim();
+
 /** A tool's own description for compact UI: control, zero-width and bidi
  * characters removed, whitespace collapsed, capped at 80 characters. */
 export function compactDescription(value: string | undefined): string {
-  const text = (value ?? "")
-    .replace(UNSAFE_TEXT, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const text = withoutControls(value ?? "");
   const chars = [...text];
   return chars.length > DESCRIPTION_MAX
     ? `${chars

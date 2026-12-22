@@ -87,12 +87,15 @@ export const PREVIEW_ROW_CSS = [
   "html[data-message-density=compact] [data-buzz-host-preview-row]{gap:var(--space-5);padding-block:var(--space-1) calc(var(--space-1) + var(--space-half))}",
 ].join("");
 
-/** One plain line for why the desktop can't be shown. Connection errors name
- * programs and addresses, so they all read as the machine not answering. */
+/** How a machine that isn't answering reads: this app's own connection errors
+ * (features/agents/machine-connection.ts) and the network's codes. */
+const NO_ANSWER =
+  /^Connection to buzz-host closed|^buzz-host did not answer|^Nothing answered at this address|\b(ECONN(REFUSED|RESET|ABORTED)|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE)\b/;
+
+/** One plain line for why the desktop can't be shown. Any other error, such as
+ * a permission or setup problem, is the machine's answer, so it stays. */
 export function viewProblem(error) {
-  const connection =
-    /buzz-host|wss?:|tim(ed|e) ?out|socket|network|not connected|disconnected/i;
-  return connection.test(error) || /\bE[A-Z]{4,}\b/.test(error)
+  return NO_ANSWER.test(error)
     ? "Its machine didn’t answer. Check that it’s on and connected."
     : error;
 }
@@ -390,8 +393,8 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
   }
 
   // ----- Desktop popup: the live desktop with a side pane to steer the agent -----
-  // One popup at a time. `turn` names the conversation the agent works in
-  // ({ channelId, threadRootId }); a message sent from the side pane goes to
+  // One popup at a time. `turn` names the conversation the agent works in, and
+  // the turn it was opened from ({ channelId, threadRootId, turnId }); a message sent from the side pane goes to
   // exactly that scope, so it steers the running turn instead of starting a
   // separate session.
   const popupStore = (() => {
@@ -422,7 +425,11 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
       pubkey: pubkey.toLowerCase(),
       take: take === true,
       turn: turn?.channelId
-        ? { channelId: turn.channelId, threadRootId: turn.threadRootId || "" }
+        ? {
+            channelId: turn.channelId,
+            threadRootId: turn.threadRootId || "",
+            turnId: turn.turnId || "",
+          }
         : null,
       owner,
     });
@@ -473,8 +480,9 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
 
   function DesktopPopup({ pubkey, take, turn, close }) {
     const { ui } = ctx.conversation;
+    // Watched, not only read: it says who has control now.
     const agents = React.useSyncExternalStore(
-      desktopAgents.subscribe,
+      desktopAgents.watch,
       desktopAgents.snapshot,
     );
     const name = agents.get(pubkey)?.name || pubkey.slice(0, 8);
@@ -489,6 +497,25 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     const relay = relaySnapshot();
     const session = relay?.session;
     const scope = relay?.scope ?? session?.scope;
+    // buzz-host stops whatever runs in the conversation, so Stop turn is only
+    // offered while that is still the turn this popup was opened from.
+    const activity = session?.agentActivity;
+    const turnRuns = () =>
+      Boolean(
+        turn?.turnId &&
+          activity
+            ?.snapshot()
+            ?.turns?.some(
+              (t) =>
+                t.agent === pubkey &&
+                t.turnId === turn.turnId &&
+                t.state === "working",
+            ),
+      );
+    const turnLive = React.useSyncExternalStore(
+      activity?.subscribe ?? noSubscribe,
+      turnRuns,
+    );
     // Where the side pane reads and posts: the turn's own scope, else the
     // owner's DM with the agent.
     const chat = React.useMemo(() => {
@@ -513,6 +540,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     }, [paneOpen, viewer]);
 
     const stop = async () => {
+      if (!turnRuns()) return;
       setStopping(true);
       setStopError("");
       try {
@@ -607,7 +635,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
         h(
           MenuPopup,
           { align: "end" },
-          turn &&
+          turnLive &&
             h(
               MenuItem,
               { disabled: stopping, onClick: () => void stop() },
@@ -1105,7 +1133,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     }, [turnId, pubkey, session]);
     const [still, setStill] = React.useState(() => stills.get(turnId));
     const popupOwner = usePopupOwner();
-    const turn = { channelId, threadRootId };
+    const turn = { channelId, threadRootId, turnId };
     const open = (take = false) =>
       openDesktop(pubkey, { take, turn, owner: popupOwner });
     // The agent uses its desktop, but its first picture isn't here yet.
@@ -1141,19 +1169,20 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
               },
               { timeoutMs: 15000 },
             );
+          let used = true;
           if (!prev) {
             // Nothing is newer than this, so it answers at once, with no
             // picture: whether the agent has used its desktop this turn.
             const { running, lastUse } = await read(Number.MAX_SAFE_INTEGER);
             if (stopped) return;
-            const used = Boolean(running && lastUse?.at >= since);
+            used = Boolean(running && lastUse?.at >= since);
             setLoading(used);
-            if (!used) return;
           }
-          const r = await read(since);
+          // Not used yet: it may be later in the turn, so look again.
+          const r = used ? await read(since) : undefined;
           if (stopped) return;
           if (
-            r.running &&
+            r?.running &&
             r.lastUse?.at >= since &&
             (r.image || (r.same && prev))
           ) {
@@ -1264,10 +1293,19 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
                   size: "sm",
                   variant: "prominent",
                   onClick: () => open(true),
+                  "aria-label": `Take over ${name}’s desktop`,
                 },
                 "Take over",
               )
-            : h(Button, { size: "sm", onClick: () => open() }, "Open"),
+            : h(
+                Button,
+                {
+                  size: "sm",
+                  onClick: () => open(),
+                  "aria-label": `Open ${name}’s desktop`,
+                },
+                "Open",
+              ),
         ),
       ),
       !overlayHost && h(DesktopPopupHost, { owner: popupOwner }),

@@ -27,6 +27,15 @@ export function currentActivity(
     .sort((a, b) => b.at - a.at);
   const latest = entries.find((item) => item.type === "tool") ?? entries[0];
   if (!latest) return;
+  // An open request to approve the step is what it waits on, whatever it does.
+  if (
+    latest.type === "tool" &&
+    latest.permission &&
+    !latest.permission.outcome &&
+    latest.status !== "completed" &&
+    latest.status !== "failed"
+  )
+    return { title: "Waiting for permission", detail: "" };
   const described = latest.type === "tool" ? stepDescription(latest) : "";
   if (described)
     return {

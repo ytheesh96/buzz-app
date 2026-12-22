@@ -941,6 +941,12 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
   const ReviewViewer = () => null;
   const session = {
     viewer,
+    agentActivity: {
+      subscribe: () => () => {},
+      snapshot: () => ({
+        turns: [{ agent: pk, turnId: "turn", state: "working" }],
+      }),
+    },
     channels: {
       list: () => ({
         channels: [
@@ -987,7 +993,7 @@ test("desktop popup: the side pane posts into the turn's own scope, or the owner
 
   // From a turn in a thread: the pane is that thread, with Stop.
   desktop.openDesktop(pk.toUpperCase(), {
-    turn: { channelId: "chan", threadRootId: "root" },
+    turn: { channelId: "chan", threadRootId: "root", turnId: "turn" },
   });
   let shown = render();
   assert.equal(shown.type, ReviewViewer);
