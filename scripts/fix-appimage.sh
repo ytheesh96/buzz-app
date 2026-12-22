@@ -171,6 +171,11 @@ exec -a "Buzz" "$here/Buzz.bin" "$@"
 SHIM
 chmod +x "$APP_BIN"
 
+# linuxdeploy also rewrote where WebKit looks for its sandbox's helpers, to
+# usr/bin in here. Point those at the system's: bubblewrap may need a system
+# profile or setuid bit that a bundled copy wouldn't have. Mini apps use them.
+ln -s /usr/bin/bwrap /usr/bin/xdg-dbus-proxy "$WORKDIR/squashfs-root/usr/bin/"
+
 echo "==> Repacking AppImage"
 : "${APPIMAGETOOL_RUNTIME_FILE:?Set a checksum-verified AppImage type2 runtime}"
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$(uname -m)" appimagetool \

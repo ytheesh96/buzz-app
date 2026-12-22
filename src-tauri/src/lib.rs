@@ -1165,6 +1165,7 @@ fn register_spellcheck_default() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    mini_app::probe_if_asked();
     // One process-wide TLS provider before any client exists. Otherwise the
     // updater installs ring on its first check, and reqwest clients and
     // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.

@@ -98,6 +98,12 @@ pub(crate) async fn mini_app_stop(window: WebviewWindow, id: u32) -> Result<(), 
     }
 }
 
+/// Ends this process if it was only started to try the box.
+pub(crate) fn probe_if_asked() {
+    #[cfg(target_os = "linux")]
+    linux::probe_if_asked();
+}
+
 /// Buzz's page reloaded or Buzz is closing, so nothing can stop the app any
 /// more. Main thread only.
 pub(crate) fn stop_all() {

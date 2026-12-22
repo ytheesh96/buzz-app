@@ -66,19 +66,54 @@ thread_local! {
     static NEXT: Cell<u32> = const { Cell::new(1) };
 }
 
-/// Whether WebKit can sandbox a renderer here. WebKit aborts the whole app when
-/// it can't start its sandbox, so this tries one first. Blocks: call it off the
-/// main thread.
+/// Asks this executable to try the box and exit, in `probe_if_asked`.
+const PROBE: &str = "--try-mini-app-box";
+const PROBE_SECONDS: u32 = 10;
+
+/// Whether a sealed page can run here. WebKit aborts its whole process when its
+/// sandbox can't start, so another process tries it first. Blocks: call it off
+/// the main thread.
 pub fn available() -> bool {
+    // Cheap checks for the usual reasons, before a try that would dump core.
     Path::new("/usr/bin/xdg-dbus-proxy").exists()
-        && Command::new("/usr/bin/bwrap")
-            .args(["--unshare-all", "--ro-bind", "/", "/"])
-            .args(["--proc", "/proc", "--dev", "/dev", "/usr/bin/true"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        && succeeds(
+            Command::new("/usr/bin/bwrap")
+                .args(["--unshare-all", "--ro-bind", "/", "/"])
+                .args(["--proc", "/proc", "--dev", "/dev", "/usr/bin/true"]),
+        )
+        && std::env::current_exe().is_ok_and(|buzz| succeeds(Command::new(buzz).arg(PROBE)))
+}
+
+fn succeeds(command: &mut Command) -> bool {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The child's side of `available`: loads an empty page in the box, without a
+/// window, and exits. Returns at once in an ordinary launch.
+pub fn probe_if_asked() {
+    if std::env::args_os().nth(1).is_none_or(|arg| arg != PROBE) {
+        return;
+    }
+    let view = gtk::init()
+        .ok()
+        .and_then(|()| sealed_view(String::new(), "{}").ok());
+    let Some(view) = view else {
+        std::process::exit(1);
+    };
+    view.connect_load_changed(|_, event| {
+        if event == webkit2gtk::LoadEvent::Finished {
+            std::process::exit(0);
+        }
+    });
+    view.connect_web_process_terminated(|_, _| std::process::exit(1));
+    gtk::glib::timeout_add_seconds_local_once(PROBE_SECONDS, || std::process::exit(1));
+    view.load_uri(SHELL_URL);
+    gtk::main();
 }
 
 /// Opens `html` in its own window, ending the one before it. `context` is the
@@ -191,6 +226,20 @@ fn sealed_view(html: String, context: &str) -> Result<WebView, String> {
         .build();
     // Before anything starts a renderer.
     web.set_sandbox_enabled(true);
+    // An AppImage's WebKit has its `/usr` paths rewritten to the bundle's, so
+    // its sandbox leaves out the system libraries the bundle still needs.
+    if let Some(bundle) = std::env::var_os("APPDIR") {
+        for path in [
+            Path::new(&bundle),
+            Path::new("/usr"),
+            Path::new("/lib"),
+            Path::new("/lib64"),
+        ] {
+            if path.exists() {
+                web.add_path_to_sandbox(path, true);
+            }
+        }
+    }
     web.connect_download_started(|_, download| download.cancel());
     if let Some(security) = web.security_manager() {
         security.register_uri_scheme_as_secure("mini-app");
