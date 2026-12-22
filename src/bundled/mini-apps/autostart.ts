@@ -58,8 +58,8 @@ function look() {
   // scroll event nor WebKit's observer reports dependably.
   let next: Waiting | undefined;
   for (const app of waiting) {
-    const { mostly, cut, top } = sight(app.node);
-    const rests = mostly && !cut && Math.abs(top - app.top) < FAST;
+    const { mostly, top } = sight(app.node);
+    const rests = mostly && Math.abs(top - app.top) < FAST;
     app.top = top;
     if (!rests) app.since = Number.POSITIVE_INFINITY;
     else if (app.since > now) app.since = now;

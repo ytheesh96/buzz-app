@@ -147,6 +147,14 @@ async function chat(tops: number[], wrap?: "blockquote") {
   const { LinkMessageIdContext } = await import(
     "../../features/conversation/LinkLabelContext"
   );
+  // Signatures are checked outside the fake clock. Once checked, the answer is
+  // there at once.
+  const { attestedOwner } = await import(
+    "../../features/agents/owner-attestation"
+  );
+  for (const event of events)
+    if (event.kind === 0)
+      await attestedOwner(event as Parameters<typeof attestedOwner>[0]);
   const relay = relayOf();
   const Wrap = wrap ?? "div";
   const view = render(
@@ -278,6 +286,20 @@ it("starts nothing that is scrolled past", async () => {
   }
   await pass(3000);
   expect(runs()).toHaveLength(0);
+});
+
+it("starts an app whose top is scrolled out, without moving what follows", async () => {
+  const { move, button } = await chat([-100]);
+  await pass(1500);
+  expect(runs()).toHaveLength(1);
+  const { snapshot } = await import("./runner");
+  await act(async () => boxes.get(last)?.({ kind: "height", height: 500 }));
+  await pass(2000);
+  expect(snapshot().running?.height).toBe(320);
+  move([100]);
+  await pass(1000);
+  expect(snapshot().running?.height).toBe(500);
+  expect(button(0, "Stop")).toBeVisible();
 });
 
 it("ends only an unused app that is out of view, and starts it again", async () => {
