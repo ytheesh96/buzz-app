@@ -13,7 +13,6 @@ import {
   listen,
   putBack,
   stopApp,
-  STUCK,
   type AppEvent,
   type WindowView,
 } from "./native";
@@ -109,7 +108,7 @@ export function AppWindow() {
       </header>
       {stuck && !ended && (
         <div className={styles.stuck} role="status">
-          {STUCK}
+          Not responding. Closing this window ends it.
         </div>
       )}
       <div className={styles.app}>

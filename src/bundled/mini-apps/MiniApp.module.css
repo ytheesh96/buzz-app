@@ -3,6 +3,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  border-radius: inherit;
   white-space: normal;
   color: var(--text-standard);
   font-size: var(--text-body-sm);
@@ -32,6 +33,8 @@
   min-height: 172px;
   box-sizing: border-box;
   padding: var(--space-4);
+  border: 1px solid var(--border-standard);
+  border-radius: inherit;
   background: var(--surface-panel);
 }
 .cover {
@@ -142,7 +145,7 @@ html[data-keyboard-navigation] .place:focus-within::after {
   border-top: 1px solid var(--border-standard);
   background: var(--surface-panel);
 }
-.source > pre {
+div.source > pre {
   box-sizing: border-box;
   max-height: 20rem;
   margin: 0;

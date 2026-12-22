@@ -424,14 +424,15 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 }
 .messageBubble > .text > .framelessBlock:first-child {
   margin-top: calc(-1 * var(--message-block-padding));
-  border-radius: var(--message-radius) var(--message-radius) 0 0;
+  border-top-left-radius: var(--message-radius);
+  border-top-right-radius: var(--message-radius);
 }
-.messageBubble > .text:last-child > .framelessBlock:last-child {
+.messageBubble
+  > .text:is(:last-child, :has(+ .reactions:empty))
+  > .framelessBlock:last-child {
   margin-bottom: calc(-1 * var(--message-block-padding));
-  border-radius: 0 0 var(--message-radius) var(--message-radius);
-}
-.messageBubble > .text:only-child > .framelessBlock:only-child {
-  border-radius: var(--message-radius);
+  border-bottom-left-radius: var(--message-radius);
+  border-bottom-right-radius: var(--message-radius);
 }
 .codeActions {
   composes: codeActions from "../markdown/Markdown.module.css";

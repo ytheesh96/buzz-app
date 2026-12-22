@@ -32,6 +32,8 @@ function draw(canvas: HTMLCanvasElement, code: string) {
   });
   const { color: ink, outlineColor: accent } = getComputedStyle(canvas);
   const step = 9;
+  // Behind the words when there is no room beside them.
+  const faint = wide < 360 ? 0.35 : 1;
   let row = 0;
   for (let y = step / 2; y < high; y += step * 0.866, row++)
     for (let x = (row % 2) * (step / 2); x < wide; x += step) {
@@ -43,8 +45,9 @@ function draw(canvas: HTMLCanvasElement, code: string) {
       const edge = Math.min(1, Math.max(0, (x / wide - 0.3) / 0.45));
       const size = Math.min(1, Math.max(0, strength)) * edge;
       if (size < 0.04) continue;
-      context.globalAlpha = 0.3 + size * 0.7;
-      context.fillStyle = strength > 0.78 ? accent : ink;
+      const bright = strength > 0.78;
+      context.globalAlpha = (0.3 + size * 0.7) * faint * (bright ? 1 : 0.6);
+      context.fillStyle = bright ? accent : ink;
       context.beginPath();
       context.arc(x, y, size * step * 0.44, 0, 2 * Math.PI);
       context.fill();
