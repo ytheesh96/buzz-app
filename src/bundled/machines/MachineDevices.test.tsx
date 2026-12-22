@@ -664,7 +664,7 @@ it("says which of several unnamed devices it removes", async () => {
   const [first] = await screen.findAllByTestId("approved-device");
   fireEvent.click(
     within(first as HTMLElement).getByRole("button", {
-      name: "Actions for Unnamed device",
+      name: "Actions for Unnamed device (ee55-ff66-2222)",
     }),
   );
   fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));

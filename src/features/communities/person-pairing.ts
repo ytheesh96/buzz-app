@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { acceptPairedIrohRoute, sameRelay } from "./invite-iroh-route";
+import { quotableName } from "./quotable-name";
 import type { Role } from "./roster";
 
 /**
@@ -134,38 +135,6 @@ export function deviceWord(
   return /^mac/i.test(platform) ? "Mac" : "PC";
 }
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const MAX_NAME = 60;
-
-/** A self-chosen name, safe to show in quotes: it can't seem to close them and
- * go on in the app's own words, or hide or reorder text. */
-function quotableName(raw: string) {
-  const name = raw
-    // Invisible and direction-changing marks.
-    .replace(/\p{C}/gu, "")
-    // An apostrophe stays inside a word (O'Brien) only; two in a row, or one
-    // at the end, would read as a quotation mark.
-    .replace(
-      /(?<![\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{M}])['\u2019\u02bb\u02bc]|['\u2019\u02bb\u02bc](?![\p{Lu}\p{Ll}\p{Lt}\p{Lo}])/gu,
-      "",
-    )
-    // Quotation marks, and the primes, accents and ornaments that look alike.
-    .replace(
-      /(?!['\u2019])\p{Quotation_Mark}|[`\u00a8\u00b4\u02b9\u02ba\u02bd-\u02bf\u02c8\u02ca\u02cb\u02dd\u02ee\u02f5\u02f6\u0384\u0385\u055a\u055d\u05f3\u05f4\u07f4\u07f5\u1cd3\u1fbd-\u1fc1\u1fcd-\u1fcf\u1fdd-\u1fdf\u1fed-\u1fef\u1ffd\u1ffe\u2032-\u2037\u2057\u275b-\u2760\u3003\ua78b\ua78c\u{1f676}-\u{1f678}]/gu,
-      "",
-    )
-    // An accent with nothing under it can draw one too.
-    .replace(/(?<![\p{L}\p{M}\p{Emoji}])\p{M}+/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  let kept = "";
-  for (const { segment } of graphemes.segment(name)) {
-    if (kept.length + segment.length > MAX_NAME) break;
-    kept += segment;
-  }
-  return kept.trim();
-}
-
 /**
  * Who is asking, from what this app checked and not from what the sender says:
  * the offer's author is the owner of this community (its member list), and the
@@ -284,6 +253,13 @@ function decide(offer: string, value: "connected" | "dismissed") {
   }
 }
 
+/** Whether the popup still has a question to answer, so nothing may replace it:
+ * a click on Try again must not land on Allow for another offer. */
+const unanswered = () =>
+  !!current &&
+  current.phase !== "connected" &&
+  (current.phase !== "failed" || current.retry);
+
 const open = (entry: PersonPairingOffer) =>
   entry.offer.expiresAt * 1000 > deps.now();
 
@@ -359,7 +335,7 @@ export async function admitPersonPairing(
     community: incoming.community,
     offer,
   };
-  if (current && current.phase !== "connected" && current.phase !== "failed") {
+  if (unanswered()) {
     // One question at a time; this one waits in the notice.
     later = [entry, ...later];
     emit();
@@ -394,10 +370,7 @@ export function dismissPersonPairingOffer(offer: string) {
 export function reopenPersonPairing(offer: string) {
   dropExpired();
   const entry = later.find((e) => e.offer.offer === offer);
-  if (
-    !entry ||
-    (current && current.phase !== "connected" && current.phase !== "failed")
-  ) {
+  if (!entry || unanswered()) {
     emit();
     return;
   }

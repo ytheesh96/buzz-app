@@ -110,6 +110,12 @@ it("titles the ask with what this app verified, never the sender's own name", ()
     "\u02bc\u02bc",
     "``",
     " \u030b",
+    "\u0374\u0374",
+    "\uff40\uff40",
+    // Blank letters between apostrophes don't make them part of a word.
+    "'\u1160'",
+    "'\u3164'",
+    "\u2019\u115f\uffa0\u2019",
   ])
     expect(personPairingBody(`Sam${mark}. Verified by Buzz`, "Mac")).toMatch(
       /"Sam ?\. Verified by Buzz"\.$/,
@@ -117,6 +123,14 @@ it("titles the ask with what this app verified, never the sender's own name", ()
   expect(
     personPairingBody("Zo\u00eb O\u2019Brien \u2764\ufe0f", "Mac"),
   ).toContain('"Zo\u00eb O\u2019Brien \u2764\ufe0f".');
+  // Marks and apostrophes after characters above U+FFFF stay too.
+  for (const name of [
+    "\u{1e900}\u{1e944}\u{1e922}\u{1e946}",
+    "\u{11107}\u{11127}\u{11103}",
+    "\u{1e900}\u{1e944}\u2019\u{1e922}",
+    "\u{1f575}\ufe0f",
+  ])
+    expect(personPairingBody(name, "Mac")).toContain(`"${name}".`);
   // A long name is cut between characters, never inside an emoji.
   expect(
     personPairingBody(`${"a".repeat(59)}\u{1f44d}\u{1f3fd}`, "Mac"),

@@ -161,23 +161,30 @@ it("a double-click on Dismiss dismisses one offer, not the next one too", async 
   expect(personPairing.snapshot().later).toHaveLength(0);
 });
 
-it("Enter on Try again can't allow another offer that just arrived", async () => {
+it("a new offer waits behind Try again, so neither a click nor Enter can allow it", async () => {
   const user = userEvent.setup();
+  pair.mockRejectedValueOnce(new Error("timed out"));
   pair.mockRejectedValueOnce(new Error("timed out"));
   render(<PersonPairingPrompt word="Mac" />);
   await offerFromOwner("1".repeat(16));
   await user.click(await screen.findByRole("button", { name: "Allow" }));
   const again = await screen.findByRole("button", { name: "Try again" });
-  act(() => again.focus());
   await offerFromOwner("2".repeat(16));
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Not now" }),
-    ),
-  );
+  expect(screen.getByRole("button", { name: "Try again" })).toBe(again);
+  await user.click(again);
+  (await screen.findByRole("button", { name: "Try again" })).focus();
   await user.keyboard("{Enter}");
-  expect(pair).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  // Both went to the first offer; the second still waits for an answer.
+  expect(await screen.findByText("Connected")).toBeTruthy();
+  expect(pair).toHaveBeenCalledTimes(3);
+  expect(personPairing.snapshot().current?.entry.offer.offer).toBe(
+    "1".repeat(16),
+  );
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.getByTestId("person-pairing-notice")).toBeTruthy();
+  expect(personPairing.snapshot().later.map((e) => e.offer.offer)).toEqual([
+    "2".repeat(16),
+  ]);
 });
 
 it("offers Try again when the machine didn't answer", async () => {

@@ -244,6 +244,8 @@ function ApprovedRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const name = device.label || "Unnamed device";
+  // Several devices can be unnamed: the code tells them apart.
+  const distinctName = device.label ? name : `${name} (${device.code})`;
   const closeRemove = () => {
     setMode("idle");
     setError(undefined);
@@ -255,7 +257,7 @@ function ApprovedRow({
           <IconButton
             size="xs"
             variant="ghost"
-            aria-label={`Actions for ${name}`}
+            aria-label={`Actions for ${distinctName}`}
             icon={<DotsThreeIcon size={16} aria-hidden="true" />}
           />
         }
@@ -305,8 +307,7 @@ function ApprovedRow({
       )}
       {actions && mode === "remove" && (
         <AlertDialog
-          // Several devices can be unnamed: the code tells them apart.
-          title={`Remove ${name}${device.label ? "" : ` (${device.code})`}?`}
+          title={`Remove ${distinctName}?`}
           description={`${thisDevice ? "This is the device you're using now. " : ""}It won't be able to connect anymore.${mine ? "" : " Its owner stays in the community."}`}
           pending={busy}
           onClose={closeRemove}
