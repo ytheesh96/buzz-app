@@ -1,8 +1,8 @@
 //! Runs one untrusted HTML page from a chat message, sealed off from Buzz.
 //!
-//! The page gets its own renderer process in its own window. It is not a Tauri
+//! The page gets its own processes and its own window. It is not a Tauri
 //! webview, so it has no label, capability, command or message handler, and
-//! ending it never touches Buzz's page. A frame inside Buzz's page can't do
+//! ending it never touches Buzz. A frame inside Buzz's page can't do
 //! this: it shares Buzz's renderer, so an endless loop there freezes Buzz.
 //!
 //! Linux only so far. `mini_app_available` is false elsewhere and the message
@@ -60,23 +60,9 @@ pub(crate) async fn mini_app_run(
         if !available().await {
             return Err("This computer can't seal a mini app, so Buzz won't run it".into());
         }
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let parent = window.clone();
-        window
-            .run_on_main_thread(move || {
-                let parent = parent.gtk_window().ok();
-                let _ = send.send(linux::open(
-                    parent.as_ref().map(gtk::prelude::Cast::upcast_ref),
-                    html,
-                    &context.to_string(),
-                    dark,
-                    move |reason| {
-                        let _ = on_end.send(reason);
-                    },
-                ));
-            })
-            .map_err(|error| error.to_string())?;
-        receive.await.map_err(|_| "Buzz is closing".to_string())?
+        linux::open(&html, &context, dark, move |reason| {
+            let _ = on_end.send(reason);
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -87,25 +73,24 @@ pub(crate) async fn mini_app_run(
 
 #[tauri::command]
 pub(crate) async fn mini_app_stop(window: WebviewWindow, id: u32) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    return window
-        .run_on_main_thread(move || linux::stop(Some(id)))
-        .map_err(|error| error.to_string());
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (window, id);
-        Ok(())
+    if window.label() != "main" {
+        return Err("Mini apps stop from the main window".into());
     }
+    #[cfg(target_os = "linux")]
+    linux::stop(Some(id));
+    #[cfg(not(target_os = "linux"))]
+    let _ = id;
+    Ok(())
 }
 
-/// Ends this process if it was only started to try the box.
-pub(crate) fn probe_if_asked() {
+/// Runs the box instead of Buzz if this process was started for it.
+pub(crate) fn run_if_asked() {
     #[cfg(target_os = "linux")]
-    linux::probe_if_asked();
+    linux::run_if_asked();
 }
 
 /// Buzz's page reloaded or Buzz is closing, so nothing can stop the app any
-/// more. Main thread only.
+/// more.
 pub(crate) fn stop_all() {
     #[cfg(target_os = "linux")]
     linux::stop(None);
