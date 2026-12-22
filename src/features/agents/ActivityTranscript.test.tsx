@@ -1353,3 +1353,48 @@ it("shows an over-budget agent reply as its exact source instead of Markdown", a
   expect(reply?.textContent).toBe(body);
   expect(container.querySelector("table")).toBeNull();
 });
+
+it("names a step by its own description, with the command as sent inside", async () => {
+  const agent = "a".repeat(64);
+  const frame = (description?: string) => ({
+    id: "step",
+    agent,
+    receivedAt: 1_000,
+    plaintext: JSON.stringify({
+      kind: "acp_read",
+      sessionId: "s",
+      turnId: "t",
+      timestamp: new Date(1_000).toISOString(),
+      payload: {
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "s",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tool",
+            kind: "execute",
+            title: "pnpm vitest run focused",
+            status: "completed",
+            ...(description && { _meta: { buzz: { description } } }),
+          },
+        },
+      },
+    }),
+  });
+  const show = (description?: string) =>
+    render(
+      <ActivityTranscript
+        transcript={activityTranscript([frame(description)], { agent })}
+        agentName="Scout"
+        state={() => "ended"}
+      />,
+    );
+  const plain = show();
+  expect(screen.queryByText("Run focused tests")).toBeNull();
+  plain.unmount();
+  show("Run focused tests");
+  const step = screen.getByText("Run focused tests");
+  await userEvent.click(step);
+  expect(screen.getByText("pnpm vitest run focused")).toBeVisible();
+});
