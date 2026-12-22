@@ -59,11 +59,12 @@ async function refusal(): Promise<Refusal | null> {
   return why ?? (globalThis.buzzFrameCopy ? null : "sealing");
 }
 
+let asked: Promise<void> | undefined;
 export const snapshot = () => state;
 export function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (state.refusal === undefined && listeners.size === 1)
-    void refusal().then((why) => update({ ...state, refusal: why }));
+  // It starts a box to see, so once is enough.
+  asked ??= refusal().then((why) => update({ ...state, refusal: why }));
   return () => void listeners.delete(listener);
 }
 
