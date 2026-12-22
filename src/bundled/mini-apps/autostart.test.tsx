@@ -152,9 +152,9 @@ async function chat(tops: number[], wrap?: "blockquote") {
   const { attestedOwner } = await import(
     "../../features/agents/owner-attestation"
   );
+  type Owned = Parameters<typeof attestedOwner>[0];
   for (const event of events)
-    if (event.kind === 0)
-      await attestedOwner(event as Parameters<typeof attestedOwner>[0]);
+    if (event.kind === 0) await attestedOwner(event as unknown as Owned);
   const relay = relayOf();
   const Wrap = wrap ?? "div";
   const view = render(
