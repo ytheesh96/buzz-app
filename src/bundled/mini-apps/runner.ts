@@ -72,6 +72,8 @@ type Run = {
   id?: number;
   send?: (line: string) => void;
   view?: AppView | undefined;
+  /** Whose lines reach the app. */
+  turn?: object;
   /** The size of the last picture, for a view that comes later. */
   picture: { w: number; h: number };
   cancelled: boolean;
@@ -187,12 +189,21 @@ function grow(own: Run, wanted: number) {
 export function attach(make: (send: (line: string) => void) => AppView) {
   const own = current;
   if (!own?.send) return () => {};
-  const view = make(own.send);
+  const { send } = own;
+  // The list can draw a row again before it takes the old one away. Only the
+  // last view speaks for the app, or the old one would hide it for good.
+  const turn = {};
+  own.turn = turn;
+  const view = make((line) => {
+    if (own.turn === turn) send(line);
+  });
   own.view = view;
   view.resume(own.picture.w, own.picture.h);
   return () => {
-    if (own.view === view) own.view = undefined;
     view.destroy();
+    if (own.turn !== turn) return;
+    own.view = undefined;
+    send("hide");
   };
 }
 

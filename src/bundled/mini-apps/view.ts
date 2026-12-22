@@ -73,8 +73,8 @@ export class AppView {
     sized.observe(place);
     // Out of sight, the app is told so and draws nothing.
     const seen = new IntersectionObserver(
-      ([entry]) => {
-        this.seen = entry?.isIntersecting ?? true;
+      (entries) => {
+        this.seen = entries.at(-1)?.isIntersecting ?? true;
         this.look();
       },
       { rootMargin: "100px" },
@@ -95,7 +95,6 @@ export class AppView {
     for (const watcher of this.watching) watcher.disconnect();
     this.canvas.remove();
     this.keys.remove();
-    this.send("hide");
   }
 
   private on<T extends Event>(

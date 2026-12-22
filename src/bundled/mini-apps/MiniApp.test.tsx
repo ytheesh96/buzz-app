@@ -197,6 +197,29 @@ it("keeps running while its message is scrolled away", async () => {
   expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
 });
 
+it("stays in sight when the list draws its row again", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  await card(CODE, null, "m");
+  await runIt();
+  const { attach } = await import("./runner");
+  const said: string[] = [];
+  const view = (send: (line: string) => void) =>
+    ({
+      resume: () => send("show"),
+      hear() {},
+      destroy: () => send("blur"),
+    }) as never;
+  vi.mocked(invoke).mockImplementation(async (_, args) => {
+    said.push(...((args as { lines?: string[] }).lines ?? []));
+  });
+  const old = attach(view);
+  const latest = attach(view);
+  old();
+  await vi.waitFor(() => expect(said).toEqual(["show", "show"]));
+  latest();
+  await vi.waitFor(() => expect(said.slice(2)).toEqual(["blur", "hide"]));
+});
+
 it("ends with its card outside a message", async () => {
   const view = await card();
   await runIt();
