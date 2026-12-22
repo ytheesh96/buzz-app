@@ -4,7 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RelayData } from "../../features/relay/service";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: vi.fn(() => true),
@@ -154,6 +154,37 @@ it("keeps a page's own height within bounds", async () => {
     say?.({ kind: "height", height: asked });
     await vi.waitFor(() => expect(snapshot().running?.height).toBe(given));
   }
+  view.unmount();
+});
+
+it("slows an app down that keeps changing its height", async () => {
+  const view = await card();
+  await runIt();
+  const { snapshot } = await import("./runner");
+  const seen = new Set<number>();
+  const now = vi.spyOn(performance, "now");
+  onTestFinished(() => {
+    vi.useRealTimers();
+    now.mockRestore();
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let at = performance.now();
+  now.mockImplementation(() => at);
+  for (let i = 0; i < 200; i++) {
+    at += 100;
+    vi.advanceTimersByTime(100);
+    say?.({ kind: "height", height: 200 + i });
+    seen.add(snapshot().running?.height ?? 0);
+  }
+  // In 20 seconds. Without the brake it is 60 or more.
+  expect(seen.size).toBeLessThan(15);
+  // After a rest it is quick again.
+  for (const rest of [10000, 20000]) {
+    at += rest;
+    vi.advanceTimersByTime(rest);
+  }
+  say?.({ kind: "height", height: 500 });
+  expect(snapshot().running?.height).toBe(500);
   view.unmount();
 });
 

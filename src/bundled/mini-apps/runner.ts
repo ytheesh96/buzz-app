@@ -13,8 +13,9 @@ import type { AppView } from "./view";
 
 /** In CSS pixels, whatever the page asks for. */
 const HEIGHT = { least: 160, most: 640, first: 320 };
-/** So an app can't make the list jump about. */
-const GROW_EVERY = 250;
+/** So an app can't make the list jump about, or keep its Stop from under the
+ * pointer: after a few changes in a row, each waits twice as long. */
+const GROW = { every: 250, freely: 6, most: 8000 };
 const ASK_WITHIN = 1200;
 
 /** Why nothing runs here: another system, or a box that can't be sealed. */
@@ -59,12 +60,15 @@ async function refusal(): Promise<Refusal | null> {
   return why ?? (globalThis.buzzFrameCopy ? null : "sealing");
 }
 
-let asked: Promise<void> | undefined;
+let asked = false;
 export const snapshot = () => state;
 export function subscribe(listener: () => void) {
   listeners.add(listener);
   // It starts a box to see, so once is enough.
-  asked ??= refusal().then((why) => update({ ...state, refusal: why }));
+  if (!asked) {
+    asked = true;
+    void refusal().then((why) => update({ ...state, refusal: why }));
+  }
   return () => void listeners.delete(listener);
 }
 
@@ -82,8 +86,9 @@ type Run = {
   cancelled: boolean;
   release(): void;
   grow?: ReturnType<typeof setTimeout> | undefined;
-  /** When its height last changed. */
+  /** When its height last changed, and how often without a rest. */
   grown: number;
+  changes: number;
   look: string;
 };
 /** The run on screen. An earlier one may still report its end. */
@@ -109,6 +114,7 @@ export async function run(
   const own: Run = {
     picture: { w: 0, h: 0 },
     cancelled: false,
+    changes: 0,
     grown: Number.NEGATIVE_INFINITY,
     look,
     views: [],
@@ -186,9 +192,17 @@ export async function run(
 function grow(own: Run, wanted: number) {
   const height = Math.min(HEIGHT.most, Math.max(HEIGHT.least, wanted));
   clearTimeout(own.grow);
-  const wait = own.grown + GROW_EVERY - performance.now();
+  if (state.running?.height === height && own.grown > 0) return;
+  const pause = Math.min(
+    GROW.most,
+    GROW.every * 2 ** Math.max(0, own.changes - GROW.freely),
+  );
+  const since = performance.now() - own.grown;
+  if (since > 2 * pause) own.changes = 0;
+  const wait = pause - since;
   const set = () => {
     own.grown = performance.now();
+    own.changes++;
     if (current === own) change({ height });
   };
   if (wait > 0) own.grow = setTimeout(set, wait);
