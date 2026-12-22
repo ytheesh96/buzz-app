@@ -4,6 +4,7 @@ import {
   type DraftField,
   type DraftText,
   draftLength,
+  draftRecord,
   draftValue,
   MAX_DRAFT_TEXT,
   type OptionPick,
@@ -85,12 +86,12 @@ const multiline = (field: DraftField) =>
   field.name === "body" || field.text.includes("\n");
 
 /** Rows for a body where the field can't size itself to its text: its
- * lines, wrapped at about 60 characters, from 3 to 12. */
+ * lines, wrapped at about 60 characters, from 2 to 12. */
 const textRows = (text: string) =>
   Math.min(
     12,
     Math.max(
-      3,
+      2,
       text
         .split("\n")
         .reduce(
@@ -100,32 +101,64 @@ const textRows = (text: string) =>
     ),
   );
 
-/** A message's draft inside its bubble: editable fields while the viewer may
+/** Who a question the viewer can't answer waits for; undefined when the
+ * message addresses nobody else. */
+function waitingFor(
+  row: ChannelMessage,
+  rule: NonNullable<ReturnType<typeof optionRule>>,
+  viewer: string | undefined,
+  nameOf: ((pubkey: string) => string | undefined) | undefined,
+) {
+  // The viewer is asked but can't post here: nobody else is holding this up.
+  if (viewer && rule.addressed(viewer)) return undefined;
+  const people = [...new Set(row.mentions)].filter(rule.addressed);
+  const [first, second] = people.map(
+    (pubkey) => nameOf?.(pubkey) ?? "someone else",
+  );
+  if (!first) return undefined;
+  const names =
+    people.length > 2
+      ? `${first} and ${people.length - 1} others`
+      : second
+        ? `${first} or ${second}`
+        : first;
+  return `Waiting for ${names} to choose`;
+}
+
+/** A message's draft inside its bubble, as one card: editable fields while the viewer may
  * still pick, then the text as it was sent, read-only. */
 function MessageDraft({
   id,
   fields,
   values,
+  title,
   editable,
   editedBy,
+  errors,
   onChange,
 }: {
   id: string;
   fields: readonly DraftField[];
   values: DraftText;
+  title: string;
   editable: boolean;
   /** Shown when the text differs from the agent's: "Edited", or who edited
    * it. Undefined when it doesn't. */
   editedBy: string | undefined;
+  /** What stops a field from being sent, by its name. */
+  errors: DraftText;
   onChange: (name: string, text: string) => void;
 }) {
   return (
     <div className={styles.draft} data-message-draft>
-      {editedBy !== undefined && (
-        <span className={styles.editedMark} data-draft-edited>
-          {editedBy}
-        </span>
-      )}
+      <div className={`${styles.draftHeader} text-caption`}>
+        <span>{title}</span>
+        {editedBy !== undefined ? (
+          <span data-draft-edited>{editedBy}</span>
+        ) : (
+          editable && <span>Tap the text to edit</span>
+        )}
+      </div>
       {fields.map((field) => {
         const text = draftValue(values, field.name) ?? field.text;
         const label = fieldLabel(field.name);
@@ -133,41 +166,48 @@ function MessageDraft({
           return (
             <div
               key={field.name}
-              className={styles.sent}
+              className={`${styles.readField} text-body-sm`}
               data-draft-field={field.name}
             >
               {field.name !== "body" && (
-                <span className={styles.sentLabel}>{label}</span>
+                <span className={styles.draftLabel}>{label}</span>
               )}
-              <p className={styles.sentText}>{text}</p>
+              <p className={styles.readText}>{text}</p>
             </div>
           );
         const controlId = `draft-${id}-${field.name}`;
         return (
-          <Field
+          <div
             key={field.name}
-            label={label}
-            labelVisibility={field.name === "body" ? "hidden" : "visible"}
-            controlId={controlId}
+            className={styles.draftField}
+            data-draft-field={field.name}
+            data-multiline={multiline(field) || undefined}
           >
-            {multiline(field) ? (
-              <Textarea
-                id={controlId}
-                surface="panel"
-                value={text}
-                rows={textRows(text)}
-                onChange={(event) => onChange(field.name, event.target.value)}
-              />
-            ) : (
-              <Input
-                id={controlId}
-                controlSize="sm"
-                surface="panel"
-                value={text}
-                onValueChange={(value) => onChange(field.name, value)}
-              />
-            )}
-          </Field>
+            <Field
+              label={label}
+              labelVisibility={field.name === "body" ? "hidden" : "visible"}
+              controlId={controlId}
+              error={draftValue(errors, field.name)}
+            >
+              {multiline(field) ? (
+                <Textarea
+                  id={controlId}
+                  surface="panel"
+                  value={text}
+                  rows={textRows(text)}
+                  onChange={(event) => onChange(field.name, event.target.value)}
+                />
+              ) : (
+                <Input
+                  id={controlId}
+                  controlSize="sm"
+                  surface="panel"
+                  value={text}
+                  onValueChange={(value) => onChange(field.name, value)}
+                />
+              )}
+            </Field>
+          </div>
         );
       })}
     </div>
@@ -176,8 +216,9 @@ function MessageDraft({
 
 /** An agent's tap-to-choose options, as pills in the footer of its message
  * bubble. A tap reacts to the message with the option's label; no reply is
- * posted. The pills then show the pick: a check on the chosen one (its
- * tooltip says who chose it when) and the rest dimmed. A message with a
+ * posted. The pills then show the pick: the chosen one filled, with a check
+ * (its tooltip says who chose it when), and the rest disabled. When the
+ * question is for someone else, a line says who it waits for. A message with a
  * draft shows it above the pills, editable by whoever may pick; the pick
  * carries the edited text, and the bubble then shows that text read-only. */
 export function MessageOptions({
@@ -191,11 +232,11 @@ export function MessageOptions({
   choose?:
     | ((row: ChannelMessage, optionId: string, draft?: DraftText) => unknown)
     | undefined;
-  /** A person's display name, for "Edited by". */
+  /** A person's display name, for "Edited by" and "Waiting for". */
   nameOf?: ((pubkey: string) => string | undefined) | undefined;
 }) {
   const [sending, setSending] =
-    useState<Readonly<{ id: string; at: number }>>();
+    useState<Readonly<{ id: string; at: number; settled?: boolean }>>();
   // Edits outlive this row's mount: the timeline unmounts rows scrolled away.
   const editKey = `${audience.viewer ?? ""}:${row.id}`;
   const [edited, edit] = useDraftEdits(editKey);
@@ -233,6 +274,10 @@ export function MessageOptions({
   const editable = interactive && !chosen;
   // The pick would send a field over the limit: say so, and don't offer it.
   const tooLong = editable ? overLimitField(fields, edited) : undefined;
+  const waiting =
+    !rule.interactive && !chosen
+      ? waitingFor(row, rule, audience.viewer, nameOf)
+      : undefined;
   const editedBy = !draftChanged(fields, draftValues)
     ? undefined
     : !picked || picked.authorId === audience.viewer
@@ -247,8 +292,27 @@ export function MessageOptions({
           id={row.id}
           fields={row.draft}
           values={draftValues}
+          // Only the main option is known to send it: a draft picked with
+          // another, such as "Don't send", stays a draft.
+          title={
+            picked && chosenOption?.style === "primary" ? "Sent text" : "Draft"
+          }
           editable={editable}
           editedBy={editedBy}
+          errors={
+            tooLong
+              ? draftRecord([
+                  [
+                    tooLong.name,
+                    `${(
+                      draftLength(
+                        draftValue(edited, tooLong.name) ?? tooLong.text,
+                      ) - MAX_DRAFT_TEXT
+                    ).toLocaleString()} characters over the ${MAX_DRAFT_TEXT.toLocaleString()} limit. Shorten it to choose.`,
+                  ],
+                ])
+              : draftRecord([])
+          }
           onChange={edit}
         />
       ) : null}
@@ -261,74 +325,65 @@ export function MessageOptions({
         {row.options.map((option) => {
           const isChosen = option.id === chosen?.optionId;
           return (
-            <Button
-              key={option.id}
-              size="xs"
-              variant={
-                chosen
-                  ? "outline"
-                  : option.style === "primary"
-                    ? "prominent"
-                    : option.style === "danger"
-                      ? "destructive"
-                      : "outline"
-              }
-              data-option-chosen={isChosen || undefined}
-              data-option-dimmed={(!!chosen && !isChosen) || undefined}
-              aria-pressed={chosen ? isChosen : undefined}
-              // The chosen pill stays readable, not greyed; tapping it again
-              // does nothing.
-              disabled={!isChosen && (!interactive || !!chosen || !!tooLong)}
-              title={
-                isChosen && chosen
-                  ? pickHint(chosen, audience.viewer)
-                  : interactive || chosen
-                    ? undefined
-                    : "Only the people this message is for can choose"
-              }
-              onClick={() => {
-                if (!choose || !interactive || chosen || tooLong) return;
-                setFailed(false);
-                setSending({ id: option.id, at: Date.now() });
-                const fail = () => {
-                  setSending(undefined);
-                  setFailed(true);
-                };
-                try {
-                  const sent = row.draft?.length
-                    ? choose(row, option.id, edited)
-                    : choose(row, option.id);
-                  if (sent instanceof Promise) sent.catch(fail);
-                } catch {
-                  fail();
+            <span key={option.id} className={styles.pill}>
+              <Button
+                size="sm"
+                variant={
+                  chosen || !interactive
+                    ? "outline"
+                    : option.style === "primary"
+                      ? "prominent"
+                      : option.style === "danger"
+                        ? "destructive"
+                        : "outline"
                 }
-              }}
-            >
-              {isChosen && (
-                <CheckIcon
-                  size={12}
-                  aria-hidden="true"
-                  className={styles.check}
-                />
-              )}
-              {option.label}
-            </Button>
+                data-option-chosen={isChosen || undefined}
+                loading={isChosen && !picked && !!sending && !sending.settled}
+                aria-pressed={chosen ? isChosen : undefined}
+                // The chosen pill stays readable, not greyed; tapping it again
+                // does nothing.
+                disabled={!isChosen && (!interactive || !!chosen || !!tooLong)}
+                title={
+                  isChosen && chosen
+                    ? pickHint(chosen, audience.viewer)
+                    : undefined
+                }
+                onClick={() => {
+                  if (!choose || !interactive || chosen || tooLong) return;
+                  setFailed(false);
+                  setSending({ id: option.id, at: Date.now() });
+                  const fail = () => {
+                    setSending(undefined);
+                    setFailed(true);
+                  };
+                  try {
+                    const sent = row.draft?.length
+                      ? choose(row, option.id, edited)
+                      : choose(row, option.id);
+                    if (sent instanceof Promise)
+                      sent.then(
+                        () =>
+                          setSending((now) => now && { ...now, settled: true }),
+                        fail,
+                      );
+                    else setSending((now) => now && { ...now, settled: true });
+                  } catch {
+                    fail();
+                  }
+                }}
+              >
+                {isChosen && <CheckIcon size={16} aria-hidden="true" />}
+                {option.label}
+              </Button>
+            </span>
           );
         })}
       </div>
-      {tooLong && (
-        <p role="alert" className={styles.chosen}>
-          {fieldLabel(tooLong.name)} is{" "}
-          {(
-            draftLength(draftValue(edited, tooLong.name) ?? tooLong.text) -
-            MAX_DRAFT_TEXT
-          ).toLocaleString()}{" "}
-          characters over the {MAX_DRAFT_TEXT.toLocaleString()} limit. Shorten
-          it to choose.
-        </p>
+      {waiting && (
+        <p className={`${styles.note} text-caption text-subtle`}>{waiting}</p>
       )}
       {failed && (
-        <p role="alert" className={styles.chosen}>
+        <p role="alert" className={`${styles.note} text-caption text-danger`}>
           Couldn’t send your choice. Try again.
         </p>
       )}

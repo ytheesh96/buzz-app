@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import type { OptionPick } from "../relay/message-choices";
@@ -84,9 +90,8 @@ it("lets the person an agent's message mentions tap an option", () => {
   // The tap shows as picked before its reaction arrives.
   expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
   expect(button("Hold").hasAttribute("data-option-chosen")).toBe(true);
-  expect(button("Ship it").hasAttribute("data-option-dimmed")).toBe(true);
   expect(enabled("Ship it")).toBe(false);
-  // No "You chose" line: the check on the pill is the whole record.
+  // No "You chose" line: the filled pill is the whole record.
   expect(screen.queryByText(/You chose/)).toBeNull();
 });
 
@@ -95,11 +100,36 @@ it("addresses everyone in a DM or Solo chat without a mention", () => {
   expect(enabled("Ship it")).toBe(true);
 });
 
-it("shows options read-only to people the message isn't for", () => {
-  const { choose } = show(row({ mentions: [other] }));
+it("shows options read-only to people the message isn't for, and who it waits for", () => {
+  const names = new Map([
+    [other, "Sam Rivera"],
+    [agent, "Scout"],
+  ]);
+  const choose = vi.fn();
+  const view = (offer: ChannelMessage, who = audience) => (
+    <MessageOptions
+      row={offer}
+      audience={who}
+      choose={choose}
+      nameOf={(pubkey) => names.get(pubkey)}
+    />
+  );
+  // The agent that asked is not waited for, though it mentions itself.
+  const offer = row({ mentions: [other, agent] });
+  const { rerender } = render(view(offer));
   fireEvent.click(button("Ship it"));
   expect(enabled("Ship it")).toBe(false);
   expect(choose).not.toHaveBeenCalled();
+  expect(screen.getByText("Waiting for Sam Rivera to choose")).toBeTruthy();
+  // Once they choose, nothing is waited for.
+  rerender(view({ ...offer, choices: [pick(other, "hold")] }));
+  expect(screen.queryByText(/Waiting/)).toBeNull();
+  // The person asked is never told they wait for someone else.
+  rerender(
+    view(row({ mentions: [viewer, other] }), { ...audience, canWrite: false }),
+  );
+  expect(enabled("Ship it")).toBe(false);
+  expect(screen.queryByText(/Waiting/)).toBeNull();
 });
 
 it("shows no options on a person's message", () => {
@@ -204,7 +234,7 @@ it("a field over the limit can't be sent: the pills turn off and say why", () =>
     target: { value: "x".repeat(8003) },
   });
   expect(screen.getByRole("alert").textContent).toMatch(
-    /Body is 3 characters over the 8,000 limit/,
+    /3 characters over the 8,000 limit/,
   );
   expect(enabled("Send")).toBe(false);
   expect(enabled("Discard")).toBe(false);
@@ -231,7 +261,8 @@ it("a failed send returns the draft to editable, edits kept", async () => {
     target: { value: "Re: Friday" },
   });
   fireEvent.click(button("Send"));
-  // While sending: read-only, showing the edit.
+  // While sending: busy and read-only, showing the edit.
+  expect(button("Send").getAttribute("aria-busy")).toBe("true");
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByText("Re: Friday")).toBeTruthy();
   reject(new Error("offline"));
@@ -241,6 +272,26 @@ it("a failed send returns the draft to editable, edits kept", async () => {
       .value,
   ).toBe("Re: Friday");
   expect(enabled("Send")).toBe(true);
+});
+
+it("stops showing a pick as sending once it is sent", async () => {
+  const choose = vi.fn(() => Promise.resolve());
+  render(<MessageOptions row={row({})} audience={audience} choose={choose} />);
+  fireEvent.click(button("Hold"));
+  expect(button("Hold").getAttribute("aria-busy")).toBe("true");
+  await waitFor(() =>
+    expect(button("Hold").getAttribute("aria-busy")).not.toBe("true"),
+  );
+  expect(button("Hold").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("calls a draft sent only when the main option sent it", () => {
+  show(drafted, [pick(viewer, "send")]);
+  expect(screen.getByText("Sent text")).toBeTruthy();
+  cleanup();
+  show(drafted, [pick(viewer, "discard")]);
+  expect(screen.queryByText("Sent text")).toBeNull();
+  expect(screen.getByText("Draft")).toBeTruthy();
 });
 
 it("says who edited a draft they chose, read-only", () => {
