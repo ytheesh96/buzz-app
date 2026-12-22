@@ -239,11 +239,8 @@ fn launch(display: &Path) -> Result<Launched, String> {
         // An AppImage's settings would break the system's programs, and what
         // Buzz was started with is nobody's business. The box gets neither.
         .env_clear()
-        .envs(
-            ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
-                .iter()
-                .filter_map(|name| Some((name, std::env::var_os(name)?))),
-        )
+        // Where systemd is, whatever bus this desktop session is on.
+        .envs(std::env::var_os("XDG_RUNTIME_DIR").map(|folder| ("XDG_RUNTIME_DIR", folder)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
