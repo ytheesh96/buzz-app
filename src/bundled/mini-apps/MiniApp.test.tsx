@@ -157,7 +157,7 @@ it("keeps a page's own height within bounds", async () => {
     [1, 160],
   ]) {
     say?.({ kind: "height", height: asked });
-    await vi.waitFor(() => expect(snapshot().running?.height).toBe(given));
+    await vi.waitFor(() => expect(snapshot().running[0]?.height).toBe(given));
   }
   view.unmount();
 });
@@ -179,7 +179,7 @@ it("slows an app down that keeps changing its height", async () => {
     at += 100;
     vi.advanceTimersByTime(100);
     say?.({ kind: "height", height: 200 + i });
-    seen.add(snapshot().running?.height ?? 0);
+    seen.add(snapshot().running[0]?.height ?? 0);
   }
   // In 20 seconds. Without the brake it is 60 or more.
   expect(seen.size).toBeLessThan(15);
@@ -189,7 +189,7 @@ it("slows an app down that keeps changing its height", async () => {
     vi.advanceTimersByTime(rest);
   }
   say?.({ kind: "height", height: 500 });
-  expect(snapshot().running?.height).toBe(500);
+  expect(snapshot().running[0]?.height).toBe(500);
   view.unmount();
 });
 
@@ -237,7 +237,8 @@ it("keeps running while its message is scrolled away", async () => {
 
 /** The views the runner has, each as the reader sees it. */
 async function views() {
-  const { attach } = await import("./runner");
+  const { attach, snapshot } = await import("./runner");
+  const key = snapshot().running[0]?.key ?? 0;
   const said: string[] = [];
   vi.mocked(invoke).mockImplementation(async (_, args) => {
     said.push(...((args as { lines?: string[] }).lines ?? []));
@@ -249,10 +250,11 @@ async function views() {
       copied: 0,
       release: () => {},
     };
-    own.release = attach((send) => {
+    own.release = attach(key, (_, send) => {
       own.say = send;
       return {
         visible: () => own.seen,
+        seen: () => own.seen,
         resume: () => send(own.seen ? "show" : "hide"),
         copy: () => own.copied++,
         hear: () => send(name),
@@ -327,20 +329,25 @@ it("ends with its card outside a message", async () => {
 
 it("stops an app that is still starting", async () => {
   await card();
-  let started = (_: number) => {};
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "mini_app_run")
-      return new Promise((resolve) => {
-        started = resolve;
-      });
-    return undefined;
+  let hear = (_: object) => {};
+  let fail = (_: string) => {};
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command !== "mini_app_run") return undefined;
+    const { onEvent } = args as { onEvent: { onmessage(event: object): void } };
+    hear = onEvent.onmessage;
+    return new Promise((_, reject) => {
+      fail = reject;
+    });
   });
   await userEvent.click(button("Run"));
   await userEvent.click(button("Stop"));
-  expect(invoke).toHaveBeenLastCalledWith("mini_app_stop", { id: null });
-  // It may have started before that arrived.
-  await act(async () => started(77));
-  expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: 77 });
+  // Before it has a number, and as soon as it does.
+  expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
+  act(() => hear({ kind: "made", id: 77 }));
+  expect(invoke).toHaveBeenLastCalledWith("mini_app_stop", { id: 77 });
+  await act(async () => fail("stopped"));
+  expect(button("Run")).toBeVisible();
+  expect(screen.queryByText("It couldn't start.")).toBeNull();
 });
 
 it("takes Run away when a start finds the box no longer seals", async () => {

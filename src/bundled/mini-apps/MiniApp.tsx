@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -17,7 +18,7 @@ import {
 } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { AppPlace } from "./AppPlace";
+import { AppPlace, type MakeView } from "./AppPlace";
 import * as autostart from "./autostart";
 import { Cover } from "./Cover";
 import { pageTitle, tooLarge } from "./document";
@@ -52,8 +53,7 @@ const REFUSED = {
 /** Why an app of the reader's own agent waits. */
 const WAITS = {
   soon: "Starting…",
-  seen: "One app runs at a time, and another is in view.",
-  used: "One app runs at a time, and you're using another.",
+  full: "Three apps run at once, and none of them can make room yet.",
   memory: "Didn't start by itself: this computer is low on memory.",
 };
 /** Buzz's line below the app, as high as `.foot`. */
@@ -68,19 +68,24 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const messageId = useContext(LinkMessageIdContext);
   const own = useId();
   const home = messageId ?? own;
-  const mine = (it?: { home: string; code: string }) =>
-    it?.home === home && it.code === code;
+  const mine = (it: { home: string; code: string }) =>
+    it.home === home && it.code === code;
   const [open, setOpen] = useState(false);
   const look = useLook();
   /** Ends an app that has no message, such as one in a canvas, with its card. */
   const left = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => left.current?.(), []);
-  const { refusal, running, note } = useSyncExternalStore(
+  const { refusal, running, notes } = useSyncExternalStore(
     subscribe,
     snapshot,
     snapshot,
   );
-  const active = mine(running) ? running : undefined;
+  const active = running.find(mine);
+  const key = active?.key;
+  const place = useCallback(
+    (make: MakeView) => (key === undefined ? undefined : attach(key, make)),
+    [key],
+  );
   const { own: ours, unsure } = useOwn(relay, messageId);
   const turn = useSyncExternalStore(autostart.subscribe, autostart.snapshot);
   // What an agent quotes is someone else's.
@@ -96,9 +101,9 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       return autostart.whenSeen(block.current, () => begin.current?.(true));
   }, [waits]);
   useEffect(() => {
-    if (active?.id !== undefined && block.current)
-      changeLook(block.current, look);
-  }, [active?.id, look]);
+    if (key !== undefined && active?.started && block.current)
+      changeLook(key, block.current, look);
+  }, [key, active?.started, look]);
   const title = <bdi className={styles.title}>{pageTitle(code)}</bdi>;
   const why = large
     ? "This is too large to run (64 KB at most). This is its code."
@@ -126,8 +131,9 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     void run(home, code, block.current, look, follow, alone);
   };
   const float = () => {
-    if (!block.current) return;
+    if (!block.current || key === undefined) return;
     void openWindow(
+      key,
       block.current,
       (messageId && author(relay, messageId)) || {
         from: "a page in Buzz",
@@ -135,6 +141,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       },
     );
   };
+  const stop = () => key !== undefined && stopRunning(key);
   const ready = active?.ready;
   const starting = active ? active.alone && !ready : alone && turn === "soon";
   const picture = lastPicture(home, code);
@@ -144,7 +151,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const known = height.current;
   const room =
     known ?? ((ours || unsure) && !quoted ? HEIGHT.first : undefined);
-  const ended = note && mine(note) ? note.text : undefined;
+  const ended = notes.find(mine)?.text;
   const waiting =
     ended ??
     (waits || starting
@@ -164,19 +171,22 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       {active?.away ? (
         <div className={styles.away}>
           <span className={styles.note}>{title} is open in its own window</span>
-          <Button size="sm" onClick={bringBack}>
+          <Button size="sm" onClick={() => key !== undefined && bringBack(key)}>
             Bring back
           </Button>
         </div>
       ) : (
         <>
-          {active?.id !== undefined && (
+          {active?.started && (
             <div
               className={styles.app}
               data-ready={ready || undefined}
               style={{ height: active.height }}
             >
-              <AppPlace attach={attach} painted={painted} />
+              <AppPlace
+                attach={place}
+                painted={(height) => painted(active.key, height)}
+              />
             </div>
           )}
           {ready || starting || picture ? (
@@ -213,7 +223,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                       aria-label="Stop"
                       title="Stop"
                       icon={<StopIcon size={16} />}
-                      onClick={stopRunning}
+                      onClick={stop}
                     />
                   )}
                   {ready && (
@@ -246,7 +256,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
               </div>
               <div className={styles.go}>
                 {active ? (
-                  <Button size="md" onClick={stopRunning}>
+                  <Button size="md" onClick={stop}>
                     <StopIcon size={14} aria-hidden="true" /> Stop
                   </Button>
                 ) : (

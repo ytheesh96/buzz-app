@@ -1,8 +1,9 @@
-//! Where the running app is shown: in its message, or in a window of Buzz's.
+//! Where each running app is shown: in its message, or in a window of Buzz's.
 //!
 //! Both are Buzz's own pages that paint the same memory, so moving the app
 //! changes nothing for the app: Buzz tells one page to stop and the other to
-//! start. Only the page that shows it may send it anything.
+//! start. Only the page that shows it may send it anything. What an app says
+//! goes to its own listener and nowhere else, and each window has one app.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -23,7 +24,7 @@ struct Shown {
     height: i32,
 }
 
-static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
 static BUZZ: OnceLock<AppHandle> = OnceLock::new();
 
 pub fn install(app: &tauri::App) -> Result<(), String> {
@@ -49,8 +50,8 @@ pub fn run(
 ) -> Result<u32, String> {
     let app = super::app(size).ok_or("A mini app can't have that size")?;
     let id = app.id;
-    close_window();
-    *lock(&SHOWN) = Some(Shown {
+    let _ = message.send(Event::Made { id });
+    lock(&SHOWN).push(Shown {
         id,
         message,
         view: None,
@@ -67,12 +68,19 @@ pub fn run(
         move |why| ended(id, why),
     )
     .map(|()| id)
+    .inspect_err(|_| drop(take(id)))
+}
+
+fn take(id: u32) -> Option<Shown> {
+    let mut all = lock(&SHOWN);
+    let at = all.iter().position(|shown| shown.id == id)?;
+    Some(all.remove(at))
 }
 
 fn with<T>(id: u32, act: impl FnOnce(&mut Shown) -> T) -> Option<T> {
     lock(&SHOWN)
-        .as_mut()
-        .filter(|shown| shown.id == id)
+        .iter_mut()
+        .find(|shown| shown.id == id)
         .map(act)
 }
 
@@ -88,27 +96,24 @@ fn tell(id: u32, event: Event) {
 }
 
 fn ended(id: u32, why: &'static str) {
-    let mut place = lock(&SHOWN);
-    let Some(shown) = place.take_if(|shown| shown.id == id) else {
+    let Some(shown) = take(id) else {
         return;
     };
-    // Its box is gone, and the next app can't start drawing before it has
-    // this place.
-    if let Some(frames) = pictures::frames() {
-        frames.clear();
-    }
-    drop(place);
     let _ = shown.message.send(Event::Ended { why });
     match shown.window {
         // It says what happened, and goes when the reader closes it.
         Some(window) if why != STOPPED => drop(window.send(Event::Ended { why })),
-        _ => close_window(),
+        _ => close_window(id),
     }
 }
 
 /// Lines for the app from `window`, if that is the page that shows it.
 pub fn order(window: &str, id: u32, lines: &[String]) {
-    if with(id, |shown| shown.window.is_some() == (window == WINDOW)) == Some(true) {
+    let here = |shown: &mut Shown| match shown.window {
+        Some(_) => window == label(id),
+        None => window == "main",
+    };
+    if with(id, here) == Some(true) {
         super::order(id, lines);
     }
 }
@@ -133,7 +138,8 @@ pub fn float(main: &WebviewWindow, id: u32, view: View) -> Result<(), String> {
     if with(id, |shown| shown.view.replace(view).is_some()) != Some(false) {
         return Err("This mini app isn't in its message".into());
     }
-    let window = WebviewWindowBuilder::new(main, WINDOW, WebviewUrl::App("mini-app.html".into()))
+    let page = WebviewUrl::App("mini-app.html".into());
+    let window = WebviewWindowBuilder::new(main, label(id), page)
         // Never the page's own words: the desktop shows this outside Buzz.
         .title("Mini app — Buzz")
         .inner_size(w, h)
@@ -150,7 +156,7 @@ pub fn float(main: &WebviewWindow, id: u32, view: View) -> Result<(), String> {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     // Closed by the reader, unless the app is back in its message.
                     if with(id, |shown| shown.view.is_some()) == Some(true) {
-                        super::stop(Some(id));
+                        super::stop(id);
                     }
                 }
             });
@@ -163,15 +169,15 @@ pub fn float(main: &WebviewWindow, id: u32, view: View) -> Result<(), String> {
     }
 }
 
-/// The window's page is ready: the app is shown there from now on.
-pub fn show(window: Channel<Event>) -> Option<(u32, View)> {
-    let mut shown = lock(&SHOWN);
-    let shown = shown.as_mut()?;
-    let view = shown.view.clone()?;
-    let _ = shown.message.send(Event::Away);
-    let _ = window.send(shown.here());
-    shown.window = Some(window);
-    Some((shown.id, view))
+/// The page in app `id`'s window is ready: the app is shown there from now on.
+pub fn show(id: u32, window: Channel<Event>) -> Option<(u32, View)> {
+    with(id, |shown| {
+        let view = shown.view.clone()?;
+        let _ = shown.message.send(Event::Away);
+        let _ = window.send(shown.here());
+        shown.window = Some(window);
+        Some((id, view))
+    })?
 }
 
 pub fn put_back(id: u32) {
@@ -181,7 +187,7 @@ pub fn put_back(id: u32) {
         shown.view.take()
     });
     if back.is_some() {
-        close_window();
+        close_window(id);
     }
 }
 
@@ -192,25 +198,96 @@ impl Shown {
     }
 }
 
+fn label(id: u32) -> String {
+    format!("{WINDOW}{id}")
+}
+
 /// Not from within one of the window's own events.
-fn close_window() {
-    let window = BUZZ.get().and_then(|buzz| buzz.get_webview_window(WINDOW));
+fn close_window(id: u32) {
+    let window = BUZZ
+        .get()
+        .and_then(|buzz| buzz.get_webview_window(&label(id)));
     if let Some(window) = window {
         tauri::async_runtime::spawn_blocking(move || window.destroy());
     }
 }
 
 /// The window's own button also closes it when the app has already ended.
-pub fn stop(window: &str, id: Option<u32>) {
+pub fn stop(window: &str, id: u32) {
     super::stop(id);
-    if window == WINDOW {
-        close_window();
+    if window != "main" {
+        close_window(id);
     }
 }
 
-/// Buzz's page reloaded or Buzz is closing, so nothing can stop the app any
-/// more.
+/// Buzz's page reloaded or Buzz is closing, so nothing can stop the apps any
+/// more. A window can outlast its app, to say why that ended.
 pub fn stop_all() {
-    super::stop(None);
-    close_window();
+    super::stop_all();
+    for (label, window) in BUZZ
+        .get()
+        .map(|buzz| buzz.webview_windows())
+        .into_iter()
+        .flatten()
+    {
+        if label.starts_with(WINDOW) {
+            tauri::async_runtime::spawn_blocking(move || window.destroy());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    type Heard = Arc<Mutex<Vec<String>>>;
+
+    fn listener() -> (Channel<Event>, Heard) {
+        let heard = Heard::default();
+        let own = heard.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(event) = body {
+                lock(&own).push(event);
+            }
+            Ok(())
+        });
+        (channel, heard)
+    }
+
+    fn place(id: u32) -> Heard {
+        let (message, heard) = listener();
+        lock(&SHOWN).push(Shown {
+            id,
+            message,
+            view: None,
+            window: None,
+            picture: (0, 0),
+            height: 0,
+        });
+        heard
+    }
+
+    #[test]
+    fn what_an_app_says_reaches_only_its_own_place_and_nobody_once_it_ended() {
+        // Numbers no app gets while the tests run.
+        let (one, two) = (u32::MAX, u32::MAX - 1);
+        let (first, second) = (place(one), place(two));
+        tell(one, Event::Height { height: 200 });
+        assert_eq!((lock(&first).len(), lock(&second).len()), (1, 0));
+        assert_eq!(with(two, |shown| shown.height), Some(0));
+        ended(one, "crashed");
+        assert!(lock(&first)[1].contains("crashed"));
+        // The one that takes its place hears nothing late.
+        let third = place(u32::MAX - 2);
+        tell(one, Event::Height { height: 300 });
+        ended(one, STOPPED);
+        assert_eq!(lock(&first).len(), 2);
+        assert!(lock(&second).is_empty() && lock(&third).is_empty());
+        tell(two, Event::Height { height: 300 });
+        assert_eq!(lock(&second).len(), 1);
+        for id in [two, u32::MAX - 2] {
+            take(id);
+        }
+    }
 }

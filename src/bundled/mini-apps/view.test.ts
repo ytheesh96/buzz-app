@@ -36,7 +36,7 @@ function viewOf(w: number, h: number, density: number) {
   Object.defineProperty(place, "clientWidth", { get: () => room.w });
   Object.defineProperty(place, "clientHeight", { get: () => room.h });
   const said: string[] = [];
-  const view = new AppView(place, (line) => said.push(line), "app");
+  const view = new AppView(7, place, (line) => said.push(line), "app");
   views.push(view);
   const { canvas } = view;
   // Where the canvas is, as large as its style makes it.

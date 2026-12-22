@@ -2,11 +2,11 @@ import { useEffect, useRef } from "react";
 import { AppView } from "./view";
 import styles from "./MiniApp.module.css";
 
-type Attach = (
-  make: (send: (line: string) => void) => AppView,
-) => (() => void) | undefined;
+/** A view of app `id`, which hears the view's lines through `send`. */
+export type MakeView = (id: number, send: (line: string) => void) => AppView;
+type Attach = (make: MakeView) => (() => void) | undefined;
 
-/** Where the running app is painted, as large as its container makes it. */
+/** Where a running app is painted, as large as its container makes it. */
 export function AppPlace({
   attach,
   painted,
@@ -22,9 +22,13 @@ export function AppPlace({
     const node = place.current;
     if (!node) return;
     return attach(
-      (send) =>
-        new AppView(node, send, "Mini app. Shift+Escape leaves it.", (height) =>
-          latest.current?.(height),
+      (id, send) =>
+        new AppView(
+          id,
+          node,
+          send,
+          "Mini app. Shift+Escape leaves it.",
+          (height) => latest.current?.(height),
         ),
     );
   }, [attach]);

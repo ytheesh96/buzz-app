@@ -9,9 +9,11 @@ Runs small interactive pages that agents and teammates post in messages, such as
 3. **Open in a window** moves the running app to a floating window, and **Put back** or **Bring back** returns it. The bar at the top of that window is Buzz's and says who the app is from. Whatever is below the bar comes from the app, even if it looks like Buzz.
 4. **Stop**, or closing the window, ends it, even when it has stopped responding.
 
-A mini app also ends when its message is deleted or edited, you leave the channel, you turn this plugin off or Buzz closes. One runs at a time, with at most 768 MB of memory and one processor core.
+A mini app also ends when its message is deleted or edited, you leave the channel, you turn this plugin off or Buzz closes. Up to three run at once, each sealed off from the others too, with at most 768 MB of memory and one processor core each.
 
-An app that started by itself makes room for the next one once it is out of view, keeps its last picture, and starts again when you come back. One that you clicked or typed in, or that is in a window, keeps running until you stop it or run another, and until then other apps show **Run**. They also do when the computer has less than 1 GB of memory to spare. After **Stop**, closing its window or a crash, an app starts again only with **Run**.
+When another app needs room, Buzz ends the one that has been out of view longest. It keeps its last picture, and one from your own agent starts again when you come back. An app that you clicked, typed in or started with **Run** goes last, and only after ten minutes out of view. An app that you can see, or that is in a window, never makes room. If none can, the next app shows **Run**, which works once you stop one.
+
+Fewer apps run when the computer has little memory to spare: 1 GB for the first one and up to 768 MB for each one more. After **Stop**, closing its window or a crash, an app starts again only with **Run**.
 
 Press Shift+Escape to move the keyboard out of an app.
 
@@ -27,4 +29,4 @@ A page may also speak MCP Apps (2026-01-26) to its parent: `ui/initialize` answe
 
 ## How it is built
 
-The page runs in a sandbox of its own (`src-tauri/src/mini_app`), never in Buzz's page. It draws into shared memory, and Buzz's page copies those pictures onto a canvas. Pointer, keys and pastes go back as short lines of text that Buzz checks. Security limits and the reasons for them are in the comments there; the attack pages are in `tests/fixtures/mini-apps`.
+The page runs in a sandbox of its own (`src-tauri/src/mini_app`), never in Buzz's page. It draws into memory that it shares with Buzz and with no other app, and Buzz's page copies those pictures onto a canvas. Pointer, keys and pastes go back as short lines of text that Buzz checks. Security limits and the reasons for them are in the comments there; the attack pages are in `tests/fixtures/mini-apps`.

@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { MakeView } from "./AppPlace";
 import { hostContext, miniAppDocument, pageTitle } from "./document";
 import {
   ENDED,
@@ -25,17 +26,23 @@ const SETTLES = { known: 1200, alone: 400 };
 /** Why nothing runs here: another system, or a box that can't be sealed. */
 type Refusal = "system" | "sealing";
 
-/** The one mini app that runs, by where it was started: a message row can leave
- * the list and come back while its app keeps running. */
-export type RunnerState = Readonly<{
-  /** Undefined until the native side answers; null when one can run. */
-  refusal: Refusal | null | undefined;
-  running?: Readonly<{
-    /** Its message. Another one can hold the very same code. */
-    home: string;
-    code: string;
-    /** Unset while the box starts. */
-    id?: number;
+/** So many run at once (`MOST` in `linux.rs`). */
+const MOST = 3;
+/** So long must an app be out of view to make room for another, and so long if
+ * the reader has used it. */
+export const MOMENT = 600;
+const USED_KEEPS = 10 * 60 * 1000;
+const LOOK_EVERY = 200;
+const MOST_NOTES = 20;
+
+/** An app in a message. Another message can hold the very same code. */
+type Where = Readonly<{ home: string; code: string }>;
+export type Running = Where &
+  Readonly<{
+    /** For this page alone, from before the box is there. */
+    key: number;
+    /** The box has started. */
+    started: boolean;
     /** It has drawn something at the height it wants. */
     ready: boolean;
     height: number;
@@ -45,11 +52,18 @@ export type RunnerState = Readonly<{
     /** Nobody pressed Run. */
     alone: boolean;
   }>;
-  /** Why the last one ended. */
-  note?: Readonly<{ home: string; code: string; text: string }>;
+
+/** The apps that run, by where they were started: a message row can leave the
+ * list and come back while its app keeps running. */
+export type RunnerState = Readonly<{
+  /** Undefined until the native side answers; null when one can run. */
+  refusal: Refusal | null | undefined;
+  running: readonly Running[];
+  /** Why the last ones ended. */
+  notes: readonly (Where & Readonly<{ text: string }>)[];
 }>;
 
-let state: RunnerState = { refusal: undefined };
+let state: RunnerState = { refusal: undefined, running: [], notes: [] };
 const listeners = new Set<() => void>();
 function update(next: RunnerState) {
   state = next;
@@ -59,7 +73,7 @@ function update(next: RunnerState) {
 /** The last picture of an app that ended, by message and code. */
 const pictures = new Map<string, string>();
 const MOST_PICTURES = 8;
-const nameOf = (it: { home: string; code: string }) => `${it.home}\n${it.code}`;
+const nameOf = (it: Where) => `${it.home}\n${it.code}`;
 export const lastPicture = (home: string, code: string) =>
   pictures.get(nameOf({ home, code }));
 function keepPicture(name: string, canvas: HTMLCanvasElement) {
@@ -82,16 +96,18 @@ function keepPicture(name: string, canvas: HTMLCanvasElement) {
     0.85,
   );
 }
-/** Only before its end: then its memory is emptied for the next app. */
+/** Only before its end, which empties its memory. */
 function takePicture(own: Run) {
+  const { id } = own;
   const { w, h } = own.picture;
-  if (own.kept || !w || !h) return;
+  if (own.kept || id === undefined || !w || !h) return;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const context = canvas.getContext("2d", { alpha: false });
   const image = new ImageData(w, h);
-  if (!context || !globalThis.buzzFrameCopy?.(image.data.buffer, w, 0, 0, w, h))
+  const { buffer } = image.data;
+  if (!context || !globalThis.buzzFrameCopy?.(id, buffer, w, 0, 0, w, h))
     return;
   context.putImageData(image, 0, 0);
   own.kept = true;
@@ -124,15 +140,20 @@ export function subscribe(listener: () => void) {
 export type Follow = (gone: () => void) => () => void;
 
 type Run = {
+  key: number;
   home: string;
   code: string;
   /** The reader started it or used it. */
   touched: boolean;
+  /** When the reader last saw or used it, on `performance`'s clock. */
+  seen: number;
   /** It ends for another reason than the reader's wish or its own fault. */
   excused: boolean;
   /** Its last picture is saved. */
   kept: boolean;
+  /** Unset until the native side has made it, which is before it started. */
   id?: number;
+  /** Its way in, once it has started. */
   send?: (line: string) => void;
   /** Where it is painted, and which of them speaks for it. */
   views: AppView[];
@@ -147,99 +168,174 @@ type Run = {
   changes: number;
   look: string;
 };
-/** The run on screen. An earlier one may still report its end. */
-let current: Run | undefined;
-
-type Running = NonNullable<RunnerState["running"]>;
-const change = (part: Partial<Running>) => {
-  if (state.running)
-    update({ ...state, running: { ...state.running, ...part } });
+/** Those in `state.running`. One that has ended may still be heard of, and
+ * then it isn't in here. */
+const runs = new Map<number, Run>();
+let last = 0;
+const shownOf = (own: Run) => state.running.find(({ key }) => key === own.key);
+const change = (own: Run, part: Partial<Running>) => {
+  if (runs.has(own.key))
+    update({
+      ...state,
+      running: state.running.map((it) =>
+        it.key === own.key ? { ...it, ...part } : it,
+      ),
+    });
 };
 
-/** What keeps an app from starting by itself: one that the reader sees or used,
- * or one that is still starting. An app that started by itself, was never used
- * and is out of view makes room. */
-export function holder(): "seen" | "used" | undefined {
-  const own = current;
-  if (!own) return undefined;
-  if (own.touched || state.running?.away) return "used";
-  return own.id === undefined || own.views.some((view) => view.seen())
-    ? "seen"
-    : undefined;
+/** A row can leave the list, so no view tells dependably when it is gone. */
+let clock: ReturnType<typeof setInterval> | undefined;
+function look() {
+  const now = performance.now();
+  for (const own of runs.values())
+    if (shownOf(own)?.away || own.views.some((view) => view.seen()))
+      own.seen = now;
 }
 
+/** Whether `own` can make room: it is out of view, and if the reader used it,
+ * for ten minutes. Never one in a window, or one that is still starting. */
+const spare = (own: Run) =>
+  runs.has(own.key) &&
+  !!own.send &&
+  !shownOf(own)?.away &&
+  performance.now() - own.seen >= (own.touched ? USED_KEEPS : MOMENT) &&
+  !own.views.some((view) => view.seen());
+
+export const starting = () => [...runs.values()].some((own) => !own.send);
+
+/** Why there is no room: as many run as can and none is spare, or the computer
+ * is low on memory. */
+export type Full = "full" | "memory";
+/** Which apps have to end so that one more can run besides `own`: untouched
+ * ones first, and the longest out of view first. */
+export async function room(own?: Run): Promise<Run[] | Full> {
+  const others = [...runs.values()].filter((it) => it !== own);
+  const spares = others
+    .filter(spare)
+    .sort((a, b) => +a.touched - +b.touched || a.seen - b.seen);
+  const end: Run[] = [];
+  const enough = () =>
+    // The first one is the reader's to risk.
+    (own?.touched && end.length === others.length) ||
+    invoke<boolean>("mini_app_room", {
+      without: end.map(({ id }) => id),
+    }).catch(() => false);
+  for (;;) {
+    const few = others.length - end.length < MOST;
+    if (few && (await enough())) break;
+    const next = spares.shift();
+    if (!next) return few ? "memory" : "full";
+    end.push(next);
+  }
+  // The reader may have come back to one meanwhile.
+  return end.every(spare) ? end : room(own);
+}
+
+/** Ends an app for another one. It may start again when the reader is back. */
+async function makeWay(own: Run) {
+  takePicture(own);
+  own.excused = true;
+  finish(own);
+  if (own.id !== undefined) await stopApp(own.id);
+}
+
+/** `own` is over, whatever is still heard of it. */
+function finish(own: Run, text?: string, refusal = state.refusal) {
+  if (!runs.delete(own.key)) return;
+  if (!runs.size) {
+    clearInterval(clock);
+    clock = undefined;
+  }
+  clearTimeout(own.grow);
+  own.release();
+  if (!own.excused) halt(own.home, own.code, true);
+  const canvas = own.front?.canvas;
+  if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
+  if (own.id !== undefined) globalThis.buzzFrameFree?.(own.id);
+  const { home, code } = own;
+  update({
+    refusal,
+    running: state.running.filter(({ key }) => key !== own.key),
+    notes: text
+      ? [...state.notes, { home, code, text }].slice(-MOST_NOTES)
+      : state.notes,
+  });
+}
+
+const NO_ROOM = {
+  full: "Three apps are running, the most at once. Stop one to run this.",
+  memory:
+    "This computer is low on memory. Stop another app or close a program first.",
+};
+
 /** Runs `code` from message `home` for as long as `follow` says it has a place in Buzz. `node` is
- * that place, and `look` names its colors. `alone` if nobody pressed Run. */
+ * that place, and `colors` names its look. `alone` if nobody pressed Run. */
 export async function run(
   home: string,
   code: string,
   node: HTMLElement,
-  look: string,
+  colors: string,
   follow: Follow,
   alone = false,
 ) {
-  // Opening one ends the one before it. If nobody used that one, it may start
-  // again when the reader comes back to it.
-  if (current) {
-    takePicture(current);
-    if (current.touched && !current.excused)
-      halt(current.home, current.code, true);
-    current.release();
-  }
-  if (!alone) halt(home, code, false);
+  const name = nameOf({ home, code });
+  // The message can be on screen twice.
+  if (state.running.some((it) => nameOf(it) === name)) return;
   const own: Run = {
+    key: ++last,
     home,
     code,
     touched: !alone,
+    seen: performance.now(),
     excused: false,
     kept: false,
     picture: { w: 0, h: 0 },
     cancelled: false,
     changes: 0,
     grown: Number.NEGATIVE_INFINITY,
-    look,
+    look: colors,
     views: [],
     release: () => {},
   };
-  current = own;
+  runs.set(own.key, own);
+  clock ??= setInterval(look, LOOK_EVERY);
   const first = heightOf(code) ?? HEIGHT.first;
   update({
     refusal: state.refusal,
-    running: {
-      home,
-      code,
-      ready: false,
-      height: first,
-      away: false,
-      stuck: false,
-      alone,
-    },
+    running: [
+      ...state.running,
+      {
+        key: own.key,
+        home,
+        code,
+        started: false,
+        ready: false,
+        height: first,
+        away: false,
+        stuck: false,
+        alone,
+      },
+    ],
+    notes: state.notes.filter((it) => nameOf(it) !== name),
   });
-  const ended = (text?: string, why = state.refusal) => {
-    if (current !== own) return;
-    current = undefined;
-    clearTimeout(own.grow);
-    own.release();
-    if (!own.excused) halt(home, code, true);
-    const canvas = own.front?.canvas;
-    if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
-    update({ refusal: why, ...(text && { note: { home, code, text } }) });
-  };
+  const over = () => !runs.has(own.key);
   const hear = (event: AppEvent) => {
-    if (current !== own) return;
-    if (event.kind === "ended") {
-      ended(ENDED[event.why]);
-      return;
-    }
-    if (event.kind === "frame" || event.kind === "here")
-      own.picture = { w: event.w, h: event.h };
-    if (event.kind === "height") grow(own, event.height);
-    else if (event.kind === "stuck") change({ stuck: event.stuck });
-    else if (event.kind === "away") change({ away: true, stuck: false });
+    // Late words of an app that has ended concern nobody.
+    if (over()) return;
+    if (event.kind === "made") {
+      own.id = event.id;
+      if (own.cancelled) void stopApp(event.id);
+    } else if (event.kind === "ended") finish(own, ENDED[event.why]);
+    else if (event.kind === "height") grow(own, event.height);
+    else if (event.kind === "stuck") change(own, { stuck: event.stuck });
+    else if (event.kind === "away") change(own, { away: true, stuck: false });
     else if (event.kind === "here") {
-      change({ away: false });
+      own.picture = { w: event.w, h: event.h };
+      own.seen = performance.now();
+      change(own, { away: false });
       if (event.height) grow(own, event.height);
     } else {
+      if (event.kind === "frame") own.picture = { w: event.w, h: event.h };
       own.front?.hear(event);
       if (event.kind === "frame")
         for (const view of own.views) if (view !== own.front) view.copy(event);
@@ -247,7 +343,22 @@ export async function run(
   };
   const context = hostContext(node);
   try {
-    own.release = follow(leaveRunning);
+    own.release = follow(() => leave(own));
+    const end = await room(own);
+    if (over()) return;
+    if (own.cancelled) {
+      finish(own);
+      return;
+    }
+    if (typeof end === "string") {
+      // That is no fault of the app's, so it may still start by itself.
+      own.excused = true;
+      finish(own, alone ? undefined : NO_ROOM[end]);
+      return;
+    }
+    await Promise.all(end.map(makeWay));
+    if (over()) return;
+    if (!alone) halt(home, code, false);
     const id = await invoke<number>("mini_app_run", {
       html: miniAppDocument(code, context),
       context,
@@ -259,18 +370,19 @@ export async function run(
       },
       onEvent: listen(hear),
     });
-    if (current !== own) return;
+    if (over()) return;
     own.id = id;
     own.send = lineSender(id);
-    change({ id });
+    own.seen = performance.now();
+    change(own, { started: true });
     // A page that never says its height is shown as it is.
-    setTimeout(() => current === own && change({ ready: true }), ASK_WITHIN);
-    if (own.cancelled) stopApp(id);
+    setTimeout(() => change(own, { ready: true }), ASK_WITHIN);
+    if (own.cancelled) void stopApp(id);
   } catch {
-    if (current !== own) return;
+    if (over()) return;
     // Something may have changed since the first look. Then there's no Run.
-    const why = await refusal();
-    ended(own.cancelled ? undefined : "It couldn't start.", why);
+    const why = own.cancelled ? state.refusal : await refusal();
+    finish(own, own.cancelled ? undefined : "It couldn't start.", why);
   }
 }
 
@@ -278,7 +390,7 @@ export async function run(
 function grow(own: Run, wanted: number) {
   const height = Math.min(HEIGHT.most, Math.max(HEIGHT.least, wanted));
   clearTimeout(own.grow);
-  if (state.running?.height === height && own.grown > 0) return;
+  if (shownOf(own)?.height === height && own.grown > 0) return;
   const pause = Math.min(
     GROW.most,
     GROW.every * 2 ** Math.max(0, own.changes - GROW.freely),
@@ -286,7 +398,7 @@ function grow(own: Run, wanted: number) {
   const since = performance.now() - own.grown;
   if (since > 2 * pause) own.changes = 0;
   let wait = pause - since;
-  if (own.grown < 0 && state.running?.height !== height)
+  if (own.grown < 0 && shownOf(own)?.height !== height)
     wait = heightOf(own.code) ? SETTLES.known : own.touched ? 0 : SETTLES.alone;
   const set = () => {
     // Nobody asked for this one, so it may not push what is being read.
@@ -296,9 +408,9 @@ function grow(own: Run, wanted: number) {
     }
     own.grown = performance.now();
     own.changes++;
-    if (current !== own) return;
+    if (!runs.has(own.key)) return;
     keepHeight(own.code, height);
-    change({ height });
+    change(own, { height });
   };
   if (wait > 0) own.grow = setTimeout(set, wait);
   else set();
@@ -310,21 +422,24 @@ const USED = /^(button \d+ 1|key \d+ 1|text |paste )/;
 /** Lines that only a view the reader sees or uses says. */
 const HERE = /^(show$|move |focus)/;
 
-/** Shows the running app in `view`, until the returned release. A message can
+/** Shows running app `key` in a view, until the returned release. A message can
  * be drawn more than once: in the list and in its thread, or twice for a moment
  * while the list moves. One view speaks for the app at a time, and it is always
  * one the reader can see, if there is any. */
-export function attach(make: (send: (line: string) => void) => AppView) {
-  const own = current;
-  if (!own?.send) return () => {};
-  const { send, views } = own;
+export function attach(key: number, make: MakeView) {
+  const own = runs.get(key);
+  if (!own?.send || own.id === undefined) return () => {};
+  const { id, send, views } = own;
   const lead = (view: AppView) => {
     own.front = view;
     view.resume(own.picture.w, own.picture.h);
   };
   const next = () => views.find((view) => view.visible());
-  const view: AppView = make((line) => {
-    own.touched ||= USED.test(line);
+  const view: AppView = make(id, (line) => {
+    if (USED.test(line)) {
+      own.touched = true;
+      own.seen = performance.now();
+    }
     if (own.front !== view) {
       if (!HERE.test(line)) return;
       lead(view);
@@ -351,64 +466,72 @@ export function attach(make: (send: (line: string) => void) => AppView) {
 }
 
 /** Until its picture has the height it asked for, the cover stays. */
-export function painted(height: number) {
-  const { running } = state;
-  if (
-    (current?.grown ?? 0) > 0 &&
-    running?.ready === false &&
-    height === running.height
-  )
-    change({ ready: true });
+export function painted(key: number, height: number) {
+  const own = runs.get(key);
+  const shown = own && shownOf(own);
+  if (shown && own.grown > 0 && !shown.ready && height === shown.height)
+    change(own, { ready: true });
+}
+
+function end(own: Run) {
+  takePicture(own);
+  own.cancelled = true;
+  // One without an id yet ends as soon as it has one.
+  if (own.id !== undefined) void stopApp(own.id);
 }
 
 /** The reader's Stop. Also ends one that is still starting. */
-export function stopRunning() {
-  if (!current) return;
-  takePicture(current);
-  current.cancelled = true;
-  stopApp(current.id ?? null);
+export function stopRunning(key: number) {
+  const own = runs.get(key);
+  if (own) end(own);
 }
 
 /** Ends it because its place in Buzz is gone, which says nothing against
  * starting it by itself another time. */
-export function leaveRunning() {
-  if (current) current.excused = true;
-  stopRunning();
+function leave(own: Run) {
+  own.excused = true;
+  end(own);
+}
+export function leaveAll() {
+  for (const own of [...runs.values()]) leave(own);
 }
 
 /** Tells the app of Buzz's look at `node`, where its message is, if it changed. */
-export function changeLook(node: HTMLElement, look: string) {
-  if (current?.id === undefined || current.look === look) return;
-  const { id } = current;
-  current.look = look;
+export function changeLook(key: number, node: HTMLElement, look: string) {
+  const own = runs.get(key);
+  if (!own?.send || own.look === look) return;
+  own.look = look;
   const context = hostContext(node);
   void invoke("mini_app_look", {
-    id,
+    id: own.id,
     context,
     dark: context.theme === "dark",
   }).catch(() => {});
 }
 
-/** Moves the running app to its own window, as large as it is now. */
+/** Moves a running app to its own window, as large as it is now. */
 export async function openWindow(
+  key: number,
   node: HTMLElement,
   who: { from: string; picture: string | null },
 ) {
-  const { running } = state;
-  if (running?.id === undefined || !current) return;
-  current.touched = true;
+  const own = runs.get(key);
+  const shown = own && shownOf(own);
+  if (!shown?.started) return;
+  own.touched = true;
   const view: WindowView = {
     ...who,
-    title: pageTitle(running.code),
-    code: running.code,
+    title: pageTitle(own.code),
+    code: own.code,
     w: Math.max(320, Math.round(node.clientWidth)),
-    h: running.height + WINDOW_BAR,
+    h: shown.height + WINDOW_BAR,
   };
-  await invoke("mini_app_float", { id: running.id, view }).catch(() => {});
+  await invoke("mini_app_float", { id: own.id, view }).catch(() => {});
 }
 /** The bar's height in `Window.module.css`. */
 const WINDOW_BAR = 45;
 
-export function bringBack() {
-  if (current?.id !== undefined) putBack(current.id);
+export function bringBack(key: number) {
+  const id = runs.get(key)?.id;
+  if (id !== undefined) putBack(id);
 }

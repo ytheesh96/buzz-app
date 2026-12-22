@@ -1,8 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-/** What Buzz's native side says of the running app (`linux/inline.rs`, which
+/** What Buzz's native side says of one running app (`linux/inline.rs`, which
  * has checked it). The app's own words are only in `copied`. */
 export type AppEvent =
+  | { kind: "made"; id: number }
   | {
       kind: "frame";
       w: number;
@@ -35,9 +36,12 @@ export type WindowView = Readonly<{
 }>;
 
 declare global {
-  /** From the helper that WebKit loads into this page (`linux/frames.c`). */
+  /** From the helper that WebKit loads into this page (`linux/frames.c`):
+   * a part of app `id`'s picture, and letting go of its memory. */
+  var buzzFrameFree: ((id: number) => void) | undefined;
   var buzzFrameCopy:
     | ((
+        id: number,
         into: ArrayBufferLike,
         across: number,
         x: number,
@@ -73,7 +77,7 @@ export function lineSender(id: number) {
 export const listen = (hear: (event: AppEvent) => void) =>
   new Channel<AppEvent>(hear);
 export const stopApp = (id: number | null) =>
-  void invoke("mini_app_stop", { id }).catch(() => {});
+  invoke("mini_app_stop", { id }).catch(() => {});
 export const putBack = (id: number) =>
   void invoke("mini_app_put_back", { id }).catch(() => {});
 

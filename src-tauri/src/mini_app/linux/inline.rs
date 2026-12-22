@@ -78,6 +78,10 @@ pub enum Event {
         stuck: bool,
     },
     // The rest is Buzz's own.
+    /// The app's id, before its box is there.
+    Made {
+        id: u32,
+    },
     /// The app is shown in Buzz's other window now.
     Away,
     /// It is shown here, with the size of the picture in memory and the height
@@ -186,6 +190,11 @@ impl Inline {
                 return;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn waiting(&self) -> Vec<String> {
+        lock(&self.state).waiting.iter().cloned().collect()
     }
 
     /// Also what Stop calls first, so that nothing more is heard of the app.

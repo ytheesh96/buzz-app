@@ -5,7 +5,7 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useKeyboardFocusVisibility } from "../../shared/design-system/useKeyboardFocusVisibility";
-import { AppPlace } from "./AppPlace";
+import { AppPlace, type MakeView } from "./AppPlace";
 import styles from "./AppWindow.module.css";
 import {
   ENDED,
@@ -53,9 +53,9 @@ export function AppWindow() {
   }, []);
   const id = shown?.id;
   const attach = useCallback(
-    (make: (send: (line: string) => void) => AppView) => {
+    (make: MakeView) => {
       if (id === undefined) return;
-      const own = make(lineSender(id));
+      const own = make(id, lineSender(id));
       view.current = own;
       own.resume(picture.current.w, picture.current.h);
       return () => {
@@ -102,7 +102,7 @@ export function AppWindow() {
             aria-label={ended ? "Close" : "Stop and close"}
             title={ended ? "Close" : "Stop and close"}
             icon={<XIcon size={16} />}
-            onClick={() => stopApp(id ?? null)}
+            onClick={() => void stopApp(id ?? null)}
           />
         </div>
       </header>

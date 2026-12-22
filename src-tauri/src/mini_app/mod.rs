@@ -1,4 +1,5 @@
-//! Runs one untrusted HTML page from a chat message, sealed off from Buzz.
+//! Runs untrusted HTML pages from chat messages, each sealed off from Buzz and
+//! from the others.
 //!
 //! The page gets its own processes, inside a sandbox that Buzz sets up and
 //! checks before the page goes in. It is not a Tauri webview, so it has no
@@ -18,8 +19,9 @@ mod linux;
 
 use tauri::{ipc::Channel, WebviewWindow};
 
-/// The label of the window a reader can move an app to.
-const WINDOW: &str = "mini-app";
+/// The window a reader can move an app to has this and the app's number as its
+/// label. It may speak for that app alone.
+const WINDOW: &str = "mini-app-";
 /// A relay's usual message limit; a longer page can't have come from one.
 const MAX_BYTES: usize = 64 * 1024;
 /// Room for what the plugin puts around the page.
@@ -46,11 +48,33 @@ pub(crate) struct View {
     h: u32,
 }
 
-fn require(window: &WebviewWindow, labels: &[&str]) -> Result<(), String> {
-    if labels.contains(&window.label()) {
+const ELSEWHERE: &str = "Mini apps can't be used from this window";
+
+fn require_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
         Ok(())
     } else {
-        Err("Mini apps can't be used from this window".into())
+        Err(ELSEWHERE.into())
+    }
+}
+
+/// The app whose window `label` is, or nothing for Buzz's main window.
+fn app_of(label: &str) -> Result<Option<u32>, String> {
+    let id = label
+        .strip_prefix(WINDOW)
+        .and_then(|id| id.parse::<u32>().ok());
+    if id.is_some() || label == "main" {
+        Ok(id)
+    } else {
+        Err(ELSEWHERE.into())
+    }
+}
+
+/// Buzz's main window, or the window of app `id`.
+fn require(window: &WebviewWindow, id: u32) -> Result<(), String> {
+    match app_of(window.label())? {
+        Some(own) if own != id => Err(ELSEWHERE.into()),
+        _ => Ok(()),
     }
 }
 
@@ -69,29 +93,21 @@ pub(crate) async fn mini_app_available() -> Option<&'static str> {
     Some("system")
 }
 
-/// An app may start by itself only with this much memory to spare: more than
-/// the most that a box may take.
-#[cfg(target_os = "linux")]
-const SPARE_KB: u64 = 1024 * 1024;
-
-/// Whether this computer has memory to spare for an app nobody pressed Run for.
+/// Whether this computer has memory to spare for one more app, once those in
+/// `without` have ended.
 #[tauri::command]
-pub(crate) async fn mini_app_room() -> bool {
+pub(crate) async fn mini_app_room(without: Vec<u32>) -> bool {
     #[cfg(target_os = "linux")]
-    return std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|found| {
-            let line = found
-                .lines()
-                .find_map(|l| l.strip_prefix("MemAvailable:"))?;
-            line.trim().trim_end_matches(" kB").parse::<u64>().ok()
-        })
-        .is_some_and(|free| free >= SPARE_KB);
+    return linux::room(&without);
     #[cfg(not(target_os = "linux"))]
-    false
+    {
+        let _ = without;
+        false
+    }
 }
 
-/// Runs `html` and returns its id. `on_event` hears all there is to know of it.
+/// Runs `html` and returns its id, which `on_event` hears first of all, and then
+/// all there is to know of the app.
 #[tauri::command]
 pub(crate) async fn mini_app_run(
     window: WebviewWindow,
@@ -101,7 +117,7 @@ pub(crate) async fn mini_app_run(
     size: Size,
     on_event: Channel<Event>,
 ) -> Result<u32, String> {
-    require(&window, &["main"])?;
+    require_main(&window)?;
     if html.len() > MAX_DOCUMENT_BYTES {
         return Err("This mini app is too large to run".into());
     }
@@ -122,10 +138,11 @@ pub(crate) async fn mini_app_run(
     }
 }
 
-/// Without an id, ends whichever runs, or is still starting.
+/// Also ends one that is still starting. An app's window ends its own app,
+/// whatever `id` says, and may not know it yet.
 #[tauri::command]
 pub(crate) async fn mini_app_stop(window: WebviewWindow, id: Option<u32>) -> Result<(), String> {
-    require(&window, &["main", WINDOW])?;
+    let id = app_of(window.label())?.or(id).ok_or(ELSEWHERE)?;
     #[cfg(target_os = "linux")]
     linux::place::stop(window.label(), id);
     #[cfg(not(target_os = "linux"))]
@@ -140,7 +157,7 @@ pub(crate) async fn mini_app_order(
     id: u32,
     lines: Vec<String>,
 ) -> Result<(), String> {
-    require(&window, &["main", WINDOW])?;
+    require(&window, id)?;
     #[cfg(target_os = "linux")]
     linux::place::order(window.label(), id, &lines);
     #[cfg(not(target_os = "linux"))]
@@ -155,7 +172,7 @@ pub(crate) async fn mini_app_look(
     context: serde_json::Value,
     dark: bool,
 ) -> Result<(), String> {
-    require(&window, &["main"])?;
+    require_main(&window)?;
     #[cfg(target_os = "linux")]
     linux::place::look(id, &context, dark);
     #[cfg(not(target_os = "linux"))]
@@ -163,14 +180,14 @@ pub(crate) async fn mini_app_look(
     Ok(())
 }
 
-/// Moves the running app to a window of its own.
+/// Moves a running app to a window of its own.
 #[tauri::command]
 pub(crate) async fn mini_app_float(
     window: WebviewWindow,
     id: u32,
     view: View,
 ) -> Result<(), String> {
-    require(&window, &["main"])?;
+    require_main(&window)?;
     #[cfg(target_os = "linux")]
     return linux::place::float(&window, id, view);
     #[cfg(not(target_os = "linux"))]
@@ -186,12 +203,12 @@ pub(crate) async fn mini_app_show(
     window: WebviewWindow,
     on_event: Channel<Event>,
 ) -> Result<(u32, View), String> {
-    require(&window, &[WINDOW])?;
+    let id = app_of(window.label())?.ok_or(ELSEWHERE)?;
     #[cfg(target_os = "linux")]
-    let shown = linux::place::show(on_event);
+    let shown = linux::place::show(id, on_event);
     #[cfg(not(target_os = "linux"))]
     let shown = {
-        let _ = on_event;
+        let _ = (id, on_event);
         None
     };
     shown.ok_or_else(|| "The mini app has ended".into())
@@ -200,7 +217,7 @@ pub(crate) async fn mini_app_show(
 /// And back to its message.
 #[tauri::command]
 pub(crate) async fn mini_app_put_back(window: WebviewWindow, id: u32) -> Result<(), String> {
-    require(&window, &["main", WINDOW])?;
+    require(&window, id)?;
     #[cfg(target_os = "linux")]
     linux::place::put_back(id);
     #[cfg(not(target_os = "linux"))]
@@ -224,9 +241,29 @@ pub(crate) fn install(app: &tauri::App) {
     let _ = app;
 }
 
-/// Buzz's page reloaded or Buzz is closing, so nothing can stop the app any
+/// Buzz's page reloaded or Buzz is closing, so nothing can stop the apps any
 /// more.
 pub(crate) fn stop_all() {
     #[cfg(target_os = "linux")]
     linux::place::stop_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_speaks_only_for_its_own_app() {
+        assert_eq!(app_of("main"), Ok(None));
+        assert_eq!(app_of("mini-app-7"), Ok(Some(7)));
+        for other in [
+            "huddle",
+            "mini-app",
+            "mini-app-",
+            "mini-app-x",
+            "mini-app--1",
+        ] {
+            assert!(app_of(other).is_err(), "{other}");
+        }
+    }
 }

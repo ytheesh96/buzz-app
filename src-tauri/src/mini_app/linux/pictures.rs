@@ -1,7 +1,8 @@
 //! The memory a mini app is drawn in, and the way from there to Buzz's page.
 //!
-//! Buzz makes the memory and seals its size. The box draws in it, and a helper
-//! that WebKit loads into the processes of Buzz's pages (`frames.c`) reads it.
+//! Buzz makes the memory and seals its size, for each app anew. The app's box
+//! draws in it and has no other. A helper that WebKit loads into the processes
+//! of Buzz's pages (`frames.c`) finds it by the app's number and reads it.
 
 use std::ffi::{c_uint, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -14,13 +15,15 @@ use gtk::glib::{self, gobject_ffi, translate::IntoGlib, translate::ToGlibPtr, va
 pub const SIDE: i32 = 1600;
 pub const ROOM: usize = (SIDE * SIDE * 4) as usize;
 
-/// One is enough: Buzz runs one app at a time.
+/// What one app is drawn in, for as long as its box runs.
 pub struct Frames(OwnedFd);
 
 impl Frames {
-    pub fn new() -> std::io::Result<Self> {
+    /// `id` is in its name, where the helper looks for it.
+    pub fn new(id: u32) -> std::io::Result<Self> {
+        let name = CString::new(format!("mini-app-{id}"))?;
         let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
-        let make = |flags| unsafe { libc::memfd_create(c"mini-app".as_ptr(), flags) };
+        let make = |flags| unsafe { libc::memfd_create(name.as_ptr(), flags) };
         // Linux before 6.3 doesn't know the last flag.
         let fd = match make(flags | libc::MFD_NOEXEC_SEAL) {
             -1 => make(flags),
@@ -42,26 +45,27 @@ impl Frames {
     pub fn fd(&self) -> i32 {
         self.0.as_raw_fd()
     }
+}
 
-    /// Nothing of the app before is left for the next one, or for the reader.
-    pub fn clear(&self) {
+impl Drop for Frames {
+    /// A page of Buzz's may still have it mapped. This gives the memory back
+    /// all the same.
+    fn drop(&mut self) {
         let how = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
         unsafe { libc::fallocate(self.fd(), how, 0, ROOM as i64) };
     }
 }
 
-static FRAMES: OnceLock<Frames> = OnceLock::new();
-
-pub fn frames() -> Option<&'static Frames> {
-    FRAMES.get()
-}
-
 struct Helper {
     folder: CString,
-    /// Where the memory is, and the pages that may have it.
+    /// Where Buzz's open files are, and the pages that may read a picture.
     told: (String, String),
 }
 static HELPER: OnceLock<Helper> = OnceLock::new();
+
+pub fn installed() -> bool {
+    HELPER.get().is_some()
+}
 
 /// Before Buzz's first page. `folder` holds nothing but the helper, and only
 /// main frames under `origin` get its function. Without it there is no Run.
@@ -69,13 +73,11 @@ pub fn install(folder: &Path, origin: &str) -> Result<(), String> {
     if !folder.join("libbuzz-frames.so").is_file() {
         return Err("The picture helper isn't there".into());
     }
-    let frames = Frames::new().map_err(|error| error.to_string())?;
-    let path = format!("/proc/{}/fd/{}", std::process::id(), frames.fd());
+    let files = format!("/proc/{}/fd", std::process::id());
     let folder = CString::new(folder.as_os_str().as_encoded_bytes()).map_err(|_| "Bad folder")?;
-    let _ = FRAMES.set(frames);
     let _ = HELPER.set(Helper {
         folder,
-        told: (path, origin.into()),
+        told: (files, origin.into()),
     });
     // WebKit asks for its helpers as a page's process starts. Tauri offers no
     // way to answer for a window that comes from its configuration file.
@@ -110,4 +112,46 @@ unsafe extern "C" fn offer(
         );
     }
     true.into_glib()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::FileExt;
+
+    /// As the helper looks for it.
+    fn found(id: u32) -> Option<std::fs::File> {
+        let name = format!("/memfd:mini-app-{id} (deleted)");
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|path| std::fs::read_link(path).is_ok_and(|to| to == Path::new(&name)))
+            .and_then(|path| std::fs::File::open(path).ok())
+    }
+
+    #[test]
+    fn each_app_has_its_own_memory_until_it_ends() {
+        let one = Frames::new(u32::MAX).unwrap();
+        let two = Frames::new(u32::MAX - 1).unwrap();
+        let write = |frames: &Frames, byte: u8| {
+            let file = std::fs::File::from(frames.0.try_clone().unwrap());
+            file.write_all_at(&[byte; 8], 0).unwrap();
+            assert!(file.set_len(1).is_err());
+        };
+        write(&one, 1);
+        write(&two, 2);
+        let read = |file: &std::fs::File| {
+            let mut bytes = [9; 8];
+            file.read_exact_at(&mut bytes, 0).unwrap();
+            bytes
+        };
+        let (first, second) = (found(u32::MAX).unwrap(), found(u32::MAX - 1).unwrap());
+        assert_eq!((read(&first), read(&second)), ([1; 8], [2; 8]));
+        drop(one);
+        // A page that still has it sees nothing of the app. Nor is it found by
+        // a second look, once that page lets go.
+        assert_eq!((read(&first), read(&second)), ([0; 8], [2; 8]));
+        drop(first);
+        assert!(found(u32::MAX).is_none());
+    }
 }

@@ -1,25 +1,22 @@
-import { invoke } from "@tauri-apps/api/core";
-import { holder } from "./runner";
+import { type Full, MOMENT, room, starting } from "./runner";
 import { sight } from "./sight";
 
-/** So long must an app be in view, and the one it replaces out of it. */
-const MOMENT = 600;
 const EVERY = 200;
 /** Farther than this between two looks is scrolling past. */
 const FAST = 100;
-const ASK_MEMORY_AGAIN = 5000;
+/** Low memory rarely passes as fast as a reader scrolls. */
+const ASK_AGAIN = { full: 200, memory: 5000 };
 
 /** Why the next app can't start by itself now, or `soon`. */
-export type Turn = "soon" | "seen" | "used" | "memory";
+export type Turn = "soon" | Full;
 
 type Waiting = { node: HTMLElement; start(): void; top: number; since: number };
 const waiting = new Set<Waiting>();
 const listeners = new Set<() => void>();
 let turn: Turn = "soon";
 let clock: ReturnType<typeof setInterval> | undefined;
-/** When there was last no room for another. */
-let full = Number.NEGATIVE_INFINITY;
-let lowUntil = Number.NEGATIVE_INFINITY;
+/** There was no room, so it needn't be asked again before this. */
+let until = Number.NEGATIVE_INFINITY;
 let asking = false;
 
 export const snapshot = () => turn;
@@ -66,22 +63,21 @@ function look() {
     // Of several, the newest: the lowest one.
     if (now - app.since >= MOMENT && !(next && next.top > top)) next = app;
   }
-  const held = holder();
-  if (held) full = now;
-  say(held ?? (now < lowUntil ? "memory" : "soon"));
-  if (!next || turn !== "soon" || now - full < MOMENT || asking) return;
-  void begin(next);
+  // One at a time: each start keeps a core busy for a moment.
+  if (next && now >= until && !asking && !starting()) void begin(next);
 }
 
 async function begin(app: Waiting) {
   asking = true;
-  const room = await invoke<boolean>("mini_app_room").catch(() => false);
+  const found = await room();
   asking = false;
-  if (!room) {
-    lowUntil = performance.now() + ASK_MEMORY_AGAIN;
-    say("memory");
-  } else if (waiting.has(app) && !holder()) {
-    waiting.delete(app);
-    app.start();
+  if (typeof found === "string") {
+    until = performance.now() + ASK_AGAIN[found];
+    say(found);
+    return;
   }
+  say("soon");
+  if (!waiting.delete(app)) return;
+  // It asks again, and ends the apps that have to make room.
+  app.start();
 }

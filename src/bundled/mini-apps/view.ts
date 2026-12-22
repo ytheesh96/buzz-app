@@ -29,7 +29,7 @@ if (typeof window !== "undefined")
     true,
   );
 
-/** The running app's picture in `place`, and the reader's hands on it. All of
+/** App `id`'s picture in `place`, and the reader's hands on it. All of
  * this is Buzz's; the app's page runs in the box and sees only `send`'s lines. */
 export class AppView {
   readonly canvas = document.createElement("canvas");
@@ -64,6 +64,7 @@ export class AppView {
   private shown = true;
 
   constructor(
+    private readonly id: number,
     private readonly place: HTMLElement,
     private readonly send: (line: string) => void,
     label: string,
@@ -240,7 +241,7 @@ export class AppView {
     if (this.image?.width !== dw || this.image.height !== dh)
       this.image = new ImageData(dw, dh);
     const { buffer } = this.image.data;
-    if (!globalThis.buzzFrameCopy?.(buffer, w, x, y, dw, dh)) return;
+    if (!globalThis.buzzFrameCopy?.(this.id, buffer, w, x, y, dw, dh)) return;
     this.context?.putImageData(this.image, x, y);
     this.painted(Number.parseFloat(canvas.style.height));
   }

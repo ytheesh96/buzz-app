@@ -55,14 +55,21 @@ const LIMITS: [(&str, &str, &str); 4] = [
     ("CPUQuota=100%", "cpu.max", "100000 100000"),
 ];
 
+/// At once. It bounds what they use together.
+const MOST: usize = 3;
+/// Megabytes that no app may count on, so that the computer stays usable.
+const SPARE: u64 = 256;
+/// Megabytes that one box may take, as in `LIMITS`.
+const BOX_AT_MOST: u64 = 768;
+
 struct Running {
     id: u32,
     inline: Arc<Inline>,
-    sandbox: Arc<Sandbox>,
+    /// Not there yet while its box starts.
+    sandbox: Option<Arc<Sandbox>>,
 }
 
-/// One at a time bounds what they use.
-static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
 
 struct Sandbox {
     child: Mutex<Child>,
@@ -87,6 +94,14 @@ impl Sandbox {
                 std::fs::read_to_string(group.join(file)).is_ok_and(|found| found.trim() == *value)
             })
         })
+    }
+
+    /// Megabytes it holds, without what Linux can drop at any time.
+    fn holds(&self) -> u64 {
+        self.group()
+            .and_then(|group| std::fs::read_to_string(group.join("memory.stat")).ok())
+            .and_then(|found| number(&found, "anon "))
+            .map_or(0, |bytes| bytes >> 20)
     }
 
     fn ran_out_of_memory(&self) -> bool {
@@ -114,6 +129,43 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The number after `name` in one of the kernel's lists.
+fn number(list: &str, name: &str) -> Option<u64> {
+    let line = list.lines().find_map(|line| line.strip_prefix(name))?;
+    line.trim().trim_end_matches(" kB").parse().ok()
+}
+
+/// Whether this computer has the memory for one more app once the apps in
+/// `without` have ended.
+pub fn room(without: &[u32]) -> bool {
+    let Some(free) = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|found| number(&found, "MemAvailable:"))
+    else {
+        return false;
+    };
+    let (mut stay, mut go) = (Vec::new(), 0);
+    for running in lock(&RUNNING).iter() {
+        let holds = running
+            .sandbox
+            .as_ref()
+            .map_or(0, |sandbox| sandbox.holds());
+        if without.contains(&running.id) {
+            go += holds;
+        } else {
+            stay.push(holds);
+        }
+    }
+    enough((free >> 10) + go, &stay)
+}
+
+/// Every app may still grow to its limit, so that much has to be free: for the
+/// new one, and for each that stays what it doesn't hold yet. In megabytes.
+fn enough(free: u64, stay: &[u64]) -> bool {
+    let grow = |holds: &u64| BOX_AT_MOST.saturating_sub(*holds);
+    free >= SPARE + BOX_AT_MOST + stay.iter().map(grow).sum::<u64>()
+}
+
 /// Why a sealed page can't run here, found by starting a box with nothing in
 /// it. Blocks: call it off the main thread.
 pub fn available() -> Result<(), String> {
@@ -134,8 +186,9 @@ fn app(size: inline::Size) -> Option<App> {
     Some(App { id, inline })
 }
 
-/// Runs `html`, ending the app before it. `context` is the MCP Apps host
-/// context. `ended` runs once if this succeeds, however the app ends.
+/// Runs `html` beside the others, if there aren't `MOST` yet. `context` is the
+/// MCP Apps host context. `ended` runs once if this succeeds, however the app
+/// ends.
 fn run(
     app: App,
     html: &str,
@@ -144,35 +197,65 @@ fn run(
     tell: impl Fn(inline::Event) + Send + 'static,
     ended: impl Fn(&'static str) + Send + 'static,
 ) -> Result<(), String> {
-    stop(None);
-    if let Some(frames) = pictures::frames() {
-        frames.clear();
-    }
+    let id = app.id;
+    add(&app)?;
     let [w, h, scale] = app.inline.size();
     let look = serde_json::json!([context, dark, w, h, scale]);
-    start(Some((app, html)), look, tell, ended)
+    start(Some((app, html)), look, tell, ended).inspect_err(|_| drop(take(id)))
+}
+
+fn add(app: &App) -> Result<(), String> {
+    let mut running = lock(&RUNNING);
+    if running.len() >= MOST {
+        return Err("As many mini apps run as can".into());
+    }
+    running.push(Running {
+        id: app.id,
+        inline: app.inline.clone(),
+        sandbox: None,
+    });
+    Ok(())
 }
 
 /// Lines for app `id` from the page that shows it. Never waits.
 fn order(id: u32, lines: &[String]) {
     let running = lock(&RUNNING);
-    if let Some(running) = running.as_ref().filter(|running| running.id == id) {
+    if let Some(running) = running.iter().find(|running| running.id == id) {
         for line in lines {
             running.inline.order(line);
         }
     }
 }
 
-/// Ends app `id`, or whichever runs or is starting. Never waits.
-pub fn stop(id: Option<u32>) {
+/// Ends app `id`, also while it is starting. Never waits.
+fn stop(id: u32) {
     if let Some(running) = take(id) {
         running.inline.end();
-        running.sandbox.kill();
+        // Without one, `start` finds the app gone and ends the box it made.
+        if let Some(sandbox) = running.sandbox {
+            sandbox.kill();
+        }
     }
 }
 
-fn take(id: Option<u32>) -> Option<Running> {
-    lock(&RUNNING).take_if(|running| id.is_none_or(|id| id == running.id))
+fn stop_all() {
+    let all: Vec<u32> = lock(&RUNNING).iter().map(|running| running.id).collect();
+    for id in all {
+        stop(id);
+    }
+}
+
+fn take(id: u32) -> Option<Running> {
+    let mut running = lock(&RUNNING);
+    let at = running.iter().position(|running| running.id == id)?;
+    Some(running.remove(at))
+}
+
+/// Whether app `id` is still wanted, now that it has a box.
+fn boxed(id: u32, sandbox: &Arc<Sandbox>) -> bool {
+    let mut running = lock(&RUNNING);
+    let own = running.iter_mut().find(|running| running.id == id);
+    own.map(|own| own.sandbox = Some(sandbox.clone())).is_some()
 }
 
 /// Runs a box on a thread of its own: the kernel ends the box with the thread
@@ -186,19 +269,19 @@ fn start(
     let app = app.map(|(app, html)| (app, format!("{}\n", serde_json::json!(html))));
     let (answer, answered) = mpsc::channel();
     std::thread::spawn(move || {
-        let (sandbox, mut input, mut output) = match launch() {
+        let id = app.as_ref().map_or(0, |(app, _)| app.id);
+        // Its own, and gone when this returns.
+        let launched = pictures::Frames::new(id)
+            .map_err(|error| error.to_string())
+            .and_then(|frames| Ok((launch(frames.fd())?, frames)));
+        let ((sandbox, mut input, mut output), frames) = match launched {
             Ok(launched) => launched,
             Err(why) => return drop(answer.send(Err(why))),
         };
-        if let Some((App { id, inline }, _)) = &app {
-            let running = Running {
-                id: *id,
-                inline: inline.clone(),
-                sandbox: sandbox.clone(),
-            };
-            if let Some(before) = lock(&RUNNING).replace(running) {
-                before.sandbox.kill();
-            }
+        if app.is_some() && !boxed(id, &sandbox) {
+            sandbox.kill();
+            let _ = lock(&sandbox.child).wait();
+            return drop(answer.send(Err(STOPPED.into())));
         }
         let (started, starting) = mpsc::channel::<()>();
         let late = sandbox.clone();
@@ -233,11 +316,12 @@ fn start(
             }
         }
         sandbox.kill();
-        // Gone already if `stop` or the next app ended this one.
-        if app.is_some_and(|(app, _)| take(Some(app.id)).is_none()) {
+        // Gone already if `stop` ended this one.
+        if take(id).is_none() {
             reason = STOPPED;
         }
         let _ = lock(&sandbox.child).wait();
+        drop(frames);
         ended(reason);
     });
     answered
@@ -251,8 +335,11 @@ type Launched = (
     BufReader<std::process::ChildStdout>,
 );
 
-fn launch() -> Result<Launched, String> {
-    let frames = pictures::frames().ok_or("No picture helper")?.fd();
+/// `frames` is the memory the box draws in, the one file it gets.
+fn launch(frames: i32) -> Result<Launched, String> {
+    if !pictures::installed() {
+        return Err("No picture helper".into());
+    }
     let failed = |error: std::io::Error| format!("Couldn't open the mini app: {error}");
     let unit = format!("buzz-mini-app-{}.scope", uuid::Uuid::new_v4().simple());
     let mut command = Command::new("/usr/bin/systemd-run");
@@ -412,5 +499,45 @@ mod tests {
         assert!(!sandbox.limited());
         sandbox.kill();
         assert!(!lock(&sandbox.child).wait().unwrap().success());
+    }
+
+    #[test]
+    fn three_run_and_each_is_reached_and_ended_alone() {
+        let new = || {
+            app(inline::Size {
+                w: 640,
+                h: 480,
+                scale: 1,
+            })
+            .unwrap()
+        };
+        let apps = [new(), new(), new(), new()];
+        for app in &apps[..3] {
+            add(app).unwrap();
+        }
+        assert!(add(&apps[3]).is_err());
+        order(apps[0].id, &["key 30 1 0".into()]);
+        let waiting = || apps.each_ref().map(|app| app.inline.waiting().len());
+        assert_eq!(waiting(), [1, 0, 0, 0]);
+        stop(apps[0].id);
+        assert!(take(apps[0].id).is_none());
+        // Its place is free, and nothing meant for it goes to the next one.
+        add(&apps[3]).unwrap();
+        order(apps[0].id, &["key 30 1 0".into()]);
+        assert_eq!(waiting(), [1, 0, 0, 0]);
+        order(apps[3].id, &["key 30 1 0".into()]);
+        assert_eq!(waiting(), [1, 0, 0, 1]);
+        for app in &apps[1..] {
+            assert!(take(app.id).is_some());
+        }
+    }
+
+    #[test]
+    fn another_app_needs_what_those_beside_it_may_still_take() {
+        // On its own as before: 1 GB. Then more, since small apps may grow.
+        assert!(enough(1024, &[]) && !enough(1023, &[]));
+        assert!(enough(1692, &[100]) && !enough(1691, &[100]));
+        assert!(enough(2360, &[100, 100]) && !enough(2359, &[100, 100]));
+        assert!(enough(1024, &[800]));
     }
 }

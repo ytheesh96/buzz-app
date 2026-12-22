@@ -129,7 +129,8 @@ function relayOf() {
 
 const boxes = new Map<number, (event: object) => void>();
 let last = 0;
-let spare = true;
+/** Megabytes to spare, and what the native side asks for each app. */
+let spare = 8000;
 const runs = () =>
   vi.mocked(invoke).mock.calls.filter(([name]) => name === "mini_app_run");
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -195,11 +196,15 @@ beforeEach(() => {
   heard = new Set();
   ready = true;
   held = true;
-  spare = true;
-  events = [...written([AGENT, AGENT, AGENT]), profile(AGENT, READER) as Event];
+  spare = 8000;
+  events = [...written(Array(6).fill(AGENT)), profile(AGENT, READER) as Event];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "mini_app_available") return null;
-    if (command === "mini_app_room") return spare;
+    if (command === "mini_app_room") {
+      const { without } = args as { without: number[] };
+      const stay = [...boxes.keys()].filter((id) => !without.includes(id));
+      return spare >= 1000 * (stay.length + 1);
+    }
     if (command === "mini_app_run") {
       const { onEvent } = args as {
         onEvent: { onmessage(event: object): void };
@@ -209,7 +214,9 @@ beforeEach(() => {
     }
     if (command === "mini_app_stop") {
       const { id } = args as { id: number };
-      boxes.get(id)?.({ kind: "ended", why: "stopped" });
+      const end = boxes.get(id);
+      boxes.delete(id);
+      end?.({ kind: "ended", why: "stopped" });
     }
     return undefined;
   });
@@ -295,61 +302,161 @@ it("starts an app whose top is scrolled out, without moving what follows", async
   const { snapshot } = await import("./runner");
   await act(async () => boxes.get(last)?.({ kind: "height", height: 500 }));
   await pass(2000);
-  expect(snapshot().running?.height).toBe(320);
+  expect(snapshot().running[0]?.height).toBe(320);
   move([100]);
   await pass(1000);
-  expect(snapshot().running?.height).toBe(500);
+  expect(snapshot().running[0]?.height).toBe(500);
   expect(button(0, "Stop")).toBeVisible();
 });
 
-it("ends only an unused app that is out of view, and starts it again", async () => {
-  const { move, button } = await chat([400, 800]);
-  await pass(1500);
-  await draw();
-  // Both in view: the first stays.
-  move([0, 400]);
+/** The titles of the apps that run, in the order they started. */
+const running = async () => {
+  const { snapshot } = await import("./runner");
+  return snapshot().running.map(({ home }) => home);
+};
+/** Lets `apps` start one after another, each until its first picture. */
+const settle = async (apps: number) => {
+  for (let app = 0; app < apps; app++) {
+    await pass(1000);
+    await draw();
+  }
+};
+const picture = (row: HTMLElement) => {
+  const canvas = row.querySelector<HTMLElement>("canvas:has(+ textarea)");
+  if (!canvas) throw new Error("no picture");
+  canvas.setPointerCapture = () => {};
+  return canvas;
+};
+const AWAY = -900;
+
+it("runs three at once, and a fourth waits while all are in view", async () => {
+  const { button } = await chat([0, 100, 200, 300]);
+  await settle(3);
   await pass(3000);
-  expect(runs()).toHaveLength(1);
-  expect(button(1, "Run")).toBeVisible();
-  move([-900, 400]);
-  await pass(2000);
-  expect(runs()).toHaveLength(2);
-  await draw();
-  move([400, 900]);
-  await pass(2000);
+  // The newest first.
+  expect(await running()).toEqual(["m3", "m2", "m1"]);
+  expect(button(0, "Run")).toBeVisible();
+  expect(button(1, "Stop")).toBeVisible();
+  // Pressing Run ends none of those in view either.
+  fireEvent.click(button(0, "Run") as HTMLElement);
+  await pass(100);
   expect(runs()).toHaveLength(3);
-  expect(runs()[2]?.[1]).toHaveProperty(
-    "html",
-    expect.stringContaining("App 0"),
-  );
+  expect(await running()).toHaveLength(3);
 });
 
-it("keeps an app that was used, or is in a window, and offers Run", async () => {
-  for (const use of ["click", "window"]) {
-    vi.resetModules();
-    localStorage.clear();
-    vi.mocked(invoke).mockClear();
-    const { move, button, at } = await chat([400, 1200]);
-    await pass(1500);
-    await draw();
-    if (use === "click") {
-      const canvas = at(0).querySelector<HTMLElement>("canvas:has(+ textarea)");
-      if (!canvas) throw new Error("no picture");
-      canvas.setPointerCapture = () => {};
-      fireEvent.pointerDown(canvas, { button: 0 });
-    } else {
-      fireEvent.click(button(0, "Open in a window") as HTMLElement);
-      await act(async () => boxes.get(last)?.({ kind: "away" }));
-    }
-    move([-900, 400]);
-    await pass(3000);
-    expect(runs()).toHaveLength(1);
-    // Run is still the reader's to press.
-    fireEvent.click(button(1, "Run") as HTMLElement);
-    await pass(0);
-    expect(runs()).toHaveLength(2);
-    cleanup();
-  }
+it("ends the app longest out of view, and starts it again", async () => {
+  const { move } = await chat([0, 100, 200, 1200, 1200]);
+  await settle(3);
+  // m1 leaves first, then m0. m2 stays.
+  move([0, AWAY, 200, 1200, 1200]);
+  await pass(400);
+  move([AWAY, AWAY, 200, 1200, 1200]);
+  await pass(1000);
+  move([AWAY, AWAY, 200, 300, 1200]);
+  await pass(1500);
+  expect(await running()).toEqual(["m2", "m0", "m3"]);
+  await draw();
+  move([AWAY, AWAY, 200, 300, 400]);
+  await pass(1500);
+  expect(await running()).toEqual(["m2", "m3", "m4"]);
+  await draw();
+  move([AWAY, 300, 200, AWAY, AWAY]);
+  await pass(1500);
+  expect(await running()).toEqual(["m2", "m4", "m1"]);
+});
+
+it("ends a used app last, and only after ten minutes out of view", async () => {
+  const { move, at, button } = await chat([0, 100, 200, 1200, 1200, 1200]);
+  await settle(3);
+  fireEvent.pointerDown(picture(at(0)), { button: 0 });
+  move([AWAY, 100, 200, 1200, 1200, 1200]);
+  await pass(5000);
+  move([AWAY, AWAY, 200, 300, 1200, 1200]);
+  await pass(2000);
+  // m1 made room, though m0 was longer out of view.
+  expect(await running()).toEqual(["m2", "m0", "m3"]);
+  await draw();
+  move([AWAY, AWAY, 200, 300, 400, 1200]);
+  await pass(60_000);
+  expect(await running()).toEqual(["m2", "m0", "m3"]);
+  expect(button(4, "Run")).toBeVisible();
+  await pass(10 * 60_000);
+  expect(await running()).toEqual(["m2", "m3", "m4"]);
+});
+
+it("never ends an app in a window", async () => {
+  const { move, button } = await chat([100, 1200, 1200, 1200, 1200]);
+  await pass(1500);
+  await draw();
+  const box = last;
+  fireEvent.click(button(0, "Open in a window") as HTMLElement);
+  await act(async () => boxes.get(box)?.({ kind: "away" }));
+  move([AWAY, 100, 200, 300, 400]);
+  await settle(3);
+  await pass(20 * 60_000);
+  expect(await running()).toContain("m0");
+  expect(await running()).toHaveLength(3);
+});
+
+it("keeps apps apart, in what they say, hear and draw, and as they end", async () => {
+  const copied: unknown[][] = [];
+  vi.stubGlobal("buzzFrameCopy", (...args: unknown[]) => {
+    copied.push(args);
+    return true;
+  });
+  const { move, button, at } = await chat([0, 100, 1200]);
+  await settle(2);
+  const [second, first] = [last - 1, last];
+  const say = (id: number, event: object) =>
+    act(async () => hearing.get(id)?.(event));
+  const hearing = new Map(boxes);
+  const frame = { kind: "frame", w: 640, h: 300, x: 0, y: 0, dw: 640, dh: 300 };
+  copied.length = 0;
+  await say(first, frame);
+  expect(new Set(copied.map(([id]) => id))).toEqual(new Set([first]));
+  // What the reader does goes to the app under the hand, and only there.
+  vi.mocked(invoke).mockClear();
+  fireEvent.pointerDown(picture(at(1)), { button: 0 });
+  await pass(0);
+  const pressed = vi
+    .mocked(invoke)
+    .mock.calls.filter(([name]) => name === "mini_app_order")
+    .map(([, args]) => args as { id: number; lines: string[] })
+    .filter(({ lines }) => lines.some((line) => line.startsWith("button")));
+  expect(pressed.map(({ id }) => id)).toEqual([second]);
+  // One crashes. The other goes on, and hears nothing of it.
+  await say(first, { kind: "ended", why: "crashed" });
+  boxes.delete(first);
+  expect(await running()).toEqual(["m1"]);
+  expect(button(1, "Stop")).toBeVisible();
+  // Another takes its place. What the first still says reaches nobody.
+  move([1200, 100, 200]);
+  await settle(1);
+  expect(await running()).toEqual(["m1", "m2"]);
+  copied.length = 0;
+  await say(first, frame);
+  await say(first, { kind: "height", height: 600 });
+  await say(first, { kind: "ended", why: "memory" });
+  expect(copied).toEqual([]);
+  const { snapshot } = await import("./runner");
+  expect(snapshot().running.map(({ height }) => height)).toEqual([300, 300]);
+  vi.stubGlobal("buzzFrameCopy", () => true);
+});
+
+it("runs fewer with less memory, and ends one out of view for the next", async () => {
+  spare = 2500;
+  const { move, button } = await chat([0, 100, 200]);
+  await settle(2);
+  await pass(6000);
+  expect(await running()).toEqual(["m2", "m1"]);
+  expect(button(0, "Run")).toBeVisible();
+  // Run says so too, and ends nothing.
+  fireEvent.click(button(0, "Run") as HTMLElement);
+  await pass(100);
+  expect(await running()).toEqual(["m2", "m1"]);
+  move([0, 100, 1200]);
+  await pass(6000);
+  expect(await running()).toEqual(["m1", "m0"]);
 });
 
 it("stays off after Stop, a closed window or a crash, also after a reload", async () => {
@@ -385,12 +492,12 @@ it("stays off after Stop, a closed window or a crash, also after a reload", asyn
 });
 
 it("offers Run when memory is low, and starts once there is some", async () => {
-  spare = false;
+  spare = 500;
   const { button } = await chat([100]);
   await pass(2000);
   expect(runs()).toHaveLength(0);
   expect(button(0, "Run")).toBeVisible();
-  spare = true;
+  spare = 8000;
   await pass(6000);
   expect(runs()).toHaveLength(1);
 });
@@ -405,9 +512,9 @@ it("keeps the height an app had, though its page first says another", async () =
   await pass(1500);
   const { snapshot } = await import("./runner");
   for (const height of [200, 300]) {
-    expect(snapshot().running?.height).toBe(300);
+    expect(snapshot().running[0]?.height).toBe(300);
     await act(async () => boxes.get(last)?.({ kind: "height", height }));
     await pass(300);
   }
-  expect(snapshot().running?.height).toBe(300);
+  expect(snapshot().running[0]?.height).toBe(300);
 });
