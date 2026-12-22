@@ -15,6 +15,8 @@
 
 mod display;
 mod host;
+pub mod inline;
+mod screen;
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -111,7 +113,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// it. Blocks: call it off the main thread.
 pub fn available() -> Result<(), String> {
     let look = serde_json::json!([{}, false]);
-    start(None, look, None, |_| {})
+    start(None, look, None, None, |_| {})
 }
 
 /// Opens `html` in its own window, ending the one before it. `context` is the
@@ -127,7 +129,31 @@ pub fn open(
     stop(None);
     let id = LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     let look = serde_json::json!([context, dark]);
-    start(Some(id), look, Some(html), ended).map(|()| id)
+    start(Some(id), look, Some(html), None, ended).map(|()| id)
+}
+
+/// What an app inside its message needs besides its page.
+pub struct Inside {
+    pub inline: Arc<inline::Inline>,
+    pub frames: Arc<inline::Frames>,
+    pub tell: Box<dyn Fn(inline::Event) + Send>,
+}
+
+/// Like `open`, but the app is shown by Buzz's page and the box has no
+/// connection to the desktop, so it also runs on X11.
+pub fn open_inline(
+    html: &str,
+    context: &serde_json::Value,
+    dark: bool,
+    inside: Inside,
+    ended: impl Fn(&'static str) + Send + 'static,
+) -> Result<u32, String> {
+    static LAST: AtomicU32 = AtomicU32::new(1 << 31);
+    stop(None);
+    inside.frames.clear();
+    let id = LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let look = serde_json::json!([context, dark, inside.inline.look(&inside.frames)]);
+    start(Some(id), look, Some(html), Some(inside), ended).map(|()| id)
 }
 
 /// Ends app `id`, or whichever runs or is starting. Never waits.
@@ -147,6 +173,7 @@ fn start(
     id: Option<u32>,
     look: serde_json::Value,
     html: Option<&str>,
+    inside: Option<Inside>,
     ended: impl Fn(&'static str) + Send + 'static,
 ) -> Result<(), String> {
     let html = html.map(|html| format!("{}\n", serde_json::json!(html)));
@@ -159,8 +186,11 @@ fn start(
             Ok(folder) => folder,
             Err(error) => return drop(tell.send(Err(format!("No private folder: {error}")))),
         };
-        let started = display::restricted(folder.path())
-            .and_then(|display| Ok((launch(&display.socket)?, display)));
+        let started = match &inside {
+            Some(inside) => launch(None, Some(inside.frames.fd())).map(|launched| (launched, None)),
+            None => display::restricted(folder.path())
+                .and_then(|display| Ok((launch(Some(&display.socket), None)?, Some(display)))),
+        };
         let ((sandbox, mut input, mut output), _display) = match started {
             Ok(started) => started,
             Err(why) => return drop(tell.send(Err(why))),
@@ -200,7 +230,16 @@ fn start(
         }
         let _ = tell.send(sealed);
         if run.is_some() {
-            reason = match hear().as_str() {
+            let last = if let Some(inside) = &inside {
+                let feed = inside.inline.clone();
+                std::thread::spawn(move || feed.feed(input));
+                let last = inside.inline.hear(&mut output, &inside.tell);
+                inside.inline.end();
+                last
+            } else {
+                hear()
+            };
+            reason = match last.as_str() {
                 CLOSED => CLOSED,
                 STOPPED => STOPPED,
                 MEMORY => MEMORY,
@@ -226,7 +265,8 @@ type Launched = (
     BufReader<std::process::ChildStdout>,
 );
 
-fn launch(display: &Path) -> Result<Launched, String> {
+/// The box gets the desktop's `display`, or `frames` to draw in, never both.
+fn launch(display: Option<&Path>, frames: Option<i32>) -> Result<Launched, String> {
     let failed = |error: std::io::Error| format!("Couldn't open the mini app: {error}");
     let unit = format!("buzz-mini-app-{}.scope", uuid::Uuid::new_v4().simple());
     let mut command = Command::new("/usr/bin/systemd-run");
@@ -244,6 +284,16 @@ fn launch(display: &Path) -> Result<Launched, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(frames) = frames {
+        use std::os::unix::process::CommandExt;
+        // The one file of Buzz's that goes in. Only calls `fcntl`.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(frames, libc::F_SETFD, 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+    }
     let mut child = command.spawn().map_err(failed)?;
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("Couldn't open the mini app".into());
@@ -258,7 +308,7 @@ fn launch(display: &Path) -> Result<Launched, String> {
 
 /// Bubblewrap's arguments. The box starts from nothing, so what isn't named
 /// here isn't in it: no home folder, no `/run`, no other socket, no device.
-fn walls(display: &Path) -> std::io::Result<Vec<OsString>> {
+fn walls(display: Option<&Path>) -> std::io::Result<Vec<OsString>> {
     let program = std::env::current_exe()?;
     let mut walls: Vec<OsString> = [
         "--unshare-all --unshare-user --die-with-parent --new-session --clearenv --cap-drop ALL",
@@ -271,7 +321,7 @@ fn walls(display: &Path) -> std::io::Result<Vec<OsString>> {
         "--ro-bind-try /etc/localtime /etc/localtime",
         "--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig",
         "--setenv PATH /usr/bin --setenv HOME /tmp/home --setenv LANG C.UTF-8",
-        "--setenv XDG_RUNTIME_DIR /tmp/run --setenv WAYLAND_DISPLAY wayland",
+        "--setenv XDG_RUNTIME_DIR /tmp/run",
         "--setenv GDK_BACKEND wayland --setenv GTK_THEME Adwaita --setenv NO_AT_BRIDGE 1",
         // Set and empty, or WebKit looks for a desktop bus to filter.
         "--setenv WEBKIT_A11Y_BUS_ADDRESS",
@@ -283,11 +333,14 @@ fn walls(display: &Path) -> std::io::Result<Vec<OsString>> {
     walls.push("".into());
     let mut add =
         |parts: &[&std::ffi::OsStr]| walls.extend(parts.iter().map(|part| (*part).into()));
-    add(&[
-        "--ro-bind".as_ref(),
-        display.as_ref(),
-        "/tmp/run/wayland".as_ref(),
-    ]);
+    if let Some(display) = display {
+        let inside = "/tmp/run/wayland";
+        add(&["--ro-bind".as_ref(), display.as_ref(), inside.as_ref()]);
+        add(&["--setenv".as_ref(), "WAYLAND_DISPLAY".as_ref(), "wayland".as_ref()]);
+    } else {
+        // Its own screen (`screen.rs`) takes text from other layouts this way.
+        add(&["--setenv".as_ref(), "GTK_IM_MODULE".as_ref(), "wayland".as_ref()]);
+    }
     for name in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
         if let Ok(target) = std::fs::read_link(name) {
             add(&["--symlink".as_ref(), target.as_ref(), name.as_ref()]);

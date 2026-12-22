@@ -1,0 +1,293 @@
+//! Buzz's side of an app that is shown inside its message.
+//!
+//! The box draws in memory that Buzz made (`screen.rs`), Buzz's page copies what
+//! changed into a canvas and asks for the next picture, and what the reader does
+//! goes back as short lines. All the box sends is treated as hostile: sizes are
+//! checked here, a picture nobody asked for ends the box, and anything else only
+//! comes as fast as this reads it.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use super::lock;
+
+/// The largest picture, in device pixels: 800 x 800 at double scale.
+const SIDE: i32 = 1600;
+pub const ROOM: usize = (SIDE * SIDE * 4) as usize;
+/// What one copy may bring out, the same as a whole mini app may take.
+pub const COPY_AT_MOST: usize = 64 * 1024;
+/// The one kind of clipboard content that goes in or out.
+pub const TEXT: &str = "text/plain;charset=utf-8";
+/// Lines waiting for a box that doesn't read. More are dropped.
+const WAITING: usize = 256;
+/// Lines a second, a few times what an honest box sends.
+const LINES: f64 = 600.0;
+
+/// A place in message layout for an app: CSS pixels, and device pixels in each.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct Size {
+    pub w: i32,
+    pub h: i32,
+    pub scale: i32,
+}
+impl Size {
+    fn sane(self) -> bool {
+        (1..=3).contains(&self.scale)
+            && (40..=SIDE / self.scale).contains(&self.w)
+            && (40..=SIDE / self.scale).contains(&self.h)
+    }
+}
+
+/// Checked, so Buzz's page may use it as it is.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Event {
+    /// The picture's size, then the part that changed, in device pixels.
+    Frame { w: i32, h: i32, x: i32, y: i32, dw: i32, dh: i32 },
+    /// A `wp_cursor_shape_device_v1` shape.
+    Cursor { shape: u32 },
+    Height { height: i32 },
+    /// Whether what's under the pointer can scroll up, down, left, right.
+    Reach { sides: u32 },
+    /// Tab went past the last field, or back past the first.
+    Out { forward: bool },
+    /// Where text is being typed, for an input method's window.
+    Caret { x: i32, y: i32, h: i32 },
+    Copied { text: String },
+    Stuck { stuck: bool },
+}
+
+/// Memory for pictures. One is enough: Buzz runs one app at a time.
+pub struct Frames(OwnedFd);
+impl Frames {
+    pub fn new() -> std::io::Result<Self> {
+        let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING | libc::MFD_NOEXEC_SEAL;
+        let fd = unsafe { libc::memfd_create(c"mini-app".as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.set_len(ROOM as u64)?;
+        // Cut short by the box, it would end whoever reads it.
+        let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(file.into()))
+    }
+    pub fn fd(&self) -> i32 {
+        self.0.as_raw_fd()
+    }
+    /// Nothing of the app before is left for the next one, or for the reader.
+    pub fn clear(&self) {
+        let how = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+        unsafe { libc::fallocate(self.fd(), how, 0, ROOM as i64) };
+    }
+}
+
+#[derive(Default)]
+struct State {
+    waiting: VecDeque<String>,
+    ended: bool,
+    /// A picture has been asked for and hasn't come.
+    due: bool,
+    copy: Option<Instant>,
+}
+
+/// An app in a message, as Buzz's page drives it.
+pub struct Inline {
+    state: Mutex<State>,
+    more: Condvar,
+    size: Size,
+}
+
+impl Inline {
+    pub fn new(size: Size) -> Option<Arc<Self>> {
+        size.sane().then(|| {
+            Arc::new(Self { state: Mutex::default(), more: Condvar::new(), size })
+        })
+    }
+
+    pub fn look(&self, frames: &Frames) -> serde_json::Value {
+        let Size { w, h, scale } = self.size;
+        serde_json::json!([frames.fd(), w, h, scale])
+    }
+
+    /// One line from Buzz's page. Never waits, whatever the box does.
+    pub fn order(&self, line: &str) {
+        let word = line.split(' ').next().unwrap_or("");
+        if line.contains('\n') || line.len() > COPY_AT_MOST * 2 {
+            return;
+        }
+        if word == "size" {
+            let parts: Vec<i32> = line.split(' ').skip(1).filter_map(|part| part.parse().ok()).collect();
+            if !matches!(parts[..], [w, h, scale] if (Size { w, h, scale }).sane()) {
+                return;
+            }
+        }
+        let mut state = lock(&self.state);
+        match word {
+            "go" => state.due = true,
+            "copy" => state.copy = Some(Instant::now()),
+            _ => {}
+        }
+        // Only the last of several moves in a row matters.
+        if word == "move" && state.waiting.back().is_some_and(|last| last.starts_with("move ")) {
+            state.waiting.pop_back();
+        }
+        if state.waiting.len() < WAITING || word == "go" {
+            state.waiting.push_back(format!("{line}\n"));
+        }
+        self.more.notify_one();
+    }
+
+    /// Writes what is waiting. On its own thread, which a stuck box may block.
+    pub fn feed(&self, mut input: impl Write) {
+        loop {
+            let mut state = lock(&self.state);
+            while state.waiting.is_empty() && !state.ended {
+                state = self.more.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if state.ended {
+                return;
+            }
+            let lines: String = state.waiting.drain(..).collect();
+            drop(state);
+            if input.write_all(lines.as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+
+    pub fn end(&self) {
+        lock(&self.state).ended = true;
+        self.more.notify_one();
+    }
+
+    /// Reads the box until it says something that isn't in this protocol, which
+    /// is why it ended or a reason to end it.
+    pub fn hear(&self, output: &mut impl BufRead, tell: &impl Fn(Event)) -> String {
+        let mut allowed = LINES;
+        let mut before = Instant::now();
+        loop {
+            let mut line = String::new();
+            if output.by_ref().take(super::LONGEST_LINE).read_line(&mut line).is_err() {
+                return String::new();
+            }
+            let line = line.trim_end();
+            let Some(event) = self.check(line, output) else {
+                return line.to_owned();
+            };
+            // The box waits in its pipe while this sleeps.
+            allowed = (allowed + before.elapsed().as_secs_f64() * LINES).min(LINES);
+            before = Instant::now();
+            allowed -= 1.0;
+            if allowed < 0.0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if let Some(event) = event {
+                tell(event);
+            }
+        }
+    }
+
+    /// Nothing for a line that ends the box, `Some(None)` for one to ignore.
+    fn check(&self, line: &str, output: &mut impl BufRead) -> Option<Option<Event>> {
+        let (word, rest) = line.split_once(' ')?;
+        let numbers = rest
+            .split(' ')
+            .map(|part| part.parse::<i32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        Some(Some(match (word, numbers.as_slice()) {
+            ("frame", &[w, h, x, y, dw, dh]) => {
+                let inside = |at: i32, size: i32, all: i32| at >= 0 && size > 0 && at <= all - size;
+                let good = (1..=SIDE).contains(&w)
+                    && (1..=SIDE).contains(&h)
+                    && inside(x, dw, w)
+                    && inside(y, dh, h);
+                if !good || !std::mem::take(&mut lock(&self.state).due) {
+                    return None;
+                }
+                Event::Frame { w, h, x, y, dw, dh }
+            }
+            ("cursor", &[shape @ 1..=40]) => Event::Cursor { shape: shape as u32 },
+            ("height", &[height]) => Event::Height { height: height.clamp(40, SIDE) },
+            ("reach", &[sides @ 0..=15]) => Event::Reach { sides: sides as u32 },
+            ("past", &[forward @ 0..=1]) => Event::Out { forward: forward == 1 },
+            ("caret", &[x, y, _, h]) => Event::Caret {
+                x: x.clamp(0, SIDE),
+                y: y.clamp(0, SIDE),
+                h: h.clamp(0, 100),
+            },
+            ("stuck", &[stuck @ 0..=1]) => Event::Stuck { stuck: stuck == 1 },
+            ("copied", &[length]) => {
+                // The reader's clipboard changes only when the reader copies.
+                let asked = lock(&self.state).copy.take();
+                asked.filter(|at| at.elapsed() < Duration::from_secs(2))?;
+                let length = usize::try_from(length).ok().filter(|length| *length <= COPY_AT_MOST)?;
+                let mut bytes = vec![0; length];
+                output.read_exact(&mut bytes).ok()?;
+                Event::Copied { text: String::from_utf8(bytes).ok()? }
+            }
+            _ => return None,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hears(inline: &Inline, said: &[u8]) -> (String, Vec<Event>) {
+        let events = std::cell::RefCell::new(Vec::new());
+        let last = inline.hear(&mut &said[..], &|event| events.borrow_mut().push(event));
+        (last, events.into_inner())
+    }
+
+    #[test]
+    fn takes_only_the_pictures_it_asked_for_and_only_inside_the_memory() {
+        let inline = Inline::new(Size { w: 640, h: 480, scale: 2 }).unwrap();
+        let good = b"frame 1280 960 0 0 1280 960\n";
+        assert!(hears(&inline, good).1.is_empty());
+        inline.order("go");
+        // One, and the second ends it.
+        let (last, events) = hears(&inline, &good.repeat(2));
+        assert_eq!((events.len(), last.starts_with("frame")), (1, true));
+        for bad in [
+            "frame 1601 10 0 0 10 10",
+            "frame 100 100 90 0 11 10",
+            "frame 100 100 -1 0 10 10",
+            "frame 100 100 2147483647 0 2147483647 10",
+            "frame 100 100 0 0 0 0",
+            "frame 100 100 0 0 10",
+            "frame 99999999999 100 0 0 10 10",
+        ] {
+            inline.order("go");
+            assert!(hears(&inline, format!("{bad}\n").as_bytes()).1.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn takes_a_copy_only_after_the_reader_copies() {
+        let inline = Inline::new(Size { w: 640, h: 480, scale: 1 }).unwrap();
+        assert!(hears(&inline, b"copied 2\nhi").1.is_empty());
+        inline.order("copy");
+        let (_, events) = hears(&inline, b"copied 2\nhicopied 2\nno");
+        assert_eq!(events, [Event::Copied { text: "hi".into() }]);
+        inline.order("copy");
+        assert!(hears(&inline, b"copied 70000\n").1.is_empty());
+    }
+
+    #[test]
+    fn a_box_that_reads_nothing_costs_a_bounded_queue() {
+        let inline = Inline::new(Size { w: 640, h: 480, scale: 1 }).unwrap();
+        for at in 0..10_000 {
+            inline.order(&format!("move {at} 0"));
+            inline.order("key 30 1 0");
+        }
+        assert!(lock(&inline.state).waiting.len() <= WAITING);
+    }
+}

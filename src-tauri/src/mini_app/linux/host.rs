@@ -15,7 +15,9 @@ use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::exit;
+use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
@@ -30,6 +32,7 @@ use webkit2gtk::{
     WebViewExt, WebsiteDataManagerExt,
 };
 
+use super::screen::{self, Order};
 use super::{BUNDLE, CLOSED, CRASHED, MEMORY, READY, STOPPED};
 
 const SHELL_URL: &str = "mini-app://box/";
@@ -52,6 +55,25 @@ const TAKE_AWAY: &str =
      delete self.Clipboard; delete self.ClipboardItem; \
      { const { apply } = Reflect; const { preventDefault } = Event.prototype; \
      addEventListener('dragstart', (event) => apply(preventDefault, event, []), true); }";
+
+/// Tells the shell whether what is under the pointer can scroll, so that Buzz
+/// knows at once whether the wheel is for the app or for the message list. An
+/// app that lies here only gets or loses the wheel over its own picture.
+const REACH: &str = "if (self !== top) { const { parent } = self; let last = 0; \
+    const look = (event) => { let sides = 0; \
+    for (let at = event.target; at instanceof Element; at = at.parentElement) { \
+    const root = at === document.documentElement; const style = getComputedStyle(at); \
+    const rolls = (way) => way === 'auto' || way === 'scroll' || (root && way === 'visible'); \
+    if (rolls(style.overflowY) && at.scrollHeight > at.clientHeight + 1) { \
+    if (at.scrollTop > 0) sides |= 1; \
+    if (at.scrollTop < at.scrollHeight - at.clientHeight - 1) sides |= 2; } \
+    if (rolls(style.overflowX) && at.scrollWidth > at.clientWidth + 1) { \
+    if (at.scrollLeft > 0) sides |= 4; \
+    if (at.scrollLeft < at.scrollWidth - at.clientWidth - 1) sides |= 8; } } \
+    if (sides !== last) { last = sides; \
+    parent.postMessage({ jsonrpc: '2.0', method: 'buzz/reach', params: { sides } }, '*'); } }; \
+    for (const kind of ['pointerover', 'pointermove', 'wheel']) \
+    addEventListener(kind, look, { capture: true, passive: true }); }";
 
 /// WebKit features, by its names for them. A name it lacks is skipped: each is
 /// a second lock, or opens a popup outside the window.
@@ -108,21 +130,38 @@ fn leave(reason: &str) -> ! {
     exit(1)
 }
 
-fn say(word: &str) {
+pub(super) fn say(word: &str) {
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{word}").and_then(|()| out.flush());
+}
+
+pub(super) fn say_bytes(word: &str, bytes: &[u8]) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{word} {}", bytes.len())
+        .and_then(|()| out.write_all(bytes))
+        .and_then(|()| out.flush());
 }
 
 pub fn run() -> ! {
     let mut look = String::new();
     let _ = std::io::stdin().lock().read_line(&mut look);
-    let Ok((context, dark)) = serde_json::from_str::<(serde_json::Value, bool)>(&look) else {
+    let Some((context, dark, inside)) = look_of(&look) else {
         leave(CRASHED)
     };
+    let (send, later, poke, wake) = match screen::orders() {
+        Ok(orders) => orders,
+        Err(why) => leave(&why.to_string()),
+    };
+    if let Some([frames, w, h, scale]) = inside {
+        if let Err(why) = screen::start(frames, (w, h, scale), later, wake, window_order) {
+            leave(&why)
+        }
+    }
+    let orders = inside.map(|_| (send, poke));
     gtk::glib::set_prgname(Some("buzz-mini-app"));
     if let Err(why) = gtk::init()
         .map_err(|error| error.to_string())
-        .and_then(|()| start(&context.to_string(), dark))
+        .and_then(|()| start(&context.to_string(), dark, orders))
     {
         leave(&why)
     }
@@ -130,9 +169,21 @@ pub fn run() -> ! {
     leave(CLOSED)
 }
 
+/// The host context, the color scheme, and for an app inside its message the
+/// memory to draw in, width, height and scale.
+fn look_of(look: &str) -> Option<(serde_json::Value, bool, Option<[i32; 4]>)> {
+    let look: Vec<serde_json::Value> = serde_json::from_str(look).ok()?;
+    let inside = look.get(2).map(|inside| serde_json::from_value(inside.clone()));
+    Some((look.first()?.clone(), look.get(1)?.as_bool()?, inside.transpose().ok()?))
+}
+
 /// Loads the shell, whose frame then asks for the app. That starts a renderer
 /// with nothing of the app's in it, which is the time to look at it.
-fn start(context: &str, dark: bool) -> Result<(), String> {
+fn start(
+    context: &str,
+    dark: bool,
+    orders: Option<(Sender<Order>, UnixStream)>,
+) -> Result<(), String> {
     let asked = Rc::new(RefCell::new(None::<URISchemeRequest>));
     let waiting = asked.clone();
     let view = sealed_view(context, move |request| {
@@ -145,11 +196,21 @@ fn start(context: &str, dark: bool) -> Result<(), String> {
         }
     })?;
     // Buzz sends the app when it has looked at the box from outside.
+    let inside = orders.is_some();
     let (send, app) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         let mut line = String::new();
         let _ = std::io::stdin().lock().read_line(&mut line);
         let _ = send.send(line);
+        let Some((orders, mut poke)) = orders else {
+            return;
+        };
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let _ = orders.send(Order::Line(line));
+            let _ = poke.write_all(&[1]);
+        }
+        let _ = orders.send(Order::Ended);
+        let _ = poke.write_all(&[1]);
     });
     let shown = view.clone();
     gtk::glib::timeout_add_local(Duration::from_millis(10), move || {
@@ -162,7 +223,11 @@ fn start(context: &str, dark: bool) -> Result<(), String> {
                     leave(CRASHED)
                 };
                 respond(&request, &html, APP_POLICY);
-                show(&shown, dark);
+                if inside {
+                    show_inside(&shown, dark);
+                } else {
+                    show(&shown, dark);
+                }
                 gtk::glib::ControlFlow::Break
             }
             Err(TryRecvError::Disconnected) => leave(CRASHED),
@@ -242,7 +307,8 @@ fn show(view: &WebView, dark: bool) {
     });
     let resized = Cell::new(None::<Instant>);
     view.connect_title_notify(move |view| {
-        let Some(height) = view.title().and_then(|title| title.parse::<i32>().ok()) else {
+        let title = view.title().unwrap_or_default();
+        let Some(height) = title.split(' ').next().and_then(|part| part.parse::<i32>().ok()) else {
             return;
         };
         if resized.get().is_some_and(|at| at.elapsed() < RESIZE_EVERY) {
@@ -261,6 +327,80 @@ fn show(view: &WebView, dark: bool) {
         gtk::glib::ControlFlow::Continue
     });
     window.show_all();
+}
+
+thread_local! {
+    /// The view and what surrounds it, for orders from Buzz.
+    static INSIDE: RefCell<Option<(gtk::Window, WebView)>> = const { RefCell::new(None) };
+}
+
+/// One window that fills the box's own screen, with nothing around the page.
+/// Buzz draws the label and Stop, in the message.
+fn show_inside(view: &WebView, dark: bool) {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_decorated(false);
+    style(&window, dark);
+    // Tab past either end of the page lands on one of these.
+    let edge = |forward: bool| {
+        let edge = gtk::EventBox::new();
+        edge.set_can_focus(true);
+        edge.connect_focus_in_event(move |_, _| {
+            say(if forward { "past 1" } else { "past 0" });
+            gtk::glib::Propagation::Proceed
+        });
+        edge
+    };
+    let all = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    all.pack_start(&edge(false), false, false, 0);
+    all.pack_start(view, true, true, 0);
+    all.pack_start(&edge(true), false, false, 0);
+    window.add(&all);
+    view.connect_is_web_process_responsive_notify(|view| {
+        say(if view.is_web_process_responsive() { "stuck 0" } else { "stuck 1" });
+    });
+    let told = Cell::new((0, 0));
+    view.connect_title_notify(move |view| {
+        let title = view.title().unwrap_or_default();
+        let mut parts = title.split(' ').filter_map(|part| part.parse::<i32>().ok());
+        let (height, reach) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        let before = told.replace((height, reach));
+        if height > 0 && height != before.0 {
+            say(&format!("height {}", height.clamp(*HEIGHT.start(), *HEIGHT.end())));
+        }
+        if reach != before.1 {
+            say(&format!("reach {}", reach & 15));
+        }
+    });
+    window.connect_destroy(|_| leave(CLOSED));
+    window.show_all();
+    view.grab_focus();
+    INSIDE.set(Some((window, view.clone())));
+}
+
+/// From the screen's thread to GTK's.
+fn window_order(line: String) {
+    gtk::glib::MainContext::default().invoke(move || {
+        INSIDE.with_borrow(|inside| {
+            let Some((window, view)) = inside else {
+                return;
+            };
+            match line.as_str() {
+                // Out of sight a page draws nothing and its timers slow down.
+                "hide" => view.hide(),
+                "show" => view.show(),
+                "focus" => view.grab_focus(),
+                "focus first" | "focus last" => {
+                    window.set_focus(gtk::Widget::NONE);
+                    view.child_focus(if line.ends_with("first") {
+                        gtk::DirectionType::TabForward
+                    } else {
+                        gtk::DirectionType::TabBackward
+                    });
+                }
+                _ => {}
+            }
+        });
+    });
 }
 
 /// The menu of a `<select>`, kept inside the window, where a page can already
@@ -420,6 +560,13 @@ fn sealed_view(context: &str, app: impl Fn(URISchemeRequest) + 'static) -> Resul
     let content = UserContentManager::new();
     content.add_script(&UserScript::new(
         TAKE_AWAY,
+        UserContentInjectedFrames::AllFrames,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    ));
+    content.add_script(&UserScript::new(
+        REACH,
         UserContentInjectedFrames::AllFrames,
         UserScriptInjectionTime::Start,
         &[],

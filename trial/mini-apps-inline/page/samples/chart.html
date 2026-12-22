@@ -1,0 +1,13 @@
+<title>Drag chart</title>
+<style>body{padding:0;overflow:hidden}svg{display:block;width:100vw;height:100vh;touch-action:none}</style>
+<svg id="s"><g id="grid" stroke="#ddd"></g><path id="area" fill="#6b4fe022"/><path id="line" fill="none" stroke="#6b4fe0" stroke-width="2.5"/><g id="dots" fill="#fff" stroke="#6b4fe0" stroke-width="2"></g><rect id="probe" width="8" height="8"/><text id="t" x="60" y="30" font-size="15" fill="#444"></text></svg>
+<script>
+const W=innerWidth,H=innerHeight,NS="http://www.w3.org/2000/svg";let mid=W/2,slope=1;
+for(let i=1;i<8;i++){const l=document.createElementNS(NS,"path");l.setAttribute("d",`M50 ${i*H/8}H${W-10}`);grid.append(l)}
+const D=[];for(let i=0;i<24;i++){const c=document.createElementNS(NS,"circle");c.setAttribute("r",4);dots.append(c);D.push(c)}
+const f=x=>H-40-(H-100)/(1+Math.exp(-(x-mid)/(30*slope)));
+let n=0;function draw(x,y){n++;let d="M50 "+f(50);for(let i=52;i<W-10;i+=2)d+=`L${i} ${f(i).toFixed(1)}`;line.setAttribute("d",d);area.setAttribute("d",d+`V${H-40}H50Z`);
+D.forEach((c,i)=>{const X=60+i*(W-80)/24;c.setAttribute("cx",X);c.setAttribute("cy",f(X)+Math.sin(i*9)*9)});
+t.textContent=`EC50 ${(10**((mid-W/2)/90)).toFixed(3)} µM  slope ${slope.toFixed(2)}`;probe.setAttribute("fill",`rgb(${x&255},${x>>8},${y&255})`)}
+draw(0,0);addEventListener("pointermove",e=>{mid=e.clientX;slope=.4+2*e.clientY/H;draw(Math.round(e.clientX),Math.round(e.clientY))});
+</script>

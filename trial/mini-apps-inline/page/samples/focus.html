@@ -1,0 +1,2 @@
+<input id="i"><button>b</button><pre id="p"></pre><script>const t0=performance.now();const L=k=>p.textContent+=`${Math.round(performance.now()-t0)} ${k} ${document.hasFocus()} ${i.matches(":focus")}\n`;
+for(const k of["focus","blur"])addEventListener(k,e=>L("win "+k));i.onfocus=()=>L("i focus");i.onblur=()=>L("i blur");addEventListener("keydown",e=>L("key "+e.key));setTimeout(()=>L("later"),4000)</script>

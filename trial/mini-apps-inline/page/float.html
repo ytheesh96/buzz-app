@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 12px; background: #f4f4f5; border-bottom: 1px solid #e2e2e6; font-weight: 600; }
+  .bar small { flex: 1; font-weight: 400; color: #6b6b76; }
+  button { font: 13px system-ui, sans-serif; padding: 4px 10px; border: 1px solid #cfcfd6; border-radius: 7px; background: #fff; }
+  .place { flex: 1; }
+</style>
+<div class="bar">Mini app <small>No internet, no access to Buzz</small><button id="back">Back to message</button><button id="stop">Stop</button></div>
+<div class="place"></div>
+<script src="view.js"></script>
+<script>
+  "use strict";
+  const place = document.querySelector(".place");
+  const view = new AppView(place);
+  view.fixed = true;
+  view.size = { w: 0, h: 0 };
+  const size = () => { if (!view.away && place.clientWidth > 100) view.resize(place.clientWidth, place.clientHeight); };
+  function hear(event) {
+    view.hear(event);
+    if (event.kind === "here") { view.waiting = false; view.size = { w: 0, h: 0 }; size(); view.go(); }
+  }
+  new ResizeObserver(size).observe(place);
+  document.getElementById("stop").onclick = () => say("stop");
+  document.getElementById("back").onclick = () => say("back");
+  // It loads after it was told to show the app.
+  hear({ kind: "here" });
+</script>
