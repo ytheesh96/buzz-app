@@ -36,37 +36,53 @@ export function subscribe(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
-export async function run(code: string, node: HTMLElement) {
-  const running = { code };
+/** Reports once that an app has lost its place, until the returned release. */
+export type Follow = (gone: () => void) => () => void;
+
+let release = () => {};
+/** The run on screen. An earlier one may still report its end. */
+let current: { cancelled: boolean } | undefined;
+
+/** Runs `code` for as long as `follow` says it has a place in Buzz. */
+export async function run(code: string, node: HTMLElement, follow: Follow) {
   // Opening one ends the one before it.
-  update({ available: state.available, running });
+  release();
+  const own = { cancelled: false };
+  current = own;
+  update({ available: state.available, running: { code } });
+  const ended = (text?: string, available = state.available) => {
+    if (current !== own) return;
+    current = undefined;
+    release();
+    release = () => {};
+    update({ available, ...(text && { note: { code, text } }) });
+  };
   const context = hostContext(node);
-  const onEnd = new Channel<EndReason>((reason) => {
-    if (state.running?.code !== code) return;
-    const text = NOTES[reason];
-    update({
-      available: state.available,
-      ...(text && { note: { code, text } }),
-    });
-  });
+  const onEnd = new Channel<EndReason>((reason) => ended(NOTES[reason]));
   try {
+    release = follow(stopRunning);
     const id = await invoke<number>("mini_app_run", {
       html: miniAppDocument(code, context),
       context,
       dark: context.theme === "dark",
       onEnd,
     });
-    if (state.running === running) update({ ...state, running: { code, id } });
+    if (current !== own) return;
+    update({ ...state, running: { code, id } });
+    if (own.cancelled) stopRunning();
   } catch (error) {
-    if (state.running === running)
-      update({
-        available: state.available,
-        note: { code, text: String(error) },
-      });
+    if (current !== own) return;
+    // Something may have changed since the first look. Then there's no Run.
+    const available = await invoke<boolean>("mini_app_available").catch(
+      () => false,
+    );
+    ended(own.cancelled ? undefined : String(error), available);
   }
 }
 
+/** Also ends one that is still starting. */
 export function stopRunning() {
-  const id = state.running?.id;
-  if (id !== undefined) void invoke("mini_app_stop", { id });
+  if (!current) return;
+  current.cancelled = true;
+  void invoke("mini_app_stop", { id: state.running?.id ?? null });
 }

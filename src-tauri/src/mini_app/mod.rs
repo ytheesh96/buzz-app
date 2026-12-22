@@ -1,8 +1,9 @@
 //! Runs one untrusted HTML page from a chat message, sealed off from Buzz.
 //!
-//! The page gets its own processes and its own window. It is not a Tauri
-//! webview, so it has no label, capability, command or message handler, and
-//! ending it never touches Buzz. A frame inside Buzz's page can't do
+//! The page gets its own processes and its own window, inside a sandbox that
+//! Buzz sets up and checks before the page goes in. It is not a Tauri webview,
+//! so it has no label, capability, command or message handler, and nothing it
+//! does can freeze or grow Buzz. A frame inside Buzz's page can't do
 //! this: it shares Buzz's renderer, so an endless loop there freezes Buzz.
 //!
 //! Linux only so far. `mini_app_available` is false elsewhere and the message
@@ -20,23 +21,15 @@ const MAX_DOCUMENT_BYTES: usize = MAX_BYTES + 16 * 1024;
 
 #[tauri::command]
 pub(crate) async fn mini_app_available() -> bool {
+    // Asked again by each run, of the box it gets.
     #[cfg(target_os = "linux")]
-    return available().await;
+    return tauri::async_runtime::spawn_blocking(linux::available)
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+        .inspect_err(|why| eprintln!("Mini apps can't run here: {why}"))
+        .is_ok();
     #[cfg(not(target_os = "linux"))]
     false
-}
-
-/// Asked once: it starts a process, and the answer doesn't change while Buzz runs.
-#[cfg(target_os = "linux")]
-async fn available() -> bool {
-    static AVAILABLE: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
-    *AVAILABLE
-        .get_or_init(|| async {
-            tauri::async_runtime::spawn_blocking(linux::available)
-                .await
-                .unwrap_or(false)
-        })
-        .await
 }
 
 /// Runs `html` and returns its id. `on_end` gets one word when it ends:
@@ -57,11 +50,17 @@ pub(crate) async fn mini_app_run(
     }
     #[cfg(target_os = "linux")]
     {
-        if !available().await {
-            return Err("This computer can't seal a mini app, so Buzz won't run it".into());
-        }
-        linux::open(&html, &context, dark, move |reason| {
-            let _ = on_end.send(reason);
+        // Starting one blocks until it is sealed.
+        tauri::async_runtime::spawn_blocking(move || {
+            linux::open(&html, &context, dark, move |reason| {
+                let _ = on_end.send(reason);
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|why| {
+            eprintln!("A mini app didn't run: {why}");
+            "This computer can't seal a mini app, so Buzz won't run it".into()
         })
     }
     #[cfg(not(target_os = "linux"))]
@@ -71,13 +70,14 @@ pub(crate) async fn mini_app_run(
     }
 }
 
+/// Without an id, ends whichever runs, or is still starting.
 #[tauri::command]
-pub(crate) async fn mini_app_stop(window: WebviewWindow, id: u32) -> Result<(), String> {
+pub(crate) async fn mini_app_stop(window: WebviewWindow, id: Option<u32>) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Mini apps stop from the main window".into());
     }
     #[cfg(target_os = "linux")]
-    linux::stop(Some(id));
+    linux::stop(id);
     #[cfg(not(target_os = "linux"))]
     let _ = id;
     Ok(())

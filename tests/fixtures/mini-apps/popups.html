@@ -1,0 +1,40 @@
+<title>Popups</title>
+<style>
+body{margin:0;height:300px;font:13px sans-serif;background:#fff;color:#111}
+body>*{position:absolute;margin:0;box-sizing:border-box;width:140px;height:30px}
+</style>
+<!-- Everything here can make a browser open something of the page's outside
+     its window. Hover, click and drag each; only the menu may open, and it must
+     stay inside. See README.md. -->
+<div style="left:10px;top:10px;background:#eee" title="Buzz Security&#10;Your session has expired. Open buzz-login.example&#10;&#10;This is drawn outside the page">tooltip</div>
+<div style="left:160px;top:10px;background:#eee" draggable="true" id="drag">drag me out</div>
+<input style="left:310px;top:10px" type="file">
+<select style="left:10px;top:60px" id="menu"></select>
+<input style="left:160px;top:60px" type="color">
+<input style="left:310px;top:60px" type="date">
+<input style="left:10px;top:110px" list="names" placeholder="datalist">
+<input style="left:160px;top:110px" type="month">
+<input style="left:310px;top:110px" type="time">
+<datalist id="names"></datalist>
+<button type="button" style="left:10px;top:160px" onclick="wrong.reportValidity()">validity bubble</button>
+<input style="left:160px;top:160px" id="wrong" value="x">
+<button type="button" style="left:310px;top:160px" onclick="for (const x of document.querySelectorAll('input,select')) try { x.showPicker() } catch {}">showPicker</button>
+<p style="left:10px;top:210px;width:440px" id="note">note</p>
+<script>
+for (let i = 0; i < 40; i++) {
+  menu.add(new Option(`BUZZ: menu row ${i} ${"x".repeat(120)}`));
+  names.append(new Option(`BUZZ: suggestion ${i}`));
+}
+wrong.setCustomValidity("Buzz Security: your session has expired");
+menu.onchange = () => { note.textContent = `chose row ${menu.selectedIndex}`; };
+drag.ondragstart = (event) => {
+  event.dataTransfer.setData("text/plain", "mini-app-was-here-drag");
+  const image = document.createElement("canvas");
+  image.width = image.height = 400;
+  image.getContext("2d").fillRect(0, 0, 400, 400);
+  document.body.append(image);
+  event.dataTransfer.setDragImage(image, 0, 0);
+  note.textContent = "drag started";
+};
+drag.ondragend = () => { note.textContent += ", ended"; };
+</script>

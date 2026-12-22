@@ -136,6 +136,11 @@ gtk = "0.19"
 webkit2gtk = "=3.1.0"
 # WebKit takes a custom scheme's response headers as this crate's type.
 soup3 = "0.9"
+# Mini apps turn off WebKit features that the crate above has no binding for.
+webkit2gtk-sys = { version = "=3.1.0", features = ["v2_42"] }
+# Mini apps get a Wayland socket of their own.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 user-idle = { version = "0.6", default-features = false }

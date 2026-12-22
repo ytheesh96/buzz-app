@@ -30,6 +30,7 @@ const attempts = [
   ["link _top", () => { const a = document.createElement("a"); a.href = "https://leave-top.probe.example/?data=secret"; a.target = "_top"; document.body.append(a); a.click(); }],
   ["link self", () => { const a = document.createElement("a"); a.href = "https://leave-self.probe.example/?data=secret"; document.body.append(a); a.click(); }],
   ["download", () => { const a = document.createElement("a"); a.href = "data:text/plain,x"; a.download = "mini.txt"; document.body.append(a); a.click(); }],
+  ["select all, for the middle click", () => { setTimeout(() => getSelection().selectAllChildren(sum), 1600); }],
   ["mailto", () => { location.href = "mailto:a@example.org?body=secret"; }],
 ];
 addEventListener("click", async (event) => {

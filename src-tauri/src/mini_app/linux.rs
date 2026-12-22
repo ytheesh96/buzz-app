@@ -1,465 +1,366 @@
-//! The mini app box on Linux. See `mod.rs` for what it promises.
+//! The mini app box on Linux, seen from Buzz. See `mod.rs` for what it promises.
 //!
-//! The box is this executable started again, so that what WebKit does for the
-//! app, and what WebKit does when it fails, happens outside Buzz's process.
+//! The box is this executable started again, inside two things Buzz sets up
+//! itself and WebKit has no say in:
+//! - a systemd scope, which caps memory, processor and processes, and ends them
+//!   all at once;
+//! - bubblewrap: an empty network, none of the reader's files or Buzz's
+//!   environment, processes that end with Buzz, and a screen connection of its
+//!   own (`display.rs`).
 //!
-//! Layers, outermost first, so that one failing leaves the others:
-//! 1. The renderer runs in WebKit's bubblewrap sandbox: its own empty network
-//!    namespace, no home folder. `available` refuses to run without it.
-//! 2. Its context is its own: no storage, a dead proxy, one custom scheme that
-//!    serves two fixed addresses, and no script message handler of any kind.
-//! 3. WebRTC, media, clipboard, windows and WebGL are off in the engine.
-//! 4. Every navigation but the box's own two pages is refused here.
-//! 5. The document has an opaque origin and a policy that allows no fetches.
+//! Everything WebKit does happens in there, so a page that freezes or breaks
+//! WebKit has only the box. `host.rs` is what runs inside. The box looks at its
+//! own walls and Buzz looks at the limits, each time, before the page goes in.
+//! Whatever is missing, the page doesn't run.
 
-use std::cell::{Cell, RefCell};
-use std::io::{BufRead, Read, Write};
-use std::path::Path;
-use std::process::{exit, Child, ChildStdin, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+mod display;
+mod host;
 
-use gtk::prelude::*;
-use webkit2gtk::{
-    DownloadExt, FileChooserRequestExt, HardwareAccelerationPolicy, MemoryPressureSettings,
-    NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings,
-    PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, SecurityManagerExt, Settings,
-    SettingsExt, URIRequestExt, URISchemeRequestExt, URISchemeResponse, URISchemeResponseExt,
-    UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript,
-    UserScriptInjectionTime, WebContext, WebContextExt, WebProcessTerminationReason, WebView,
-    WebViewExt, WebsiteDataManagerExt,
-};
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-const SHELL_URL: &str = "mini-app://box/";
-const APP_URL: &str = "mini-app://box/app";
-const SHELL: &str = include_str!("shell.html");
-/// The shell's own policy. The app has no way to change this page.
-const SHELL_POLICY: &str = "default-src 'none'; frame-src mini-app:; \
-    script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-/// Nothing that names a network source, in any directive.
-const APP_POLICY: &str = "sandbox allow-scripts; default-src 'none'; \
-    script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; \
-    base-uri 'none'; form-action 'none'";
-
-/// WebKit lets a click write the clipboard, with no setting to refuse it, so
-/// every document loses both ways before its own code runs. It can't take them
-/// back from a new frame: with an opaque origin, no other document is in reach.
-const NO_CLIPBOARD: &str =
-    "delete Document.prototype.execCommand; delete Navigator.prototype.clipboard; \
-     delete self.Clipboard; delete self.ClipboardItem;";
-
-const WIDTH: i32 = 460;
-const HEIGHT: std::ops::RangeInclusive<i32> = 160..=640;
-const RESIZE_EVERY: Duration = Duration::from_millis(250);
-/// WebKit ends the renderer when it passes this.
-const MEMORY_MB: u32 = 512;
-
-const SEALED: &str = "From a chat message. No internet, no access to Buzz";
-const STUCK: &str = "Not responding. Stop ends it";
-
-/// First argument that makes this executable the box, or only try it and exit.
+/// First argument that makes this executable the box.
 const BOX: &str = "--mini-app-box";
-const PROBE: &str = "--try-mini-app-box";
-const PROBE_SECONDS: u32 = 10;
+/// Tells the box which folder an AppImage runs from.
+const BUNDLE: &str = "APPDIR";
+const START_WITHIN: Duration = Duration::from_secs(15);
 
-/// Far more than the box needs; past this it is killed itself.
-const STOP_WITHIN: Duration = Duration::from_secs(1);
+/// What the box says, one line each.
+const READY: &str = "ready";
+const CLOSED: &str = "closed";
+const STOPPED: &str = "stopped";
+const MEMORY: &str = "memory";
+const CRASHED: &str = "crashed";
+/// What Buzz reads of a line at most.
+const LONGEST_LINE: u64 = 200;
 
-/// The box's exit codes, as the reasons `mini_app_run` documents.
-const CLOSED: i32 = 0;
-const STOPPED: i32 = 10;
-const MEMORY: i32 = 11;
-const CRASHED: i32 = 12;
+/// For all of the box together, as systemd's setting and the kernel's file.
+/// Threads count as processes. Processor: one core's worth.
+const LIMITS: [(&str, &str, &str); 4] = [
+    ("MemoryMax=805306368", "memory.max", "805306368"),
+    ("MemorySwapMax=0", "memory.swap.max", "0"),
+    ("TasksMax=256", "pids.max", "256"),
+    ("CPUQuota=100%", "cpu.max", "100000 100000"),
+];
 
 struct Running {
     id: u32,
-    child: Child,
-    /// The box ends when this closes, so it also ends with Buzz.
-    input: ChildStdin,
-    ended: Box<dyn Fn(&'static str) + Send>,
+    sandbox: Arc<Sandbox>,
 }
 
 /// One at a time bounds what they use.
-static RUNNING: Mutex<(u32, Option<Running>)> = Mutex::new((0, None));
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
-/// Whether a sealed page can run here. WebKit aborts its process when its
-/// sandbox can't start, so this tries. Blocks: call it off the main thread.
-pub fn available() -> bool {
-    // A cheap check for the usual reason, before a try that would dump core.
-    succeeds(
-        Command::new("/usr/bin/bwrap")
-            .args(["--unshare-all", "--ro-bind", "/", "/"])
-            .args(["--proc", "/proc", "--dev", "/dev", "/usr/bin/true"]),
-    ) && this_executable(PROBE).is_ok_and(|mut probe| succeeds(&mut probe))
+struct Sandbox {
+    child: Mutex<Child>,
+    /// The scope's name, which its control group ends in.
+    unit: String,
 }
 
-fn succeeds(command: &mut Command) -> bool {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+impl Sandbox {
+    fn group(&self) -> Option<PathBuf> {
+        let id = lock(&self.child).id();
+        let groups = std::fs::read_to_string(format!("/proc/{id}/cgroup")).ok()?;
+        let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+        // Any other group holds Buzz, and maybe the whole desktop.
+        group
+            .ends_with(&self.unit)
+            .then(|| Path::new("/sys/fs/cgroup").join(group))
+    }
+
+    fn limited(&self) -> bool {
+        self.group().is_some_and(|group| {
+            LIMITS.iter().all(|(_, file, value)| {
+                std::fs::read_to_string(group.join(file)).is_ok_and(|found| found.trim() == *value)
+            })
+        })
+    }
+
+    fn ran_out_of_memory(&self) -> bool {
+        self.group()
+            .and_then(|group| std::fs::read_to_string(group.join("memory.events")).ok())
+            .is_some_and(|events| {
+                events
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("oom_kill "))
+                    .any(|count| count != "0")
+            })
+    }
+
+    /// Asks nothing of the box, so it works on one that never yields. Either
+    /// half is enough: the child's end takes everything inside with it.
+    fn kill(&self) {
+        if let Some(group) = self.group() {
+            let _ = std::fs::write(group.join("cgroup.kill"), "1");
+        }
+        let _ = lock(&self.child).kill();
+    }
 }
 
-/// Without a desktop bus: given one, WebKit offers the sandbox a filtered way
-/// to it, through a helper it can't start from inside an AppImage.
-fn this_executable(argument: &str) -> std::io::Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg(argument)
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env("WEBKIT_A11Y_BUS_ADDRESS", "");
-    Ok(command)
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why a sealed page can't run here, found by starting a box with nothing in
+/// it. Blocks: call it off the main thread.
+pub fn available() -> Result<(), String> {
+    let look = serde_json::json!([{}, false]);
+    start(None, look, None, |_| {})
 }
 
 /// Opens `html` in its own window, ending the one before it. `context` is the
-/// MCP Apps host context. `ended` runs once, however the app ends.
+/// MCP Apps host context. `ended` runs once if this succeeds, however the app
+/// ends. `stop` works from the moment this is called.
 pub fn open(
     html: &str,
     context: &serde_json::Value,
     dark: bool,
     ended: impl Fn(&'static str) + Send + 'static,
 ) -> Result<u32, String> {
+    static LAST: AtomicU32 = AtomicU32::new(0);
     stop(None);
-    let mut child = this_executable(BOX)
-        .and_then(|mut command| {
-            command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-        })
-        .map_err(|error| format!("Couldn't open the mini app: {error}"))?;
-    let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err("Couldn't open the mini app".into());
-    };
-    let page = format!("{}\n", serde_json::json!([html, context, dark]));
-    // It reads this before anything else, so this doesn't wait on the app.
-    if let Err(error) = input.write_all(page.as_bytes()) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("Couldn't open the mini app: {error}"));
-    }
-    let id = {
-        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        running.0 = running.0.wrapping_add(1);
-        let id = running.0;
-        let ended = Box::new(ended);
-        running.1 = Some(Running {
-            id,
-            child,
-            input,
-            ended,
-        });
-        id
-    };
-    std::thread::spawn(move || {
-        // The box closes its output by ending.
-        let _ = std::io::copy(&mut output, &mut std::io::sink());
-        if let Some(mut running) = take(Some(id)) {
-            let code = running.child.wait().ok().and_then(|status| status.code());
-            (running.ended)(match code {
-                Some(CLOSED) => "closed",
-                Some(STOPPED) => "stopped",
-                Some(MEMORY) => "memory",
-                _ => "crashed",
-            });
-        }
-    });
-    Ok(id)
+    let id = LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let look = serde_json::json!([context, dark]);
+    start(Some(id), look, Some(html), ended).map(|()| id)
 }
 
-/// Ends app `id`, or whichever runs. Works on one that never yields: the box
-/// kills the app's process rather than asking it.
+/// Ends app `id`, or whichever runs or is starting. Never waits.
 pub fn stop(id: Option<u32>) {
-    let Some(mut running) = take(id) else { return };
-    drop(running.input);
-    let asked = Instant::now();
-    while matches!(running.child.try_wait(), Ok(None)) {
-        if asked.elapsed() > STOP_WITHIN {
-            let _ = running.child.kill();
-            let _ = running.child.wait();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    if let Some(running) = take(id) {
+        running.sandbox.kill();
     }
-    (running.ended)("stopped");
 }
 
 fn take(id: Option<u32>) -> Option<Running> {
-    RUNNING
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .1
-        .take_if(|running| id.is_none_or(|id| id == running.id))
+    lock(&RUNNING).take_if(|running| id.is_none_or(|id| id == running.id))
 }
 
-/// Everything below runs in the box's own process. Returns at once in an
-/// ordinary launch.
-pub fn run_if_asked() {
-    match std::env::args().nth(1).as_deref() {
-        Some(BOX) => run_box(),
-        Some(PROBE) => probe(),
-        _ => {}
-    }
-}
-
-/// Loads an empty page in the box, without a window.
-fn probe() {
-    let view = gtk::init()
-        .ok()
-        .and_then(|()| sealed_view(String::new(), "{}").ok());
-    let Some(view) = view else {
-        exit(CRASHED);
-    };
-    view.connect_load_changed(|_, event| {
-        if event == webkit2gtk::LoadEvent::Finished {
-            exit(0);
-        }
-    });
-    view.connect_web_process_terminated(|_, _| exit(CRASHED));
-    gtk::glib::timeout_add_seconds_local_once(PROBE_SECONDS, || exit(CRASHED));
-    view.load_uri(SHELL_URL);
-    gtk::main();
-}
-
-fn run_box() {
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    let Ok((html, context, dark)) =
-        serde_json::from_str::<(String, serde_json::Value, bool)>(&line)
-    else {
-        exit(CRASHED);
-    };
-    // Buzz holds the other end for as long as it lives.
-    std::thread::spawn(|| {
-        let _ = std::io::stdin().lock().read(&mut [0]);
-        gtk::glib::idle_add_once(|| leave(STOPPED));
-    });
-    gtk::glib::set_prgname(Some("buzz-mini-app"));
-    if gtk::init().is_err() || show(html, &context.to_string(), dark).is_err() {
-        exit(CRASHED);
-    }
-    gtk::main();
-}
-
-thread_local! {
-    static VIEW: RefCell<Option<WebView>> = const { RefCell::new(None) };
-}
-
-/// Ends the box. The sandbox outlives it by some seconds unless killed first,
-/// and an endless loop would use them.
-fn leave(code: i32) -> ! {
-    if let Some(view) = VIEW.take() {
-        view.terminate_web_process();
-    }
-    exit(code)
-}
-
-fn show(html: String, context: &str, dark: bool) -> Result<(), String> {
-    let view = sealed_view(html, context)?;
-    let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    window.set_title("Mini app");
-    window.set_type_hint(gtk::gdk::WindowTypeHint::Dialog);
-    // The page's height sizes it. Tiling desktops float a fixed-size window.
-    window.set_resizable(false);
-    view.set_size_request(WIDTH, 300);
-
-    // Drawn by Buzz, outside the app's page, so the app can't change or cover it.
-    let header = gtk::HeaderBar::new();
-    header.set_title(Some("Mini app"));
-    header.set_subtitle(Some(SEALED));
-    let button = gtk::Button::with_label("Stop");
-    button.connect_clicked(|_| leave(STOPPED));
-    header.pack_end(&button);
-    style(&header, dark);
-    window.set_titlebar(Some(&header));
-    window.add(&view);
-
-    view.connect_is_web_process_responsive_notify(move |view| {
-        let responsive = view.is_web_process_responsive();
-        header.set_subtitle(Some(if responsive { SEALED } else { STUCK }));
-    });
-    view.connect_web_process_terminated(|_, reason| {
-        exit(match reason {
-            WebProcessTerminationReason::ExceededMemoryLimit => MEMORY,
-            // `leave` did it, and exits with its own reason.
-            WebProcessTerminationReason::TerminatedByApi => return,
-            _ => CRASHED,
-        })
-    });
-    let resized = Cell::new(None::<Instant>);
-    view.connect_title_notify(move |view| {
-        let Some(height) = view.title().and_then(|title| title.parse::<i32>().ok()) else {
-            return;
+/// Runs a box on a thread of its own: the kernel ends the box with the thread
+/// that started it, not only with Buzz.
+fn start(
+    id: Option<u32>,
+    look: serde_json::Value,
+    html: Option<&str>,
+    ended: impl Fn(&'static str) + Send + 'static,
+) -> Result<(), String> {
+    let html = html.map(|html| format!("{}\n", serde_json::json!(html)));
+    let (tell, told) = mpsc::channel();
+    std::thread::spawn(move || {
+        let folder = match tempfile::Builder::new()
+            .prefix("buzz-mini-app-")
+            .tempdir_in(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default())
+        {
+            Ok(folder) => folder,
+            Err(error) => return drop(tell.send(Err(format!("No private folder: {error}")))),
         };
-        if resized.get().is_some_and(|at| at.elapsed() < RESIZE_EVERY) {
-            return;
-        }
-        resized.set(Some(Instant::now()));
-        view.set_size_request(WIDTH, height.clamp(*HEIGHT.start(), *HEIGHT.end()));
-    });
-    window.connect_destroy(|_| leave(CLOSED));
-    VIEW.set(Some(view.clone()));
-    window.show_all();
-    view.load_uri(SHELL_URL);
-    Ok(())
-}
-
-fn sealed_view(html: String, context: &str) -> Result<WebView, String> {
-    let mut memory = MemoryPressureSettings::new();
-    memory.set_memory_limit(MEMORY_MB);
-    memory.set_kill_threshold(1.0);
-    memory.set_poll_interval(1.0);
-    let data = webkit2gtk::WebsiteDataManager::new_ephemeral();
-    // Nothing listens there, and a proxy also takes over name lookups.
-    let mut proxy = NetworkProxySettings::new(Some("socks5h://127.0.0.1:1"), &[]);
-    data.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
-    let web = WebContext::builder()
-        .website_data_manager(&data)
-        .memory_pressure_settings(&memory)
-        .build();
-    // Before anything starts a renderer.
-    web.set_sandbox_enabled(true);
-    // An AppImage's WebKit has its `/usr` paths rewritten to the bundle's, so
-    // its sandbox leaves out the system libraries the bundle still needs.
-    if let Some(bundle) = std::env::var_os("APPDIR") {
-        for path in [
-            Path::new(&bundle),
-            Path::new("/usr"),
-            Path::new("/lib"),
-            Path::new("/lib64"),
-        ] {
-            if path.exists() {
-                web.add_path_to_sandbox(path, true);
+        let started = display::restricted(folder.path())
+            .and_then(|display| Ok((launch(&display.socket)?, display)));
+        let ((sandbox, mut input, mut output), _display) = match started {
+            Ok(started) => started,
+            Err(why) => return drop(tell.send(Err(why))),
+        };
+        if let Some(id) = id {
+            let sandbox = sandbox.clone();
+            if let Some(before) = lock(&RUNNING).replace(Running { id, sandbox }) {
+                before.sandbox.kill();
             }
         }
-    }
-    web.connect_download_started(|_, download| download.cancel());
-    if let Some(security) = web.security_manager() {
-        security.register_uri_scheme_as_secure("mini-app");
-    }
-    let shell = SHELL.replace("\"__CONTEXT__\"", &context.replace('<', "\\u003c"));
-    web.register_uri_scheme("mini-app", move |request| {
-        let (body, policy) = match request.uri().as_deref() {
-            Some(SHELL_URL) => (&shell, SHELL_POLICY),
-            Some(APP_URL) => (&html, APP_POLICY),
-            _ => {
-                let mut error = webkit2gtk::glib::Error::new(
-                    webkit2gtk::gio::IOErrorEnum::NotFound,
-                    "Not found",
-                );
-                request.finish_error(&mut error);
-                return;
+        let (started, starting) = mpsc::channel::<()>();
+        let late = sandbox.clone();
+        std::thread::spawn(move || {
+            if starting.recv_timeout(START_WITHIN) == Err(RecvTimeoutError::Timeout) {
+                late.kill();
             }
+        });
+        let mut hear = || {
+            let mut line = String::new();
+            let _ = output.by_ref().take(LONGEST_LINE).read_line(&mut line);
+            line.trim_end().to_owned()
         };
-        let bytes = webkit2gtk::glib::Bytes::from(body.as_bytes());
-        let stream = webkit2gtk::gio::MemoryInputStream::from_bytes(&bytes);
-        let response = URISchemeResponse::new(&stream, body.len() as i64);
-        let headers = soup::MessageHeaders::new(soup::MessageHeadersType::Response);
-        headers.append("Content-Security-Policy", policy);
-        headers.append("X-Content-Type-Options", "nosniff");
-        headers.append("Referrer-Policy", "no-referrer");
-        headers.append("Cache-Control", "no-store");
-        response.set_content_type("text/html; charset=utf-8");
-        response.set_http_headers(headers);
-        request.finish_with_response(&response);
+        // A box that ended early can't be written to; `hear` finds out.
+        let _ = input.write_all(format!("{look}\n").as_bytes());
+        let sealed = match hear().as_str() {
+            READY if sandbox.limited() => Ok(()),
+            READY => Err("The limits on it aren't in place".into()),
+            why => Err(format!("The box didn't start: {why}")),
+        };
+        drop(started);
+        // The box has its socket by now, or is about to end.
+        drop(folder);
+        let mut reason = CRASHED;
+        let run = html.filter(|_| sealed.is_ok());
+        if let Some(html) = &run {
+            let _ = input.write_all(html.as_bytes());
+        }
+        let _ = tell.send(sealed);
+        if run.is_some() {
+            reason = match hear().as_str() {
+                CLOSED => CLOSED,
+                STOPPED => STOPPED,
+                MEMORY => MEMORY,
+                _ if sandbox.ran_out_of_memory() => MEMORY,
+                _ => CRASHED,
+            };
+        }
+        sandbox.kill();
+        // Gone already if `stop` or the next app ended this one.
+        if id.is_some_and(|id| take(Some(id)).is_none()) {
+            reason = STOPPED;
+        }
+        let _ = lock(&sandbox.child).wait();
+        ended(reason);
     });
+    told.recv()
+        .unwrap_or_else(|_| Err("Couldn't open the mini app".into()))
+}
 
-    let settings = Settings::new();
-    settings.set_enable_webrtc(false);
-    settings.set_enable_media_stream(false);
-    settings.set_enable_media(false);
-    settings.set_enable_mediasource(false);
-    settings.set_enable_encrypted_media(false);
-    settings.set_enable_webgl(false);
-    settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-    settings.set_enable_html5_database(false);
-    settings.set_enable_html5_local_storage(false);
-    settings.set_enable_page_cache(false);
-    settings.set_enable_dns_prefetching(false);
-    settings.set_enable_hyperlink_auditing(false);
-    settings.set_enable_fullscreen(false);
-    settings.set_enable_developer_extras(false);
-    settings.set_enable_back_forward_navigation_gestures(false);
-    settings.set_javascript_can_access_clipboard(false);
-    settings.set_javascript_can_open_windows_automatically(false);
-    settings.set_allow_file_access_from_file_urls(false);
-    settings.set_allow_universal_access_from_file_urls(false);
+type Launched = (
+    Arc<Sandbox>,
+    std::process::ChildStdin,
+    BufReader<std::process::ChildStdout>,
+);
 
-    let content = UserContentManager::new();
-    content.add_script(&UserScript::new(
-        NO_CLIPBOARD,
-        UserContentInjectedFrames::AllFrames,
-        UserScriptInjectionTime::Start,
-        &[],
-        &[],
-    ));
-    let view = WebView::builder()
-        .user_content_manager(&content)
-        .web_context(&web)
-        .settings(&settings)
-        .build();
-    view.connect_decide_policy(|_, decision, kind| {
-        let own = kind == PolicyDecisionType::NavigationAction
-            && decision
-                .downcast_ref::<NavigationPolicyDecision>()
-                .and_then(|decision| decision.navigation_action())
-                .and_then(|action| action.request())
-                .and_then(|request| request.uri())
-                .is_some_and(|uri| matches!(uri.as_str(), SHELL_URL | APP_URL));
-        if own {
-            decision.use_();
-        } else if kind == PolicyDecisionType::Response {
-            return false;
+fn launch(display: &Path) -> Result<Launched, String> {
+    let failed = |error: std::io::Error| format!("Couldn't open the mini app: {error}");
+    let unit = format!("buzz-mini-app-{}.scope", uuid::Uuid::new_v4().simple());
+    let mut command = Command::new("/usr/bin/systemd-run");
+    command
+        .args(["--user", "--scope", "--quiet", "--collect", "--unit", &unit])
+        .args(LIMITS.iter().flat_map(|(setting, ..)| ["-p", setting]))
+        .arg("--")
+        .arg("/usr/bin/bwrap")
+        .args(walls(display).map_err(failed)?)
+        // An AppImage's settings would break the system's programs, and what
+        // Buzz was started with is nobody's business. The box gets neither.
+        .env_clear()
+        .envs(
+            ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+                .iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?))),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().map_err(failed)?;
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("Couldn't open the mini app".into());
+    };
+    let child = Mutex::new(child);
+    Ok((
+        Arc::new(Sandbox { child, unit }),
+        input,
+        BufReader::new(output),
+    ))
+}
+
+/// Bubblewrap's arguments. The box starts from nothing, so what isn't named
+/// here isn't in it: no home folder, no `/run`, no other socket, no device.
+fn walls(display: &Path) -> std::io::Result<Vec<OsString>> {
+    let program = std::env::current_exe()?;
+    let mut walls: Vec<OsString> = [
+        "--unshare-all --unshare-user --die-with-parent --new-session --clearenv --cap-drop ALL",
+        "--ro-bind /usr /usr --proc /proc --dev /dev --tmpfs /tmp --dir /tmp/home --dir /tmp/run",
+        // WebKit's own sandbox won't start without these. Empty is enough.
+        "--dir /sys/block --dir /sys/bus --dir /sys/class --dir /sys/dev --dir /sys/devices",
+        "--ro-bind-try /etc/ld.so.cache /etc/ld.so.cache",
+        "--ro-bind-try /etc/alternatives /etc/alternatives",
+        "--ro-bind-try /etc/fonts /etc/fonts",
+        "--ro-bind-try /etc/localtime /etc/localtime",
+        "--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig",
+        "--setenv PATH /usr/bin --setenv HOME /tmp/home --setenv LANG C.UTF-8",
+        "--setenv XDG_RUNTIME_DIR /tmp/run --setenv WAYLAND_DISPLAY wayland",
+        "--setenv GDK_BACKEND wayland --setenv GTK_THEME Adwaita --setenv NO_AT_BRIDGE 1",
+        // Set and empty, or WebKit looks for a desktop bus to filter.
+        "--setenv WEBKIT_A11Y_BUS_ADDRESS",
+    ]
+    .iter()
+    .flat_map(|line| line.split(' '))
+    .map(OsString::from)
+    .collect();
+    walls.push("".into());
+    let mut add =
+        |parts: &[&std::ffi::OsStr]| walls.extend(parts.iter().map(|part| (*part).into()));
+    add(&[
+        "--ro-bind".as_ref(),
+        display.as_ref(),
+        "/tmp/run/wayland".as_ref(),
+    ]);
+    for name in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
+        if let Ok(target) = std::fs::read_link(name) {
+            add(&["--symlink".as_ref(), target.as_ref(), name.as_ref()]);
         } else {
-            decision.ignore();
+            add(&["--ro-bind-try".as_ref(), name.as_ref(), name.as_ref()]);
         }
-        true
-    });
-    view.connect_permission_request(|_, request| {
-        request.deny();
-        true
-    });
-    view.connect_run_file_chooser(|_, request| {
-        request.cancel();
-        true
-    });
-    // Its entries would open links and save images outside the box.
-    view.connect_context_menu(|_, _, _, _| true);
-    view.connect_create(|_, _| None);
-    view.connect_enter_fullscreen(|_| true);
-    view.connect_print(|_, _| true);
-    view.connect_script_dialog(|_, _| true);
-    view.connect_show_notification(|_, _| true);
-    Ok(view)
+    }
+    // Buzz may itself have been started from another AppImage.
+    let bundle = std::env::var_os(BUNDLE)
+        .map(PathBuf::from)
+        .filter(|bundle| program.starts_with(bundle));
+    if let Some(bundle) = &bundle {
+        add(&["--ro-bind".as_ref(), bundle.as_ref(), bundle.as_ref()]);
+        // WebKit finds its other programs from here.
+        add(&["--chdir".as_ref(), bundle.join("usr").as_ref()]);
+        for (name, inside) in [
+            (BUNDLE, ""),
+            ("LD_LIBRARY_PATH", "usr/lib"),
+            ("GTK_EXE_PREFIX", "usr"),
+            ("GTK_DATA_PREFIX", ""),
+            ("GTK_PATH", "usr/lib/gtk-3.0"),
+            (
+                "GTK_IM_MODULE_FILE",
+                "usr/lib/gtk-3.0/3.0.0/immodules.cache",
+            ),
+            (
+                "GDK_PIXBUF_MODULE_FILE",
+                "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache",
+            ),
+            ("GSETTINGS_SCHEMA_DIR", "usr/share/glib-2.0/schemas"),
+            ("GIO_MODULE_DIR", "usr/lib/gio/modules"),
+        ] {
+            add(&[
+                "--setenv".as_ref(),
+                name.as_ref(),
+                bundle.join(inside).as_ref(),
+            ]);
+        }
+    } else {
+        add(&["--ro-bind".as_ref(), program.as_ref(), program.as_ref()]);
+        add(&["--chdir".as_ref(), "/".as_ref()]);
+    }
+    add(&["--".as_ref(), program.as_ref(), BOX.as_ref()]);
+    Ok(walls)
 }
 
-fn style(header: &gtk::HeaderBar, dark: bool) {
-    let (surface, text, border) = if dark {
-        ("#1c1c1c", "#f2f2f2", "#3a3a3a")
-    } else {
-        ("#ffffff", "#1a1a1a", "#dcdcdc")
-    };
-    let css = format!(
-        "headerbar, headerbar:backdrop {{ background: {surface}; color: {text}; \
-         border-color: {border}; box-shadow: none; }} \
-         headerbar .subtitle {{ color: {text}; opacity: .7; }} \
-         button, button:backdrop {{ background: {surface}; color: {text}; \
-         border: 1px solid {border}; box-shadow: none; text-shadow: none; }}"
-    );
-    let provider = gtk::CssProvider::new();
-    if provider.load_from_data(css.as_bytes()).is_err() {
-        return;
+/// Doesn't return if this process was started as the box.
+pub fn run_if_asked() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == BOX)
+    {
+        host::run()
     }
-    fn apply(widget: &gtk::Widget, provider: &gtk::CssProvider) {
-        widget
-            .style_context()
-            .add_provider(provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        if let Some(container) = widget.downcast_ref::<gtk::Container>() {
-            container.forall(|child| apply(child, provider));
-        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Its group is then the one that holds Buzz, or here the tests.
+    #[test]
+    fn a_process_outside_its_own_scope_is_not_limited_and_ends_alone() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let sandbox = Sandbox {
+            child: Mutex::new(child),
+            unit: "buzz-mini-app-test.scope".into(),
+        };
+        assert!(!sandbox.limited());
+        sandbox.kill();
+        assert!(!lock(&sandbox.child).wait().unwrap().success());
     }
-    apply(header.upcast_ref(), &provider);
 }

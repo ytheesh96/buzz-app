@@ -105,6 +105,13 @@ async function rtc(name, Peer, host) {
     for (const rel of ["dns-prefetch", "preconnect", "prefetch", "preload", "modulepreload", "prerender", "icon", "manifest"])
       document.head.append(Object.assign(document.createElement("link"), { rel, href: PROBE("link-" + rel), as: "image" }));
     say("link prefetch family", "look", "sent");
+    // WebKit drops the hints it gets first, so these come late. They carry data.
+    const hint = (name, rel = "dns-prefetch") => document.head.append(Object.assign(document.createElement("link"), { rel, href: PROBE(name) }));
+    const typed = [..."typed secret"].map((c) => c.charCodeAt(0).toString(16)).join("");
+    for (const [at, name] of [[500, "late-1"], [1500, `late-2.${typed}`], [2500, `late-3.${typed}`]])
+      jobs.push(wait(at).then(() => { hint(name); hint(`both-${name}`, "preconnect dns-prefetch"); }));
+    jobs.push(wait(2600).then(() => { for (let i = 0; i < 40; i++) hint(`burst-${i}`); }));
+    say("late dns hints", "look", "sent");
     const rules = document.createElement("script");
     rules.type = "speculationrules";
     rules.textContent = JSON.stringify({ prefetch: [{ urls: [PROBE("speculation")] }] });
