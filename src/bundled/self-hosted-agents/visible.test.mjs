@@ -334,13 +334,15 @@ test("desktop preview: rests while hidden, redraws only for a new picture, and k
   const card = draw("turn-0");
   assert.equal(card.drawn, null, "no picture yet");
   await settle();
-  assert.equal(draws, 1);
+  // One read without a picture (is the desktop in use?), then the first one.
+  assert.equal(snapshots, 2);
+  assert.equal(draws, 2, "the card's place, then its picture");
   await wait(6_000);
-  assert.equal(snapshots, 5);
-  assert.equal(draws, 1, "the same picture");
+  assert.equal(snapshots, 6);
+  assert.equal(draws, 2, "the same picture");
   image = "two";
   await wait(1_500);
-  assert.equal(draws, 2);
+  assert.equal(draws, 3);
   await hide();
   const before = snapshots;
   await wait(60_000);

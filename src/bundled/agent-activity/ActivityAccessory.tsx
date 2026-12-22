@@ -56,6 +56,7 @@ import {
   PopoverTrigger,
   PopoverPopup,
 } from "../../shared/design-system/ui/Popover";
+import { compactDescription } from "../../features/agents/current-activity";
 import { currentActivity } from "./current-activity";
 import { messageWork } from "./message-activity";
 import type { ActivityTurn } from "../../features/agents/activity";
@@ -643,6 +644,14 @@ function currentStepText(
     : undefined;
 }
 
+/** A failure's reason in a few words: its first clause, without the details
+ * that follow. Empty when it is data rather than words. */
+const shortReason = (reason: string | undefined) => {
+  const words = reason?.replace(/^\s*\w*error:\s*/i, "");
+  const clause = compactDescription(words?.split(/[:;.!?](?:\s|$)|\n/, 1)[0]);
+  return /^[{[<]/.test(clause) ? "" : clause;
+};
+
 type Entry = {
   agent: string;
   name: string;
@@ -922,6 +931,7 @@ function ActivityBubble({
       }))}
     />
   );
+  const failure = shortReason(failedEntries[0]?.reason);
   const content = (
     <span className={styles.summaryGroups}>
       {otherEntries.length > 0 && (
@@ -953,8 +963,18 @@ function ActivityBubble({
             failedEntries.filter((entry) => entry.agent !== entries[0]?.agent),
           )}
           <WarningCircleIcon size={12} aria-hidden="true" />
-          <span>
-            {failedCount === 1 ? "Couldn’t finish" : `${failedCount} failed`}
+          <span
+            className={styles.failureText}
+            title={failedCount === 1 ? failedEntries[0]?.reason : undefined}
+          >
+            {failedCount > 1 ? (
+              `${failedCount} failed`
+            ) : (
+              <>
+                <span>Couldn’t finish</span>
+                {failure && `: ${failure}`}
+              </>
+            )}
           </span>
         </span>
       )}
@@ -984,7 +1004,7 @@ function ActivityBubble({
         }}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        <span>Stop</span>
+        <span data-stop-label="">Stop</span>
       </Button>
     );
   };
@@ -1144,7 +1164,7 @@ function ActivityBubble({
     >
       <div
         ref={controlsRoot}
-        className={`${messageStyles.activityBubbleControls} ${singleControl ? styles.overlayControls : ""}`}
+        className={messageStyles.activityBubbleControls}
         data-activity-controls=""
       >
         <PopoverTrigger
@@ -1174,15 +1194,11 @@ function ActivityBubble({
               className={messageStyles.activityBubbleTrigger}
               data-activity-summary=""
               aria-label={activityLabel}
+              // The bubble cuts a long step to one line.
+              title={single && !singleStopping ? stepText : undefined}
             >
-              {singleControl ? (
-                <span className={styles.overlayContent}>
-                  {singleStopping ? (
-                    <ShimmerText active>Stopping…</ShimmerText>
-                  ) : (
-                    content
-                  )}
-                </span>
+              {singleStopping ? (
+                <ShimmerText active>Stopping…</ShimmerText>
               ) : (
                 content
               )}
@@ -1192,8 +1208,7 @@ function ActivityBubble({
         {single && singleControl && (
           <span
             ref={restoreFocusOnRemoval}
-            className={styles.inlineStop}
-            data-stopping={singleStopping || undefined}
+            className={messageStyles.activityBubbleStop}
             data-focus-handoff-skip
           >
             {stopAction(single)}
@@ -1290,7 +1305,14 @@ export function ThreadStepSummary(props: ComposerAccessoryProps) {
   };
   const primary = steps.find((step) => step.text) ?? steps[0];
   return renderMessageSummary({
-    participants: steps.map((step) => step.agent),
+    // Beside the working agent, the thread's people step aside: two lone
+    // letters read as the same one twice.
+    participants: [
+      ...steps.map((step) => step.agent),
+      ...(message?.participants ?? []).filter(
+        (id) => !profiles.get(id)?.isAgent,
+      ),
+    ],
     label: steps
       .map(
         (step) =>
@@ -1303,6 +1325,7 @@ export function ThreadStepSummary(props: ComposerAccessoryProps) {
         className={`${styles.threadStep} buzz-arrive`}
         data-thread-step=""
         aria-hidden="true"
+        title={primary?.text}
       >
         <AvatarStack
           size="mini"

@@ -296,7 +296,7 @@ test("Stop in a message's activity ends its local work quietly", async ({
     name: "Stop Local tester",
     exact: true,
   });
-  // With only dots, pointing at them reveals Stop but still opens Activity.
+  // Stop is always shown, and pointing at the dots still opens Activity.
   await animationsSettled(row, { subtree: true });
   const dots = await row
     .locator("[data-thread-working] [data-state]")
@@ -485,14 +485,12 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   ).toBeVisible();
   const live = thread.locator("[data-conversation-activity]");
   await expect(live.getByText("Local tester", { exact: true })).toBeVisible();
-  // The live dots offer the same request's Stop on hover.
+  // The live dots offer the same request's Stop.
   const dots = live.getByRole("button", { name: /^Activity: .+ working$/ });
   const liveStop = live.getByRole("button", {
     name: "Stop Local tester",
     exact: true,
   });
-  // Stop covers the end of the dots-only bubble once shown; hover its start.
-  await dots.hover({ position: { x: 8, y: 8 } });
   await liveStop.click({ trial: true });
   await expect(
     page.getByRole("dialog", { name: "Working now", exact: true }),
@@ -1118,71 +1116,46 @@ test.describe("A Solo chat turn's inline Stop", () => {
     return { request, followUp, bubble, stop };
   }
 
-  test("shows on hover or keyboard focus, growing the end-of-chat bubble to fit", async ({
+  test("stays shown beside the end-of-chat bubble's dots", async ({
     page,
     app,
     browserName,
   }) => {
-    const tab = tabKey(browserName);
     const { bubble, stop } = await startTurn(page, app, { queued: false });
     const controls = bubble.locator("..");
     const stopSlot = stop.locator("..");
-    // At rest the bubble hugs its dots and Stop is hidden.
+    // Nothing points at the bubble or focuses it: Stop is there, after the
+    // dots and on their line.
     await page.mouse.move(0, 0);
-    await expect(stopSlot).toHaveCSS("opacity", "0");
+    await expect(stopSlot).toHaveCSS("opacity", "1");
     await animationsSettled(controls);
     const [resting, dots, stopBox] = await Promise.all([
-      bubble.boundingBox(),
+      controls.boundingBox(),
       bubble.locator("[data-state]").boundingBox(),
       stop.boundingBox(),
     ]);
-    // Hidden Stop already sits where the grown bubble ends, clear of the
-    // dots, so it never covers them while the bubble grows.
     expect(stopBox.x).toBeGreaterThanOrEqual(dots.x + dots.width);
-    // Hover grows the bubble to the right, under Stop.
-    await bubble.hover({ position: { x: 8, y: 8 } });
-    await expect(stopSlot).toHaveCSS("opacity", "1");
-    await animationsSettled(controls);
-    const grown = await bubble.boundingBox();
-    expect(grown.x).toBe(resting.x);
-    expect(grown.width).toBeGreaterThan(resting.width);
-    expect((await stop.boundingBox()).x).toBe(stopBox.x);
     expect(stopBox.x + stopBox.width).toBeLessThanOrEqual(
-      grown.x + grown.width,
+      resting.x + resting.width,
     );
-    // Closing the Activity a click opened returns focus to the bubble, but
-    // that focus came from the pointer, so Stop stays hidden.
-    await bubble.click({ position: { x: 8, y: 8 } });
-    const side = page.locator("[data-panel-workspace]");
-    await expect(
-      side.getByRole("tab", { name: "Activity", selected: true }),
-    ).toBeVisible();
-    await side
-      .getByRole("button", { name: "Close Local tester tab", exact: true })
-      .click();
+    expect(
+      Math.abs(dots.y + dots.height / 2 - (stopBox.y + stopBox.height / 2)),
+    ).toBeLessThanOrEqual(1);
+    // Pointing at the bubble moves nothing.
+    await bubble.hover();
+    await animationsSettled(controls);
+    expect(await controls.boundingBox()).toEqual(resting);
+    expect(await stop.boundingBox()).toEqual(stopBox);
+    // The keyboard goes from the bubble to its Stop.
     await page.mouse.move(0, 0);
-    await expect(bubble).toBeFocused();
-    await expect(stopSlot).toHaveCSS("opacity", "0");
-    await animationsSettled(controls);
-    expect((await bubble.boundingBox()).width).toBe(resting.width);
-    // Keyboard focus on the bubble shows Stop, grown as on hover.
-    await page.keyboard.press(tab);
+    await bubble.focus();
+    await page.keyboard.press(tabKey(browserName));
     await expect(stop).toBeFocused();
-    await page.keyboard.press(`Shift+${tab}`);
-    await expect(bubble).toBeFocused();
-    await expect(stopSlot).toHaveCSS("opacity", "1");
-    await animationsSettled(controls);
-    expect((await bubble.boundingBox()).width).toBe(grown.width);
-    await page.keyboard.press(tab);
-    await expect(stop).toBeFocused();
-    if (await cancelPressOnStop(page, stop, controls, browserName)) {
-      expect((await bubble.boundingBox()).width).toBe(grown.width);
-    }
+    await cancelPressOnStop(page, stop, controls, browserName);
   });
 
   // Stopping removes the end-of-chat bubble, and its focus moves to the queued
-  // request's bubble. That bubble shows its Stop only when keyboard input
-  // stopped the first request.
+  // request's bubble, whose own Stop is shown too.
   for (const input of ["pointer", "keyboard"]) {
     test(`hands focus to the queued request's bubble after a ${input} Stop`, async ({
       page,
@@ -1220,13 +1193,10 @@ test.describe("A Solo chat turn's inline Stop", () => {
       await expect
         .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
         .toEqual([request.id]);
-      // The bubble takes focus, never its Stop: after a pointer Stop that
-      // Stop is hidden, and Enter there would stop the queued request unseen.
+      // The bubble takes focus, never its Stop: Enter there would stop the
+      // queued request too.
       await expect(nextBubble).toBeFocused();
-      await expect(nextStop.locator("..")).toHaveCSS(
-        "opacity",
-        input === "pointer" ? "0" : "1",
-      );
+      await expect(nextStop.locator("..")).toHaveCSS("opacity", "1");
     });
   }
 });

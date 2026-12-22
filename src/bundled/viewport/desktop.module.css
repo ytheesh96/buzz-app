@@ -1,0 +1,155 @@
+/* The in-chat desktop card, the desktop popup's stage and the running dot. */
+.dot {
+  display: inline-block;
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--status-online);
+}
+.dot[data-on-badge] {
+  margin-inline-end: var(--space-1);
+  background: currentColor;
+}
+/* Someone has the desktop, so the agent isn't the one using it. */
+.dot[data-control] {
+  background: var(--text-subtle);
+}
+
+.card {
+  box-sizing: border-box;
+  /* Shrinks to fit a narrow column. */
+  width: min(100%, 22rem);
+  overflow: hidden;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-control);
+  background: var(--surface-panel);
+}
+/* Once the turn ends it is one row, at the same width. */
+.card[data-buzz-host-preview="last"] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2);
+}
+
+.picture {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 1px)
+    calc(var(--radius-control) - 1px) 0 0;
+  background: var(--surface-inset);
+  cursor: pointer;
+}
+.picture[data-loading] {
+  aspect-ratio: 16 / 10;
+  cursor: default;
+}
+.picture > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* The card clips anything outside it, so the ring sits on the picture. */
+.picture:focus-visible {
+  outline-offset: -2px;
+}
+[data-buzz-host-preview="last"] > .picture {
+  flex: none;
+  width: 6rem;
+  border-radius: var(--radius-chip);
+}
+
+.expand {
+  position: absolute;
+  inset-block-end: var(--space-2);
+  inset-inline-end: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--bg-media-caption);
+  color: var(--text-on-media);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-state);
+}
+.picture:is(:hover, :focus-visible) > .expand {
+  opacity: 1;
+}
+
+.cardRow {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+[data-buzz-host-preview="live"] > .cardRow {
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-standard);
+}
+.cardText {
+  flex: 1;
+  min-width: 0;
+}
+.cardText > p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cardText .dot {
+  margin-inline-end: var(--space-1h);
+}
+
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+/* Green around the whole screen while you are the one using it. The gap is
+   always there, so taking over never resizes the desktop. */
+.stage[data-buzz-host-popup-stage="control"] {
+  background: var(--status-online);
+}
+.screen {
+  position: absolute;
+  inset: var(--space-1);
+}
+.message {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  max-width: 28rem;
+  padding: var(--space-4);
+  text-align: center;
+}
+.spinner {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 3s;
+  }
+}
+.stageErrors {
+  position: absolute;
+  inset-inline: var(--space-4);
+  inset-block-end: var(--space-4);
+  z-index: 2;
+  display: grid;
+  gap: var(--space-2);
+}

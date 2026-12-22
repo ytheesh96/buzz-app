@@ -16,9 +16,10 @@ nothing.
 ## What it adds
 
 - **Desktop popup:** the agent's live desktop in a fullscreen viewer, like
-  Buzz's image viewer, with **Take over** / **Hand back**, **Stop** and a
-  close button. Escape or a click outside closes it, unless you have control:
-  then keys, Escape included, go to the desktop while it has focus.
+  Buzz's image viewer, with a badge for who has control, **Take over** /
+  **Hand back**, and a **…** menu with **Stop turn** and **Stop desktop…**.
+  Escape or a click outside closes it, unless you have control: a green frame
+  shows that, and keys, Escape included, go to the desktop while it has focus.
 - **Side pane to steer the agent:** opened from a reply's preview, it shows
   that conversation with Buzz's composer. A message you send there goes to
   the same place as the agent's turn (its thread, or the top level of a Solo
@@ -28,10 +29,11 @@ nothing.
 - **Desktop** tab on self-hosted agents: turn the desktop on or off, open it,
   or stop it.
 - **In-chat preview:** while the agent works on its desktop, a live still
-  appears under its reply, with **Take over** and **Stop**. Click it to open
-  the popup. The popup's own side pane leaves it out.
+  appears under its reply, with **Take over**, or who has control. The
+  reply's own **Stop** ends the turn. Click the picture to open the popup. The
+  popup's own side pane leaves it out.
 - **On the Agents page:** **Open desktop** in an agent card's **…** menu for
-  agents with a desktop, and a red dot beside the name while its desktop is
+  agents with a desktop, and a green dot beside the name while its desktop is
   running.
 
 The popup needs a Buzz build with `conversation.ui.ReviewViewer` and

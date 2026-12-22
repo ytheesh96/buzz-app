@@ -67,6 +67,31 @@ it("prefers the latest tool over later prose, including folded completions and f
   );
   expect(currentActivity(records, turns)?.title).toBe("Read file · Failed");
 });
+it("shows a step's own description, cleaned up, in place of its tool", () => {
+  const turns = [{ turnId: "t", state: "working" }];
+  const bash = {
+    ...tool,
+    title: "Bash",
+    kind: "execute",
+    rawInput: { command: "npm test" },
+    _meta: { buzz: { description: " Run focused\u202e tests\n" } },
+  };
+  const records = [frame("1", "t", bash)];
+  expect(currentActivity(records, turns)).toEqual({
+    title: "Run focused tests",
+    detail: "",
+  });
+  records.push(
+    frame("2", "t", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+    }),
+  );
+  expect(currentActivity(records, turns)?.title).toBe(
+    "Run focused tests · Failed",
+  );
+});
 it("bounds long preview text without rendering it as markup", () => {
   const result = currentActivity(
     [

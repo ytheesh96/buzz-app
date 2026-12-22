@@ -33,7 +33,7 @@ export const inject = [
 export function apply(ctx) {
   const React = ctx.react;
   const uiKit = ui(React);
-  const { Btn, Icon } = createBuzzPrimitives(React);
+  const { Icon } = createBuzzPrimitives(React);
   const agentUi = () => ctx.reflect.get("agentUi");
 
   withBuzzHostClient(ctx, (scope, client) => {
@@ -53,7 +53,6 @@ export function apply(ctx) {
       // Viewer cleanup effects belong to this scope, so they run when the service goes away.
       ctx: scope,
       uiKit,
-      Btn,
       Icon,
     });
 

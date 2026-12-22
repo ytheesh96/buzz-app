@@ -3,6 +3,7 @@ import {
   activityTranscript,
   type TranscriptItem,
 } from "../../features/agents/activity-transcript";
+import { stepDescription } from "../../features/agents/current-activity";
 import { activityPresentation } from "./activity-presentation";
 
 /** Compact preview of an agent's current turn from its activity records. */
@@ -21,9 +22,17 @@ export function currentActivity(
     .filter((item) =>
       ["tool", "thought", "message", "plan"].includes(item.type),
     )
+    // Newest first, also among steps of the same moment.
+    .reverse()
     .sort((a, b) => b.at - a.at);
   const latest = entries.find((item) => item.type === "tool") ?? entries[0];
   if (!latest) return;
+  const described = latest.type === "tool" ? stepDescription(latest) : "";
+  if (described)
+    return {
+      title: `${described}${latest.type === "tool" && latest.status === "failed" ? " · Failed" : ""}`,
+      detail: "",
+    };
   const presentation =
     latest.type === "tool" ? activityPresentation(latest) : undefined;
   const title =

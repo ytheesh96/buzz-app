@@ -34,7 +34,7 @@ const UNSAFE_TEXT =
 
 /** A tool's own description for compact UI: control, zero-width and bidi
  * characters removed, whitespace collapsed, capped at 80 characters. */
-function compactDescription(value: string | undefined): string {
+export function compactDescription(value: string | undefined): string {
   const text = (value ?? "")
     .replace(UNSAFE_TEXT, " ")
     .replace(/\s+/g, " ")
@@ -47,6 +47,11 @@ function compactDescription(value: string | undefined): string {
         .trimEnd()}…`
     : text;
 }
+
+/** The step's own plain-English description, never its command or arguments;
+ * empty for a kind hosts send none for. */
+export const stepDescription = (tool: ToolItem, kind = tool.kind) =>
+  describedKinds.has(kind) ? compactDescription(tool.description) : "";
 
 function toolLabel(tool: ToolItem): string {
   if (tool.permission && !tool.permission.outcome)
@@ -63,10 +68,7 @@ function toolLabel(tool: ToolItem): string {
     ? localKind[tool.title]
     : undefined;
   const kind = local ?? tool.kind;
-  // The step's own plain-English description, never its command or arguments.
-  const description = describedKinds.has(kind)
-    ? compactDescription(tool.description)
-    : "";
+  const description = stepDescription(tool, kind);
   if (description) return description;
   const verb =
     (Object.hasOwn(verbs, kind) ? verbs[kind] : undefined) ??

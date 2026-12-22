@@ -2,6 +2,22 @@
 import { agentListOf } from "../self-hosted-agents/agent-list.js";
 import { buildTurns } from "../self-hosted-agents/activity.js";
 import { onVisibility, pageVisible } from "../self-hosted-agents/visible.js";
+import {
+  CircleNotchIcon,
+  DotsThreeIcon,
+} from "../../shared/design-system/icons";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { Button } from "../../shared/design-system/ui/Button";
+import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import {
+  MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
+import styles from "./desktop.module.css";
 import { attachPaste } from "./paste.js";
 
 /** How many turns' last screens are kept for their chat rows. */
@@ -71,7 +87,29 @@ export const PREVIEW_ROW_CSS = [
   "html[data-message-density=compact] [data-buzz-host-preview-row]{gap:var(--space-5);padding-block:var(--space-1) calc(var(--space-1) + var(--space-half))}",
 ].join("");
 
-export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
+/** One plain line for why the desktop can't be shown. Connection errors name
+ * programs and addresses, so they all read as the machine not answering. */
+export function viewProblem(error) {
+  const connection =
+    /buzz-host|wss?:|tim(ed|e) ?out|socket|network|not connected|disconnected/i;
+  return connection.test(error) || /\bE[A-Z]{4,}\b/.test(error)
+    ? "Its machine didn’t answer. Check that it’s on and connected."
+    : error;
+}
+
+/** The short name buzz-host shows for a lease's holder: a hash of its viewer id. */
+async function viewerHash(viewerId) {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(viewerId),
+  );
+  return [...new Uint8Array(bytes)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 12);
+}
+
+export function createDesktop({ React, client, ctx, uiKit, Icon }) {
   const { h, Note } = uiKit;
 
   // ----- Agent desktop: one inline live view per agent -----
@@ -79,6 +117,16 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
   // fullscreen). While someone has control, Esc goes to the remote desktop:
   // the stage stops it before the popup's Escape-to-close sees it.
   const viewers = new Map();
+  // This app's own viewers that have taken over, by the hash buzz-host shows.
+  const ownHolders = new Set();
+  /** Who has control, from a lease buzz-host shows: "you", "other" or "". */
+  const controlOf = (pubkey, lease) =>
+    lease?.holder !== "human"
+      ? ""
+      : viewers.get(pubkey)?.snapshot().mine ||
+          ownHolders.has(lease.viewer_hash)
+        ? "you"
+        : "other";
   function desktopViewer(pubkey) {
     let v = viewers.get(pubkey);
     if (!v) {
@@ -227,7 +275,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
                 mine: false,
                 error: e.detail?.clean
                   ? ""
-                  : "The desktop view closed (the desktop stopped, another viewer took over, or the connection dropped).",
+                  : "The desktop closed. It may have stopped, or someone else opened it.",
               });
             });
             rfb = r;
@@ -263,6 +311,10 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 
     async function lease(take) {
       if (!viewerId) return;
+      if (take)
+        try {
+          ownHolders.add(await viewerHash(viewerId));
+        } catch {} // No Web Crypto: `mine` alone says who has control.
       const r = await client.call(
         "desktop.lease",
         { pubkey, viewer: viewerId, take },
@@ -498,85 +550,87 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
 
     const live = view.status === "live";
     const working = Boolean(view.busy);
+    const entry = agents.get(pubkey);
+    const status = stoppingDesktop
+      ? { tone: "neutral", text: "Stopping desktop…" }
+      : stopping
+        ? { tone: "neutral", text: "Stopping turn…" }
+        : !live
+          ? undefined
+          : view.mine
+            ? { tone: "success", text: "You have control" }
+            : controlOf(pubkey, entry?.lease) === "other"
+              ? { tone: "neutral", text: "Someone else has control" }
+              : { tone: "success", text: "Live" };
     const actions = h(
       React.Fragment,
       null,
-      live &&
+      status &&
         h(
           "span",
-          {
-            "data-buzz-host-popup-status": view.mine ? "control" : "live",
-            className: "text-caption",
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "1px 8px",
-              borderRadius: 999,
-              whiteSpace: "nowrap",
-              background: "var(--surface-inset, rgba(128,128,128,.14))",
-              color: "var(--text-secondary)",
-            },
-          },
-          h("span", {
-            "aria-hidden": "true",
-            style: {
-              width: 6,
-              height: 6,
-              borderRadius: 999,
-              background: "#e5484d",
-            },
-          }),
-          view.mine ? "Live · You have control" : "Live",
+          { "data-buzz-host-popup-status": "", role: "status" },
+          h(
+            Badge,
+            { tone: status.tone },
+            h("span", {
+              "aria-hidden": "true",
+              className: styles.dot,
+              "data-on-badge": "",
+            }),
+            status.text,
+          ),
         ),
       live &&
-        (view.mine
-          ? h(
-              Btn,
-              {
-                size: "sm",
-                variant: "outline",
-                disabled: working,
-                onClick: () => void viewer.handBack(),
-              },
-              view.busy === "back" ? "Handing back…" : "Hand back",
-            )
-          : h(
-              Btn,
-              {
-                size: "sm",
-                variant: "prominent",
-                disabled: working,
-                onClick: () => void viewer.takeOver(),
-              },
-              view.busy === "take" ? "Taking over…" : "Take over",
-            )),
-      // Two different stops, each named for what it stops: a bare "Stop" here
-      // read as stopping the desktop, but only ended the agent's turn.
-      turn &&
         h(
-          Btn,
+          Button,
           {
             size: "sm",
-            variant: "ghost",
-            disabled: stopping,
-            onClick: stop,
-            "aria-label": "Stop the agent's turn",
+            variant: "prominent",
+            loading: view.busy === "take" || view.busy === "back",
+            disabled: view.busy === "watch",
+            onClick: () =>
+              void (view.mine ? viewer.handBack() : viewer.takeOver()),
           },
-          stopping ? "Stopping…" : "Stop turn",
+          view.mine ? "Hand back" : "Take over",
         ),
+      // Two different stops, each saying what it stops.
       h(
-        Btn,
-        {
-          size: "sm",
-          variant: "ghost",
-          disabled: stoppingDesktop || working,
-          // It loses the agent's open apps, so it asks first.
-          onClick: () =>
-            ui.AlertDialog ? setConfirmStop(true) : void stopDesktop(),
-          "aria-label": "Stop the desktop",
-        },
-        stoppingDesktop ? "Stopping desktop…" : "Stop desktop",
+        MenuRoot,
+        null,
+        h(MenuTrigger, {
+          render: h(IconButton, {
+            size: "compact",
+            "aria-label": "More desktop actions",
+            icon: h(DotsThreeIcon, { size: 20 }),
+          }),
+        }),
+        h(
+          MenuPopup,
+          { align: "end" },
+          turn &&
+            h(
+              MenuItem,
+              { disabled: stopping, onClick: () => void stop() },
+              h(ChoiceRow, {
+                label: "Stop turn",
+                description: `${name} stops what it’s doing now`,
+              }),
+            ),
+          h(
+            MenuItem,
+            {
+              tone: "danger",
+              disabled: stoppingDesktop || working,
+              // It loses the agent's open apps, so it asks first.
+              onClick: () =>
+                ui.AlertDialog ? setConfirmStop(true) : void stopDesktop(),
+            },
+            h(ChoiceRow, {
+              label: ui.AlertDialog ? "Stop desktop…" : "Stop desktop",
+              description: "Closes its apps and browser",
+            }),
+          ),
+        ),
       ),
       ui.AlertDialog &&
         h(ui.AlertDialog, {
@@ -588,9 +642,9 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
           actions: h(
             React.Fragment,
             null,
-            h(Btn, { onClick: () => setConfirmStop(false) }, "Cancel"),
+            h(Button, { onClick: () => setConfirmStop(false) }, "Cancel"),
             h(
-              Btn,
+              Button,
               {
                 variant: "destructive",
                 onClick: () => {
@@ -604,69 +658,65 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
         }),
     );
 
+    const waiting = stoppingDesktop
+      ? `Stopping ${name}’s desktop…`
+      : view.status === "connecting"
+        ? `Connecting to ${name}’s desktop…`
+        : "";
     const stage = h(
       "div",
       {
-        "data-buzz-host-popup-stage": "",
-        style: {
-          position: "relative",
-          width: "100%",
-          height: "100%",
-          minWidth: 0,
-          minHeight: 0,
-          display: "grid",
-          placeItems: "center",
-        },
+        "data-buzz-host-popup-stage": view.mine ? "control" : "",
+        className: styles.stage,
       },
       // noVNC's host; React never manages its children.
       h("div", {
         ref: stageRef,
+        className: styles.screen,
         style: {
-          position: "absolute",
-          inset: 0,
           display: live || view.status === "connecting" ? "block" : "none",
         },
       }),
-      view.status === "connecting" &&
+      waiting &&
         h(
           "div",
-          {
-            className: "ui-card",
-            style: {
-              position: "relative",
-              zIndex: 1,
-              padding: "var(--space-3) var(--space-4)",
-            },
-          },
-          h(
-            "span",
-            { className: "text-body-sm text-secondary" },
-            `Connecting to ${name}’s desktop…`,
-          ),
+          { className: `${styles.message} text-body-sm`, role: "status" },
+          h(CircleNotchIcon, {
+            className: styles.spinner,
+            size: 28,
+            "aria-hidden": "true",
+          }),
+          waiting,
         ),
       view.status === "off" &&
+        !waiting &&
         h(
           "div",
-          {
-            style: {
-              position: "relative",
-              zIndex: 1,
-              display: "grid",
-              gap: "var(--space-3)",
-              justifyItems: "center",
-              textAlign: "center",
-              maxWidth: "28rem",
-            },
-          },
-          view.error && h(Note, { tone: "error" }, view.error),
+          { className: styles.message },
           h(
-            Btn,
+            "p",
+            { className: "m-0 text-label", role: view.error && "alert" },
+            view.error ? "Can’t show the desktop" : "The desktop is closed",
+          ),
+          view.error &&
+            h(
+              "p",
+              {
+                className: "m-0 text-body-sm text-subtle",
+                // What went wrong, for a report.
+                title: view.error,
+              },
+              viewProblem(view.error),
+            ),
+          h(
+            Button,
             {
               variant: "prominent",
+              loading: view.busy === "watch",
               disabled: working,
               onClick: () => void viewer.open(),
             },
-            view.busy === "watch" ? "Opening…" : "Open desktop",
+            view.error ? "Try again" : "Open desktop",
           ),
         ),
       // Errors while the desktop is up (a paste that failed, a take-over or
@@ -675,16 +725,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       ((view.status !== "off" && view.error) || stopError) &&
         h(
           "div",
-          {
-            style: {
-              position: "absolute",
-              insetInline: 16,
-              bottom: 16,
-              zIndex: 2,
-              display: "grid",
-              gap: "var(--space-2)",
-            },
-          },
+          { className: styles.stageErrors },
           view.status !== "off" &&
             view.error &&
             h(Note, { tone: "error" }, view.error),
@@ -713,7 +754,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       stage,
       aside: pane
         ? {
-            title: turn ? "Conversation" : "Messages",
+            title: "Conversation",
             icon: h(Icon, { name: "chat", size: 20 }),
             open: paneOpen,
             onOpenChange: setPaneOpen,
@@ -902,8 +943,8 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
   }
 
   // ----- In-chat preview of the agent's desktop -----
-  // Agents with a desktop, by pubkey: { name, running, human }. `running`:
-  // its desktop is up; `human`: someone has control of it.
+  // Agents with a desktop, by pubkey: { name, running, lease }. `running`:
+  // its desktop is up; `lease`: who has control of it.
   const desktopAgents = (() => {
     let agents = new Map();
     const listeners = new Set();
@@ -916,7 +957,8 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       b &&
       a.name === b.name &&
       a.running === b.running &&
-      a.human === b.human;
+      a.lease?.holder === b.lease?.holder &&
+      a.lease?.viewer_hash === b.lease?.viewer_hash;
     const update = (r) => {
       const next = new Map(
         (r?.agents ?? [])
@@ -931,7 +973,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
             {
               name: a.name || "",
               running: a.desktopRunning === true,
-              human: a.desktopLease?.holder === "human",
+              lease: a.desktopLease,
             },
           ]),
       );
@@ -1037,6 +1079,7 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
     Boolean(a) &&
     a.image === b.image &&
     a.lease?.holder === b.lease?.holder &&
+    a.lease?.viewer_hash === b.lease?.viewer_hash &&
     minuteOf(a) === minuteOf(b);
 
   function PreviewCard({ entry, session, channelId, layout }) {
@@ -1065,8 +1108,13 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
     const turn = { channelId, threadRootId };
     const open = (take = false) =>
       openDesktop(pubkey, { take, turn, owner: popupOwner });
-    const [stopping, setStopping] = React.useState(false);
-    const [error, setError] = React.useState("");
+    // The agent uses its desktop, but its first picture isn't here yet.
+    const [loading, setLoading] = React.useState(false);
+    const agents = React.useSyncExternalStore(
+      desktopAgents.subscribe,
+      desktopAgents.snapshot,
+    );
+    const name = agents.get(pubkey)?.name || "Agent";
 
     React.useEffect(() => {
       if (!live) return undefined;
@@ -1080,18 +1128,29 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
         let wait = 2500;
         try {
           const prev = stills.get(turnId);
-          const r = await client.call(
-            "desktop.snapshot",
-            {
-              pubkey,
-              width: 480,
-              since,
-              etag: prev?.etag,
-              channelId,
-              threadRootId: threadRootId || undefined,
-            },
-            { timeoutMs: 15000 },
-          );
+          const read = (after) =>
+            client.call(
+              "desktop.snapshot",
+              {
+                pubkey,
+                width: 480,
+                since: after,
+                etag: prev?.etag,
+                channelId,
+                threadRootId: threadRootId || undefined,
+              },
+              { timeoutMs: 15000 },
+            );
+          if (!prev) {
+            // Nothing is newer than this, so it answers at once, with no
+            // picture: whether the agent has used its desktop this turn.
+            const { running, lastUse } = await read(Number.MAX_SAFE_INTEGER);
+            if (stopped) return;
+            const used = Boolean(running && lastUse?.at >= since);
+            setLoading(used);
+            if (!used) return;
+          }
+          const r = await read(since);
           if (stopped) return;
           if (
             r.running &&
@@ -1131,163 +1190,87 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       };
     }, [live, pubkey, turnId, since, channelId, threadRootId]);
 
-    if (!still?.image) return null;
-    const humanHas = still.lease?.holder === "human";
-    const stop = async () => {
-      setStopping(true);
-      setError("");
-      try {
-        await client.call(
-          "interrupt",
-          { pubkey, channelId, threadRootId: threadRootId || undefined },
-          { timeoutMs: 20000 },
-        );
-      } catch (e) {
-        setError(String(e.message ?? e));
-      } finally {
-        setStopping(false);
-      }
-    };
-    const time = new Date(still.at).toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-    });
+    const picture = still?.image;
+    if (!picture && !(live && loading)) return null;
+    const control = live ? controlOf(pubkey, still?.lease) : "";
+    const status = !live
+      ? `Finished · ${new Date(still.at).toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit",
+        })}`
+      : control === "you"
+        ? "You have control"
+        : control === "other"
+          ? "Someone else has control"
+          : "Using its desktop";
     return h(
       PreviewRow,
       { layout },
       h(
         "div",
         {
-          className: "ui-card",
+          className: styles.card,
           "data-buzz-host-preview": live ? "live" : "last",
-          // Shrinks to fit a narrow column; never wider than the picture.
-          style: {
-            display: "grid",
-            gap: "var(--space-2)",
-            padding: "var(--space-2)",
-            boxSizing: "border-box",
-            minWidth: 0,
-            width: `min(100%, calc(${live ? 320 : 200}px + 2 * var(--space-2)))`,
-          },
         },
-        h(
-          "button",
-          {
-            type: "button",
-            onClick: () => open(),
-            title: "Open desktop",
-            "aria-label": live
-              ? "Open the agent's live desktop"
-              : "Open the agent's desktop",
-            style: {
-              all: "unset",
-              boxSizing: "border-box",
-              cursor: "pointer",
-              display: "block",
-              position: "relative",
-              width: "100%",
-              aspectRatio: `${still.width} / ${still.height}`,
-              borderRadius: "var(--radius-md, 8px)",
-              overflow: "hidden",
-              background: "#000",
-            },
-          },
-          h("img", {
-            src: still.image,
-            alt: live
-              ? "The agent's screen"
-              : "The agent's screen when it finished",
-            draggable: false,
-            style: {
-              display: "block",
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-            },
-          }),
-          live &&
-            h(
-              "span",
+        picture
+          ? h(
+              SurfaceButton,
               {
-                style: {
-                  position: "absolute",
-                  left: 6,
-                  top: 6,
-                  display: "inline-flex",
-                  gap: 4,
-                  alignItems: "center",
-                  padding: "1px 6px",
-                  borderRadius: 999,
-                  background: "rgba(0,0,0,.6)",
-                  color: "#fff",
-                  fontSize: 11,
-                  lineHeight: "16px",
-                },
+                className: styles.picture,
+                onClick: () => open(),
+                "aria-label": `Open ${name}’s desktop`,
+                style: { aspectRatio: `${still.width} / ${still.height}` },
               },
-              h("span", {
-                style: {
-                  width: 6,
-                  height: 6,
-                  borderRadius: 999,
-                  background: "#e5484d",
-                },
+              h("img", {
+                src: picture,
+                alt: `${name}’s screen`,
+                draggable: false,
               }),
-              "Live",
-            ),
-        ),
+              live &&
+                h(
+                  "span",
+                  { className: `${styles.expand} text-caption` },
+                  "Open",
+                ),
+            )
+          : h("div", {
+              className: styles.picture,
+              "data-loading": "",
+              "aria-hidden": "true",
+            }),
         h(
           "div",
-          {
-            style: {
-              display: "flex",
-              gap: "var(--space-2)",
-              alignItems: "center",
-              flexWrap: "wrap",
-              minWidth: 0,
-            },
-          },
+          { className: styles.cardRow },
           h(
-            "span",
-            {
-              className: "text-body-sm text-secondary",
-              style: { flex: 1, minWidth: 0, whiteSpace: "nowrap" },
-            },
-            live
-              ? humanHas
-                ? "You have control"
-                : "Using its computer"
-              : `Last screen · ${time}`,
+            "div",
+            { className: styles.cardText },
+            h("p", { className: "m-0 text-label-sm" }, `${name}’s desktop`),
+            h(
+              "p",
+              { className: "m-0 text-caption text-subtle" },
+              live &&
+                h("span", {
+                  "aria-hidden": "true",
+                  className: styles.dot,
+                  "data-control": control || undefined,
+                }),
+              status,
+            ),
           ),
-          live &&
-            !humanHas &&
-            h(
-              Btn,
-              { size: "sm", variant: "prominent", onClick: () => open(true) },
-              "Take over",
-            ),
-          live &&
-            humanHas &&
-            h(
-              Btn,
-              { size: "sm", variant: "outline", onClick: () => open() },
-              "Open",
-            ),
-          live &&
-            h(
-              Btn,
-              {
-                size: "sm",
-                variant: "ghost",
-                disabled: stopping,
-                onClick: stop,
-                "aria-label": "Stop the agent's turn",
-              },
-              stopping ? "Stopping…" : "Stop turn",
-            ),
+          live && !control
+            ? h(
+                Button,
+                {
+                  size: "sm",
+                  variant: "prominent",
+                  onClick: () => open(true),
+                },
+                "Take over",
+              )
+            : h(Button, { size: "sm", onClick: () => open() }, "Open"),
         ),
-        error && h(Note, { tone: "error" }, error),
-        !overlayHost && h(DesktopPopupHost, { owner: popupOwner }),
       ),
+      !overlayHost && h(DesktopPopupHost, { owner: popupOwner }),
     );
   }
 
@@ -1302,22 +1285,19 @@ export function createDesktop({ React, client, ctx, uiKit, Btn, Icon }) {
       typeof agent?.pubkey === "string" ? agent.pubkey.toLowerCase() : "";
     const entry = agents.get(pubkey);
     if (!entry?.running) return null;
-    const label = entry.human
-      ? "You have control of its desktop"
-      : "Its desktop is running";
+    const control = controlOf(pubkey, entry.lease);
+    const label =
+      control === "you"
+        ? "You have control of its desktop"
+        : control === "other"
+          ? "Someone else has control of its desktop"
+          : "Its desktop is running";
     return h("span", {
       role: "img",
       "aria-label": label,
       title: label,
-      "data-buzz-host-desktop-dot": entry.human ? "control" : "live",
-      style: {
-        display: "inline-block",
-        width: 8,
-        height: 8,
-        borderRadius: 999,
-        flex: "none",
-        background: "#e5484d",
-      },
+      "data-buzz-host-desktop-dot": control ? "control" : "live",
+      className: styles.dot,
     });
   }
   /** Whether the "Open desktop" card action applies (the agent has a desktop). */

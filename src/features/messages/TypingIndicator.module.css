@@ -29,6 +29,8 @@
   transform: rotate(22.5deg);
 }
 
+/* Unused by this fork, which always shows Stop beside the step
+   (.activityBubbleStop in Messages.module.css); kept as upstream wrote it. */
 /* One stoppable agent: Stop overlays the bubble's end, as on message activity.
    The dots alone are narrower than Stop, so showing Stop grows the bubble to
    the right to fit the start inset, the dots and the Stop slot. A wider bubble
