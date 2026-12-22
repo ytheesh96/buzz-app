@@ -367,6 +367,32 @@ it.each(["payload", "prompt"])(
     }
   },
 );
+it("keeps a request's long step on its bubble once the step's record is dropped", () => {
+  const f = fixture();
+  const view = render(<ActivityAccessory {...f.props} />);
+  try {
+    f.send(A, "long", 1, "turn_started", { triggeringEventIds: [root] });
+    f.send(A, "long", 2, "acp_read", {
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "long",
+          title: "Read file",
+          kind: "read",
+          status: "in_progress",
+          locations: [{ path: "/private/long.ts" }],
+        },
+      },
+    });
+    for (let seq = 1; seq <= 210; seq++)
+      f.send(B, "unrelated", seq, "acp_read");
+    expect(screen.getByText("Reading long.ts")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
 it("keeps namesakes as separate exact identities", () => {
   const f = fixture();
   f.profiles.set(B, { name: "Blossom", isAgent: true as const });

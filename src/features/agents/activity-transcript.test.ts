@@ -369,6 +369,8 @@ it("takes the thread from the payload root, then the prompt context", () => {
         prompt(1, `Scope: thread\nThread root: ${root}`, "old"),
         3,
       ),
+      // A later prompt naming only the channel doesn't move the turn there.
+      event("legacy", "acp_write", prompt(3, "Scope: channel", "more"), 3),
     ]),
     record([
       event("main", "turn_started", {}, 4),

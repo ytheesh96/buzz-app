@@ -1090,3 +1090,116 @@ it("learns a running turn's place from a prompt that arrives late, and forgets i
   expect(f.snapshot().turns[1]).not.toHaveProperty("topLevel");
   f.activity.dispose();
 });
+
+it("remembers a running turn's steps as labels until each ends, in any order of arrival", () => {
+  const f = fixture();
+  const step = (id: string, ms: number, update: object, turnId = "one") =>
+    f.send(
+      f.item("acp_read", turnId, {
+        timestamp: new Date(Date.now() + ms).toISOString(),
+        payload: {
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: id,
+              ...update,
+            },
+          },
+        },
+      }),
+    );
+  const command = {
+    title: "TOKEN=secret deploy",
+    kind: "execute",
+    status: "in_progress",
+    rawInput: { command: "TOKEN=secret deploy" },
+  };
+  const edit = {
+    title: "Edit /private/work/a.ts",
+    kind: "edit",
+    status: "in_progress",
+    locations: [{ path: "/private/work/a.ts" }],
+  };
+  const turn = () => f.snapshot().turns[0];
+  step("run", -900, command);
+  step("edit", -800, edit);
+  expect(turn()?.steps).toEqual(["Running a command", "Editing a.ts"]);
+  // Only labels are kept, with a later description joining its step.
+  step("run", -700, {
+    _meta: { buzz: { description: "Deploy\u202e  the site" } },
+  });
+  expect(turn()?.steps).toEqual(["Deploy the site", "Editing a.ts"]);
+  expect(JSON.stringify(turn())).not.toMatch(/secret|private/);
+  // An end older than the turn's latest record still ends its step.
+  f.send(f.item("turn_liveness"));
+  const seen = turn()?.timestamp;
+  step("run", -600, { status: "completed" });
+  expect(turn()).toMatchObject({ steps: ["Editing a.ts"], timestamp: seen });
+  // Neither a late start nor an end before its start brings a step back.
+  step("run", -900, command);
+  step("quick", -500, { status: "failed" });
+  step("quick", -550, command);
+  expect(turn()?.steps).toEqual(["Editing a.ts"]);
+  // A step whose end was lost with the connection gives way to the next one.
+  f.activity.state({ ...connected, status: "retrying" });
+  f.activity.state(connected);
+  f.send(f.item("turn_liveness"));
+  expect(turn()?.steps).toEqual(["Editing a.ts"]);
+  step("next", 0, command);
+  expect(turn()?.steps).toEqual(["Running a command"]);
+  // One whose end never comes goes with its turn.
+  f.send(f.item("turn_completed"));
+  step("next", 0, command);
+  expect(turn()).not.toHaveProperty("steps");
+  f.activity.dispose();
+});
+
+it("remembers that a step waits for permission until it is answered", () => {
+  const f = fixture();
+  const steps = () => f.snapshot().turns[0]?.steps;
+  const ask = (id: number, toolCall: object) =>
+    f.send(
+      f.item("acp_read", "one", {
+        payload: {
+          id,
+          method: "session/request_permission",
+          params: { toolCall, options: [] },
+        },
+      }),
+    );
+  const answer = (id: number) =>
+    f.send(
+      f.item("acp_write", "one", {
+        payload: { id, result: { outcome: { outcome: "selected" } } },
+      }),
+    );
+  f.send(
+    f.item("acp_read", "one", {
+      payload: {
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "run",
+            title: "run",
+            kind: "execute",
+            status: "in_progress",
+          },
+        },
+      },
+    }),
+  );
+  ask(7, { toolCallId: "run" });
+  expect(steps()).toEqual(["Waiting for permission"]);
+  answer(8);
+  expect(steps()).toEqual(["Waiting for permission"]);
+  answer(7);
+  expect(steps()).toEqual(["Running a command"]);
+  // A request for no known call is over once answered.
+  ask(9, { title: "Something" });
+  expect(steps()).toEqual(["Running a command", "Waiting for permission"]);
+  answer(9);
+  expect(steps()).toEqual(["Running a command"]);
+  f.activity.dispose();
+});

@@ -1,10 +1,9 @@
-import { turnPlace } from "./activity";
 import type { RelaySession } from "../relay/session";
 import type { Agents } from "./service";
 import type { RequestWork } from "./request-work";
 import type { LocalWork } from "./local-activity";
 import { localWorkMatchesThread, localWorkRoot } from "./local-activity";
-import { activityTranscript } from "./activity-transcript";
+import { activityTranscript, turnPlace } from "./activity-transcript";
 import type { TypingEntry } from "../relay/typing";
 
 export type WorkStopAgents = Pick<Agents, "interruptible" | "interrupt"> &
@@ -145,13 +144,11 @@ export function conversationWorkStops(
       turn.channelId === channelId &&
       turn.state === "working",
   );
-  // The record naming its place may be dropped while the turn still runs.
-  const placeOf = (turn: (typeof live)[number]) => {
-    const known = turns.find((raw) => raw.turnId === turn.turnId);
-    return known?.threadRootId === undefined
-      ? turnPlace(turn)
-      : known.threadRootId;
-  };
+  const placeOf = (turn: (typeof live)[number]) =>
+    turnPlace(
+      turn,
+      turns.find((raw) => raw.turnId === turn.turnId)?.threadRootId,
+    );
   // A turn confirmed at the channel's top level (null) stops there, naming
   // no thread; one of unknown scope names nowhere to stop.
   const roots = new Set<string | null>();

@@ -644,7 +644,9 @@ function currentStepText(
   const preview = currentActivity(records, turns);
   return preview
     ? [preview.title, preview.detail].filter(Boolean).join(" · ")
-    : undefined;
+    : // A long step's own record may be dropped before the step ends.
+      turns.find((turn) => turn.state === "working" && turn.steps?.length)
+        ?.steps?.[0];
 }
 
 /** What a connection is made to when no machine is named, as in "connect to the

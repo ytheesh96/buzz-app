@@ -505,8 +505,8 @@ it("keeps a thread's step out of the channel once the record naming its thread i
   expect(read(dropped)).toMatchObject({ label: "Working", roots: [undefined] });
   // A prompt naming the channel itself keeps its step there.
   const channelTurn = {
-    ...known,
-    records: known.records.map((record) => {
+    ...dropped,
+    records: dropped.records.map((record) => {
       const batch = JSON.parse(record.plaintext);
       batch.payload.events.unshift({
         ...batch.payload.events[0],
@@ -531,4 +531,8 @@ it("keeps a thread's step out of the channel once the record naming its thread i
     label: "Editing index.html",
     roots: [null],
   });
+  // A turn known to run in a thread stays there.
+  const later = { ...known, records: channelTurn.records };
+  expect(read(later)).toBeUndefined();
+  expect(read(later, root)?.roots).toEqual([root]);
 });

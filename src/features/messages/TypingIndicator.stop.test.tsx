@@ -999,6 +999,50 @@ it.each(["dm", "channel"])(
   },
 );
 
+it.each(["dm", "channel"])(
+  "keeps a %s turn's long step until it ends, once its own record is dropped",
+  (scope) => {
+    const f = fixture();
+    const live = liveActivity(f);
+    live.send(agent, "turn", "turn_started");
+    live.prompt("turn", `Scope: ${scope}`);
+    live.read("turn", "long.ts");
+    live.flood("turn");
+    render(
+      <TypingIndicator
+        session={live.session}
+        channelId="channel"
+        audience="agents"
+        inFlow
+        openActivity={() => true}
+        canOpenActivity={() => true}
+      />,
+    );
+    act(() => live.send(other, "busy-1", "turn_completed"));
+    expect(
+      live.activity.queries
+        .snapshot("channel")
+        .records.some((record) => record.kind === "acp_read"),
+    ).toBe(false);
+    expect(screen.getByText("Reading long.ts")).toBeVisible();
+    act(() =>
+      live.send(agent, "turn", "acp_read", {
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "long.ts",
+            status: "completed",
+          },
+        },
+      }),
+    );
+    expect(screen.queryByText("Reading long.ts")).toBeNull();
+    expect(screen.getByText("Thinking")).toBeVisible();
+    live.activity.dispose();
+  },
+);
+
 it("keeps a thread's step and Stop in the thread, and an unknown turn's nowhere, once their records are dropped", () => {
   const f = fixture();
   const { agents } = hostedAgents();
