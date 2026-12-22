@@ -148,7 +148,9 @@ it("renders a buzz-host agent's Attention through the provided tab", async () =>
     ),
   ).toBeTruthy();
   // buzz-host's own sections beside it: its timers and past check-ins.
-  const waiting = await screen.findByRole("region", { name: "Waiting on" });
+  const waiting = await screen.findByRole("region", {
+    name: "Scheduled wake-ups",
+  });
   expect(await within(waiting).findByText(/Every day at 09:00/)).toBeTruthy();
   expect(screen.getByText("Recent check-ins")).toBeTruthy();
   expect(
