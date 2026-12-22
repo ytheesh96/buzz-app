@@ -57,6 +57,7 @@ import { remoteWorkDetail } from "../agents/execution-location";
 import { useRemoteMachineNamesForAgents } from "../agents/remote-machines";
 import { ActivityStepPreview, activityStepLabel } from "./ActivityStepPreview";
 import { AgentActivityRow } from "../agents/AgentActivityRow";
+import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
 import { NavigationCard } from "../../shared/design-system/ui/NavigationItem";
 import { OctagonIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -713,7 +714,6 @@ export const TypingIndicator = memo(function TypingIndicator({
   const firstStep =
     uncoveredStep ?? (firstAgent ? details.get(firstAgent)?.label : undefined);
   const previewText =
-    (firstAgent && replaced.has(firstAgent) && !uncoveredStep) ||
     firstStep === "Working" ||
     firstStep === "Received · waiting to start" ||
     firstStep === "Starting"
@@ -730,15 +730,15 @@ export const TypingIndicator = memo(function TypingIndicator({
     return (
       <Button
         size="sm"
-        variant="plain"
+        // On the bubble, Stop has its own hover fill beside the activity's.
+        variant={inline ? "ghost" : "plain"}
         aria-label={`Stop ${name(pubkey)}${root && !threadRootId ? ` in ${scopeLabel(pubkey, root)}` : ""}`}
         loading={stopping}
         onClick={() => void stop(control, name(pubkey))}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        <span data-stop-label="">
-          {stopping && !inline ? "Stopping…" : "Stop"}
-        </span>
+        {/* The bubble says "Stopping…" itself, and needs the room. */}
+        {stopping ? !inline && "Stopping…" : "Stop"}
       </Button>
     );
   };
@@ -775,7 +775,6 @@ export const TypingIndicator = memo(function TypingIndicator({
   const inline =
     firstAgent && single && singleOpen
       ? {
-          open: singleOpen,
           stopping: singleStopping,
           stop: stopButton(
             firstAgent,
@@ -785,6 +784,26 @@ export const TypingIndicator = memo(function TypingIndicator({
           ),
         }
       : undefined;
+  // One request with no Stop here opens its Activity too. Pointing at it still
+  // shows what is known about it.
+  const knownRoots = (
+    (firstAgent && details.get(firstAgent)?.roots) ||
+    []
+  ).filter((root) => root !== undefined);
+  const lone =
+    firstAgent &&
+    agents.length === 1 &&
+    !singleRequests?.length &&
+    !otherWork &&
+    knownRoots.length <= 1
+      ? firstAgent
+      : undefined;
+  const loneWork = lone ? singleInvocation(lone) : undefined;
+  const direct =
+    singleOpen ??
+    (lone
+      ? activityRequest(lone, loneWork, loneWork?.physicalThreadRootId)
+      : undefined);
   return (
     <>
       {/* Establish the live region before the first working/typing transition. */}
@@ -865,9 +884,10 @@ export const TypingIndicator = memo(function TypingIndicator({
                         : `Activity: ${agents.length} agents working`)
                 }
                 inline={inline}
+                direct={direct}
                 content={
                   inline?.stopping ? (
-                    <ActivityStepPreview state="working" text="Stopping…" />
+                    <ShimmerText active>Stopping…</ShimmerText>
                   ) : (
                     <ActivityStepPreview
                       icon={
@@ -969,6 +989,7 @@ function AgentChooser({
   content,
   openTarget,
   directTarget,
+  direct,
   inline,
   children,
 }: {
@@ -976,10 +997,11 @@ function AgentChooser({
   content: ReactNode;
   openTarget?: ((...args: Parameters<NavigateActivity>) => boolean) | undefined;
   directTarget?: string | undefined;
-  /** One stoppable request: the bubble opens this Activity and shows Stop. */
+  /** One request: activating the bubble opens this Activity. */
+  direct?: Parameters<NavigateActivity> | undefined;
+  /** One stoppable request: the bubble shows its Stop, and no chooser. */
   inline?:
     | {
-        open: Parameters<NavigateActivity>;
         stop: ReactNode;
         stopping: boolean;
       }
@@ -1062,7 +1084,7 @@ function AgentChooser({
     >
       <div
         ref={controls}
-        className={messageStyles.activityBubbleControls}
+        className={`${messageStyles.activityBubbleControls} ${inline ? styles.inlineControls : ""}`}
         data-stopping={inline?.stopping || undefined}
       >
         <PopoverTrigger
@@ -1076,9 +1098,9 @@ function AgentChooser({
               }
             : {})}
           onClick={(event) => {
-            if (!inline) return;
+            if (!direct) return;
             event.preventBaseUIHandler();
-            navigate(...inline.open);
+            navigate(...direct);
           }}
           render={
             <button
@@ -1112,14 +1134,19 @@ function AgentChooser({
                 popup.current?.focus();
               }}
             >
-              {content}
+              {inline ? (
+                <span className={styles.inlineContent}>{content}</span>
+              ) : (
+                content
+              )}
             </button>
           }
         />
         {inline && (
           <span
             ref={restoreFocusOnRemoval}
-            className={messageStyles.activityBubbleStop}
+            className={styles.inlineStop}
+            data-stopping={inline.stopping || undefined}
             data-focus-handoff-skip
           >
             {inline.stop}

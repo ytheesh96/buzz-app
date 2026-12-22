@@ -44,6 +44,8 @@ import {
 import { createAgentActivity } from "../../features/agents/activity";
 import { requestWork } from "../../features/agents/request-work";
 import { createAgentLibrary } from "../../features/agents/library";
+import { AgentsContext } from "../../features/agents/react";
+import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelMessage } from "../../features/relay/contracts";
 
@@ -605,13 +607,15 @@ it("shows local receipt and failure without requiring an ACP transcript, and ope
       name: "View agent activity: Blossom, Received · waiting to start",
     });
     expect(bubble.querySelector('[data-state="waiting"]')).not.toBeNull();
+    // Never dots alone, before its first step too.
+    expect(bubble).toHaveTextContent("Starting");
     act(() => work.started());
     expect(bubble).toHaveAccessibleName(
       "View agent activity: Blossom, Starting",
     );
     expect(bubble.querySelector('[data-state="waiting"]')).not.toBeNull();
     act(() => work.step("send_message"));
-    expect(bubble).not.toHaveTextContent("Sending a message");
+    expect(bubble).toHaveTextContent("Sending a message");
     expect(bubble.querySelector('[data-state="working"]')).not.toBeNull();
     act(() => work.step("Read", "notes.txt"));
     expect(bubble).toHaveAccessibleName(
@@ -2572,11 +2576,7 @@ it.each([true, false])(
         expect(!!screen.queryByRole("button", { name: "Stop Blossom" })).toBe(
           stoppable,
         );
-        // One stoppable request opens its Activity from the bubble itself.
-        if (!stoppable)
-          fireEvent.click(
-            screen.getByRole("button", { name: "View Blossom activity" }),
-          );
+        // One request opens its Activity from the bubble itself.
         expect(f.props.open).toHaveBeenLastCalledWith(
           `buzz:profile?agent=${A}&tab=activity`,
           { rootId: task.id },
@@ -2857,6 +2857,99 @@ it("moves an agent's running work below its later message, into the conversation
     act(() => work.finish({ ok: false, error: "Provider unavailable" }));
     expect(screen.getByText("Couldn’t finish")).toBeVisible();
     expect(screen.queryByText("Reading file.ts")).toBeNull();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
+it("says what a hosted agent does in the conversation's cue after it posts, between steps too", async () => {
+  const f = fixture();
+  const agents = hosted();
+  const service = {
+    ...agents,
+    subscribe: () => () => {},
+    snapshot: () => undefined,
+  } as unknown as Agents;
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    channels: {},
+  } as unknown as RelaySession;
+  const props = { ...f.props, session, threadRootId: undefined };
+  const { message: _message, ...composer } = props;
+  const view = render(
+    <AgentsContext.Provider value={service}>
+      <TypingPresentation active>
+        <ActivityIndicatorPresentation>
+          <ActivityAccessory
+            {...props}
+            agents={agents}
+            messageLayout="timeline"
+            followingAgents={[A]}
+          />
+          {/* The composer's, as in every open conversation. */}
+          <ActivityTypingReplacement {...composer} />
+          <TypingIndicator
+            session={session}
+            channelId="c"
+            audience="agents"
+            inFlow
+            canOpenActivity={() => true}
+            openActivity={f.props.open}
+          />
+        </ActivityIndicatorPresentation>
+      </TypingPresentation>
+    </AgentsContext.Provider>,
+  );
+  let seq = 0;
+  const step = (update: object) =>
+    f.send(A, "t", ++seq, "acp_read", {
+      method: "session/update",
+      params: { update },
+    });
+  const post = {
+    sessionUpdate: "tool_call",
+    toolCallId: "post",
+    title: "Bash",
+    kind: "execute",
+    status: "in_progress",
+    _meta: { buzz: { description: "Post the update" } },
+  };
+  try {
+    f.send(A, "t", ++seq, "turn_started", { triggeringEventIds: [root] });
+    f.send(A, "t", ++seq, "acp_write", {
+      id: 1,
+      method: "session/prompt",
+      params: {
+        prompt: [{ type: "text", text: "<context>\nScope: dm\n</context>" }],
+      },
+    });
+    step(post);
+    const cue = () => screen.getByRole("button", { name: /^(Activity:|Post)/ });
+    expect(cue()).toHaveTextContent("Post the update");
+    // It wrote its message and now writes a long next step: no tool runs.
+    step({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "post",
+      status: "completed",
+    });
+    expect(cue()).toHaveTextContent("Thinking");
+    fireEvent.click(cue());
+    const activity = `buzz:profile?agent=${A}&tab=activity`;
+    expect(f.props.open).toHaveBeenCalledOnce();
+    expect(f.props.open).toHaveBeenCalledWith(activity, undefined);
+    expect(claimProfileTranscript(activity)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+    await settle();
+    expect(agents.interrupt).toHaveBeenCalledExactlyOnceWith(
+      A,
+      { channelId: "c", threadRootId: null },
+      expect.anything(),
+    );
+    expect(cue()).toHaveTextContent("Stopping…");
+    expect(f.props.open).toHaveBeenCalledOnce();
   } finally {
     view.unmount();
     f.dispose();
@@ -3231,7 +3324,7 @@ const dotsOn = (id: string) =>
       dot.closest("[data-message-id]")?.getAttribute("data-message-id") === id,
   );
 const workingCue = () =>
-  screen.queryByRole("button", { name: /Activity: .*working/ });
+  screen.queryByRole("button", { name: /^(Activity: .*working|Thinking)$/ });
 
 it("shows thinking and its dots once, moving from the live bubble into recorded history", () => {
   const local = createLocalAgentActivity();

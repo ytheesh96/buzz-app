@@ -4973,21 +4973,14 @@ html[data-keyboard-navigation] .activityExpansion {
   align-self: stretch;
 }
 
-.activityBubbleControls:has(> .activityBubbleStop) > .activityBubbleTrigger {
-  padding-inline-end: var(--space-2);
-}
-
-/* One agent's Stop, always shown after its step, on the step's line. */
-.activityBubbleStop {
-  display: flex;
-  flex-shrink: 0;
-  padding-inline-end: var(--space-1);
-}
-/* A narrow pane keeps the room for the step: Stop is its icon alone. */
-@container messages (max-width: 22.5rem) {
-  .activityBubbleStop [data-stop-label] {
-    display: none;
-  }
+/* Stop's hover fill stays inside a compact bubble. */
+:where(html[data-message-density="compact"])
+  .messageBubble
+  > .activityBubbleControls
+  > :not(.activityBubbleTrigger)
+  > button {
+  min-height: 0;
+  height: var(--space-6);
 }
 
 /* Activity interactions paint their shared bubble, never a second pill inside it. */
@@ -4995,8 +4988,18 @@ html[data-keyboard-navigation] .activityExpansion {
   background: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  .message[data-agent-response-preview] .messageBubble:hover {
+  /* Pointing at Stop, the bubble's other control, highlights Stop alone. */
+  .message[data-agent-response-preview]
+  .messageBubble:hover:not(
+    :has(> .activityBubbleControls > :not(.activityBubbleTrigger):hover)
+  ) {
     background: var(--affordance-subtle-hover);
+  }
+  /* Pointing at the activity leaves Stop on the panel's own surface. */
+  .activityBubbleControls:hover
+    > :not(.activityBubbleTrigger)
+    > button:not(:hover) {
+    background: var(--surface-panel);
   }
 }
 
