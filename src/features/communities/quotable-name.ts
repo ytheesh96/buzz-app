@@ -5,9 +5,10 @@ const MAX_NAME = 60;
  * go on in the app's own words, or hide or reorder text. */
 export function quotableName(raw: string) {
   const name = raw
-    // Invisible and direction-changing marks, and the blank Hangul fillers,
-    // which count as letters.
-    .replace(/[\p{C}\u115f\u1160\u3164\uffa0]/gu, "")
+    // Invisible and direction-changing marks, and the letters that are blank
+    // (Hangul fillers) or look like an apostrophe: they go first, or one would
+    // make the apostrophe before it part of a word.
+    .replace(/[\p{C}\u115f\u1160\u3164\uffa0\u1fbe\ua78b\ua78c]/gu, "")
     // An apostrophe stays inside a word (O'Brien) only; two in a row, or one
     // at the end, would read as a quotation mark. No lookbehind here or below:
     // WebKit's fails after characters above U+FFFF.

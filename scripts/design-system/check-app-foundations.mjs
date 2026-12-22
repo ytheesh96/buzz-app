@@ -53,8 +53,6 @@ const scriptRules = [
     /\bborderRadius:\s*(?:[1-9]\d*|["'][1-9][\d.]*(?:px|rem))/g,
   ],
 ];
-// The remote desktop's own frame still has private styles.
-const uncheckedScripts = new Set(["bundled/viewport/desktop.js"]);
 
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -91,7 +89,6 @@ const artworkColors = new Map([
 ]);
 for (const path of files(root)) {
   const script = path.endsWith(".js");
-  if (script && uncheckedScripts.has(relative(root, path))) continue;
   // Ignore comments without changing reported line numbers. Plain TS is included
   // because Emoji Mart's shadow-root stylesheet lives in its adapter module.
   const text = readFileSync(path, "utf8").replace(

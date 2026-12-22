@@ -647,38 +647,65 @@ function currentStepText(
     : undefined;
 }
 
-/** A file path, or an address: a URL, an email, an IP, a host name or port.
- * A lone `/login` is a command, not a path. */
+/** A file path, or an address: a URL, an email, an IP, a host name or port,
+ * or a machine's name where the words around it say it is one. */
 const PRIVATE_DETAIL = new RegExp(
   [
     /[\\/][\w.-]+[\\/]\S/,
+    /(?:^|[^\w\\/<])[\\/][^\s\\/]/,
     /(?:^|\W)(?:~|\.{1,2}|[a-z]:)[\\/]\S/,
     /\w:\/\/|\S@\S/,
     /\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[\da-f]{0,4}:){2}[\da-f]{0,4}/,
     /\blocalhost\b|\b[a-z][\w-]*:\d{2,5}\b/,
     /\b[\w-]+\.(?!(?:js|json|txt)\b)[a-z]{2,}\b/,
+    /\b(?:ENOTFOUND|EAI_AGAIN|ECONN[A-Z]+|EHOST[A-Z]+|ETIMEDOUT) +[\w-]/,
+    /\bhostname +\S/,
+    /\b(?:host|machine|server|device|computer|peer|reach|resolve|connect(?:ed|ing|ion)? to) +(?:["'“‘`]|[a-z]+[-_\d])/,
+    /\bhost +(?!(?:is|was|has|key|connection)\b)[\w-]+ +(?:is|was|refused|unreachable|down|offline|timed|closed|not)\b/,
   ]
     .map(({ source }) => source)
     .join("|"),
   "i",
 );
+/** An API key, or any run of characters long enough to be one. */
+const SECRET =
+  /\b(?:(?:sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|tskey|bhg)[-_][\w-]{3,}|nsec1\w+|AKIA\w+|(?=[a-z]*\d)[a-z\d]{16,}|[\w+=-]{32,})/gi;
+/** A lone `/login` to run is a command, not a path. */
+const COMMAND =
+  /\b(?:run|type|try|enter) +["'“‘`]?\/[a-z][\w-]*(?![\w.\\/-])/gi;
+const CLAUSE_END = /[:;.!?](?:\s|$)|\n/;
+/** The line that is already there: "Couldn't finish". */
+const ONLY_UNFINISHED =
+  /^\s*(?:I )?could(?: not|n[’']t) finish(?: (?:this|that|the)(?: (?:request|turn|message))?)?\s*$/i;
+/** An error code alone, such as "EACCES" or "exit code 1". */
+const ONLY_CODE =
+  /^\s*(?:E[A-Z\d]{3,}|[A-Z][A-Z\d]*(?:_[A-Z\d]+)+|(?:(?:[Ee]xit )?[Cc]ode |[Ss]tatus |errno |HTTP )?-?\d+|[Ee]rror)?\s*$/;
 
 /** What a failure's reason says in words, for text that shows without a click:
- * `short` is its first clause, `full` all of it. Each is empty when it would
- * show a path, an address or data, or only repeat that it couldn't finish. */
+ * `short` is its first clause that says something, `full` all of it. Keys are
+ * cut out. Each is empty when it would show a path, an address or data, or
+ * only repeat that it couldn't finish. */
 function failureReason(reason: string | undefined) {
-  const words = (reason ?? "").replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "");
   const plain = (text: string) =>
-    /^\s*[{[<]/.test(text) ||
-    /^\s*could(?: not|n[’']t) finish\b/i.test(text) ||
-    PRIVATE_DETAIL.test(text)
+    /^\s*[{[<]/.test(text) || PRIVATE_DETAIL.test(text.replace(COMMAND, ""))
       ? ""
       : text;
+  let full = (reason ?? "")
+    .replace(/^(?:\s*[\w ]{0,40}error:)+\s*/i, "")
+    .replace(SECRET, "…");
+  const clauses = full.split(CLAUSE_END);
+  if (ONLY_UNFINISHED.test(clauses[0] ?? ""))
+    full = full.slice((clauses.shift() ?? "").length + 1);
+  const first =
+    clauses.find(
+      (clause) => !ONLY_CODE.test(clause) && !ONLY_UNFINISHED.test(clause),
+    ) ?? "";
   return {
+    // "permission denied, open '/srv/…'" is plain up to its comma.
     short: compactDescription(
-      plain(words.split(/[:;.!?](?:\s|$)|\n/, 1)[0] ?? ""),
+      plain(first) || plain(first.split(/,\s/, 1)[0] ?? ""),
     ),
-    full: withoutControls(plain(words)),
+    full: withoutControls(plain(full)),
   };
 }
 

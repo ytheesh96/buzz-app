@@ -46,7 +46,7 @@ beforeEach(() => {
     }),
     pair,
     saveRoute: async () => "saved",
-    now: () => NOW,
+    now: () => Date.now(),
     storage: undefined,
   });
 });
@@ -185,6 +185,43 @@ it("a new offer waits behind Try again, so neither a click nor Enter can allow i
   expect(personPairing.snapshot().later.map((e) => e.offer.offer)).toEqual([
     "2".repeat(16),
   ]);
+});
+
+it.each([
+  ["Connected", "Done", undefined],
+  ["Couldn't connect", "Close", "used"],
+])(
+  "a new offer waits behind %s, so %s can't allow it",
+  async (title, close, error) => {
+    const user = userEvent.setup();
+    if (error) pair.mockRejectedValueOnce(new Error(error));
+    render(<PersonPairingPrompt word="Mac" />);
+    await offerFromOwner("1".repeat(16));
+    await user.click(await screen.findByRole("button", { name: "Allow" }));
+    await screen.findByText(title);
+    await offerFromOwner("2".repeat(16));
+    await user.click(
+      screen.getAllByRole("button", { name: close }).at(-1) as HTMLElement,
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByTestId("person-pairing-notice")).toBeTruthy();
+    expect(pair).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("the notice goes away when its offer expires", async () => {
+  vi.useFakeTimers({ now: NOW });
+  try {
+    render(<PersonPairingPrompt word="Mac" />);
+    await offerFromOwner();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    act(() => vi.advanceTimersByTime(3_590_000));
+    expect(screen.getByTestId("person-pairing-notice")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(11_000));
+    expect(screen.queryByTestId("person-pairing-notice")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("offers Try again when the machine didn't answer", async () => {

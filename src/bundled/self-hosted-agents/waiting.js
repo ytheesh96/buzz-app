@@ -115,6 +115,12 @@ const spokenPrompt = (prompt) => {
     : chars.join("");
 };
 
+const promptIsCut = (prompt) =>
+  spokenPrompt(prompt) !==
+  String(prompt ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+
 const timerKey = (timer) =>
   `${timer.scopeKey}\n${timer.sessionId}\n${timer.id}`;
 
@@ -180,6 +186,9 @@ export function createWaiting({ React, client, ctx }) {
     return h(
       "div",
       { className: `${styles.details} text-body-sm text-subtle` },
+      // The row's spoken name is cut short; its visible text isn't.
+      promptIsCut(timer.prompt) &&
+        h("p", { className: "sr-only" }, `Full prompt: ${timer.prompt}`),
       timer.reason && h("p", null, `Why: ${timer.reason}`),
       timer.lost === true && h("p", null, timerSchedule(timer)),
       h(

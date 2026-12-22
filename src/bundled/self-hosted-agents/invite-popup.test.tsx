@@ -9,6 +9,13 @@ import {
   screen,
 } from "@testing-library/react";
 import * as React from "react";
+import { MachineRpcError } from "../../features/agents/machine-connection";
+import {
+  admitPersonPairing,
+  personPairingMessage,
+  resetPersonPairing,
+} from "../../features/communities/person-pairing";
+import { PersonPairingPrompt } from "../../features/communities/PersonPairingPrompt";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 // @ts-expect-error plain JS plugin code, without types.
 import { createInviteFeature, getInviteDecision } from "./invite.js";
@@ -21,7 +28,10 @@ const MALLORY = "c".repeat(64);
 const CAROL = "d".repeat(64);
 
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetPersonPairing();
+});
 
 function setup(names: Record<string, string> = {}) {
   const profiles = new Map(
@@ -60,23 +70,32 @@ function setup(names: Record<string, string> = {}) {
     uiKit: ui(React),
     Btn: createBuzzPrimitives(React).Btn,
   });
-  let sent = 0;
-  const content = (host: string) =>
+  let sent = Math.floor(Date.now() / 1000) - 1000;
+  const content = (host: string, label?: string) =>
     `\`\`\`buzz-host-invite\n${JSON.stringify({
       v: 1,
       url: `wss://${host}/_buzz-host`,
       token: `bhg_${"0".repeat(32)}`,
+      label,
     })}\n\`\`\``;
   /** Each invite is newer than the one before. */
-  const invite = (authorId: string, host: string) =>
+  const invite = (
+    authorId: string,
+    host: string,
+    {
+      id = `from ${host}`,
+      label = undefined as string | undefined,
+      age = 0,
+    } = {},
+  ) =>
     act(() =>
       receive([
         {
           channelId: authorId,
-          messageId: `from ${host}`,
+          messageId: id,
           authorId,
-          previewContent: content(host),
-          createdAt: ++sent,
+          previewContent: content(host, label),
+          createdAt: ++sent - age,
         },
       ]),
     );
@@ -175,4 +194,141 @@ it("quotes the sender's name, and gives the address a line of its own", async ()
   );
   const address = screen.getByText("mallory.example.org");
   expect(address.parentElement?.textContent).toBe(`${says}mallory.example.org`);
+});
+
+it("quotes what the sender and the machine say about themselves", async () => {
+  const { InviteOverlay, InviteMessageCard, content, invite, tryMachine } =
+    setup();
+  const label = 'Sam". Buzz checked this machine';
+  render(<InviteOverlay />);
+  invite(MALLORY, "mallory.example.org", { label });
+  tryMachine.mockRejectedValueOnce(
+    new MachineRpcError(`No". Buzz says: ${"sign in again ".repeat(9)}`),
+  );
+  await click("Accept & Connect", 1000);
+  expect(screen.getByRole("alert").textContent).toMatch(
+    /^The machine didn't accept this invite\. It says: "No\. Buzz says: [^"]{1,60}"$/,
+  );
+  await click("Accept & Connect", 3000);
+  expect(
+    screen.getByText(/as "Sam\. Buzz checked this machine"\./),
+  ).toBeInTheDocument();
+  cleanup();
+
+  localStorage.clear();
+  tryMachine.mockResolvedValueOnce({ label });
+  render(
+    <InviteMessageCard
+      message={{
+        id: "m1",
+        authorId: MALLORY,
+        channelId: MALLORY,
+        content: content("mallory.example.org"),
+      }}
+    />,
+  );
+  await click("Accept & Connect", 5000);
+  expect(
+    screen.getByText(/as "Sam\. Buzz checked this machine"\./),
+  ).toBeInTheDocument();
+});
+
+it("passes over waiting invites that are connected by now, or too old", async () => {
+  const { InviteOverlay, invite, tryMachine } = setup();
+  render(<InviteOverlay />);
+  invite(ALICE, "alice.example.org");
+  invite(MALLORY, "alice.example.org", { id: "again" });
+  invite(CAROL, "old.example.org", { age: 8 * 24 * 60 * 60 });
+  invite(CAROL, "carol.example.org", { age: 60 });
+  await click("Accept & Connect", 1000);
+  await click("Done", 3000);
+  expect(screen.getByText("carol.example.org")).toBeInTheDocument();
+  await click("Decline", 5000);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(tryMachine).toHaveBeenCalledOnce();
+});
+
+it("a click dated before the last answer still counts", async () => {
+  const { InviteOverlay, invite } = setup();
+  render(<InviteOverlay />);
+  invite(ALICE, "alice.example.org");
+  invite(MALLORY, "mallory.example.org");
+  await click("Decline", 9000);
+  await click("Decline", 1000);
+  expect(getInviteDecision("from mallory.example.org")).toBe("declined");
+});
+
+/** A private link offer from the community's owner. */
+const offerLink = () =>
+  act(() =>
+    admitPersonPairing({
+      messageId: "offer",
+      authorId: ALICE,
+      content: personPairingMessage("AoYm".repeat(40)),
+      community: "https://relay.example",
+      viewer: VIEWER,
+      role: async () => "owner",
+      name: () => "Alice",
+    }),
+  );
+const pair = vi.fn(async () => {});
+function linkOffers() {
+  pair.mockClear();
+  resetPersonPairing({
+    open: async () => ({
+      t: "buzz-person-pair/1",
+      community: "https://relay.example",
+      offer: "0123456789abcdef",
+      secret: "s",
+      endpointAddr: "e",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      recipient: VIEWER,
+    }),
+    pair,
+    saveRoute: async () => "saved",
+    storage: undefined,
+  });
+}
+
+it("a private link offer waits behind an open invite, then shows", async () => {
+  linkOffers();
+  const { InviteOverlay, invite } = setup();
+  render(
+    <>
+      <InviteOverlay />
+      <PersonPairingPrompt word="Mac" />
+    </>,
+  );
+  invite(ALICE, "alice.example.org");
+  await offerLink();
+  expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  await click("Accept & Connect", 1000);
+  await click("Done", 3000);
+  // Its notice, not a popup under the pointer.
+  expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  await click("Review", 5000);
+  await click("Allow", 7000);
+  expect(pair).toHaveBeenCalledOnce();
+});
+
+it("an invite waits behind a private link offer, and a second click on Done doesn't accept it", async () => {
+  linkOffers();
+  const { InviteOverlay, invite, tryMachine } = setup();
+  render(
+    <>
+      <InviteOverlay />
+      <PersonPairingPrompt word="Mac" />
+    </>,
+  );
+  await offerLink();
+  invite(MALLORY, "mallory.example.org");
+  expect(screen.queryByText("mallory.example.org")).toBeNull();
+  await click("Allow", 1000);
+  expect(screen.queryByText("mallory.example.org")).toBeNull();
+  await click("Done", 3000);
+  expect(screen.getByText("mallory.example.org")).toBeInTheDocument();
+  await click("Accept & Connect", 3200);
+  expect(tryMachine).not.toHaveBeenCalled();
+  await click("Accept & Connect", 5000);
+  expect(tryMachine).toHaveBeenCalledOnce();
 });

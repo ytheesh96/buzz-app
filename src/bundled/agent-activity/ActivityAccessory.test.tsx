@@ -665,6 +665,26 @@ it.each([
   ["connect ECONNREFUSED 192.0.2.7:8080", "Couldn’t finish", null],
   ["getaddrinfo ENOTFOUND api.example.org", "Couldn’t finish", null],
   ["Could not finish this request", "Couldn’t finish", null],
+  ["Could not finish: disk full", "Couldn’t finish: disk full", "disk full"],
+  // A key is cut out, whatever else is said.
+  [
+    "Invalid API key sk-ant-abc: check it",
+    "Couldn’t finish: Invalid API key …",
+    "Invalid API key …: check it",
+  ],
+  [
+    `Session ${"a1".repeat(12)} expired`,
+    "Couldn’t finish: Session … expired",
+    "Session … expired",
+  ],
+  ["permission denied /etc", "Couldn’t finish", null],
+  ["host studio-2 refused", "Couldn’t finish", null],
+  ["host unreachable", "Couldn’t finish: host unreachable", "host unreachable"],
+  [
+    "EACCES: permission denied, open '/home/alex/notes'",
+    "Couldn’t finish: permission denied",
+    null,
+  ],
 ])(
   "a failure's bubble says %j without private details",
   (error, text, hover) => {

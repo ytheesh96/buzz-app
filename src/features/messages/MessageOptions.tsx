@@ -8,11 +8,13 @@ import {
   draftValue,
   MAX_DRAFT_TEXT,
   type OptionPick,
+  optionPicks,
   overLimitField,
   reactionChoice,
 } from "../relay/message-choices";
 import type { Outbox, OutgoingEvent } from "../relay/outbox";
 import { reactionTarget } from "../relay/reaction-target";
+import { quotableName } from "../communities/quotable-name";
 import { clearDraftEdits, useDraftEdits } from "./draft-edits";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
@@ -90,6 +92,24 @@ function outgoingPick(
         row.options?.some(({ id }) => id === reactionChoice(event.tags)),
     )
     .at(-1);
+}
+
+/** The text a pick in the outbox carries. After a restart it is the only copy
+ * of the edits a failed pick was sent with. */
+function sentDraft(row: ChannelMessage, outgoing: OutgoingEvent | undefined) {
+  if (!outgoing || !row.options) return undefined;
+  return optionPicks(row.options, [outgoing.event], () => false, row.draft)[0]
+    ?.draft;
+}
+
+/** `sent` with the fields edited since on top. */
+function withEdits(sent: DraftText | undefined, edited: DraftText): DraftText {
+  if (!sent) return edited;
+  const values = draftRecord([]);
+  for (const from of [sent, edited])
+    for (const name of Object.keys(from))
+      values[name] = draftValue(from, name) ?? "";
+  return values;
 }
 
 /** Whether `values` changes any of `fields`' offered text. */
@@ -268,7 +288,7 @@ export function MessageOptions({
 }) {
   // Edits outlive this row's mount: the timeline unmounts rows scrolled away.
   const editKey = `${audience.viewer ?? ""}:${row.id}`;
-  const [edited, edit] = useDraftEdits(editKey);
+  const [unsent, edit] = useDraftEdits(editKey);
   // The pick could not even be queued.
   const [refused, setRefused] = useState(false);
   const [hinted, setHinted] = useState(false);
@@ -278,6 +298,7 @@ export function MessageOptions({
     selectPick,
     selectPick,
   );
+  const edited = withEdits(sentDraft(row, outgoing), unsent);
   const rule = optionRule(row, audience);
   const picked =
     rule && row.options
@@ -308,6 +329,10 @@ export function MessageOptions({
           createdAt: outgoing.event.created_at * 1000,
         }
       : undefined);
+  // Nobody knows whether it arrived, so it stays locked: a second tap could
+  // choose twice.
+  const unconfirmed =
+    interactive && !!chosen && outgoing?.delivery === "unknown";
   const chosenOption = row.options.find(({ id }) => id === chosen?.optionId);
   // After a pick, the text it sent; a pick without one sent the draft as is.
   const draftValues: DraftText = picked
@@ -323,17 +348,18 @@ export function MessageOptions({
     !interactive && !chosen
       ? waitingFor(row, rule, audience.viewer, nameOf)
       : undefined;
+  // A profile name is self-chosen, so it is cleaned and in quotes.
+  const pickerName =
+    chosen && chosen.authorId !== audience.viewer
+      ? quotableName(nameOf?.(chosen.authorId) ?? "")
+      : "";
   const editedBy = !draftChanged(fields, draftValues)
     ? undefined
     : !picked || picked.authorId === audience.viewer
       ? picked
         ? "Edited by you"
         : "Edited"
-      : `Edited by ${nameOf?.(picked.authorId) ?? "the person who chose"}`;
-  const chooser =
-    !chosen || chosen.authorId === audience.viewer
-      ? undefined
-      : nameOf?.(chosen.authorId);
+      : `Edited by ${pickerName ? `"${pickerName}"` : "the person who chose"}`;
   return (
     <div className={styles.options} data-message-options>
       {row.draft?.length ? (
@@ -347,8 +373,8 @@ export function MessageOptions({
               ? "Draft"
               : chosen.authorId === audience.viewer
                 ? "Your version"
-                : chooser
-                  ? `${chooser}’s version`
+                : pickerName
+                  ? `"${pickerName}"’s version`
                   : "Chosen version"
           }
           editable={editable}
@@ -434,6 +460,11 @@ export function MessageOptions({
       </div>
       {waiting && (
         <p className={`${styles.note} text-caption text-subtle`}>{waiting}</p>
+      )}
+      {unconfirmed && (
+        <p role="status" className={`${styles.note} text-caption text-subtle`}>
+          Not confirmed yet
+        </p>
       )}
       {failed && (
         <p role="alert" className={`${styles.note} text-caption text-danger`}>

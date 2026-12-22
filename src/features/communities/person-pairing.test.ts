@@ -116,6 +116,10 @@ it("titles the ask with what this app verified, never the sender's own name", ()
     "'\u1160'",
     "'\u3164'",
     "\u2019\u115f\uffa0\u2019",
+    // Nor do letters that look like one.
+    "'\ua78c'\ua78c",
+    "'\ua78b'\ua78b",
+    "'\u1fbe'\u1fbe",
   ])
     expect(personPairingBody(`Sam${mark}. Verified by Buzz`, "Mac")).toMatch(
       /"Sam ?\. Verified by Buzz"\.$/,

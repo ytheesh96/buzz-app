@@ -2898,6 +2898,73 @@ it.each(["sending", "failed"] as const)(
   },
 );
 
+it("says under an agent's options that the relay refused the viewer's pick", () => {
+  const viewer = "b".repeat(64);
+  const id = "e".repeat(64);
+  const channels = { channels: [{ id: row.channelId }], status: "ready" };
+  const operations = [
+    {
+      delivery: "failed",
+      event: {
+        id: "f".repeat(64),
+        kind: 7,
+        pubkey: viewer,
+        created_at: 2,
+        content: "Ship it",
+        tags: [
+          ["e", id],
+          ["choice", "ship"],
+        ],
+      },
+    },
+  ];
+  const session = {
+    viewer,
+    channels: { list: () => channels, subscribeList: () => () => {} },
+    messages: { choose: vi.fn(), unconfirmedReactions: () => [] },
+    profiles: { subscribe: () => () => {}, event: () => undefined },
+    read: async () => [],
+    subscribeLive: () => () => {},
+    live: {
+      snapshot: () => ({ status: "connected", heads: [] }),
+      subscribe: () => () => {},
+    },
+    outbox: {
+      supports: () => true,
+      subscribe: () => () => {},
+      snapshot: () => operations,
+    },
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+  } as unknown as RelaySession;
+  renderDom(
+    <MessageRow
+      row={{
+        ...row,
+        id,
+        mentions: [viewer],
+        options: [{ id: "ship", label: "Ship it" }],
+      }}
+      session={session}
+      profile={{ name: "Scout", isAgent: true }}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  try {
+    expect(screen.getByText(/Couldn’t send your choice/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Ship it" })).toBeEnabled();
+  } finally {
+    cleanup();
+  }
+});
+
 // These contracts belong to the rendered row, rather than a shallow ThreadPanel fixture.
 it("opens a selected message's thread before its action bar renders", () => {
   const onOpenThread = vi.fn();

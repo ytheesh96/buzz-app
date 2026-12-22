@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { acceptPairedIrohRoute, sameRelay } from "./invite-iroh-route";
+import { openQuestion } from "./open-question";
 import { quotableName } from "./quotable-name";
 import type { Role } from "./roster";
 
@@ -206,8 +207,32 @@ const seen = new Set<string>();
 let snapshotCache: PersonPairingSnapshot = { current, later };
 const listeners = new Set<() => void>();
 
+/** This popup's turn among those that open by themselves. */
+const ASKER = Object.freeze({ asks: "person-pairing" });
+let expiry: ReturnType<typeof setTimeout> | undefined;
+const MAX_TIMEOUT = 2 ** 31 - 1;
+
 function emit() {
   snapshotCache = { current, later };
+  if (current) openQuestion.claim(ASKER);
+  else openQuestion.release(ASKER);
+  // The notice goes away with its offer.
+  clearTimeout(expiry);
+  if (later.length)
+    expiry = setTimeout(
+      () => {
+        dropExpired();
+        emit();
+      },
+      Math.min(
+        MAX_TIMEOUT,
+        Math.max(
+          0,
+          Math.min(...later.map((entry) => entry.offer.expiresAt * 1000)) -
+            deps.now(),
+        ),
+      ),
+    );
   for (const listener of listeners) listener();
 }
 
@@ -253,12 +278,13 @@ function decide(offer: string, value: "connected" | "dismissed") {
   }
 }
 
-/** Whether the popup still has a question to answer, so nothing may replace it:
- * a click on Try again must not land on Allow for another offer. */
-const unanswered = () =>
-  !!current &&
-  current.phase !== "connected" &&
-  (current.phase !== "failed" || current.retry);
+/** Whether a popup is open, this one in any phase or a machine invite's, so
+ * nothing may replace it: a click on Done, Close or Try again must not land on
+ * Allow for another offer. */
+const popupOpen = () => {
+  const holder = openQuestion.holder();
+  return !!current || (!!holder && holder !== ASKER);
+};
 
 const open = (entry: PersonPairingOffer) =>
   entry.offer.expiresAt * 1000 > deps.now();
@@ -335,7 +361,7 @@ export async function admitPersonPairing(
     community: incoming.community,
     offer,
   };
-  if (unanswered()) {
+  if (popupOpen()) {
     // One question at a time; this one waits in the notice.
     later = [entry, ...later];
     emit();
@@ -370,7 +396,7 @@ export function dismissPersonPairingOffer(offer: string) {
 export function reopenPersonPairing(offer: string) {
   dropExpired();
   const entry = later.find((e) => e.offer.offer === offer);
-  if (!entry || unanswered()) {
+  if (!entry || popupOpen()) {
     emit();
     return;
   }

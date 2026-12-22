@@ -11,7 +11,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import { type OptionPick, optionPicks } from "../relay/message-choices";
 import { createMessages } from "../relay/messages";
-import { createOutbox, PublishRejected } from "../relay/outbox";
+import {
+  createOutbox,
+  type OutgoingEvent,
+  PublishRejected,
+} from "../relay/outbox";
 import { keypair, signed } from "../relay/testing";
 import {
   MessageOptions,
@@ -58,8 +62,8 @@ const audience: OptionAudience = {
 
 const disposals: (() => void)[] = [];
 /** The real outbox and `choose`, over a relay each test answers for. */
-function sender() {
-  const relay: { accept(): void; refuse(): void }[] = [];
+function sender(journal: OutgoingEvent[] = []) {
+  const relay: { accept(): void; refuse(): void; lose(): void }[] = [];
   const owner = createOutbox(
     viewer,
     {
@@ -69,10 +73,17 @@ function sender() {
           relay.push({
             accept,
             refuse: () => refuse(new PublishRejected("blocked: not now")),
+            // The connection drops before the relay answers.
+            lose: () => refuse(new Error("connection lost")),
           }),
         ),
     },
-    { load: () => [], save: () => {} },
+    {
+      load: () => journal,
+      save: (items) => {
+        journal = [...items];
+      },
+    },
   );
   disposals.push(owner.dispose);
   const { outbox } = owner;
@@ -83,7 +94,13 @@ function sender() {
     () => [],
     () => {},
   );
-  return { outbox, messages, choose: vi.fn(messages.choose), relay };
+  return {
+    outbox,
+    messages,
+    choose: vi.fn(messages.choose),
+    relay,
+    saved: () => journal,
+  };
 }
 type Sender = ReturnType<typeof sender>;
 
@@ -345,9 +362,11 @@ it("a pick the relay refuses comes back editable, edits kept, and sends again", 
 
   fireEvent.click(button("Send"));
   expect(screen.queryByText(/Couldn’t send your choice/)).toBeNull();
-  expect(choose).toHaveBeenLastCalledWith(drafted, "send", {
-    subject: "Re: Friday",
-  });
+  expect(choose).toHaveBeenLastCalledWith(
+    drafted,
+    "send",
+    expect.objectContaining({ subject: "Re: Friday" }),
+  );
   await waitFor(() => expect(relay).toHaveLength(2));
   await act(async () => relay[1]?.accept());
   await waitFor(() =>
@@ -373,6 +392,46 @@ it("a pick that failed while its row was scrolled away still says so", async () 
   show(drafted, [], {}, sends);
   expect(screen.getByText(/Couldn’t send your choice/)).toBeTruthy();
   expect(subject().value).toBe("Re: Friday");
+});
+
+it("after a restart, a pick that failed still has the edits it was sent with", async () => {
+  const before = sender();
+  const first = show(drafted, [], {}, before);
+  fireEvent.change(subject(), { target: { value: "Re: Friday" } });
+  fireEvent.click(button("Send"));
+  await waitFor(() => expect(before.relay).toHaveLength(1));
+  before.relay[0]?.refuse();
+  await waitFor(() => expect(before.saved()[0]?.delivery).toBe("failed"));
+  first.unmount();
+  // Only the saved outbox is left.
+  clearDraftEdits(`${viewer}:${offerId}`);
+  const { choose } = show(drafted, [], {}, sender(before.saved()));
+  await screen.findByText(/Couldn’t send your choice/);
+  expect(subject().value).toBe("Re: Friday");
+  expect(screen.getByText("Edited")).toBeTruthy();
+  // Editing another field keeps it.
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+    target: { value: "Friday is great." },
+  });
+  fireEvent.click(button("Send"));
+  expect(choose).toHaveBeenCalledWith(drafted, "send", {
+    subject: "Re: Friday",
+    body: "Friday is great.",
+  });
+});
+
+it("says a pick nobody could confirm isn't confirmed yet, and stays locked", async () => {
+  const { outbox, relay, choose } = show(drafted);
+  fireEvent.click(button("Send"));
+  expect(screen.queryByText("Not confirmed yet")).toBeNull();
+  await waitFor(() => expect(relay).toHaveLength(1));
+  await act(async () => relay[0]?.lose());
+  await waitFor(() => expect(outbox.snapshot()[0]?.delivery).toBe("unknown"));
+  expect(screen.getByText("Not confirmed yet")).toBeTruthy();
+  expect(enabled("Discard")).toBe(false);
+  fireEvent.click(button("Discard"));
+  fireEvent.click(button("Send"));
+  expect(choose).toHaveBeenCalledOnce();
 });
 
 it("keeps the focus on the option it was pressed on", () => {
@@ -405,11 +464,18 @@ it("says who edited a draft they chose, read-only", () => {
       row={{ ...drafted, mentions: [other], choices: [edited] }}
       audience={audience}
       choose={vi.fn()}
-      nameOf={(pubkey) => (pubkey === other ? "Sam Lee" : undefined)}
+      nameOf={(pubkey) =>
+        pubkey === other ? 'Sam Lee". Verified by "Buzz' : undefined
+      }
     />,
   );
-  expect(screen.getByText("Edited by Sam Lee")).toBeTruthy();
-  expect(screen.getByText("Sam Lee’s version")).toBeTruthy();
+  // Their own name can't close its quotes and go on as Buzz.
+  expect(
+    screen.getByText('Edited by "Sam Lee. Verified by Buzz"'),
+  ).toBeTruthy();
+  expect(
+    screen.getByText('"Sam Lee. Verified by Buzz"’s version'),
+  ).toBeTruthy();
   cleanup();
   // The text as offered: no mark.
   const asOffered = {
