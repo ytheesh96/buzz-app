@@ -18,6 +18,13 @@ export async function renderer() {
     ["window", dom.window],
     ["document", dom.window.document],
     ["navigator", dom.window.navigator],
+    // Buzz's shared controls check these.
+    ["HTMLElement", dom.window.HTMLElement],
+    ["Element", dom.window.Element],
+    ["Node", dom.window.Node],
+    ["getComputedStyle", dom.window.getComputedStyle.bind(dom.window)],
+    ["requestAnimationFrame", (fn) => setTimeout(() => fn(Date.now()), 0)],
+    ["cancelAnimationFrame", (id) => clearTimeout(id)],
     ["IS_REACT_ACT_ENVIRONMENT", true],
   ]) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -62,7 +69,9 @@ export async function renderer() {
       await flush();
     },
     async click(label) {
-      const button = buttons().find(
+      const button = [
+        ...container.querySelectorAll('button, [role="switch"]'),
+      ].find(
         (b) =>
           b.getAttribute("aria-label") === label || b.textContent === label,
       );

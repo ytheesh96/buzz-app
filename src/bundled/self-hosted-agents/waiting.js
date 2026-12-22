@@ -1,8 +1,17 @@
-// "Waiting on": a hosted agent's own Claude timers (CronCreate, ScheduleWakeup)
+// "Scheduled wake-ups": a hosted agent's own Claude timers (CronCreate, ScheduleWakeup)
 // as buzz-host's `timers.list` reports them, under its Attention tab. The owner
 // sees what will wake the agent and can cancel a timer (`timers.cancel`).
 
+import { ClockIcon } from "../../shared/design-system/icons";
+import { Accordion } from "../../shared/design-system/ui/Accordion";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
+import { Button } from "../../shared/design-system/ui/Button";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { watchOrPoll, whileVisible } from "./visible.js";
+import styles from "./waiting.module.css";
+
+/** Claude forgot the timer when its process ended; buzz-host still delivers it. */
+const LOST = "Agent restarted · Buzz will deliver it";
 
 const DAYS = [
   "Sunday",
@@ -43,23 +52,34 @@ export function cronText(cron) {
   return raw;
 }
 
-/** What kind of timer it is, in words. */
+/** When a timer fires, in words: "One time", "Weekdays at 09:00". */
 export function timerSchedule(timer) {
-  if (timer.kind === "cron")
-    return timer.recurring === false
-      ? `Once (${cronText(timer.cron)})`
-      : cronText(timer.cron);
-  return "Wake-up";
+  if (timer.kind !== "cron" || timer.recurring === false) return "One time";
+  const raw = String(timer.cron ?? "").trim();
+  const text = cronText(raw);
+  return text === raw ? `Custom schedule (${raw})` : text;
 }
 
-/** A future time (ms) relative to now: "in 5m", "in 2h", "due now". */
+/** A future time (ms) relative to now: "in 5 min", "in 2 hr", "due now", "Late". */
 export function relativeIn(at, now = Date.now()) {
   if (!at) return "";
   const secs = Math.round((at - now) / 1000);
-  if (secs < 30) return secs < -90 ? "overdue" : "due now";
-  if (secs < 3600) return `in ${Math.max(1, Math.round(secs / 60))}m`;
-  if (secs < 86400) return `in ${Math.round(secs / 3600)}h`;
-  return `in ${Math.round(secs / 86400)}d`;
+  if (secs < 30) return secs < -90 ? "Late" : "due now";
+  if (secs < 3600) return `in ${Math.max(1, Math.round(secs / 60))} min`;
+  if (secs < 86400) return `in ${Math.round(secs / 3600)} hr`;
+  const days = Math.round(secs / 86400);
+  return `in ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** A timer's time without seconds: "Mon 9:35 PM", or "Dec 30, 9:35 PM" beyond a week. */
+export function timerClock(at, now = Date.now()) {
+  if (!at) return "unknown";
+  const near = Math.abs(at - now) < 6 * 86400_000;
+  return new Date(at).toLocaleString([], {
+    ...(near ? { weekday: "short" } : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 /** The app navigation target for a chat, in the viewer's current community, or null. */
@@ -82,7 +102,10 @@ export function chatTarget(channelId, relaySnapshot) {
   };
 }
 
-export function createWaiting({ React, client, ctx, Icon, Btn }) {
+const timerKey = (timer) =>
+  `${timer.scopeKey}\n${timer.sessionId}\n${timer.id}`;
+
+export function createWaiting({ React, client, ctx }) {
   const h = React.createElement;
 
   const relaySnapshot = () => {
@@ -94,190 +117,139 @@ export function createWaiting({ React, client, ctx, Icon, Btn }) {
   };
   const openChat = (channelId) => {
     const target = chatTarget(channelId, relaySnapshot());
-    if (!target || typeof ctx.navigation?.open !== "function") return false;
+    if (!target || typeof ctx.navigation?.open !== "function") return;
     void Promise.resolve(ctx.navigation.open(target)).catch(() => {});
-    return true;
   };
 
-  function TimerRow({ timer, onCancel }) {
-    const [open, setOpen] = React.useState(false);
-    const [confirming, setConfirming] = React.useState(false);
-    const [busy, setBusy] = React.useState(false);
-    const [note, setNote] = React.useState("");
-    const schedule = timerSchedule(timer);
+  /** A row's two lines: what the agent asked for, and when it runs. */
+  function TimerTitle({ timer, open }) {
     const lost = timer.lost === true;
-    const cancel = async () => {
-      setBusy(true);
-      setNote("");
-      try {
-        const r = await onCancel(timer);
-        if (r?.heldByClaude)
-          setNote(
-            "Cancelled. Claude still holds it; if it fires, Buzz stops that turn.",
-          );
-      } catch (e) {
-        setNote(String(e.message ?? e));
-      }
-      setBusy(false);
-      setConfirming(false);
-    };
+    return h(
+      "span",
+      { className: styles.row },
+      h(
+        "span",
+        { className: styles.icon },
+        h(ClockIcon, { size: 16, "aria-hidden": true }),
+      ),
+      h(
+        "span",
+        { className: styles.lines },
+        h(
+          "span",
+          {
+            className: `${styles.prompt} text-body-sm`,
+            "data-open": open || undefined,
+          },
+          timer.prompt,
+        ),
+        h(
+          "span",
+          {
+            className: `text-caption ${lost ? "text-warning" : "text-subtle"}`,
+          },
+          lost ? LOST : timerSchedule(timer),
+        ),
+      ),
+      h(
+        "span",
+        { className: `${styles.time} text-caption text-subtle` },
+        relativeIn(timer.nextFireAt),
+      ),
+    );
+  }
+
+  function TimerDetails({ timer, onCancel }) {
+    const place = timer.root ? "its thread" : "its chat";
     const canOpen =
       !!timer.channelId && chatTarget(timer.channelId, relaySnapshot());
+    const late = timer.nextFireAt && timer.nextFireAt < Date.now();
     return h(
-      "li",
-      {
-        className: "attention-timeline-event",
-        "data-lost": lost ? "" : undefined,
-      },
+      "div",
+      { className: `${styles.details} text-body-sm text-subtle` },
+      timer.reason && h("p", null, `Why: ${timer.reason}`),
+      timer.lost === true && h("p", null, timerSchedule(timer)),
       h(
-        "details",
-        { open },
-        h(
-          "summary",
-          {
-            className: "attention-activity-row",
-            "aria-label": `${schedule}: ${timer.prompt}`,
-            onClick: (event) => {
-              event.preventDefault();
-              setOpen(!open);
-            },
-          },
-          h(Icon, { name: timer.kind === "cron" ? "clock" : "chat" }),
-          h(
-            "span",
-            {
-              className:
-                "attention-activity-summary text-body-sm text-secondary",
-            },
-            lost &&
-              h(
-                "span",
-                { style: { color: "var(--text-warning, #b45309)" } },
-                "Lost · ",
-              ),
-            `${schedule} · ${timer.prompt}`,
-          ),
-          h(
-            "span",
-            {
-              className: "attention-activity-time text-caption text-subtle",
-              title: timer.nextFireAt
-                ? new Date(timer.nextFireAt).toLocaleString()
-                : undefined,
-            },
-            relativeIn(timer.nextFireAt),
-          ),
-          h(Icon, { name: "caret" }),
-        ),
-        open &&
-          h(
-            "div",
-            {
-              className: "text-body-sm",
-              style: {
-                display: "grid",
-                gap: "var(--space-2)",
-                padding: "var(--space-1) var(--space-3) var(--space-3)",
-              },
-            },
-            h(
-              "p",
+        "p",
+        null,
+        `${late ? "Was due" : "Next"}: ${timerClock(timer.nextFireAt)} · in `,
+        canOpen
+          ? h(
+              Button,
               {
-                className: "m-0 text-primary",
-                style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+                variant: "link",
+                size: "text",
+                onClick: () => openChat(timer.channelId),
               },
-              timer.prompt,
-            ),
-            timer.reason &&
-              h("p", { className: "m-0 text-subtle" }, `Why: ${timer.reason}`),
-            lost &&
-              h(
-                "p",
-                {
-                  className: "m-0",
-                  style: { color: "var(--text-warning, #b45309)" },
-                },
-                "The Claude process that set this wake-up is gone. Buzz delivers it to the chat when it is due.",
-              ),
-            h(
-              "p",
-              { className: "m-0 text-subtle" },
-              `${timer.tool ?? (timer.kind === "cron" ? "CronCreate" : "ScheduleWakeup")} · next ${timer.nextFireAt ? new Date(timer.nextFireAt).toLocaleString() : "unknown"}${timer.expiresAt ? ` · expires ${new Date(timer.expiresAt).toLocaleDateString()}` : ""} · runs in `,
-              canOpen
-                ? h(
-                    "a",
-                    {
-                      href: "#",
-                      style: {
-                        color: "inherit",
-                        textDecoration: "underline",
-                        cursor: "pointer",
-                      },
-                      onClick: (event) => {
-                        event.preventDefault();
-                        openChat(timer.channelId);
-                      },
-                    },
-                    timer.root ? "its thread" : "its chat",
-                  )
-                : timer.root
-                  ? "its thread"
-                  : "its chat",
-            ),
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  gap: "var(--space-2)",
-                  alignItems: "center",
-                },
-              },
-              confirming
-                ? [
-                    h(
-                      "span",
-                      { key: "q", className: "text-secondary" },
-                      "Cancel this timer?",
-                    ),
-                    h(
-                      Btn,
-                      {
-                        key: "yes",
-                        size: "sm",
-                        variant: "destructive",
-                        disabled: busy,
-                        onClick: () => void cancel(),
-                      },
-                      busy ? "Cancelling…" : "Yes, cancel it",
-                    ),
-                    h(
-                      Btn,
-                      {
-                        key: "no",
-                        size: "sm",
-                        disabled: busy,
-                        onClick: () => setConfirming(false),
-                      },
-                      "Keep",
-                    ),
-                  ]
-                : h(
-                    Btn,
-                    { size: "sm", onClick: () => setConfirming(true) },
-                    "Cancel",
-                  ),
-            ),
-            note &&
-              h("p", { role: "status", className: "m-0 text-subtle" }, note),
-          ),
+              place,
+            )
+          : place,
+        timer.expiresAt ? ` · ends ${timerClock(timer.expiresAt)}` : "",
       ),
+      h(
+        Button,
+        { size: "sm", variant: "outline", onClick: onCancel },
+        "Cancel wake-up",
+      ),
+    );
+  }
+
+  /** Asks before cancelling; stays open with the reason when it fails. */
+  function CancelDialog({ timer, onCancel, onClose }) {
+    const [pending, setPending] = React.useState(false);
+    const [error, setError] = React.useState("");
+    const confirm = async () => {
+      setPending(true);
+      setError("");
+      try {
+        await onCancel(timer);
+        onClose();
+      } catch (e) {
+        setError(String(e.message ?? e));
+        setPending(false);
+      }
+    };
+    const repeats = timer.kind === "cron" && timer.recurring !== false;
+    return h(
+      AlertDialog,
+      {
+        title: "Cancel this wake-up?",
+        description: repeats
+          ? "The agent stops waking up on this schedule."
+          : "The agent won't wake up for this.",
+        pending,
+        onClose,
+        actions: h(
+          React.Fragment,
+          null,
+          h(Button, { disabled: pending, onClick: onClose }, "Keep wake-up"),
+          h(
+            Button,
+            {
+              variant: "destructive",
+              loading: pending,
+              onClick: () => void confirm(),
+            },
+            "Cancel wake-up",
+          ),
+        ),
+      },
+      h("p", { className: "m-0 text-body-sm" }, timer.prompt),
+      error &&
+        h(
+          "p",
+          { role: "alert", className: "m-0 text-body-sm text-danger" },
+          error,
+        ),
     );
   }
 
   /** The agent's Claude timers: a section for its Attention tab. */
   function WaitingOn({ pubkey }) {
     const [state, setState] = React.useState({ timers: undefined, error: "" });
+    const [open, setOpen] = React.useState([]);
+    const [cancelling, setCancelling] = React.useState();
+    const [note, setNote] = React.useState("");
     const refresh = React.useCallback(async () => {
       try {
         const r = await client.call(
@@ -321,11 +293,15 @@ export function createWaiting({ React, client, ctx, Icon, Btn }) {
         },
         { timeoutMs: 30000 },
       );
+      setNote(
+        r?.heldByClaude
+          ? "Cancelled. If the agent still wakes up for it, Buzz stops that turn."
+          : "",
+      );
       await refresh();
-      return r;
     };
     const { timers, error } = state;
-    if (timers === null || (timers === undefined && !error)) return null;
+    if (timers === null) return null;
     const sorted = [...(timers ?? [])].sort(
       (a, b) => (a.nextFireAt ?? Infinity) - (b.nextFireAt ?? Infinity),
     );
@@ -333,45 +309,88 @@ export function createWaiting({ React, client, ctx, Icon, Btn }) {
       "section",
       {
         "data-buzz-ui": "",
-        className: "attention-page",
-        "aria-label": "Waiting on",
+        className: `attention-page ${styles.section}`,
+        "aria-label": "Scheduled wake-ups",
       },
       h(
         "div",
-        { className: "attention-content" },
+        null,
+        h("h3", { className: "text-label" }, "Scheduled wake-ups"),
         h(
-          "h5",
-          { className: "attention-section-label text-caption text-subtle" },
-          "Waiting on",
+          "p",
+          { className: "text-body-sm text-subtle" },
+          "What this agent asked to be woken up for.",
         ),
-        error &&
-          h(
-            "p",
-            { role: "alert", className: "text-body-sm text-danger" },
-            error,
-          ),
-        timers &&
-          (sorted.length
-            ? h(
-                "ol",
-                {
-                  className: "attention-timeline",
-                  "aria-label": "Claude timers",
-                },
-                ...sorted.map((timer) =>
-                  h(TimerRow, {
-                    key: `${timer.scopeKey}\n${timer.sessionId}\n${timer.id}`,
-                    timer,
-                    onCancel: cancel,
-                  }),
-                ),
-              )
-            : h(
-                "p",
-                { className: "m-0 text-body-sm text-subtle" },
-                "Nothing scheduled. When this agent sets a Claude timer (a wake-up or a cron), it shows here.",
-              )),
       ),
+      error &&
+        h("p", { role: "alert", className: "text-body-sm text-danger" }, error),
+      timers === undefined
+        ? !error &&
+            h(
+              SettingsGroup,
+              null,
+              h(
+                "p",
+                {
+                  role: "status",
+                  className: `${styles.message} text-body-sm text-subtle`,
+                },
+                "Loading wake-ups…",
+              ),
+            )
+        : h(
+            SettingsGroup,
+            null,
+            sorted.length
+              ? sorted.map((timer) => {
+                  const key = timerKey(timer);
+                  // One each, so the group draws its dividers between them.
+                  return h(Accordion, {
+                    key,
+                    variant: "settings",
+                    value: open.includes(key) ? [key] : [],
+                    onValueChange: (next) =>
+                      setOpen((now) => [
+                        ...now.filter((other) => other !== key),
+                        ...next,
+                      ]),
+                    items: [
+                      {
+                        value: key,
+                        triggerLabel: [
+                          timer.prompt,
+                          timerSchedule(timer),
+                          timer.lost === true && LOST,
+                          relativeIn(timer.nextFireAt),
+                        ]
+                          .filter(Boolean)
+                          .join(", "),
+                        title: h(TimerTitle, {
+                          timer,
+                          open: open.includes(key),
+                        }),
+                        content: h(TimerDetails, {
+                          timer,
+                          onCancel: () => setCancelling(timer),
+                        }),
+                      },
+                    ],
+                  });
+                })
+              : h(
+                  "p",
+                  { className: `${styles.message} text-body-sm text-subtle` },
+                  "Nothing scheduled. When this agent plans to wake itself up later, it shows here.",
+                ),
+          ),
+      note &&
+        h("p", { role: "status", className: "text-body-sm text-subtle" }, note),
+      cancelling &&
+        h(CancelDialog, {
+          timer: cancelling,
+          onCancel: cancel,
+          onClose: () => setCancelling(undefined),
+        }),
     );
   }
 

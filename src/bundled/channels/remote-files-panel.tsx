@@ -645,7 +645,7 @@ export function RemoteFilesPanel({
         <EmptyState
           icon={<MonitorIcon size={20} aria-hidden="true" />}
           title="No remote machines"
-          description="Connect a machine that runs buzz-host to browse its files here."
+          description="Add a machine to browse its files here."
         />
       </div>
     );

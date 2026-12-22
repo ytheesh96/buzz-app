@@ -6,7 +6,7 @@ import {
   REMOTE_AGENT_HOSTS_KEY as AGENT_HOSTS_KEY,
   REMOTE_MACHINES_KEY as MACHINES_KEY,
 } from "../../features/agents/remote-machines";
-import { pluginSource, renderer } from "./test-helpers.mjs";
+import { renderer } from "./test-helpers.mjs";
 
 import { EMPTY, applyGuestConstraints, asConfig } from "./config.js";
 import {
@@ -20,6 +20,7 @@ import {
   summarizeRecoveryStatus,
   useRecoveryStatus,
 } from "./recovery.js";
+import { createType } from "./type.js";
 import { ui as uiKitOf } from "./ui.js";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -145,7 +146,7 @@ test("guest constraints: the backup must be one of the token's runtimes; no host
   );
 });
 
-test("summarizeRecoveryStatus: Off / Ready / On hold / Failed over / Auto-resume queued", () => {
+test("summarizeRecoveryStatus: off, ready, limit reached, on the backup, waiting to continue", () => {
   assert.equal(
     summarizeRecoveryStatus(
       {
@@ -196,7 +197,7 @@ test("summarizeRecoveryStatus: Off / Ready / On hold / Failed over / Auto-resume
     NOW,
   );
   assert.equal(held.tone, "warning");
-  assert.match(held.label, /^On hold · resets /);
+  assert.equal(held.label, "Limit reached");
   assert.match(
     held.lines[0],
     /^Claude Code at its usage limit · resets .* \(in 2h 15m\)$/,
@@ -216,7 +217,7 @@ test("summarizeRecoveryStatus: Off / Ready / On hold / Failed over / Auto-resume
     },
     NOW,
   );
-  assert.match(failed.label, /^Failed over → Antigravity · back ~/);
+  assert.equal(failed.label, "Using Antigravity");
   const queued = summarizeRecoveryStatus(
     {
       settings: { autoResume: true },
@@ -230,8 +231,8 @@ test("summarizeRecoveryStatus: Off / Ready / On hold / Failed over / Auto-resume
     NOW,
   );
   assert.equal(queued.tone, "info");
-  assert.equal(queued.label, "Auto-resume queued (2)");
-  assert.match(queued.lines.at(-1), /^2 conversations will resume in 45s/);
+  assert.equal(queued.label, "2 waiting to continue");
+  assert.match(queued.lines.at(-1), /^2 conversations will continue in 45s/);
   const family = summarizeRecoveryStatus(
     {
       holds: [
@@ -251,21 +252,6 @@ test("summarizeRecoveryStatus: Off / Ready / On hold / Failed over / Auto-resume
   );
   assert.equal(formatResetRelative(NOW - 1, NOW), "now");
   assert.equal(formatResetRelative(NOW + 26 * 3_600_000, NOW), "in 1d 2h");
-});
-
-test("Self-hosted Agents carries the quota-recovery UI", () => {
-  const source = pluginSource("self-hosted-agents");
-  for (const text of [
-    "Auto-resume after quota reset",
-    "Backup runtime on quota hold",
-    "Try primary now",
-    "Cancel auto-resume",
-    "recovery.status",
-    "recovery.releaseHold",
-    "recovery.cancel",
-  ]) {
-    assert.ok(source.includes(text), text);
-  }
 });
 
 /** Minimal agentUi stand-ins (Buzz's real ones render the same props). */
@@ -349,7 +335,7 @@ test("rendered: Quota recovery rows toggle auto-resume, pick a backup (not the p
     0,
     "no model list until a backup is chosen",
   );
-  await r.click("Auto-resume after quota reset");
+  await r.click("Continue when the limit resets");
   assert.equal(
     r.container.querySelector('[role="switch"]').getAttribute("aria-checked"),
     "false",
@@ -364,18 +350,18 @@ test("rendered: Quota recovery rows toggle auto-resume, pick a backup (not the p
     },
     "the opt-out is an explicit false",
   );
-  await r.click("Auto-resume after quota reset");
+  await r.click("Continue when the limit resets");
   assert.equal(
     r.container.querySelector('[role="switch"]').getAttribute("aria-checked"),
     "true",
   );
   const options = [
     ...r.container.querySelectorAll(
-      'select[aria-label="Backup runtime on quota hold"] option',
+      'select[aria-label="If the usage limit is reached, use"] option',
     ),
   ].map((o) => o.value);
   assert.deepEqual(options, ["", "hermes", "antigravity"]);
-  await r.select("Backup runtime on quota hold", "antigravity");
+  await r.select("If the usage limit is reached, use", "antigravity");
   assert.match(r.text(), /Backup model: default/);
   assert.deepEqual(
     client.calls.map((c) => [c.method, c.params.runtime]),
@@ -389,7 +375,7 @@ test("rendered: Quota recovery rows toggle auto-resume, pick a backup (not the p
   });
 });
 
-test("rendered: status card shows the hold and runs Try primary now / Cancel auto-resume", async () => {
+test("rendered: status card shows the hold and runs Try now / Don't continue", async () => {
   const r = await renderer();
   const ui = fakeAgentUi(r.React);
   const reset = Date.now() + 3_600_000;
@@ -429,10 +415,10 @@ test("rendered: status card shows the hold and runs Try primary now / Cancel aut
       ...actions,
     }),
   );
-  assert.match(r.text(), /On hold · resets/);
+  assert.match(r.text(), /Limit reached/);
   assert.match(r.text(), /Claude Code at its usage limit/);
-  await r.click("Try primary now");
-  await r.click("Cancel auto-resume");
+  await r.click("Try now");
+  await r.click("Don't continue");
   assert.deepEqual(
     client.calls.map((c) => [c.method, c.params]),
     [
@@ -494,7 +480,6 @@ test("rendered: a status read again redraws only when it changed", async () => {
 });
 
 test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banner; Settings owns access, sessions and quota recovery, each saving only its own fields", async () => {
-  const { createType } = await import("./type.js");
   const r = await renderer();
   const h = r.React.createElement;
   const agentUi = {
@@ -604,14 +589,14 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   );
   assert.match(
     r.text(),
-    /On hold · resets/,
+    /Limit reached/,
     "the Identity banner while a hold is active",
   );
   assert.match(r.text(), /Harness/);
   assert.match(r.text(), /Model: default/);
   for (const moved of [
-    /Auto-resume after quota reset/,
-    /Backup runtime on quota hold/,
+    /Continue when the limit resets/,
+    /If the usage limit is reached, use/,
     /Parallel conversations/,
     /Who can talk to this agent/,
     /Sandbox runner/,
@@ -641,8 +626,8 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
       settingsSection: "runtime",
     }),
   );
-  assert.match(r.text(), /Quota recovery/);
-  assert.match(r.text(), /Try primary now/);
+  assert.match(r.text(), /Usage limit/);
+  assert.match(r.text(), /Try again now/);
   assert.match(r.text(), /Parallel conversations/);
   assert.match(r.text(), /Who can talk to this agent/);
   assert.doesNotMatch(r.text(), /Sandbox runner/, "Advanced starts collapsed");
@@ -651,11 +636,11 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     /Runs directly on the machine/,
     "and names what it holds",
   );
-  await r.click("Show");
+  await r.click("Advanced");
   assert.match(r.text(), /Sandbox runner/);
   assert.doesNotMatch(
     r.text(),
-    /runtime schedulers/i,
+    /schedulers/i,
     "no runtime scheduler switch (owner decision 2026-12-12)",
   );
   assert.doesNotMatch(
@@ -668,8 +653,8 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     null,
     "Harness stays on Identity",
   );
-  await r.click("Auto-resume after quota reset");
-  await r.select("Backup runtime on quota hold", "hermes");
+  await r.click("Continue when the limit resets");
+  await r.select("If the usage limit is reached, use", "hermes");
   await r.select("Parallel conversations", "2");
   await submit();
   assert.deepEqual(saved?.quotaRecovery, {
@@ -695,7 +680,6 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
 });
 
 test("rendered: Identity offers the harness's effort levels and saves the pick; a harness without levels shows no Effort row", async () => {
-  const { createType } = await import("./type.js");
   const r = await renderer();
   const h = r.React.createElement;
   const agentUi = {
@@ -846,7 +830,6 @@ test("rendered: an agent's Identity and Settings tabs ask the agent's own machin
     if (prev === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prev;
   });
-  const { createType } = await import("./type.js");
   const r = await renderer();
   const h = r.React.createElement;
   const agentUi = {
@@ -957,7 +940,6 @@ test("rendered: an agent's Identity and Settings tabs ask the agent's own machin
 });
 
 test("remote.attention: the app's hosted check-ins read and save the agent's record through Buzz's Attention RPCs", async () => {
-  const { createType } = await import("./type.js");
   const r = await renderer();
   const attention = {
     "interest/x": {
@@ -1028,7 +1010,6 @@ test("remote.attention: the app's hosted check-ins read and save the agent's rec
 });
 
 test("remote.interruptChannel stops a top-level turn: interrupt with no thread root", async () => {
-  const { createType } = await import("./type.js");
   const r = await renderer();
   const calls = [];
   const client = {

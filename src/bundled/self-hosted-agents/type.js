@@ -25,6 +25,9 @@ import {
   primaryWssUrl,
 } from "../../features/agents/remote-machines";
 import { CloudIcon } from "../../shared/design-system/icons";
+import { Accordion } from "../../shared/design-system/ui/Accordion";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { selfHostedProvider } from "../self-hosted-provider";
 import {
   effortOptions,
@@ -44,6 +47,17 @@ import {
 } from "./recovery.js";
 import { RuntimeSchedulerRows, formatDenials } from "./schedulers.js";
 import { createMcpSection } from "./mcp.js";
+
+/** Service states buzz-host reports, in words, with their badge tone. */
+const SERVICE_STATUS = {
+  running: ["Running", "success"],
+  active: ["Running", "success"],
+  activating: ["Starting"],
+  deactivating: ["Stopping"],
+  inactive: ["Stopped"],
+  stopped: ["Stopped"],
+  failed: ["Failed", "danger"],
+};
 
 export function createType({
   React,
@@ -342,6 +356,12 @@ export function createType({
     );
   }
 
+  /** The agent's service on its machine, as systemd names its state. */
+  function ServiceBadge({ status }) {
+    const [label, tone] = SERVICE_STATUS[status] ?? [status || "Unknown"];
+    return h(Badge, { tone }, label);
+  }
+
   /** What an agent runs with, read from buzz-host. */
   function useRunsWith(pubkey) {
     const [state, setState] = React.useState({ text: "Reading…" });
@@ -544,7 +564,7 @@ export function createType({
     const recovery = useRecoveryStatus(React, client, pubkey, true);
     const [recoveryBusy, setRecoveryBusy] = React.useState("");
     const [recoveryError, setRecoveryError] = React.useState("");
-    const [advanced, setAdvanced] = React.useState(false);
+    const [advanced, setAdvanced] = React.useState([]);
     const keepDraft = React.useRef(false);
     React.useEffect(() => {
       if (keepDraft.current) keepDraft.current = false;
@@ -609,12 +629,6 @@ export function createType({
           notice,
         ),
     );
-    const heading = (text) =>
-      h(
-        "h3",
-        { className: "m-0 text-body-sm font-medium text-secondary" },
-        text,
-      );
     if (!draft || !loaded)
       return h(
         "div",
@@ -706,12 +720,8 @@ export function createType({
           null,
           h(ui.PreferenceRow, {
             title: "Machine",
-            subtitle: host,
-            trailing: h(
-              "span",
-              { className: "text-body-sm text-secondary" },
-              `Service ${loaded.status}`,
-            ),
+            subtitle: machineLabel(agent) || host,
+            trailing: h(ServiceBadge, { status: loaded.status }),
           }),
           h(ui.PreferenceRow, {
             title: "Restart",
@@ -761,7 +771,7 @@ export function createType({
           h(
             "pre",
             {
-              className: "m-0 text-caption",
+              className: "m-0 text-mono-sm",
               style: {
                 maxHeight: 360,
                 overflow: "auto",
@@ -782,23 +792,31 @@ export function createType({
             className: "grid gap-4 [container-type:inline-size]",
             onSubmit: submit(dirty, save),
           },
-          heading("Access and sessions"),
           h(
-            ui.SettingsGroup,
+            "div",
             null,
-            h(RuntimeRows, {
-              ui,
-              draft,
-              part: "operations",
-              disabled: !!busy,
-              onChange: setDraft,
-              serverInfo,
-              machineId,
-              people: loaded.respondToAllowlist,
-            }),
+            h(InlineHeader, { title: "Access and sessions" }),
+            h(
+              ui.SettingsGroup,
+              null,
+              h(RuntimeRows, {
+                ui,
+                draft,
+                part: "operations",
+                disabled: !!busy,
+                onChange: setDraft,
+                serverInfo,
+                machineId,
+                people: loaded.respondToAllowlist,
+              }),
+            ),
           ),
-          heading("Usage limits"),
-          recoveryCard(false),
+          h(
+            "div",
+            null,
+            h(InlineHeader, { title: "Usage limits" }),
+            recoveryCard(false),
+          ),
           h(
             ui.SettingsGroup,
             null,
@@ -817,41 +835,47 @@ export function createType({
           h(
             ui.SettingsGroup,
             null,
-            h(ui.PreferenceRow, {
-              title: "Advanced",
-              ...(advanced
-                ? {}
-                : {
-                    subtitle: advancedSummary(draft, {
+            h(Accordion, {
+              variant: "settings",
+              value: advanced,
+              onValueChange: setAdvanced,
+              items: [
+                {
+                  value: "Advanced",
+                  title: h(
+                    "span",
+                    { className: "grid text-body-sm" },
+                    "Advanced",
+                    !advanced.length &&
+                      h(
+                        "span",
+                        { className: "text-caption text-subtle" },
+                        advancedSummary(draft, {
+                          denials: loaded.schedulerDenials,
+                        }),
+                      ),
+                  ),
+                  content: h(
+                    React.Fragment,
+                    null,
+                    h(RuntimeRows, {
+                      ui,
+                      draft,
+                      part: "advanced",
+                      disabled: !!busy,
+                      onChange: setDraft,
+                      serverInfo,
+                      machineId,
+                    }),
+                    h(RuntimeSchedulerRows, {
+                      React,
+                      ui,
                       denials: loaded.schedulerDenials,
                     }),
-                  }),
-              trailing: h(
-                ui.Button,
-                {
-                  size: "sm",
-                  "aria-expanded": advanced,
-                  onClick: () => setAdvanced((v) => !v),
+                  ),
                 },
-                advanced ? "Hide" : "Show",
-              ),
+              ],
             }),
-            advanced &&
-              h(RuntimeRows, {
-                ui,
-                draft,
-                part: "advanced",
-                disabled: !!busy,
-                onChange: setDraft,
-                serverInfo,
-                machineId,
-              }),
-            advanced &&
-              h(RuntimeSchedulerRows, {
-                React,
-                ui,
-                denials: loaded.schedulerDenials,
-              }),
           ),
           h(ui.AgentSaveButton, {
             form,

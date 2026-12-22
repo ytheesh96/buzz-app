@@ -377,9 +377,7 @@ it("shows the upgrade notice when buzz-host is too old", async () => {
   };
   renderPanel();
   expect(
-    await screen.findByText(
-      "Update buzz-host on this machine to browse files.",
-    ),
+    await screen.findByText("Update this machine to browse its files."),
   ).toBeVisible();
   expect(screen.getByText("Files are unavailable")).toBeVisible();
 });

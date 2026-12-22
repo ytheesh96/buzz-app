@@ -1,7 +1,7 @@
 // Quota recovery in the Self-hosted Agents settings: auto-resume (on by default)
 // after a usage-limit reset, an optional backup runtime (failover with
-// automatic switchback), and a live status card with "Try primary now" and
-// "Cancel auto-resume". The native runner does the work (server/runner/recovery).
+// automatic switchback), and a live status card with "Try now" and
+// "Don't continue". The native runner does the work (server/runner/recovery).
 import {
   EMPTY_RECOVERY,
   isCustomRuntime,
@@ -9,6 +9,8 @@ import {
   runtimeTitle,
   runtimesFrom,
 } from "./config.js";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { Switch } from "../../shared/design-system/ui/Switch";
 import { pushes, watchOrPoll, whileVisible } from "./visible.js";
 import { modelChoices, profileOptions, useModels, useProfiles } from "./ui.js";
 
@@ -45,7 +47,7 @@ export function backupOptions({ primary, serverInfo } = {}) {
       (!allowed || allowed.has(r.id)),
   );
   return [
-    { value: "", label: "None (wait for reset)" },
+    { value: "", label: "Nothing, wait for the reset" },
     ...runtimes.map((r) => ({ value: r.id, label: r.title })),
   ];
 }
@@ -127,7 +129,7 @@ export function summarizeRecoveryStatus(status, now = Date.now()) {
     const when = hold.resetsAtMs
       ? `resets ${formatResetClock(hold.resetsAtMs, now)} (${formatResetRelative(hold.resetsAtMs, now)})`
       : hold.exhausted
-        ? "auto-resume paused after retries"
+        ? "stopped trying to continue"
         : "no reset time given";
     lines.push(`${holdName(hold)} at its usage limit · ${when}`);
   }
@@ -139,22 +141,20 @@ export function summarizeRecoveryStatus(status, now = Date.now()) {
   if (pending.length) {
     const next = Math.min(...pending.map((entry) => entry.resumeAtMs));
     lines.push(
-      `${pending.length} conversation${pending.length === 1 ? "" : "s"} will resume ${formatResetRelative(next, now)} (${formatResetClock(next, now)})`,
+      `${pending.length} conversation${pending.length === 1 ? "" : "s"} will continue ${formatResetRelative(next, now)}`,
     );
   }
   let tone = "ok";
   let label = "Ready";
   if (failovers.length) {
-    const first = failovers[0];
-    const hold = holds.find((h) => h.runtime === first.primary?.runtime);
     tone = "warning";
-    label = `Failed over → ${runtimeTitle(first.backup?.runtime)}${hold?.resetsAtMs ? ` · back ~${formatResetClock(hold.resetsAtMs, now)}` : ""}`;
+    label = `Using ${runtimeTitle(failovers[0].backup?.runtime)}`;
   } else if (holds.length) {
     tone = "warning";
-    label = `On hold${holds[0].resetsAtMs ? ` · resets ${formatResetClock(holds[0].resetsAtMs, now)}` : ""}`;
+    label = "Limit reached";
   } else if (pending.length) {
     tone = "info";
-    label = `Auto-resume queued (${pending.length})`;
+    label = `${pending.length} waiting to continue`;
   } else if (settings.autoResume === false && !settings.backupRuntime) {
     tone = "muted";
     label = "Off";
@@ -231,36 +231,12 @@ export function useRecoveryStatus(React, client, pubkey, enabled = true) {
   };
 }
 
-export function Switch({ h, on, label, disabled, onToggle }) {
-  return h(
-    "button",
-    {
-      type: "button",
-      role: "switch",
-      "aria-checked": on,
-      "aria-label": label,
-      "data-buzz-ui": "",
-      className: "buzz-switch-control",
-      "data-checked": on ? "" : undefined,
-      "data-unchecked": on ? undefined : "",
-      "data-disabled": disabled ? "" : undefined,
-      disabled,
-      onClick: () => onToggle(!on),
-    },
-    h("span", {
-      className: "buzz-switch-thumb",
-      "data-checked": on ? "" : undefined,
-    }),
-  );
-}
-
 const AUTO_SUBTITLE =
-  "Automatically continue interrupted turns once the provider's usage window resets. Cancels if you send a message, run /stop, or switch models.";
-const BACKUP_SUBTITLE =
-  "Temporarily route turns to another runtime while the primary is rate-limited, then switch back automatically after reset.";
+  "Picks up interrupted replies by itself. It won't if you send a message, run /stop or switch models first.";
+const BACKUP_SUBTITLE = "The agent switches back when the limit resets.";
 
 /**
- * The "Quota recovery" rows for Buzz's agentUi: the auto-resume switch, the
+ * The "Usage limits" rows for Buzz's agentUi: the auto-resume switch, the
  * backup runtime, and (with a backup) its Hermes profile and model.
  * `draft` is the whole agent draft; `onChange(quotaRecovery)`.
  */
@@ -293,18 +269,17 @@ export function QuotaRecoveryRows({
     React.Fragment,
     null,
     h(ui.PreferenceRow, {
-      title: "Auto-resume after quota reset",
+      title: "Continue when the limit resets",
       subtitle: AUTO_SUBTITLE,
       trailing: h(Switch, {
-        h,
-        on: value.autoResume,
-        label: "Auto-resume after quota reset",
+        checked: value.autoResume,
+        "aria-label": "Continue when the limit resets",
         disabled,
-        onToggle: (autoResume) => set({ autoResume }),
+        onCheckedChange: (autoResume) => set({ autoResume }),
       }),
     }),
     h(ui.Select, {
-      label: "Backup runtime on quota hold",
+      label: "If the usage limit is reached, use",
       variant: "preference",
       value: value.backupRuntime,
       disabled,
@@ -377,11 +352,11 @@ function BackupModelPicker({
   });
 }
 
-const TONE_STYLE = {
-  ok: { color: "var(--text-success, var(--text-secondary))" },
-  warning: { color: "var(--text-warning, #b45309)" },
-  info: { color: "var(--text-accent, #2563eb)" },
-  muted: { color: "var(--text-secondary)" },
+const BADGE_TONE = {
+  ok: "success",
+  warning: "warning",
+  info: "neutral",
+  muted: "neutral",
 };
 
 /** Live status: a badge, what is held / failed over / queued, and the two actions. `compact` for the Identity banner. */
@@ -401,20 +376,12 @@ export function RecoveryStatusCard({
   const summary = summarizeRecoveryStatus(status, now);
   if (compact && !summary.active) return null;
   const { Button } = ui;
-  const badge = h(
-    "span",
-    {
-      className: "text-body-sm",
-      "data-recovery-tone": summary.tone,
-      style: TONE_STYLE[summary.tone],
-    },
-    summary.label,
-  );
+  const badge = h(Badge, { tone: BADGE_TONE[summary.tone] }, summary.label);
   const rows = [];
   rows.push(
     h(ui.PreferenceRow, {
       key: "badge",
-      title: "Quota recovery",
+      title: compact ? "Usage limit" : "Status",
       subtitle:
         error ||
         (summary.lines.length
@@ -452,9 +419,9 @@ export function RecoveryStatusCard({
     rows.push(
       h(ui.PreferenceRow, {
         key: "primary",
-        title: "Try primary now",
+        title: "Try again now",
         subtitle:
-          "Clear the usage-limit hold so the next turn (and any queued resume) tries the primary runtime right away.",
+          "Use the agent's own harness for the next reply, without waiting for the reset.",
         trailing: h(
           Button,
           {
@@ -463,7 +430,7 @@ export function RecoveryStatusCard({
             disabled: Boolean(busy),
             onClick: () => onReleaseHold?.(),
           },
-          busy === "release" ? "Trying…" : "Try primary now",
+          busy === "release" ? "Trying…" : "Try now",
         ),
       }),
     );
@@ -472,8 +439,8 @@ export function RecoveryStatusCard({
     rows.push(
       h(ui.PreferenceRow, {
         key: "cancel",
-        title: "Cancel auto-resume",
-        subtitle: `${summary.pending.length} conversation${summary.pending.length === 1 ? "" : "s"} waiting to resume.`,
+        title: "Waiting to continue",
+        subtitle: `${summary.pending.length} conversation${summary.pending.length === 1 ? "" : "s"} will continue when the limit resets.`,
         trailing: h(
           Button,
           {
@@ -482,7 +449,7 @@ export function RecoveryStatusCard({
             disabled: Boolean(busy),
             onClick: () => onCancelResumes?.(),
           },
-          busy === "cancel" ? "Cancelling…" : "Cancel auto-resume",
+          busy === "cancel" ? "Cancelling…" : "Don't continue",
         ),
       }),
     );

@@ -157,8 +157,8 @@ test("attention: the switch shows it is done, even when nothing else changed", a
   const { settle } = setup(t);
   let button;
   const React = {
-    createElement: (type, props) => {
-      if (type === "button") button = props;
+    createElement: (_type, props) => {
+      if (props?.onCheckedChange) button = props;
       return null;
     },
   };
@@ -178,7 +178,7 @@ test("attention: the switch shows it is done, even when nothing else changed", a
   const stop = store.subscribe(draw);
   await settle();
   draw();
-  button.onClick();
+  button.onCheckedChange();
   await settle();
   assert.ok(subtitles.includes("Restarting Po…"));
   assert.doesNotMatch(subtitles.at(-1), /Restarting/);

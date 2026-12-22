@@ -100,7 +100,7 @@ export function apply(ctx) {
   // ----- Attention tab: Buzz's own Attention tab, fed from buzz-host -----
   // Shown only where Buzz's Attention plugin offers its tab to hosted types;
   // the agent's watches and timers run on the server either way.
-  const attention = createAttention({ React, client, ctx, Icon, Btn });
+  const attention = createAttention({ React, client, ctx, Icon });
   if (typeof ctx.agents.registerTab === "function") {
     ctx.agents.registerTab({
       id: "attention",

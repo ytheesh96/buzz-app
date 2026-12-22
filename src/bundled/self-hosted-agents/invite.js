@@ -2,6 +2,8 @@
 // saved accept/decline decisions, the automatic Accept & Connect overlay and
 // the inline DM card. Sending them is invite-send.js's.
 
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { MachineRpcError } from "../../features/agents/machine-connection";
 import {
   addRemoteMachine,
@@ -728,15 +730,6 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
       );
     }, [active, busy, connected]);
 
-    React.useEffect(() => {
-      if (!active && !connected) return undefined;
-      const onKey = (e) => {
-        if (e.key === "Escape") dismissForNow();
-      };
-      window.addEventListener("keydown", onKey);
-      return () => window.removeEventListener("keydown", onKey);
-    }, [active, connected, dismissForNow]);
-
     if (!active && !connected) return null;
 
     const handleAccept = async () => {
@@ -773,144 +766,46 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     };
 
     return h(
-      "div",
+      Dialog,
       {
-        role: "dialog",
-        "aria-modal": "true",
-        "aria-label": "Self-hosted Agents invite",
-        style: {
-          position: "fixed",
-          inset: 0,
-          zIndex: 9999,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: "var(--space-4, 16px)",
-          background: "rgba(0, 0, 0, 0.52)",
-          backdropFilter: "blur(2px)",
-        },
-        onClick: (e) => {
-          if (e.target === e.currentTarget) dismissForNow();
-        },
-      },
-      h(
-        "div",
-        {
-          style: {
-            width: "min(440px, 100%)",
-            display: "grid",
-            gap: "var(--space-3, 12px)",
-            padding: "var(--space-5, 20px)",
-            borderRadius: "var(--radius-modal, 14px)",
-            background:
-              "var(--surface-elevated, var(--surface-panel, #1e1e22))",
-            color: "var(--text-standard)",
-            border: "1px solid var(--border-standard)",
-            boxShadow: "0 18px 48px rgba(0, 0, 0, 0.35)",
-          },
-        },
-        h(
-          "div",
-          {
-            style: {
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "var(--space-2)",
-            },
-          },
-          h(
-            "strong",
-            { style: { fontSize: "1.05rem" } },
-            connected
-              ? "Connected to Self-hosted Agents"
-              : "Self-hosted Agents invite",
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              "aria-label": "Close",
-              disabled: busy,
-              onClick: dismissForNow,
-              style: {
-                background: "transparent",
-                border: "none",
-                color: "var(--text-secondary)",
-                cursor: busy ? "default" : "pointer",
-                fontSize: "1.1rem",
-                lineHeight: 1,
-                padding: "4px 6px",
-              },
-            },
-            "×",
-          ),
-        ),
-        connected
-          ? h(
-              React.Fragment,
-              null,
-              h(
-                Note,
-                null,
-                `Connected to ${connected.host}${connected.label ? ` as ${connected.label}` : ""}. You can now create agents on this machine in Agents → New agent.`,
-              ),
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    justifyContent: "flex-end",
-                    gap: "var(--space-2)",
-                  },
-                },
-                h(Btn, { variant: "primary", onClick: dismissForNow }, "Done"),
-              ),
-            )
+        open: true,
+        onOpenChange: (open) => !open && dismissForNow(),
+        preventClose: busy,
+        size: "compact",
+        title: connected
+          ? "Connected to Self-hosted Agents"
+          : "Self-hosted Agents invite",
+        description: connected
+          ? `Connected to ${connected.host}${connected.label ? ` as ${connected.label}` : ""}. You can now create agents on this machine in Agents → New agent.`
+          : `${senderName} invited you to run agents on the machine ${active.invite.host}.`,
+        actions: connected
+          ? h(Btn, { variant: "prominent", onClick: dismissForNow }, "Done")
           : h(
               React.Fragment,
               null,
+              h(Btn, { disabled: busy, onClick: handleDecline }, "Decline"),
               h(
-                "p",
-                { style: { margin: 0, lineHeight: 1.5 } },
-                h("strong", null, senderName),
-                " invited you to run agents on the machine ",
-                h("code", null, active.invite.host),
-                ".",
-              ),
-              h(
-                Note,
-                null,
-                "Accept & Connect adds it to your machines, so you can create agents on it in Agents → New agent.",
-              ),
-              error && h(Note, { tone: "error" }, error),
-              h(
-                "div",
+                Btn,
                 {
-                  style: {
-                    display: "flex",
-                    justifyContent: "flex-end",
-                    gap: "var(--space-2)",
-                    marginTop: "var(--space-1)",
-                  },
+                  variant: "prominent",
+                  loading: busy,
+                  onClick: () => void handleAccept(),
                 },
-                h(
-                  Btn,
-                  { variant: "subtle", disabled: busy, onClick: handleDecline },
-                  "Decline",
-                ),
-                h(
-                  Btn,
-                  {
-                    variant: "primary",
-                    disabled: busy,
-                    onClick: () => void handleAccept(),
-                  },
-                  busy ? "Connecting…" : "Accept & Connect",
-                ),
+                "Accept & Connect",
               ),
             ),
-      ),
+      },
+      !connected &&
+        h(
+          "div",
+          { className: "grid gap-2" },
+          h(
+            Note,
+            null,
+            "Accept & Connect adds it to your machines, so you can create agents on it in Agents → New agent.",
+          ),
+          error && h(Note, { tone: "error" }, error),
+        ),
     );
   }
 
@@ -980,7 +875,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
     const statusBadge = isOwn
       ? "Sent"
       : configuredNow
-        ? "Connected ✓"
+        ? "Connected"
         : decision === "accepted"
           ? "Accepted"
           : decision === "declined"
@@ -993,9 +888,9 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         style: {
           maxWidth: "420px",
           display: "grid",
-          gap: "var(--space-2, 8px)",
-          padding: "var(--space-3, 12px)",
-          borderRadius: "var(--radius-control, 10px)",
+          gap: "var(--space-2)",
+          padding: "var(--space-3)",
+          borderRadius: "var(--radius-control)",
           background: "var(--surface-inset)",
           border: "1px solid var(--border-standard)",
         },
@@ -1010,20 +905,11 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
             gap: "var(--space-2)",
           },
         },
-        h(
-          "strong",
-          null,
-          isOwn
-            ? "Self-hosted Agents invite sent"
-            : "Self-hosted Agents invite",
-        ),
+        h("span", { className: "text-label-sm" }, "Self-hosted Agents invite"),
         statusBadge &&
           h(
-            "span",
-            {
-              className: "text-body-sm text-secondary",
-              style: { fontWeight: 600 },
-            },
+            Badge,
+            { tone: configuredNow && !isOwn ? "success" : "neutral" },
             statusBadge,
           ),
       ),
@@ -1085,7 +971,7 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
                           h(
                             Btn,
                             {
-                              variant: "primary",
+                              variant: "prominent",
                               size: "sm",
                               disabled: busy,
                               onClick: () => void handleAccept(),

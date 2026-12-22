@@ -298,9 +298,7 @@ it("shows the buzz-host upgrade notice when the host lacks fs.list", async () =>
   list.mockRejectedValue(new RemoteFsUnsupportedError());
   renderBrowser();
   expect(
-    await screen.findByText(
-      "Update buzz-host on this machine to browse files.",
-    ),
+    await screen.findByText("Update this machine to browse its files."),
   ).toBeVisible();
   expect(screen.getByText("Files are unavailable")).toBeVisible();
   expect(

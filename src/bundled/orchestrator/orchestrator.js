@@ -267,9 +267,9 @@ export function taskTone(task) {
 
 const TONE_COLOR = {
   live: "var(--affordance-accent-prominent)",
-  done: "var(--text-success, #30a46c)",
-  stopped: "var(--text-subtle, #8b8d98)",
-  failed: "var(--text-danger, #e5484d)",
+  done: "var(--text-success)",
+  stopped: "var(--text-subtle)",
+  failed: "var(--text-danger)",
 };
 
 /**
@@ -392,7 +392,7 @@ export function createOrchestrator({
         display: "inline-block",
         width: 8,
         height: 8,
-        borderRadius: 999,
+        borderRadius: "var(--radius-pill)",
         background: "currentColor",
       },
     });
@@ -685,7 +685,7 @@ export function createOrchestrator({
           {
             style: {
               border: "1px solid var(--border-standard)",
-              borderRadius: 12,
+              borderRadius: "var(--radius-container)",
             },
           },
           card,
@@ -858,12 +858,12 @@ export function createOrchestrator({
       error && !info
         ? error
         : !info
-          ? "Reading from buzz-host…"
+          ? "Loading…"
           : busy === "toggle"
             ? `Restarting ${name}…`
             : on
               ? `${name} hands self-contained tasks to Solo-chat workers on your self-hosted agents (itself included), on Claude, Hermes or Antigravity. Turning it off restarts ${name}.`
-              : `Off: ${name} has no orchestration tools. Turning it on restarts ${name} and adds the orch_* tools to its sessions.`;
+              : `Off: ${name} can't hand out tasks. Turning it on restarts ${name}.`;
 
     const switchControl = info
       ? ui?.Switch
@@ -940,7 +940,13 @@ export function createOrchestrator({
             },
             h(
               "div",
-              { style: { display: "grid", gap: 2, minWidth: 0 } },
+              {
+                style: {
+                  display: "grid",
+                  gap: "var(--space-half)",
+                  minWidth: 0,
+                },
+              },
               h("strong", null, "Orchestrator"),
               h(Note, { tone: error ? "error" : undefined }, subtitle),
             ),
@@ -949,8 +955,10 @@ export function createOrchestrator({
     );
 
     const recent = tasks.length - liveCount;
+    const queued = tasks.filter((t) => t.status === "queued").length;
     const counts = [
-      liveCount > 0 && `${liveCount} running`,
+      liveCount > queued && `${liveCount - queued} running`,
+      queued > 0 && `${queued} queued`,
       recent > 0 && `${recent} finished`,
     ]
       .filter(Boolean)
