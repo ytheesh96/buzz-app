@@ -25,7 +25,7 @@ import {
   type TranscriptItem,
   type TranscriptTurn,
 } from "./activity-transcript";
-import { stepDescription } from "./current-activity";
+import { stepDescription, withoutControls } from "./current-activity";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 import {
   MarkdownDocument,
@@ -189,8 +189,9 @@ const ACTIONS: Record<string, string> = {
   think: "Think",
 };
 function toolLabel(item: ToolItem) {
-  // The step in the agent's own words, where its host sends them.
-  const step = stepDescription(item);
+  // The step in the agent's own words, where its host sends them: all of
+  // them, which the closed row cuts to fit.
+  const step = stepDescription(item) && withoutControls(item.description ?? "");
   if (step) return { action: step, detail: "" };
   const title = toolName(item);
   const action = ACTIONS[item.kind];

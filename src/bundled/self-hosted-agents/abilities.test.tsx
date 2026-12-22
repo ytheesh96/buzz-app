@@ -63,6 +63,24 @@ it("has one line per switch and one note, and locks the others while one restart
   expect(companions()).toEqual(["tasks"]);
 });
 
+it("shows a switch as changed when only the read after it fails", async () => {
+  let offline = false;
+  const client = {
+    panelRows: createPanelRows(),
+    call: async (method: string) => {
+      if (method === "attention.set") offline = true;
+      else if (offline) throw new Error("connect ECONNREFUSED");
+      return { enabled: true };
+    },
+  };
+  const { Abilities } = createAbilities({ React, client });
+  render(<Abilities agent={agent} access={{}} />);
+  await userEvent.click(await screen.findByRole("switch"));
+  await waitFor(() => expect(screen.getByRole("switch")).toBeEnabled());
+  expect(screen.getByRole("switch")).not.toBeChecked();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("says why instead of a switch on an older or an offline machine", async () => {
   let problem = "Unknown method attention.view";
   const client = {

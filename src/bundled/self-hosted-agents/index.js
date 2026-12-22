@@ -90,7 +90,7 @@ export function apply(ctx) {
     uiKit,
     invalidateCatalog,
     ActivityTab,
-    Abilities: createAbilities({ React, client }).Abilities,
+    ...createAbilities({ React, client }),
     shareAccess,
     onShared,
     machineSharing,

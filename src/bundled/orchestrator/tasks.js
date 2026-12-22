@@ -48,7 +48,7 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
   const h = React.createElement;
   const AbilityRow = createAbilityRow({ React });
 
-  function TaskRow({ task, now, busy, canRetry, onStop, onRetry }) {
+  function TaskRow({ task, now, busy, canRetry, rerun, onStop, onRetry }) {
     const [open, setOpen] = React.useState(false);
     const id = React.useId();
     const name = task.label || "Task";
@@ -114,18 +114,18 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
       ),
       live
         ? act("Stop", "stop", onStop)
-        : failed && canRetry
+        : failed && canRetry && !rerun
           ? act("Try again", "retry", onRetry)
           : h(
               "span",
               { className: `${styles.when} text-caption text-subtle` },
               ago(task.endedAt || task.createdAt, now),
             ),
-      open && h(TaskDetails, { id, task, now, act, canRetry, onRetry }),
+      open && h(TaskDetails, { id, task, now, act, canRetry, rerun, onRetry }),
     );
   }
 
-  function TaskDetails({ id, task, now, act, canRetry, onRetry }) {
+  function TaskDetails({ id, task, now, act, canRetry, rerun, onRetry }) {
     const live = isLive(task);
     const result = live ? "" : String(task.result?.text ?? "").trim();
     const app = [
@@ -185,7 +185,8 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
           ),
         !live &&
           canRetry &&
-          outcomeOf(task) !== "failed" &&
+          // A failed one has Try again in its row, until it was run again.
+          (rerun || outcomeOf(task) !== "failed") &&
           act("Run again", "retry", onRetry),
       ),
     );
@@ -252,6 +253,8 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
     const [confirming, setConfirming] = React.useState(false);
     const [folded, setFolded] = React.useState([]);
     const [showAll, setShowAll] = React.useState(false);
+    const [retried, setRetried] = React.useState([]);
+    const acting = React.useRef(false);
     const heading = React.useRef(null);
 
     const tasks = info?.tasks ?? [];
@@ -260,7 +263,27 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
       .filter(isLive)
       .sort((a, b) => (a.status === "queued") - (b.status === "queued"));
     const finished = tasks.filter((task) => !isLive(task));
+    // The question goes with the last live task, so it can't come back by
+    // itself when another one starts.
+    const anyLive = live.length > 0;
+    React.useEffect(() => {
+      if (!anyLive) setConfirming(false);
+    }, [anyLive]);
+    // Run again from here, or a newer task has the same name and worker
+    // (buzz-host doesn't say which task a run repeats).
+    const wasRerun = (task) =>
+      retried.includes(task.taskId) ||
+      tasks.some(
+        (other) =>
+          task.label &&
+          other.label === task.label &&
+          other.workerPubkey === task.workerPubkey &&
+          (other.createdAt || 0) > (task.createdAt || 0),
+      );
     const act = async (label, done, run) => {
+      // A second click can come before the buttons are drawn as busy.
+      if (acting.current) return;
+      acting.current = true;
       setBusy(label);
       setProblem("");
       setNote("");
@@ -273,6 +296,7 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
         // Stop all may have stopped some of them.
         void refresh();
       } finally {
+        acting.current = false;
         setBusy("");
         // The button pressed may have gone with its row.
         requestAnimationFrame(() => {
@@ -315,6 +339,7 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
         busy,
         // It runs as a new task, so the switch has to be on.
         canRetry: info.enabled === true,
+        rerun: wasRerun(task),
         onStop: () =>
           void act(
             `stop:${task.taskId}`,
@@ -325,7 +350,10 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
           void act(
             `retry:${task.taskId}`,
             `Started ${task.label || "the task"} again.`,
-            () => calls.retry(task.taskId),
+            async () => {
+              await calls.retry(task.taskId);
+              setRetried((ids) => [...ids, task.taskId]);
+            },
           ),
       });
     const shown = showAll ? finished : finished.slice(0, FINISHED_SHOWN);

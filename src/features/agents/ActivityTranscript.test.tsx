@@ -1390,11 +1390,13 @@ it("names a step by its own description, with the command as sent inside", async
         state={() => "ended"}
       />,
     );
+  // All of it, also past the 80 characters other places show.
+  const description = `Run the ${"focused ".repeat(12)}tests`;
   const plain = show();
-  expect(screen.queryByText("Run focused tests")).toBeNull();
+  expect(screen.queryByText(description)).toBeNull();
   plain.unmount();
-  show("Run focused tests");
-  const step = screen.getByText("Run focused tests");
+  show(description);
+  const step = screen.getByText(description);
   await userEvent.click(step);
   expect(screen.getByText("pnpm vitest run focused")).toBeVisible();
 });

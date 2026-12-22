@@ -191,6 +191,21 @@ export function createAttention({ React, client, ctx, Icon }) {
       store.state,
     );
     const reminders = useReminders(pubkey);
+    const watching =
+      !!view &&
+      (Object.keys(view.record.attention ?? {}).length > 0 ||
+        Object.keys(view.record.skipped ?? {}).length > 0);
+    // Deleting the last Interest takes its section away with the focus in it
+    // (or in its dialog): keep the keyboard in the panel.
+    const panel = React.useRef(null);
+    const used = React.useRef(false);
+    React.useEffect(() => {
+      if (watching || !used.current) return undefined;
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement === document.body) panel.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [watching]);
     // Read once, so nothing jumps when the reminders arrive above the rest.
     if (!view || !reminders.settled)
       return error
@@ -213,14 +228,20 @@ export function createAttention({ React, client, ctx, Icon }) {
             { role: "status", className: "m-0 text-body-sm text-secondary" },
             "Loading from the agent’s machine…",
           );
-    const { record, history, enabled } = view;
-    const watching =
-      Object.keys(record.attention ?? {}).length > 0 ||
-      Object.keys(record.skipped ?? {}).length > 0;
+    const { history, enabled } = view;
     const nothing = !watching && !reminders.shown;
     return h(
       "div",
-      { className: styles.attention },
+      {
+        ref: panel,
+        className: styles.attention,
+        role: "group",
+        "aria-label": "Attention",
+        tabIndex: -1,
+        onFocus: () => {
+          used.current = true;
+        },
+      },
       error &&
         h(
           "p",

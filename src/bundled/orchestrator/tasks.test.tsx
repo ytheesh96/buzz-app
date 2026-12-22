@@ -1,6 +1,7 @@
 // The tasks an agent handed out (Activity) and their switch (Settings), as shown.
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -55,8 +56,13 @@ function setup(first: Task[], answers: Record<string, Answer> = {}) {
     ...answers,
   };
   const openChat = vi.fn();
+  let refresh = () => {};
   const client = {
     subscribe: () => () => {},
+    watch: (options: { refresh: () => void }) => {
+      refresh = options.refresh;
+      return () => {};
+    },
     call: async (method: string, params: Record<string, unknown>) => {
       if (method !== "orchestrator.tasks") calls.push([method, params]);
       return all[method]?.(params);
@@ -69,7 +75,12 @@ function setup(first: Task[], answers: Record<string, Answer> = {}) {
     canOpenChat: (task: Task) => Boolean(task.workerChannelId),
     avatar: () => undefined,
   });
-  return { ...rows, calls, openChat };
+  /** The tasks change on the machine, which says so. */
+  const change = async (next: Task[]) => {
+    tasks = next;
+    await act(async () => refresh());
+  };
+  return { ...rows, calls, openChat, change };
 }
 const press = async (name: string | RegExp) =>
   userEvent.click(await screen.findByRole("button", { name }));
@@ -225,4 +236,49 @@ it("switches handing out tasks, and refuses a guest's agent outside the sandbox 
     await screen.findByText(/only agents in the Docker sandbox/),
   ).toBeVisible();
   await waitFor(() => expect(screen.queryByRole("switch")).toBeNull());
+});
+
+it("drops the Stop all question with the last live task, so a later one doesn't bring it back", async () => {
+  const { TasksRow, change } = setup([running]);
+  render(<TasksRow agent={agent} />);
+  await press("Stop all");
+  await screen.findByRole("alertdialog", { name: "Stop 1 task?" });
+  await change([done]);
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await change([done, waiting]);
+  expect(await screen.findByText("Waiting to start")).toBeVisible();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("runs a failed task again once, however fast the clicks, and then moves its button into the details", async () => {
+  const again = { ...waiting, label: "Ship it", createdAt: minutes(0) };
+  const old = { ...failed, createdAt: minutes(31) };
+  const { TasksRow, calls, change } = setup([old]);
+  const { unmount } = render(<TasksRow agent={agent} />);
+  await press("Finished tasks: 1 failed");
+  const button = await screen.findByRole("button", {
+    name: "Try again: Ship it",
+  });
+  // Both land before the button is drawn as busy.
+  await act(async () => {
+    button.click();
+    button.click();
+  });
+  expect(calls).toHaveLength(1);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Try again/ })).toBeNull(),
+  );
+  unmount();
+
+  // Opened later, the newer run itself says so.
+  await change([again, old]);
+  render(<TasksRow agent={agent} />);
+  await press("Finished tasks: 1 failed");
+  expect(screen.queryByRole("button", { name: /^Try again/ })).toBeNull();
+  await userEvent.click(
+    screen.getAllByRole("button", { name: /^Ship it/ })[1] as HTMLElement,
+  );
+  expect(
+    screen.getByRole("button", { name: "Run again: Ship it" }),
+  ).toBeVisible();
 });

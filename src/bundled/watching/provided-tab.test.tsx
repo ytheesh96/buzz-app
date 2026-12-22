@@ -1,5 +1,12 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import * as React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 // Local patch: buzz-host's Attention tab over this plugin's `attentionTab`.
@@ -100,6 +107,9 @@ function hostedTab({ answer = view as unknown, reminders = true } = {}) {
         if (answer instanceof Error) throw answer;
         return answer;
       }
+      // Every edit here deletes what it watches for.
+      if (method === "attention.change")
+        return { ...view, record: { attention: {}, timers: {} } };
       if (method === "timers.list")
         return {
           timers: reminders
@@ -214,4 +224,23 @@ it("says once why nothing shows on an offline machine", async () => {
     "Its machine didn’t answer.",
   );
   expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+it("keeps the keyboard in the panel when the last Interest is deleted", async () => {
+  const { AttentionTab } = hostedTab();
+  const { container } = render(<AttentionTab agent={agent} />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Interest status for release" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: /Delete/ }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Watching for" })).toBeNull(),
+  );
+  await waitFor(() =>
+    expect(container).toContainElement(document.activeElement as HTMLElement),
+  );
 });

@@ -99,7 +99,14 @@ export function useAbility(React, { read, write, lock }) {
     lock(true);
     try {
       await write(enabled);
-      await refresh();
+      // Switched, whatever the read below says: the machine may not answer
+      // while the agent restarts.
+      setState((now) => ({ ...now, info: { ...now.info, enabled } }));
+      try {
+        patch({ info: await read() });
+      } catch {
+        // Kept as switched.
+      }
     } catch (e) {
       patch({ error: String(e?.message ?? e) });
     } finally {
@@ -113,6 +120,23 @@ export function useAbility(React, { read, write, lock }) {
 export function createAbilities({ React, client }) {
   const h = React.createElement;
   const AbilityRow = createAbilityRow({ React });
+  // The agents with a switch being changed, kept here so both tabs know.
+  const switching = new Set();
+  const listeners = new Set();
+  const subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const setSwitching = (pubkey, on) => {
+    if (on) switching.add(pubkey);
+    else switching.delete(pubkey);
+    for (const listener of [...listeners]) listener();
+  };
+
+  /** Whether one of the agent's switches is being changed. Its machine writes
+   * the agent's settings back then, which would undo a save. */
+  const useSwitching = (pubkey) =>
+    React.useSyncExternalStore(subscribe, () => switching.has(pubkey));
 
   /** Attention's switch. */
   function WatchRow({ agent, locked, lock }) {
@@ -141,12 +165,14 @@ export function createAbilities({ React, client }) {
     });
   }
 
-  /** `access`: what this app may do on the agent's machine (see type.js). */
-  function Abilities({ agent, access }) {
+  /** `access`: what this app may do on the agent's machine (see type.js);
+   * `saving`: its settings are being saved, so the switches wait. */
+  function Abilities({ agent, access, saving = false }) {
     const rows = usePanelRows(React, client.panelRows, "settings");
-    const [locked, setLocked] = React.useState(false);
+    const locked = useSwitching(agent.pubkey) || saving;
     const name = agent.name || "this agent";
-    const props = { agent, access, locked, lock: setLocked };
+    const lock = (on) => setSwitching(agent.pubkey, on);
+    const props = { agent, access, locked, lock };
     return h(
       "section",
       { "aria-label": `What ${name} can do` },
@@ -165,5 +191,5 @@ export function createAbilities({ React, client }) {
     );
   }
 
-  return { Abilities };
+  return { Abilities, useSwitching };
 }

@@ -68,6 +68,7 @@ export function createType({
   invalidateCatalog,
   ActivityTab,
   Abilities,
+  useSwitching = () => false,
   shareAccess,
   onShared,
   machineSharing,
@@ -560,6 +561,8 @@ export function createType({
     const { loaded, setLoaded, error: loadError, retry } = useHosted(pubkey);
     const [draft, setDraft] = React.useState();
     const [busy, setBusy] = React.useState("");
+    // Saving waits for a switch being changed (abilities.js).
+    const switching = useSwitching(pubkey);
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const [logs, setLogs] = React.useState();
@@ -651,7 +654,7 @@ export function createType({
       );
     const submit = (dirty, save) => (event) => {
       event.preventDefault();
-      if (dirty && !busy) void save();
+      if (dirty && !busy && !switching) void save();
     };
     // The machine restarts an agent that is mid-turn once the turn ends
     // ("when-idle"), so a save never cuts a reply short.
@@ -720,6 +723,7 @@ export function createType({
               limits: serverInfo?.limits ?? {},
               sandboxed: (loaded.runner || "host") !== "host",
             },
+            saving: busy === "save",
           }),
         // Buzz's own MCP servers section (agentUi version 2), kept on the agent's machine.
         h(McpServersSection, {
@@ -896,7 +900,7 @@ export function createType({
             form,
             saving: busy === "save",
             dirty,
-            disabled: !dirty || !!busy,
+            disabled: !dirty || !!busy || switching,
           }),
         ),
         settingsContent,
@@ -989,7 +993,7 @@ export function createType({
         form,
         saving: busy === "save",
         dirty,
-        disabled: !dirty || !!busy,
+        disabled: !dirty || !!busy || switching,
       }),
     );
   }
