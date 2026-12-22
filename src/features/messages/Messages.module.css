@@ -416,9 +416,10 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 }
 /* Out to the bubble's edges, whose corners it takes over where it ends. */
 .text .framelessBlock {
+  --block-inset: calc(-1 * var(--message-inline-padding, 0px));
   width: 43rem;
-  max-width: calc(100% + 2 * var(--message-inline-padding, 0px));
-  margin: var(--space-3) calc(-1 * var(--message-inline-padding, 0px));
+  max-width: calc(100% - 2 * var(--block-inset));
+  margin: var(--space-3) var(--block-inset);
   overflow: clip;
 }
 .messageBubble > .text > .framelessBlock:first-child {

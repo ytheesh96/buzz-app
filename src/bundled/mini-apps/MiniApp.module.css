@@ -9,17 +9,17 @@
   line-height: var(--text-body-sm--line-height);
 }
 .title {
-  font-size: 18px;
-  line-height: 24px;
-  font-weight: 600;
+  font-size: var(--text-body-lg);
+  line-height: var(--text-body-lg--line-height);
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 .note {
   min-width: 0;
   color: var(--text-subtle);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
 }
 
 /* Before Run. */
@@ -31,7 +31,7 @@
   gap: var(--space-4);
   min-height: 172px;
   box-sizing: border-box;
-  padding: 18px var(--space-4) var(--space-4);
+  padding: var(--space-4);
   background: var(--surface-panel);
 }
 .cover {
@@ -40,8 +40,8 @@
   width: 100%;
   height: 100%;
   /* Read by the drawing: the dots, and the bright ones. */
-  color: light-dark(#c3c8be, #474c44);
-  outline: 0 solid light-dark(#a9c92a, #a9c832);
+  color: var(--border-prominent);
+  outline: 0 solid var(--affordance-accent-prominent);
 }
 .words,
 .go {
@@ -50,8 +50,8 @@
 .words .note {
   max-width: 260px;
   margin-top: var(--space-1);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--text-body-sm);
+  line-height: var(--text-body-sm--line-height);
 }
 .go {
   display: flex;
@@ -80,7 +80,7 @@
   display: block;
   touch-action: none;
 }
-.place > textarea {
+.place > :not(canvas) {
   position: absolute;
   top: 0;
   left: 0;
@@ -125,17 +125,17 @@ html[data-keyboard-navigation] .place:focus-within::after {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: 10px var(--space-4) 14px;
+  padding: var(--space-3) var(--space-4);
 }
 .away .title {
   color: var(--text-standard);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--text-body-sm);
+  line-height: inherit;
   letter-spacing: normal;
 }
 
 .refused {
-  padding: 14px var(--space-4) var(--space-3);
+  padding: var(--space-3) var(--space-4);
 }
 .source {
   position: relative;
