@@ -32,7 +32,7 @@
     addEventListener("message", (event) => {
       if (event.source !== frame.contentWindow) return;
       const message = event.data;
-      if (!message || message.jsonrpc !== "2.0") return;
+      if (message?.jsonrpc !== "2.0") return;
       if (message.method === "ui/notifications/size-changed") {
         const wanted = Math.ceil(Number(message.params?.height));
         if (!(wanted > 0 && wanted < 100000)) return;
