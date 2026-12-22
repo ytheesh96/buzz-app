@@ -31,6 +31,8 @@ vi.stubGlobal(
   },
 );
 vi.stubGlobal("buzzFrameCopy", () => true);
+// jsdom has no layout.
+HTMLElement.prototype.checkVisibility = () => true;
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 /** What the session shows of the message, and how it says that changed. */
 let events: { id: string; kind: number; pubkey: string; content?: string }[] =
@@ -212,12 +214,15 @@ it("stays in sight when the list draws its row again", async () => {
   vi.mocked(invoke).mockImplementation(async (_, args) => {
     said.push(...((args as { lines?: string[] }).lines ?? []));
   });
-  const old = attach(view);
-  const latest = attach(view);
-  old();
-  await vi.waitFor(() => expect(said).toEqual(["show", "show"]));
-  latest();
-  await vi.waitFor(() => expect(said.slice(2)).toEqual(["blur", "hide"]));
+  // Whichever goes first, the app stays with one that is still there.
+  const all = [attach(view), attach(view), attach(view)];
+  all[0]?.();
+  await vi.waitFor(() => expect(said).toEqual(["show", "show", "show"]));
+  all[2]?.();
+  await vi.waitFor(() => expect(said.slice(3)).toEqual(["blur", "show"]));
+  all[1]?.();
+  // The card itself is the last one left.
+  await vi.waitFor(() => expect(said.slice(5)).toEqual(["blur", "show", "go"]));
 });
 
 it("ends with its card outside a message", async () => {

@@ -71,20 +71,19 @@ export class AppView {
     this.keyboard();
     const sized = new ResizeObserver(() => this.resize());
     sized.observe(place);
-    // Out of sight, the app is told so and draws nothing.
-    const seen = new IntersectionObserver(
-      (entries) => {
-        this.seen = entries.at(-1)?.isIntersecting ?? true;
-        this.look();
-      },
-      { rootMargin: "100px" },
-    );
+    // Out of sight, the app is told so and draws nothing. While the message list
+    // settles, WebKit's observer can take a row in plain sight for one that
+    // isn't, and leaves it at that. So it only says when to look.
+    const look = () => {
+      this.seen = this.onScreen();
+      this.look();
+    };
+    const seen = new IntersectionObserver(look, { rootMargin: "100px" });
+    this.on(document, "scroll", look, { capture: true, passive: true });
     seen.observe(place);
     this.watching.push(sized, seen);
     this.on(document, "visibilitychange", () => this.look());
     this.on(window, "resize", () => this.resize());
-    send("show");
-    this.resize();
   }
 
   destroy() {
@@ -122,6 +121,13 @@ export class AppView {
     this.size = { w, h, scale };
     this.send(`size ${w} ${h} ${scale}`);
     this.go();
+  }
+
+  private onScreen() {
+    const { top, bottom } = this.place.getBoundingClientRect();
+    return (
+      bottom > -100 && top < innerHeight + 100 && this.place.checkVisibility()
+    );
   }
 
   private look() {
@@ -162,10 +168,16 @@ export class AppView {
     if (++this.streak > 8) settle(true);
   }
 
-  /** The picture as another view of this app left it, then a new one. */
+  /** From now on the app is shown here: first the picture as another view of it
+   * left it, then new ones. */
   resume(w: number, h: number) {
     if (w && h) this.paint(w, h, 0, 0, w, h);
+    this.seen = this.onScreen();
+    this.shown = this.seen && document.visibilityState === "visible";
+    this.send(this.shown ? "show" : "hide");
     this.waiting = false;
+    this.size = { w: 0, h: 0, scale: 0 };
+    this.resize();
     this.go();
   }
 

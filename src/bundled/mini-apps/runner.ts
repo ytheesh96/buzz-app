@@ -71,9 +71,8 @@ export type Follow = (gone: () => void) => () => void;
 type Run = {
   id?: number;
   send?: (line: string) => void;
-  view?: AppView | undefined;
-  /** Whose lines reach the app. */
-  turn?: object;
+  /** Where it is painted. The last one is in charge. */
+  views: AppView[];
   /** The size of the last picture, for a view that comes later. */
   picture: { w: number; h: number };
   cancelled: boolean;
@@ -107,6 +106,7 @@ export async function run(
     cancelled: false,
     grown: Number.NEGATIVE_INFINITY,
     look,
+    views: [],
     release: () => {},
   };
   current = own;
@@ -141,7 +141,7 @@ export async function run(
     else if (event.kind === "here") {
       change({ away: false });
       if (event.height) grow(own, event.height);
-    } else own.view?.hear(event);
+    } else own.views.at(-1)?.hear(event);
   };
   const context = hostContext(node);
   try {
@@ -189,21 +189,22 @@ function grow(own: Run, wanted: number) {
 export function attach(make: (send: (line: string) => void) => AppView) {
   const own = current;
   if (!own?.send) return () => {};
-  const { send } = own;
-  // The list can draw a row again before it takes the old one away. Only the
-  // last view speaks for the app, or the old one would hide it for good.
-  const turn = {};
-  own.turn = turn;
-  const view = make((line) => {
-    if (own.turn === turn) send(line);
+  const { send, views } = own;
+  // The list can have a row twice for a moment, and take either away first. One
+  // view speaks for the app at a time, or a row that goes would hide it for good.
+  const view: AppView = make((line) => {
+    if (views.at(-1) === view) send(line);
   });
-  own.view = view;
+  views.push(view);
   view.resume(own.picture.w, own.picture.h);
   return () => {
+    const last = views.at(-1) === view;
     view.destroy();
-    if (own.turn !== turn) return;
-    own.view = undefined;
-    send("hide");
+    views.splice(views.indexOf(view), 1);
+    if (!last) return;
+    const next = views.at(-1);
+    if (next) next.resume(own.picture.w, own.picture.h);
+    else send("hide");
   };
 }
 
