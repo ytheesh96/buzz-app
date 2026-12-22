@@ -109,9 +109,16 @@ echo "==> Keeping WebKit's threads off real-time priority"
 # real-time threads (bug 319535) and the spinning lock in 2.54. Until we bundle that,
 # rename the D-Bus method it calls: RealtimeKit refuses, and WebKit carries on with
 # normal threads, as on a system without RealtimeKit. 2.54 doesn't have the name.
+realtime_renamed=
 for lib in "$LIBDIR"/libjavascriptcoregtk-4.1.so*; do
-  [[ -L "$lib" ]] || LC_ALL=C sed -i 's/MakeThreadRealtimeWithPID/MakeThreadRealtimeNotUsed/g' "$lib"
+  if [[ -f "$lib" && ! -L "$lib" ]] && grep -aq MakeThreadRealtimeWithPID "$lib"; then
+    LC_ALL=C sed -i 's/MakeThreadRealtimeWithPID/MakeThreadRealtimeNotUsed/g' "$lib"
+    realtime_renamed=1
+  fi
 done
+if [[ -z "$realtime_renamed" ]]; then
+  echo "WARNING: MakeThreadRealtimeWithPID not found in libjavascriptcoregtk-4.1 — WebKit's threads were NOT kept off real-time priority. Expected from WebKitGTK 2.54 on (then remove this step); with an older one, Buzz can be killed on a busy machine: update fix-appimage.sh" >&2
+fi
 
 echo "==> Installing GStreamer launcher shim on the app binary"
 # AppRun.wrapped force-sets GST_PLUGIN_SYSTEM_PATH_1_0 (and the 0.10-era
