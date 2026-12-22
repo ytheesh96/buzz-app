@@ -328,9 +328,15 @@ const picture = (row: HTMLElement) => {
   return canvas;
 };
 const AWAY = -900;
+/** Minutes go by in which nothing happens. */
+const later = async (minutes: number) => {
+  const now = performance.now.bind(performance);
+  performance.now = () => now() + minutes * 60_000;
+  await pass(1500);
+};
 
 it("runs three at once, and a fourth waits while all are in view", async () => {
-  const { button } = await chat([0, 100, 200, 300]);
+  const { move, button } = await chat([0, 100, 200, 300]);
   await settle(3);
   await pass(3000);
   // The newest first.
@@ -342,6 +348,10 @@ it("runs three at once, and a fourth waits while all are in view", async () => {
   await pass(100);
   expect(runs()).toHaveLength(3);
   expect(await running()).toHaveLength(3);
+  // Scrolled out, it isn't kept waiting any more.
+  move([1200, 100, 200, 300]);
+  await pass(400);
+  expect(button(0, "Run")).toBeNull();
 });
 
 it("ends the app longest out of view, and starts it again", async () => {
@@ -377,10 +387,10 @@ it("ends a used app last, and only after ten minutes out of view", async () => {
   expect(await running()).toEqual(["m2", "m0", "m3"]);
   await draw();
   move([AWAY, AWAY, 200, 300, 400, 1200]);
-  await pass(60_000);
+  await later(9);
   expect(await running()).toEqual(["m2", "m0", "m3"]);
   expect(button(4, "Run")).toBeVisible();
-  await pass(10 * 60_000);
+  await later(1);
   expect(await running()).toEqual(["m2", "m3", "m4"]);
 });
 
@@ -393,7 +403,7 @@ it("never ends an app in a window", async () => {
   await act(async () => boxes.get(box)?.({ kind: "away" }));
   move([AWAY, 100, 200, 300, 400]);
   await settle(3);
-  await pass(20 * 60_000);
+  await later(20);
   expect(await running()).toContain("m0");
   expect(await running()).toHaveLength(3);
 });

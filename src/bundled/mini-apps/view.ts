@@ -131,31 +131,18 @@ export class AppView {
     this.go();
   }
 
-  /** The reader can see it. */
-  visible() {
-    return this.onScreen() && document.visibilityState === "visible";
-  }
-
-  /** The reader sees any of its picture. `visible` is a little wider, so that
-   * an app is drawn by the time it scrolls in. */
+  /** The reader sees any of its picture. Only then does it draw. */
   seen() {
     return sight(this.place).seen;
   }
 
   /** Another height would push what the reader reads below it. */
   cut() {
-    return this.visible() && sight(this.place).cut;
-  }
-
-  private onScreen() {
-    const { top, bottom } = this.place.getBoundingClientRect();
-    return (
-      bottom > -100 && top < innerHeight + 100 && this.place.checkVisibility()
-    );
+    return sight(this.place).cut;
   }
 
   private look() {
-    const shown = this.visible();
+    const shown = this.seen();
     if (shown === this.shown) return;
     this.shown = shown;
     this.send(shown ? "show" : "hide");
@@ -195,7 +182,7 @@ export class AppView {
   /** From now on the app is shown here: first the picture as another view of it
    * left it, then new ones. */
   resume(w: number, h: number) {
-    this.shown = this.visible();
+    this.shown = this.seen();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
     this.sure = false;

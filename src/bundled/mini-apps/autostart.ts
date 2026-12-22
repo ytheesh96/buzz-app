@@ -1,11 +1,11 @@
-import { type Full, MOMENT, room, starting } from "./runner";
+import { crowded, type Full, MOMENT, room, starting } from "./runner";
 import { sight } from "./sight";
 
 const EVERY = 200;
 /** Farther than this between two looks is scrolling past. */
 const FAST = 100;
 /** Low memory rarely passes as fast as a reader scrolls. */
-const ASK_AGAIN = { full: 200, memory: 5000 };
+const ASK_MEMORY_AGAIN = 5000;
 
 /** Why the next app can't start by itself now, or `soon`. */
 export type Turn = "soon" | Full;
@@ -15,7 +15,7 @@ const waiting = new Set<Waiting>();
 const listeners = new Set<() => void>();
 let turn: Turn = "soon";
 let clock: ReturnType<typeof setInterval> | undefined;
-/** There was no room, so it needn't be asked again before this. */
+/** There was too little memory, so it needn't be asked again before this. */
 let until = Number.NEGATIVE_INFINITY;
 let asking = false;
 
@@ -63,20 +63,19 @@ function look() {
     // Of several, the newest: the lowest one.
     if (now - app.since >= MOMENT && !(next && next.top > top)) next = app;
   }
+  // Only once one is kept waiting: others may still leave the view.
+  const full = !!next && crowded();
+  say(full ? "full" : now < until ? "memory" : "soon");
   // One at a time: each start keeps a core busy for a moment.
-  if (next && now >= until && !asking && !starting()) void begin(next);
+  if (next && !full && now >= until && !asking && !starting()) void begin(next);
 }
 
 async function begin(app: Waiting) {
   asking = true;
   const found = await room();
   asking = false;
-  if (typeof found === "string") {
-    until = performance.now() + ASK_AGAIN[found];
-    say(found);
-    return;
-  }
-  say("soon");
+  if (found === "memory") until = performance.now() + ASK_MEMORY_AGAIN;
+  if (typeof found === "string") return say(found);
   if (!waiting.delete(app)) return;
   // It asks again, and ends the apps that have to make room.
   app.start();

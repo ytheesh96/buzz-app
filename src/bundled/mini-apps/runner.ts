@@ -231,6 +231,10 @@ export async function room(own?: Run): Promise<Run[] | Full> {
   return end.every(spare) ? end : room(own);
 }
 
+/** As many run as can, and none of them can make room. */
+export const crowded = () =>
+  [...runs.values()].filter((own) => !spare(own)).length >= MOST;
+
 /** Ends an app for another one. It may start again when the reader is back. */
 async function makeWay(own: Run) {
   takePicture(own);
@@ -434,7 +438,7 @@ export function attach(key: number, make: MakeView) {
     own.front = view;
     view.resume(own.picture.w, own.picture.h);
   };
-  const next = () => views.find((view) => view.visible());
+  const next = () => views.find((view) => view.seen());
   const view: AppView = make(id, (line) => {
     if (USED.test(line)) {
       own.touched = true;
@@ -453,7 +457,7 @@ export function attach(key: number, make: MakeView) {
     send(line);
   });
   views.push(view);
-  if (!own.front || view.visible()) lead(view);
+  if (!own.front || view.seen()) lead(view);
   return () => {
     view.destroy();
     views.splice(views.indexOf(view), 1);
@@ -517,7 +521,7 @@ export async function openWindow(
 ) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
-  if (!shown?.started) return;
+  if (!own || !shown?.started) return;
   own.touched = true;
   const view: WindowView = {
     ...who,

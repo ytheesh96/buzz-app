@@ -32,7 +32,8 @@ function viewOf(w: number, h: number, density: number) {
   vi.useFakeTimers();
   vi.stubGlobal("devicePixelRatio", density);
   const place = document.createElement("div");
-  const room = { w, h };
+  const room = { w, h, y: 0 };
+  place.getBoundingClientRect = () => new DOMRect(0, room.y, room.w, room.h);
   Object.defineProperty(place, "clientWidth", { get: () => room.w });
   Object.defineProperty(place, "clientHeight", { get: () => room.h });
   const said: string[] = [];
@@ -117,6 +118,23 @@ it.each([
   expect(sizes().at(-1)).toBe(`size ${width} 640 1`);
   frame(width * scale, 640 * scale);
   expect(shows()).toEqual([`${width}px`, "640px"]);
+});
+
+it("draws only while some of it is in view", () => {
+  const { view, room, said, frame } = viewOf(640, 300, 1);
+  view.resume(640, 300);
+  const asked = () => said.filter((line) => line === "go").length;
+  room.y = -301;
+  vi.advanceTimersByTime(250);
+  expect(said.at(-1)).toBe("hide");
+  const before = asked();
+  frame(640, 300);
+  vi.advanceTimersByTime(1000);
+  expect(asked()).toBe(before);
+  room.y = -299;
+  vi.advanceTimersByTime(250);
+  expect(said).toContain("show");
+  expect(asked()).toBe(before + 1);
 });
 
 it("keeps its size when the screen's density changes", () => {

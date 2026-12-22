@@ -253,7 +253,6 @@ async function views() {
     own.release = attach(key, (_, send) => {
       own.say = send;
       return {
-        visible: () => own.seen,
         seen: () => own.seen,
         resume: () => send(own.seen ? "show" : "hide"),
         copy: () => own.copied++,
