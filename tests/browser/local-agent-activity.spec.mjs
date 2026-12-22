@@ -296,20 +296,22 @@ test("Stop in a message's activity ends its local work quietly", async ({
     name: "Stop Local tester",
     exact: true,
   });
-  // Pointing beside the dots must not expose a clickable Stop outside the bubble.
+  // Stop never reaches past the bubble, which says a word even with no step.
+  await expect(activity).toContainText("Thinking");
   await page.mouse.move(0, 0);
   await animationsSettled(row, { subtree: true });
   const box = await stop.boundingBox();
+  const bubble = await activity.locator("..").boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(bubble.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(bubble.x + bubble.width);
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
   const hitsStop = () =>
     stop.evaluate(
       (button, point) =>
         button.contains(document.elementFromPoint(point.x, point.y)),
       { x, y },
     );
-  expect(await hitsStop()).toBe(false);
 
   // Hovering the dots reveals Stop and leaves the dots clickable.
   const dots = row.locator("[data-thread-working] [data-state]");
@@ -488,12 +490,12 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   const live = thread.locator("[data-conversation-activity]");
   await expect(live.getByText("Local tester", { exact: true })).toBeVisible();
   // The live dots offer the same request's Stop on hover.
-  const dots = live.getByRole("button", { name: /^Activity: .+ working$/ });
+  const dots = live.locator("[data-agent-activity-trigger]");
   const liveStop = live.getByRole("button", {
     name: "Stop Local tester",
     exact: true,
   });
-  // Stop covers the end of the dots-only bubble once shown; hover its start.
+  // Stop covers the end of the bubble once shown; hover its start.
   await dots.hover({ position: { x: 8, y: 8 } });
   await liveStop.click({ trial: true });
   await expect(
