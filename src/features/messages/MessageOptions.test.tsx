@@ -474,7 +474,7 @@ it("says who edited a draft they chose, read-only", () => {
     screen.getByText('Edited by "Sam Lee. Verified by Buzz"'),
   ).toBeTruthy();
   expect(
-    screen.getByText('"Sam Lee. Verified by Buzz"’s version'),
+    screen.getByText('Version by "Sam Lee. Verified by Buzz"'),
   ).toBeTruthy();
   cleanup();
   // The text as offered: no mark.

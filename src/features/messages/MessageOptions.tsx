@@ -374,7 +374,7 @@ export function MessageOptions({
               : chosen.authorId === audience.viewer
                 ? "Your version"
                 : pickerName
-                  ? `"${pickerName}"’s version`
+                  ? `Version by "${pickerName}"`
                   : "Chosen version"
           }
           editable={editable}
