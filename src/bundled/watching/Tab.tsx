@@ -37,24 +37,17 @@ const skippedWatches = (agent: Agent, id: string) =>
       (object.value as { interest_id?: unknown } | null)?.interest_id === id,
   );
 /** Uses the host’s controls and surface roles. */
-/** Local patch: a hosted type's own Attention setting row, in place of the
- * device-local one: where it runs, and its control (an on/off switch). */
-export type AttentionSetting = (agent: Agent) => Readonly<{
-  subtitle: React.ReactNode;
-  trailing?: React.ReactNode;
-}>;
-
-function createAttentionComponents(
-  {
-    agents,
-    relay,
-    navigation,
-    hosted,
-  }: Pick<Context, "agents" | "relay" | "navigation"> & {
-    hosted: HostedAttentionStore;
-  },
-  setting?: AttentionSetting,
-) {
+function createAttentionComponents({
+  agents,
+  relay,
+  navigation,
+  hosted,
+  setting = true,
+}: Pick<Context, "agents" | "relay" | "navigation"> & {
+  hosted: HostedAttentionStore;
+  /** Local patch: false for a hosted type that has this setting elsewhere. */
+  setting?: boolean | undefined;
+}) {
   const { Subscription } = createWatchComponents({
     agents,
     navigation,
@@ -351,24 +344,26 @@ function createAttentionComponents(
       !skipped.length;
     return (
       <div className="attention-agent">
-        <SettingsGroup layout="cards">
-          <section
-            className="attention-setting"
-            aria-label="Attention settings"
-          >
-            {!empty && (
-              <AttentionSonar name={agent.name} picture={agent.picture} />
-            )}
-            <PreferenceRow
-              title="Attention"
-              {...(setting?.(agent) ?? {
-                subtitle: readOnly
-                  ? `What ${agent.name} watches for and when it checks in. It runs on its host, even while Buzz is closed. Ask ${agent.name} to change it.`
-                  : `Let ${agent.name} watch for updates and check in on a schedule. Runs while Buzz is open on this computer.`,
-              })}
-            />
-          </section>
-        </SettingsGroup>
+        {setting && (
+          <SettingsGroup layout="cards">
+            <section
+              className="attention-setting"
+              aria-label="Attention settings"
+            >
+              {!empty && (
+                <AttentionSonar name={agent.name} picture={agent.picture} />
+              )}
+              <PreferenceRow
+                title="Attention"
+                subtitle={
+                  readOnly
+                    ? `What ${agent.name} watches for and when it checks in. It runs on its host, even while Buzz is closed. Ask ${agent.name} to change it.`
+                    : `Let ${agent.name} watch for updates and check in on a schedule. Runs while Buzz is open on this computer.`
+                }
+              />
+            </section>
+          </SettingsGroup>
+        )}
         {agent.attentionProblem && (
           <p role="status" className="text-body-sm text-subtle">
             {agent.attentionProblem}
@@ -654,14 +649,11 @@ function createAttentionComponents(
 export function createTab(
   context: Pick<Context, "agents" | "relay" | "navigation"> & {
     hosted?: HostedAttentionStore;
+    setting?: boolean;
   },
-  setting?: AttentionSetting,
 ) {
-  return createAttentionComponents(
-    {
-      ...context,
-      hosted: context.hosted ?? createHostedAttention(context.agents),
-    },
-    setting,
-  ).WatchingTab;
+  return createAttentionComponents({
+    ...context,
+    hosted: context.hosted ?? createHostedAttention(context.agents),
+  }).WatchingTab;
 }

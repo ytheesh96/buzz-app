@@ -1,12 +1,14 @@
-// "Scheduled wake-ups": a hosted agent's own Claude timers (CronCreate, ScheduleWakeup)
-// as buzz-host's `timers.list` reports them, under its Attention tab. The owner
+// "Reminders it set for itself": a hosted agent's own Claude timers (CronCreate, ScheduleWakeup)
+// as buzz-host's `timers.list` reports them, on top of its Attention tab. The owner
 // sees what will wake the agent and can cancel a timer (`timers.cancel`).
 
 import { ClockIcon } from "../../shared/design-system/icons";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
+import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { isTooOld, plainProblem } from "./problems.js";
 import { watchOrPoll, whileVisible } from "./visible.js";
 import styles from "./waiting.module.css";
 
@@ -270,12 +272,13 @@ export function createWaiting({ React, client, ctx }) {
     );
   }
 
-  /** The agent's Claude timers: a section for its Attention tab. */
-  function WaitingOn({ pubkey }) {
+  /**
+   * The agent's Claude timers, soonest first. `settled` once the machine has
+   * answered (or failed to); `shown` while there is anything to say: a machine
+   * without timers.list, or an agent with none, shows no section.
+   */
+  function useReminders(pubkey) {
     const [state, setState] = React.useState({ timers: undefined, error: "" });
-    const [open, setOpen] = React.useState([]);
-    const [cancelling, setCancelling] = React.useState();
-    const heading = React.useRef(null);
     const [note, setNote] = React.useState("");
     const refresh = React.useCallback(async () => {
       try {
@@ -286,12 +289,11 @@ export function createWaiting({ React, client, ctx }) {
         );
         setState({ timers: r?.timers ?? [], error: "" });
       } catch (e) {
-        const error = String(e.message ?? e);
-        // A buzz-host without timers.list: show nothing.
-        setState((s) => ({
-          timers: /Unknown method/.test(error) ? null : s.timers,
-          error: /Unknown method/.test(error) ? "" : error,
-        }));
+        setState((s) =>
+          isTooOld(e)
+            ? { timers: [], error: "" }
+            : { timers: s.timers, error: plainProblem(e) },
+        );
       }
     }, [pubkey]);
     React.useEffect(() => {
@@ -320,102 +322,91 @@ export function createWaiting({ React, client, ctx }) {
         },
         { timeoutMs: 30000 },
       );
+      // Kept on screen after the last one goes, so the focus has a place.
       setNote(
         r?.heldByClaude
           ? "Cancelled. If the agent still wakes up for it, Buzz stops that turn."
-          : "",
+          : "Cancelled.",
       );
       await refresh();
     };
-    const { timers, error } = state;
-    if (timers === null) return null;
-    const sorted = [...(timers ?? [])].sort(
+    const timers = [...(state.timers ?? [])].sort(
       (a, b) => (a.nextFireAt ?? Infinity) - (b.nextFireAt ?? Infinity),
     );
+    return {
+      timers,
+      error: state.error,
+      note,
+      cancel,
+      settled: state.timers !== undefined || Boolean(state.error),
+      shown: timers.length > 0 || Boolean(state.error || note),
+    };
+  }
+
+  /** The first section of the Attention tab, drawn from `useReminders`. */
+  function Reminders({ reminders }) {
+    const { timers, error, note, cancel, shown } = reminders;
+    const [open, setOpen] = React.useState([]);
+    const [cancelling, setCancelling] = React.useState();
+    const heading = React.useRef(null);
+    if (!shown) return null;
     return h(
       "section",
-      {
-        "data-buzz-ui": "",
-        className: `attention-page ${styles.section}`,
-        "aria-label": "Scheduled wake-ups",
-      },
-      h(
-        "div",
-        null,
-        h(
-          "h3",
-          { className: "text-label", ref: heading, tabIndex: -1 },
-          "Scheduled wake-ups",
-        ),
+      { "aria-label": "Reminders it set for itself" },
+      h(InlineHeader, {
+        title: "Reminders it set for itself",
+        ref: heading,
+        tabIndex: -1,
+      }),
+      error &&
         h(
           "p",
-          { className: "text-body-sm text-subtle" },
-          "What this agent asked to be woken up for.",
+          { role: "alert", className: "m-0 mb-2 text-body-sm text-danger" },
+          error,
         ),
-      ),
-      error &&
-        h("p", { role: "alert", className: "text-body-sm text-danger" }, error),
-      timers === undefined
-        ? !error &&
-            h(
-              SettingsGroup,
-              null,
-              h(
-                "p",
+      timers.length > 0 &&
+        h(
+          SettingsGroup,
+          null,
+          timers.map((timer) => {
+            const key = timerKey(timer);
+            // One each, so the group draws its dividers between them.
+            return h(Accordion, {
+              key,
+              variant: "settings",
+              value: open.includes(key) ? [key] : [],
+              onValueChange: (next) =>
+                setOpen((now) => [
+                  ...now.filter((other) => other !== key),
+                  ...next,
+                ]),
+              items: [
                 {
-                  role: "status",
-                  className: `${styles.message} text-body-sm text-subtle`,
+                  value: key,
+                  triggerLabel: [
+                    spokenPrompt(timer.prompt),
+                    timerSchedule(timer),
+                    timer.lost === true && LOST,
+                    relativeIn(timer.nextFireAt),
+                  ]
+                    .filter(Boolean)
+                    .join(", "),
+                  title: h(TimerTitle, { timer, open: open.includes(key) }),
+                  content: h(TimerDetails, {
+                    timer,
+                    onCancel: () => setCancelling(timer),
+                  }),
                 },
-                "Loading wake-ups…",
-              ),
-            )
-        : h(
-            SettingsGroup,
-            null,
-            sorted.length
-              ? sorted.map((timer) => {
-                  const key = timerKey(timer);
-                  // One each, so the group draws its dividers between them.
-                  return h(Accordion, {
-                    key,
-                    variant: "settings",
-                    value: open.includes(key) ? [key] : [],
-                    onValueChange: (next) =>
-                      setOpen((now) => [
-                        ...now.filter((other) => other !== key),
-                        ...next,
-                      ]),
-                    items: [
-                      {
-                        value: key,
-                        triggerLabel: [
-                          spokenPrompt(timer.prompt),
-                          timerSchedule(timer),
-                          timer.lost === true && LOST,
-                          relativeIn(timer.nextFireAt),
-                        ]
-                          .filter(Boolean)
-                          .join(", "),
-                        title: h(TimerTitle, {
-                          timer,
-                          open: open.includes(key),
-                        }),
-                        content: h(TimerDetails, {
-                          timer,
-                          onCancel: () => setCancelling(timer),
-                        }),
-                      },
-                    ],
-                  });
-                })
-              : h(
-                  "p",
-                  { className: `${styles.message} text-body-sm text-subtle` },
-                  "Nothing scheduled. When this agent plans to wake itself up later, it shows here.",
-                ),
-          ),
+              ],
+            });
+          }),
+        ),
       note &&
-        h("p", { role: "status", className: "text-body-sm text-subtle" }, note),
+        h(
+          "p",
+          { role: "status", className: "m-0 mt-2 text-body-sm text-subtle" },
+          note,
+        ),
       cancelling &&
         h(CancelDialog, {
           timer: cancelling,
@@ -426,5 +417,5 @@ export function createWaiting({ React, client, ctx }) {
     );
   }
 
-  return { WaitingOn };
+  return { Reminders, useReminders };
 }

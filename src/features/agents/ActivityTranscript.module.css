@@ -58,7 +58,7 @@
   margin-inline-start: auto;
   flex: 1 1 0;
   min-width: 0;
-  max-width: 100%;
+  max-width: max-content;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -381,6 +381,13 @@ html[data-keyboard-navigation] .context summary:focus-visible {
     transition:
       transform var(--duration-fast) var(--easing-enter),
       opacity var(--duration-fast) var(--easing-enter);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* A closed row's text has the room of the time it hides. */
+  .tool:not([open]) > summary:not(:hover, :focus-visible) > .at {
+    max-width: 0;
   }
 }
 

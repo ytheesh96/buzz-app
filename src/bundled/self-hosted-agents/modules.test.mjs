@@ -1250,17 +1250,7 @@ test("Viewport: its exports and what it registers", () => {
         cardHooks ? ["desktop-live"] : [],
       );
 
-      assert.deepEqual(
-        registered.tabs.map((t) => t.id),
-        ["desktop"],
-      );
-      assert.equal(registered.tabs[0].title, "Desktop");
-      assert.equal(registered.tabs[0].when({ type: "omarchy" }), true);
-      assert.equal(
-        registered.tabs[0].when({ type: "local.buzz-host/omarchy" }),
-        true,
-      );
-      assert.equal(registered.tabs[0].when({ type: "claude-code" }), false);
+      assert.deepEqual(registered.tabs, [], "no Desktop tab");
 
       assert.deepEqual(
         registered.accessories.map((a) => a.id),

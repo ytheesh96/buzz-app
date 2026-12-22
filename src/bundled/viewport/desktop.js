@@ -1,11 +1,18 @@
-// Agent desktop: the desktop popup, the Desktop tab, and the in-chat preview.
+// Agent desktop: the desktop popup, its rows on the agent's Activity and
+// Settings tabs, and the in-chat preview.
 import { agentListOf } from "../self-hosted-agents/agent-list.js";
 import { buildTurns } from "../self-hosted-agents/activity.js";
+import {
+  createAbilityRow,
+  useAbility,
+} from "../self-hosted-agents/abilities.js";
+import { plainProblem } from "../self-hosted-agents/problems.js";
 import { onVisibility, pageVisible } from "../self-hosted-agents/visible.js";
 import {
   CircleNotchIcon,
   DotsThreeIcon,
 } from "../../shared/design-system/icons";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
@@ -16,6 +23,8 @@ import {
   MenuRoot,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
+import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import styles from "./desktop.module.css";
 import { attachPaste } from "./paste.js";
@@ -87,18 +96,9 @@ export const PREVIEW_ROW_CSS = [
   "html[data-message-density=compact] [data-buzz-host-preview-row]{gap:var(--space-5);padding-block:var(--space-1) calc(var(--space-1) + var(--space-half))}",
 ].join("");
 
-/** How a machine that isn't answering reads: this app's own connection errors
- * (features/agents/machine-connection.ts) and the network's codes. */
-const NO_ANSWER =
-  /^Connection to buzz-host closed|^buzz-host did not answer|^Nothing answered at this address|\b(ECONN(REFUSED|RESET|ABORTED)|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE)\b/;
-
-/** One plain line for why the desktop can't be shown. Any other error, such as
- * a permission or setup problem, is the machine's answer, so it stays. */
-export function viewProblem(error) {
-  return NO_ANSWER.test(error)
-    ? "Its machine didn’t answer. Check that it’s on and connected."
-    : error;
-}
+const stopTitle = (name) => `Stop ${name}’s desktop?`;
+const STOP_DESCRIPTION =
+  "Closes its apps and browser, and anything open in them. It starts again the next time it’s used.";
 
 /** The short name buzz-host shows for a lease's holder: a hash of its viewer id. */
 async function viewerHash(viewerId) {
@@ -114,6 +114,7 @@ async function viewerHash(viewerId) {
 
 export function createDesktop({ React, client, ctx, uiKit, Icon }) {
   const { h, Note } = uiKit;
+  const AbilityRow = createAbilityRow({ React });
 
   // ----- Agent desktop: one inline live view per agent -----
   // Mounted in the desktop popup's stage (never monitor-wide browser
@@ -671,9 +672,8 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
         h(ui.AlertDialog, {
           open: confirmStop,
           onOpenChange: setConfirmStop,
-          title: `Stop ${name}’s desktop?`,
-          description:
-            "Closes its apps and browser, and anything open in them. It starts again the next time it’s used.",
+          title: stopTitle(name),
+          description: STOP_DESCRIPTION,
           actions: h(
             React.Fragment,
             null,
@@ -741,7 +741,7 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
                 // What went wrong, for a report.
                 title: view.error,
               },
-              viewProblem(view.error),
+              plainProblem(view.error),
             ),
           h(
             Button,
@@ -801,180 +801,205 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     });
   }
 
-  // ----- Desktop, in the agent's Settings / Desktop tab -----
-  function DesktopSettings({ ui, agent }) {
-    const pubkey = agent.pubkey;
-    const name = agent.name || "the agent";
-    const machine = client.machineFor?.(pubkey);
-    const desktopUnsupported =
-      machine?.capabilities?.desktop === false ||
-      machine?.platform === "darwin";
-    const viewer = desktopViewer(pubkey);
-    const view = React.useSyncExternalStore(viewer.subscribe, viewer.snapshot);
+  // ----- On the agent's Activity and Settings tabs -----
+  /** The agent's desktop as the shared list has it, kept fresh while shown. */
+  function useDesktopEntry(pubkey) {
+    const agents = React.useSyncExternalStore(
+      desktopAgents.watch,
+      desktopAgents.snapshot,
+    );
+    return agents.get(pubkey.toLowerCase());
+  }
+
+  function DesktopState({ pubkey, entry }) {
+    if (!entry?.running) return "Off until it’s needed";
+    const control = controlOf(pubkey, entry.lease);
+    return h(
+      "span",
+      { className: styles.state },
+      h("span", {
+        "aria-hidden": "true",
+        className: styles.dot,
+        "data-control": control || undefined,
+      }),
+      control === "you"
+        ? "You have control"
+        : control === "other"
+          ? "Someone else has control"
+          : "On now",
+    );
+  }
+
+  function OpenDesktop({ agent, popupOwner }) {
+    return h(
+      Button,
+      {
+        size: "sm",
+        "aria-label": `Open ${agent.name || "the agent"}’s desktop`,
+        onClick: () => openDesktop(agent.pubkey, { owner: popupOwner }),
+      },
+      "Open",
+    );
+  }
+
+  /** On Activity, only while the desktop is on. Taking over is in the popup. */
+  function DesktopActivityRow({ agent }) {
     const popupOwner = usePopupOwner();
-    const [info, setInfo] = React.useState();
-    const [busy, setBusy] = React.useState("");
-    const [error, setError] = React.useState("");
-    const refresh = React.useCallback(
-      async (signal) => {
-        if (desktopUnsupported) return;
-        try {
-          setInfo(
-            await client.call(
+    const entry = useDesktopEntry(agent.pubkey);
+    return h(
+      React.Fragment,
+      null,
+      entry?.running &&
+        h(
+          SettingsGroup,
+          null,
+          h(PreferenceRow, {
+            title: `${agent.name || "The agent"}’s desktop`,
+            subtitle: h(DesktopState, { pubkey: agent.pubkey, entry }),
+            trailing: h(OpenDesktop, { agent, popupOwner }),
+          }),
+        ),
+      !overlayHost && h(DesktopPopupHost, { owner: popupOwner }),
+    );
+  }
+
+  /** Why the agent can't have a desktop here, or "". */
+  function desktopRefusal(pubkey, info, access) {
+    const machine = client.machineFor?.(pubkey);
+    if (machine?.platform === "darwin")
+      return `Not available: ${machine.name || "its machine"} is a Mac, and desktops need Linux.`;
+    if (machine?.capabilities?.desktop === false || info?.supported === false)
+      return "Not available on its machine.";
+    const { guest, sandboxed, limits } = access ?? {};
+    return guest &&
+      !limits.allowHostDesktop &&
+      !(sandboxed && limits.allowSandboxDesktop)
+      ? "The person who shared this machine with you hasn’t allowed desktops."
+      : "";
+  }
+
+  /** In Settings: the switch and, while it is on, Stop and Open. */
+  function DesktopSettingsRows({ agent, access, locked, lock }) {
+    const { pubkey } = agent;
+    const name = agent.name || "the agent";
+    const popupOwner = usePopupOwner();
+    const viewer = desktopViewer(pubkey);
+    const entry = useDesktopEntry(pubkey);
+    const [confirming, setConfirming] = React.useState(false);
+    const [stopping, setStopping] = React.useState(false);
+    const [stopError, setStopError] = React.useState("");
+    const read = React.useCallback(
+      (signal) =>
+        desktopRefusal(pubkey)
+          ? { enabled: false }
+          : client.call(
               "desktop.status",
               { pubkey },
               { signal, timeoutMs: 30000 },
             ),
-          );
-          setError("");
-        } catch (e) {
-          if (!signal?.aborted) setError(String(e.message ?? e));
-        }
-      },
-      [pubkey, desktopUnsupported],
+      [pubkey],
     );
-    React.useEffect(() => {
-      if (desktopUnsupported) return undefined;
-      const controller = new AbortController();
-      refresh(controller.signal);
-      return () => controller.abort();
-    }, [refresh, desktopUnsupported]);
-    if (desktopUnsupported) {
-      const hostName = machine?.name || "this machine";
-      const subtitle = `${name} runs on ${hostName} (macOS). Virtual Linux desktops in Viewport are only available on Linux hosts.`;
-      return h(
-        ui.SettingsGroup,
-        null,
-        h(ui.PreferenceRow, {
-          title: "Desktop unavailable on macOS",
-          subtitle,
-        }),
-      );
-    }
-    const act = async (label, task) => {
-      setBusy(label);
-      setError("");
-      try {
-        await task();
-      } catch (e) {
-        setError(String(e.message ?? e));
-      } finally {
-        setBusy("");
-      }
-    };
-    const toggle = () =>
-      act("toggle", async () => {
-        const enabled = !info.enabled;
+    const ability = useAbility(React, {
+      read,
+      write: (enabled) => {
         if (!enabled) viewer.disconnect();
-        setInfo(
-          await client.call(
-            "desktop.set",
-            { pubkey, enabled },
-            { timeoutMs: 90000 },
-          ),
+        return client.call(
+          "desktop.set",
+          { pubkey, enabled },
+          { timeoutMs: 90000 },
         );
-      });
-    const stop = () =>
-      act("stop", async () => {
+      },
+      lock,
+    });
+    const { info, refresh } = ability;
+    // The agent starting its desktop, or a stop elsewhere, shows here too.
+    const running = entry?.running;
+    const known = React.useRef(running);
+    React.useEffect(() => {
+      if (known.current !== running) void refresh();
+      known.current = running;
+    }, [running, refresh]);
+    const stop = async () => {
+      setConfirming(false);
+      setStopping(true);
+      setStopError("");
+      try {
         viewer.disconnect();
         await client.call("desktop.stop", { pubkey }, { timeoutMs: 30000 });
         await refresh();
-      });
-
+      } catch (e) {
+        setStopError(plainProblem(e));
+      } finally {
+        setStopping(false);
+      }
+    };
     const on = info?.enabled === true;
-    const working = Boolean(busy || view.busy);
-    const state = !info
-      ? ""
-      : info.lease?.holder === "human"
-        ? " Someone has taken over."
-        : info.running
-          ? " Running now."
-          : " Stopped; it starts when used.";
-    const rows = [
-      {
-        key: "desktop",
-        title: "Desktop",
-        subtitle: error
-          ? error
-          : !info
-            ? "Reading from buzz-host…"
-            : busy === "toggle"
-              ? `Restarting ${name}…`
-              : on
-                ? `${name} has its own Linux desktop on your server (Xfce and a browser) and uses it through computer tools, never your screen.${state} Turning it off stops it and restarts ${name}.`
-                : `Off: ${name} has no computer tools. Turning it on restarts ${name} and adds about 65 tools to its sessions.`,
-        trailing: info
-          ? h(
-              "button",
-              {
-                type: "button",
-                role: "switch",
-                "aria-checked": on,
-                "aria-label": `Desktop for ${name}`,
-                "data-buzz-ui": "",
-                className: "buzz-switch-control",
-                "data-checked": on ? "" : undefined,
-                "data-unchecked": on ? undefined : "",
-                "data-disabled": working ? "" : undefined,
-                disabled: working,
-                onClick: () => void toggle(),
-              },
-              h("span", {
-                className: "buzz-switch-thumb",
-                "data-checked": on ? "" : undefined,
-              }),
-            )
-          : error
-            ? h(
-                ui.Button,
-                { size: "sm", type: "button", onClick: () => refresh() },
-                "Retry",
-              )
-            : null,
-      },
-      on && {
-        key: "open",
-        title: "Open desktop",
-        subtitle: `Opens ${name}'s desktop in a popup, beside your messages with ${name}. Take over there to use it yourself, for example to sign in to a site for the agent.`,
-        action: {
-          label: "Open",
-          onClick: () => openDesktop(pubkey, { owner: popupOwner }),
-        },
-      },
-      on &&
-        info.running && {
-          key: "stop",
-          title: "Stop desktop",
-          subtitle:
-            "Closes its apps and browser. It starts again the next time it's used.",
-          action: {
-            label: busy === "stop" ? "Stopping…" : "Stop",
-            onClick: () => void stop(),
-          },
-        },
-    ].filter(Boolean);
-
-    const popupHost =
-      !overlayHost && h(DesktopPopupHost, { owner: popupOwner });
     return h(
-      ui.SettingsGroup,
+      React.Fragment,
       null,
-      popupHost,
-      ...rows.map((row) =>
-        h(ui.PreferenceRow, {
-          key: row.key,
-          title: row.title,
-          subtitle: row.subtitle,
-          trailing:
-            row.trailing ??
-            (row.action &&
+      h(AbilityRow, {
+        label: "Use a desktop",
+        description: "Has its own screen and browser, never yours.",
+        checked: info && on,
+        unavailable: desktopRefusal(pubkey, info, access),
+        error: ability.error,
+        busy: ability.busy,
+        disabled: locked || stopping,
+        agentName: name,
+        onRetry: () => void refresh(),
+        onChange: (enabled) => void ability.change(enabled),
+      }),
+      on &&
+        !ability.busy &&
+        h(PreferenceRow, {
+          title: "Desktop",
+          subtitle: h(DesktopState, {
+            pubkey,
+            entry: { running: info.running, lease: entry?.lease ?? info.lease },
+          }),
+          feedback:
+            stopError &&
+            h(
+              "p",
+              { role: "alert", className: "m-0 text-caption text-danger" },
+              stopError,
+            ),
+          trailing: h(
+            "span",
+            { className: styles.buttons },
+            info.running &&
               h(
-                ui.Button,
-                { size: "sm", disabled: working, onClick: row.action.onClick },
-                row.action.label,
-              )),
+                Button,
+                {
+                  size: "sm",
+                  variant: "ghost",
+                  loading: stopping,
+                  disabled: locked,
+                  "aria-label": `Stop ${name}’s desktop`,
+                  onClick: () => setConfirming(true),
+                },
+                "Stop",
+              ),
+            h(OpenDesktop, { agent, popupOwner }),
+          ),
         }),
-      ),
+      confirming &&
+        h(AlertDialog, {
+          title: stopTitle(name),
+          description: STOP_DESCRIPTION,
+          onClose: () => setConfirming(false),
+          actions: h(
+            React.Fragment,
+            null,
+            h(Button, { onClick: () => setConfirming(false) }, "Cancel"),
+            h(
+              Button,
+              { variant: "destructive", onClick: () => void stop() },
+              "Stop desktop",
+            ),
+          ),
+        }),
+      !overlayHost && h(DesktopPopupHost, { owner: popupOwner }),
     );
   }
 
@@ -1417,7 +1442,8 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
     desktopViewer,
     openDesktop,
     closeDesktop,
-    DesktopSettings,
+    DesktopActivityRow,
+    DesktopSettingsRows,
     DesktopPreview,
     DesktopPopupHost,
     /** Call once the app mounts `DesktopPopupHost` as an overlay. */

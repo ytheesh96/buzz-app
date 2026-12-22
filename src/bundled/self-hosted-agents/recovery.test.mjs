@@ -8,6 +8,8 @@ import {
 } from "../../features/agents/remote-machines";
 import { renderer } from "./test-helpers.mjs";
 
+import { createAbilities } from "./abilities.js";
+import { createPanelRows } from "./panel-rows.js";
 import { EMPTY, applyGuestConstraints, asConfig } from "./config.js";
 import {
   QuotaRecoveryRows,
@@ -496,6 +498,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   };
   const reset = Date.now() + 3_600_000;
   let saved;
+  let switched;
   const answers = {
     hello: { role: "admin" },
     "settings.get": {
@@ -542,6 +545,11 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
       return { status: "active" };
     },
     restart: { status: "active" },
+    "attention.view": { enabled: true },
+    "attention.set": () =>
+      new Promise((resolve) => {
+        switched = resolve;
+      }),
   };
   const snap = {
     status: "ready",
@@ -551,6 +559,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   };
   const client = {
     calls: [],
+    panelRows: createPanelRows(),
     async call(method, params = {}) {
       this.calls.push({ method, params });
       const a = answers[method];
@@ -572,6 +581,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     uiKit: uiKitOf(r.React),
     invalidateCatalog() {},
     ActivityTab: () => null,
+    ...createAbilities({ React: r.React, client }),
     hostedModels: {},
     hostedSessions: {},
   });
@@ -667,6 +677,11 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
   // Restarting before saving keeps the edits.
   await r.click("Restart");
   assert.match(r.text(), /Restarted\./);
+  // Nor does a save run into a switch being changed, which would undo it.
+  await r.click("Watch and check in");
+  await submit();
+  assert.equal(saved, undefined);
+  await r.React.act(async () => switched({}));
   await submit();
   assert.deepEqual(saved?.quotaRecovery, {
     autoResume: true,

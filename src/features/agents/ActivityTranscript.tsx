@@ -25,6 +25,7 @@ import {
   type TranscriptItem,
   type TranscriptTurn,
 } from "./activity-transcript";
+import { stepDescription, withoutControls } from "./current-activity";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 import {
   MarkdownDocument,
@@ -188,6 +189,10 @@ const ACTIONS: Record<string, string> = {
   think: "Think",
 };
 function toolLabel(item: ToolItem) {
+  // The step in the agent's own words, where its host sends them: all of
+  // them, which the closed row cuts to fit.
+  const step = stepDescription(item) && withoutControls(item.description ?? "");
+  if (step) return { action: step, detail: "" };
   const title = toolName(item);
   const action = ACTIONS[item.kind];
   if (!action) return { action: buzzToolTitle(item) ?? title, detail: "" };
@@ -986,8 +991,11 @@ function Tool({ item, agentName }: { item: ToolItem; agentName: string }) {
         )
       }
     >
-      {/* The title as sent: all of a long one, or a Buzz tool's own name. */}
-      {(item.title.includes("\n") || buzzToolTitle(item)) && (
+      {/* The title as sent: all of a long one, a Buzz tool's own name, or the
+          one a description stands in for. */}
+      {(item.title.includes("\n") ||
+        buzzToolTitle(item) ||
+        stepDescription(item)) && (
         <pre className={styles.pre}>{item.title}</pre>
       )}
       {item.input && (

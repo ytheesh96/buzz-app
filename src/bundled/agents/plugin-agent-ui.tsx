@@ -85,7 +85,7 @@ export function pluginAgentUi(relay: Context["relay"]) {
   return {
     Switch,
     // Buzz's confirm dialog, as plugins get it, for one-click actions that
-    // stop work (Orchestrator's Stop all).
+    // stop work.
     AlertDialog: pluginUi.AlertDialog,
     EmptyState,
     ProfileAvatar,

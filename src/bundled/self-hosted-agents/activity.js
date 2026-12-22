@@ -1,7 +1,10 @@
-// Activity tab: turns rebuilt from the agent's observer frames.
+// Activity tab, and turns rebuilt from the agent's observer frames.
 // buzz-acp (BUZZ_ACP_RELAY_OBSERVER) publishes each turn's ACP traffic to the
 // owner, encrypted; Buzz decrypts it into session.agentActivity records:
 // { agent, createdAt, plaintext: {kind, channelId, sessionId, turnId, timestamp, payload} }.
+
+import { usePanelRows } from "./panel-rows.js";
+import styles from "./activity.module.css";
 
 export function parseFrame(record) {
   try {
@@ -90,11 +93,24 @@ export function buildTurns(records, agent) {
   return [...turns.values()].sort((a, b) => b.at - a.at);
 }
 
-export function createActivity({ React, ctx }) {
-  // Buzz's own Activity panel (the one Builderlab's hosted agents get).
+export function createActivity({ React, ctx, client }) {
+  const h = React.createElement;
+  /** What is going on now (rows from companion plugins: its desktop, the tasks
+   * it handed out), then Buzz's own Activity panel (the one Builderlab's
+   * hosted agents get). */
   function ActivityTab(props) {
+    const rows = usePanelRows(React, client.panelRows, "activity");
     const Published = ctx.reflect.get("publishedActivity")?.component;
-    return Published ? React.createElement(Published, props) : null;
+    return h(
+      "div",
+      { className: styles.activity },
+      ...rows.map(({ id, component }) =>
+        h(component, { key: id, agent: props.agent }),
+      ),
+      // Named only below other rows (activity.module.css): alone, the tab says it.
+      h("h3", { className: "m-0 text-label" }, "What it’s doing"),
+      Published && h(Published, props),
+    );
   }
 
   return { ActivityTab };

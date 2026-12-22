@@ -153,38 +153,6 @@ test("attention: a read with nothing new redraws nothing until the minute turns"
   stop();
 });
 
-test("attention: the switch shows it is done, even when nothing else changed", async (t) => {
-  const { settle } = setup(t);
-  let button;
-  const React = {
-    createElement: (_type, props) => {
-      if (props?.onCheckedChange) button = props;
-      return null;
-    },
-  };
-  const view = {
-    enabled: true,
-    record: { attention: {} },
-    history: [],
-    queued: 0,
-    inFlight: [],
-  };
-  const client = { call: async () => structuredClone(view) };
-  const store = createAttention({ React, client, ctx: {} }).hostedAttention(
-    "p",
-  );
-  const subtitles = [];
-  const draw = () => subtitles.push(store.setting({ name: "Po" }).subtitle);
-  const stop = store.subscribe(draw);
-  await settle();
-  draw();
-  button.onCheckedChange();
-  await settle();
-  assert.ok(subtitles.includes("Restarting Po…"));
-  assert.doesNotMatch(subtitles.at(-1), /Restarting/);
-  stop();
-});
-
 test("delegation lines: showing the window again doesn't start a second round of reads", async (t) => {
   const { hide, show, wait, settle } = setup(t);
   const giraffe = "9".repeat(64);

@@ -548,10 +548,16 @@ if that desktop app is up and running.
   **How do I get a pairing link?** with the one install command for another computer. **Run on** in Create agent then picks the
   machine, and **Harness** picks from what runs there. Agents there use that
   machine's own Claude Code or Codex sign-in.
-  - Share a machine with a friend from the **Machines** page. The
-    **Orchestrator** plugin adds an **Orchestrator** tab to each self-hosted
-    agent, with a switch that turns orchestration on (restarting the agent)
-    and its worker tasks.
+  - Share a machine with a friend from the **Machines** page.
+  - **What the agent can do** comes first in a self-hosted agent's
+    **Settings** tab: **Watch and check in** (Attention), **Hand out tasks**
+    (the **Orchestrator** plugin) and **Use a desktop** (the **Viewport**
+    plugin, Linux machines only), with **Open** and **Stop** for the desktop.
+    Turning any of them on or off restarts the agent.
+  - Its **Activity** tab starts with its desktop while that is on, and with
+    the tasks it handed out: **Stop** or **Stop all** for running and waiting
+    ones, and finished ones folded into one line that says how many failed,
+    with **Try again**. Choose a task for its app, running time and result.
   - **Your devices** (Machines → a machine running the private link) lists
     the devices that may use it, with rename and remove. **Add device**
     shows a QR code and a link that work once for 10 minutes (the link also
@@ -953,6 +959,9 @@ timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
 app quits.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+A self-hosted agent's **Attention** tab lists the reminders it set for itself,
+what it watches for and its recent check-ins; its switch, **Watch and check
+in**, is in the agent's **Settings** tab.
 A remote agent's Attention runs on its host. When the host shows it to you, the
 same tab lists its Interests, watches and timers, but you can't change them:
 ask the agent instead. Buzz asks the host when you open the agent and again
