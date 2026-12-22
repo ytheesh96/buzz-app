@@ -196,6 +196,11 @@ struct Screen {
     wanted: bool,
     /// The app may already be drawing the one after the picture in `dirty`.
     ahead: bool,
+    /// Out of view. GTK then draws the window without the page, and Buzz keeps
+    /// the picture from before.
+    hidden: bool,
+    /// In view again, and the page is about to draw.
+    returns: bool,
     /// The size of the picture that Buzz has.
     shown: (i32, i32),
     pointers: Vec<WlPointer>,
@@ -262,6 +267,8 @@ pub fn start(
         dirty: Rect::default(),
         wanted: false,
         ahead: false,
+        hidden: false,
+        returns: false,
         shown: (0, 0),
         pointers: Vec::new(),
         over: None,
@@ -393,7 +400,14 @@ impl Screen {
                     self.offer(text);
                 }
             }
-            ("show" | "hide" | "look", _) => (self.window_orders)(line.to_owned()),
+            ("show" | "hide" | "look", _) => {
+                match word {
+                    "hide" => (self.hidden, self.returns) = (true, false),
+                    "show" => self.returns = self.hidden,
+                    _ => {}
+                }
+                (self.window_orders)(line.to_owned());
+            }
             _ => {}
         }
     }
@@ -443,6 +457,9 @@ impl Screen {
             .get(&surface.id())
             .and_then(|state| state.parent.clone());
         let shown = window == Some(surface.id()) || parent.is_some();
+        if window == Some(surface.id()) && std::mem::take(&mut self.returns) {
+            self.hidden = false;
+        }
         let Some(state) = self.surfaces.get_mut(&surface.id()) else {
             return;
         };
@@ -508,7 +525,7 @@ impl Screen {
         let layers: Vec<WlSurface> = std::iter::once(window)
             .chain(self.above.iter().cloned())
             .collect();
-        if self.wanted && fits && !dirty.empty() {
+        if self.wanted && fits && !self.hidden && !dirty.empty() {
             self.dirty = Rect::default();
             self.ahead = false;
             let whole = std::mem::replace(&mut self.shown, (w, h)) != (w, h);

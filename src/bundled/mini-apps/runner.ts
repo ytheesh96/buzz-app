@@ -458,6 +458,8 @@ export function attach(key: number, make: MakeView) {
   });
   views.push(view);
   if (!own.front || view.seen()) lead(view);
+  // Not in charge yet, it shows the last picture. What it says is dropped.
+  else view.resume(own.picture.w, own.picture.h);
   return () => {
     view.destroy();
     views.splice(views.indexOf(view), 1);
