@@ -48,6 +48,11 @@ export class AppView {
   /** What painting costs this page, in ms. */
   private cost = 0;
   private later = 0;
+  /** Large pictures in a row, and whether they come so fast that the app is
+   * drawn at one pixel per CSS pixel until it holds still. */
+  private streak = 0;
+  private moving = false;
+  private still = 0;
   private seen = true;
   private shown = true;
 
@@ -86,6 +91,7 @@ export class AppView {
     if (document.activeElement === this.keys) this.keys.blur();
     this.gone.abort();
     clearTimeout(this.later);
+    clearTimeout(this.still);
     for (const watcher of this.watching) watcher.disconnect();
     this.canvas.remove();
     this.keys.remove();
@@ -106,8 +112,9 @@ export class AppView {
 
   /** The app is as large as its place, at the screen's pixel density. */
   private resize() {
-    const scale = Math.min(2, Math.max(1, Math.ceil(devicePixelRatio)));
-    const most = Math.floor(SIDE / scale);
+    const sharp = Math.min(2, Math.max(1, Math.ceil(devicePixelRatio)));
+    const scale = this.moving ? 1 : sharp;
+    const most = Math.floor(SIDE / sharp);
     const w = Math.min(most, this.place.clientWidth);
     const h = Math.min(most, this.place.clientHeight);
     if (w < 40 || h < 40) return;
@@ -139,6 +146,21 @@ export class AppView {
     this.waiting = true;
     this.asked = performance.now();
     this.send("go");
+  }
+
+  private pace(event: { w: number; h: number; dw: number; dh: number }) {
+    if (devicePixelRatio <= 1) return;
+    const settle = (moving: boolean) => {
+      this.streak = 0;
+      if (this.moving === moving) return;
+      this.moving = moving;
+      this.resize();
+    };
+    // A blinking caret or a small spinner needn't blur the rest.
+    if (event.dw * event.dh * 4 < event.w * event.h) return;
+    clearTimeout(this.still);
+    this.still = window.setTimeout(() => settle(false), 200);
+    if (++this.streak > 8) settle(true);
   }
 
   /** The picture as another view of this app left it, then a new one. */
@@ -179,6 +201,7 @@ export class AppView {
       this.waiting = false;
       const began = performance.now();
       this.paint(event.w, event.h, event.x, event.y, event.dw, event.dh);
+      this.pace(event);
       this.cost = this.cost * 0.8 + (performance.now() - began) * 0.2;
       this.go();
     } else if (event.kind === "cursor") {

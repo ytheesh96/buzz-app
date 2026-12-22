@@ -340,6 +340,66 @@ mod tests {
     }
 
     #[test]
+    fn anything_outside_the_protocol_ends_the_box_and_the_rest_is_bounded() {
+        let size = Size {
+            w: 640,
+            h: 480,
+            scale: 1,
+        };
+        let inline = Inline::new(size).unwrap();
+        for bad in [
+            "",
+            "ended",
+            "away 1",
+            "look 1",
+            "height x",
+            "height 10 10",
+            "cursor 41",
+            "reach 16",
+            "past 2",
+            "stuck -1",
+            "copied -1",
+        ] {
+            let (last, events) = hears(&inline, format!("{bad}\nheight 300\n").as_bytes());
+            assert_eq!((last.as_str(), events.len()), (bad, 0));
+        }
+        let (_, events) = hears(&inline, b"height 2147483647\ncaret -5 99999 0 -1\n");
+        assert_eq!(
+            events,
+            [
+                Event::Height { height: SIDE },
+                Event::Caret {
+                    x: 0,
+                    y: SIDE,
+                    h: 0
+                }
+            ]
+        );
+        // Endless lines are cut, not kept.
+        let endless = vec![b'x'; 1 << 20];
+        assert!(hears(&inline, &endless).0.len() as u64 <= super::super::LONGEST_LINE);
+    }
+
+    #[test]
+    fn a_size_the_memory_has_no_room_for_never_reaches_the_box() {
+        for (w, h, scale) in [(39, 480, 1), (801, 480, 2), (640, 1601, 1), (640, 480, 0)] {
+            assert!(Inline::new(Size { w, h, scale }).is_none());
+        }
+        let inline = Inline::new(Size {
+            w: 640,
+            h: 480,
+            scale: 1,
+        })
+        .unwrap();
+        for bad in ["size 1601 10 1", "size 640 480", "size 801 480 2", "go\ngo"] {
+            inline.order(bad);
+        }
+        assert!(lock(&inline.state).waiting.is_empty());
+        inline.order("size 800 800 2");
+        assert_eq!(lock(&inline.state).waiting.len(), 1);
+    }
+
+    #[test]
     fn a_box_that_reads_nothing_costs_a_bounded_queue() {
         let inline = Inline::new(Size {
             w: 640,
