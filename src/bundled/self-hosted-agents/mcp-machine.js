@@ -140,7 +140,7 @@ export function createMcpMachineSection({ React, client, ctx }) {
       return h(
         "p",
         { className: caption },
-        "This machine's buzz-host doesn't list MCP servers yet. Update it to see them here.",
+        "This machine can't list its MCP servers yet. Update it to see them here.",
       );
     if (state.error)
       return h(

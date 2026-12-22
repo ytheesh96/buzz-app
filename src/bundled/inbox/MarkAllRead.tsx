@@ -2,11 +2,11 @@ import { useState } from "react";
 import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 import { EnvelopeOpenIcon } from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { hasUnread } from "./InboxRow";
 import { activityConversation } from "./useActivityMutes";
-import styles from "./MarkAllRead.module.css";
 
 /** The conversations the Activity badge counts as unread. */
 export function activityUnread(
@@ -52,8 +52,8 @@ export async function markActivityRead(
 
 /** Activity's "Mark all as read": shown while something is unread and read
  * sync is available. It uses each row's Mark as read icon: in the card it is
- * that same icon button, beside Unread only; on the page's toolbar it is the
- * icon and label on one line, like the Unread switch. */
+ * that same icon button, beside Unread only; on the page's toolbar it is a
+ * small labelled button that stays, disabled, once everything is read. */
 export function MarkAllReadButton({
   session,
   items,
@@ -66,7 +66,14 @@ export function MarkAllReadButton({
 }) {
   const notify = useToastNotification();
   const [pending, setPending] = useState(false);
-  if (!items.length || session.unread.sync().capability !== "frontier-sync")
+  // On the page it stays in its place once shown, so the toolbar doesn't shift.
+  const [shownFor, setShownFor] = useState<RelaySession>();
+  if (items.length && shownFor !== session) setShownFor(session);
+  const kept = layout === "inline" && shownFor === session;
+  if (
+    (!items.length && !kept) ||
+    session.unread.sync().capability !== "frontier-sync"
+  )
     return null;
   const run = () => {
     if (pending) return;
@@ -88,15 +95,15 @@ export function MarkAllReadButton({
       />
     );
   return (
-    <button
-      type="button"
-      className={styles.markAll}
-      disabled={pending}
-      aria-busy={pending || undefined}
+    <Button
+      size="sm"
+      loading={pending}
+      disabled={!items.length}
+      focusableWhenDisabled
       onClick={run}
     >
       <EnvelopeOpenIcon size={16} aria-hidden="true" />
-      <span>Mark all as read</span>
-    </button>
+      Mark all as read
+    </Button>
   );
 }

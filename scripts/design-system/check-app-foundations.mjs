@@ -7,7 +7,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../../src", import.meta.url));
+const root =
+  process.argv[2] ?? fileURLToPath(new URL("../../src", import.meta.url));
 const rules = [
   ["literal color", /#[\da-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\(/gi],
   ["custom text size", /font-size\s*:(?!\s*(?:var\(|inherit\b))\s*[^;\n]+/g],
@@ -35,16 +36,39 @@ const rules = [
   ],
 ];
 
+// Plain JS plugin screens set styles as objects, which the CSS forms above miss.
+const scriptRules = [
+  [
+    "literal color",
+    /["'(,\s](?:#[\da-f]{3,8}(?=["'),\s])|(?:rgb|rgba|hsl|hsla)\()/gi,
+  ],
+  ["custom text size", /\bfontSize:\s*(?!["'](?:var\(|inherit))[^,\n]+/g],
+  ["custom font weight", /\bfontWeight:\s*[^,\n]+/g],
+  [
+    "custom spacing",
+    /\b(?:padding|margin|gap|rowGap|columnGap)(?:[A-Z]\w*)?:\s*(?:[1-9]\d*|["'][^"']*\d(?:px|rem|em)\b[^"']*["'])/g,
+  ],
+  [
+    "custom corner",
+    /\bborderRadius:\s*(?:[1-9]\d*|["'][1-9][\d.]*(?:px|rem))/g,
+  ],
+];
+// The remote desktop's own frame still has private styles.
+const uncheckedScripts = new Set(["bundled/viewport/desktop.js"]);
+
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
     if (path.includes("/shared/design-system")) return [];
     if (entry.isDirectory()) return files(path);
-    if (!/\.(?:css|tsx|ts)$/.test(path) || /(?:\.test\.|fixture)/.test(path))
+    if (!/\.(?:css|tsx|ts|js)$/.test(path) || /(?:\.test\.|fixture)/.test(path))
       return [];
     return [path];
   });
 }
+
+// Strings match first, so an address such as "https://…" isn't cut.
+const lineComments = /(["'`])(?:\\.|(?!\1)[^\\\n])*\1|(?<!:)\/\/[^\n]*/g;
 
 const failures = [];
 // Product artwork retains its literal hues. Exceptions name exact files and
@@ -66,13 +90,18 @@ const artworkColors = new Map([
   ],
 ]);
 for (const path of files(root)) {
+  const script = path.endsWith(".js");
+  if (script && uncheckedScripts.has(relative(root, path))) continue;
   // Ignore comments without changing reported line numbers. Plain TS is included
   // because Emoji Mart's shadow-root stylesheet lives in its adapter module.
-  const source = readFileSync(path, "utf8").replace(
+  const text = readFileSync(path, "utf8").replace(
     /\/\*[\s\S]*?\*\//g,
     (comment) => comment.replace(/[^\n]/g, " "),
   );
-  for (const [rule, pattern] of rules) {
+  const source = script
+    ? text.replace(lineComments, (match, quote) => (quote ? match : ""))
+    : text;
+  for (const [rule, pattern] of script ? scriptRules : rules) {
     for (const match of source.matchAll(pattern)) {
       if (
         rule === "literal color" &&
@@ -89,6 +118,7 @@ for (const path of files(root)) {
       // Non-CSS strings can contain event IDs, channel hashtags or selector IDs.
       if (
         rule === "literal color" &&
+        !script &&
         !path.endsWith(".css") &&
         !/[:[]\s*$/.test(
           source.slice(Math.max(0, match.index - 4), match.index),

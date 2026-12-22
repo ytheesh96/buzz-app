@@ -873,7 +873,7 @@ test("rendered: Orchestrator tab shows the per-agent switch (off by default), li
   );
   const sw = r.container.querySelector('[role="switch"]');
   assert.equal(sw.getAttribute("aria-checked"), "false");
-  assert.match(r.text(), /Off: Po has no orchestration tools/);
+  assert.match(r.text(), /Off: Po can't hand out tasks/);
   const card = r.container.querySelector("[data-buzz-orch-task=t1]");
   assert.match(card.textContent, /Fix tests/);
   assert.equal(

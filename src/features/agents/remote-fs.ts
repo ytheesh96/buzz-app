@@ -108,7 +108,7 @@ export function remotePathCrumbs(
 }
 
 export const REMOTE_FS_UNSUPPORTED_MESSAGE =
-  "Update buzz-host on this machine to browse files.";
+  "Update this machine to browse its files.";
 
 /** A machine that answers `hello` without the `fs` capability. */
 export class RemoteFsUnsupportedError extends Error {

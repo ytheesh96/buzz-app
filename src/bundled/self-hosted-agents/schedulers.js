@@ -1,6 +1,6 @@
 // Runtime schedulers (issues #1, #2): today's blocked attempts, for the
 // Settings tab. There is no per-agent switch (owner decision 2026-12-12):
-// Claude's own timers are allowed and shown under Attention → Waiting on.
+// Claude's own timers are allowed and shown under Attention → Scheduled wake-ups.
 
 /** `settings.get`'s `schedulerDenials` as one line ("" when nothing was blocked today). */
 export function formatDenials(summary) {
@@ -16,7 +16,7 @@ export function RuntimeSchedulerRows({ React, ui, denials }) {
   const line = formatDenials(denials);
   return line
     ? React.createElement(ui.PreferenceRow, {
-        title: "Runtime schedulers",
+        title: "Blocked schedulers",
         subtitle: line,
       })
     : null;

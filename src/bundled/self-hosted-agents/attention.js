@@ -9,6 +9,7 @@
 // (Attention turned off) self-hosted agents show no Attention tab;
 // their watches and timers still run on the server.
 
+import { Switch } from "../../shared/design-system/ui/Switch";
 import { watchOrPoll, whileVisible } from "./visible.js";
 import { createWaiting } from "./waiting.js";
 
@@ -43,9 +44,9 @@ export function attentionTabFactory(ctx) {
   }
 }
 
-export function createAttention({ React, client, ctx, Icon, Btn }) {
+export function createAttention({ React, client, ctx, Icon }) {
   const h = React.createElement;
-  const { WaitingOn } = createWaiting({ React, client, ctx, Icon, Btn });
+  const { WaitingOn } = createWaiting({ React, client, ctx });
 
   function AttentionTab(props) {
     const factory = attentionTabFactory(ctx);
@@ -181,26 +182,12 @@ export function createAttention({ React, client, ctx, Icon, Btn }) {
             : on
               ? `Let ${name} watch for updates and check in on a schedule. Runs on its machine, also while this computer is off.${work}`
               : `Off: ${name} has no Attention tools, and its saved watches and scheduled check-ins do nothing. Turning it on restarts ${name}.`,
-        trailing: h(
-          "button",
-          {
-            type: "button",
-            role: "switch",
-            "aria-checked": on,
-            "aria-label": `Attention for ${name}`,
-            "data-buzz-ui": "",
-            className: "buzz-switch-control",
-            "data-checked": on ? "" : undefined,
-            "data-unchecked": on ? undefined : "",
-            "data-disabled": busy ? "" : undefined,
-            disabled: busy,
-            onClick: () => void toggle(),
-          },
-          h("span", {
-            className: "buzz-switch-thumb",
-            "data-checked": on ? "" : undefined,
-          }),
-        ),
+        trailing: h(Switch, {
+          "aria-label": `Attention for ${name}`,
+          checked: on,
+          disabled: busy,
+          onCheckedChange: () => void toggle(),
+        }),
       };
     };
     return {

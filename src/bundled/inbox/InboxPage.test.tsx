@@ -775,9 +775,12 @@ it("marks everything Activity counts read from the page, whatever its filters sh
   await waitFor(() =>
     expect(activityCount(h.session.unread.inbox(), new Set())).toBe(0),
   );
-  expect(
-    screen.queryByRole("button", { name: "Mark all as read" }),
-  ).not.toBeInTheDocument();
+  // It keeps its place in the toolbar, with nothing left to do.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Mark all as read" }),
+    ).toHaveAttribute("aria-disabled", "true"),
+  );
 });
 
 it("keeps keyboard focus in the card after its Mark as read, down to Unread only once the list empties", async () => {

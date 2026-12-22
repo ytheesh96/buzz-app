@@ -1,5 +1,7 @@
 // Small UI kit on host tokens, Buzz button/icon primitives, and shared model/profile lists.
 
+import { Button } from "../../shared/design-system/ui/Button";
+
 export function ui(React) {
   const h = React.createElement;
   const Note = ({ tone, children }) =>
@@ -45,30 +47,7 @@ export function createBuzzPrimitives(React) {
       },
       ...ICONS[name].map((d, i) => h("path", { key: i, d })),
     );
-  /** Buzz's Button: Base UI button with the design system's data attributes. */
-  const Btn = ({
-    variant = "subtle",
-    size = "md",
-    children,
-    style,
-    ...props
-  }) =>
-    h(
-      "button",
-      {
-        type: "button",
-        "data-buzz-ui": "",
-        className: "buzz-button",
-        "data-variant": variant,
-        "data-size": size,
-        "data-button-shape": "capsule",
-        "data-disabled": props.disabled ? "" : undefined,
-        style,
-        ...props,
-      },
-      h("span", { className: "buzz-button-label" }, children),
-    );
-  return { Icon, Btn };
+  return { Icon, Btn: Button };
 }
 
 // Model choices for a runtime (for Hermes, its profile's): loaded from

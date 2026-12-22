@@ -71,6 +71,21 @@
     border-end-start-radius: calc(var(--radius-container) - 1px);
     border-end-end-radius: calc(var(--radius-container) - 1px);
   }
+  /* An embedded disclosure at either end keeps its fill in the group's corners. */
+  .buzz-settings-group[data-layout="rows"]
+    > .buzz-accordion[data-variant="settings"]:first-child
+    > .buzz-accordion-item:first-child
+    .buzz-accordion-trigger {
+    border-start-start-radius: calc(var(--radius-container) - 1px);
+    border-start-end-radius: calc(var(--radius-container) - 1px);
+  }
+  .buzz-settings-group[data-layout="rows"]
+    > .buzz-accordion[data-variant="settings"]:last-child
+    > .buzz-accordion-item:last-child
+    .buzz-accordion-trigger:not([aria-expanded="true"]) {
+    border-end-start-radius: calc(var(--radius-container) - 1px);
+    border-end-end-radius: calc(var(--radius-container) - 1px);
+  }
   /* The form's padding and gap already space its children; a row's own
      padding would double that, so it only applies between `rows` dividers. */
   .buzz-settings-group[data-layout="form"] > .buzz-preference-row {

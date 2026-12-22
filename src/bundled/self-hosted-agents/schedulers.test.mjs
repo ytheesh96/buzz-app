@@ -31,7 +31,7 @@ test("the Settings row only names blocked attempts", () => {
         denials: { tools: { schedule: { count: 2 } } },
       }),
     ),
-    "<p>Runtime schedulers: Blocked today: schedule ×2.</p>",
+    "<p>Blocked schedulers: Blocked today: schedule ×2.</p>",
   );
 });
 
