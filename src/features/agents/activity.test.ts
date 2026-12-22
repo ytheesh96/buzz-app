@@ -1141,6 +1141,25 @@ it("remembers a running turn's steps as labels until each ends, in any order of 
   step("quick", -500, { status: "failed" });
   step("quick", -550, command);
   expect(turn()?.steps).toEqual(["Editing a.ts"]);
+  // A newer start reuses a finished step's ID; what is left of the first run
+  // doesn't end it, and a late start or mere progress doesn't reopen it.
+  const start = { ...command, sessionUpdate: "tool_call" };
+  step("run", -650, start);
+  step("run", -590, command);
+  expect(turn()?.steps).toEqual(["Editing a.ts"]);
+  step("run", -450, start);
+  expect(turn()?.steps).toEqual(["Editing a.ts", "Running a command"]);
+  step("run", -600, { status: "completed" });
+  expect(turn()?.steps).toEqual(["Editing a.ts", "Running a command"]);
+  step("run", -400, { status: "completed" });
+  step("run", -450, start);
+  expect(turn()?.steps).toEqual(["Editing a.ts"]);
+  // An ID too long to remember is no step.
+  step("x".repeat(257), -350, start);
+  expect(turn()?.steps).toEqual(["Editing a.ts"]);
+  step("x".repeat(256), -350, start);
+  expect(turn()?.steps).toHaveLength(2);
+  step("x".repeat(256), -300, { status: "completed" });
   // A step whose end was lost with the connection gives way to the next one.
   f.activity.state({ ...connected, status: "retrying" });
   f.activity.state(connected);
@@ -1158,7 +1177,7 @@ it("remembers a running turn's steps as labels until each ends, in any order of 
 it("remembers that a step waits for permission until it is answered", () => {
   const f = fixture();
   const steps = () => f.snapshot().turns[0]?.steps;
-  const ask = (id: number, toolCall: object) =>
+  const ask = (id: number | string, toolCall: object) =>
     f.send(
       f.item("acp_read", "one", {
         payload: {
@@ -1168,7 +1187,7 @@ it("remembers that a step waits for permission until it is answered", () => {
         },
       }),
     );
-  const answer = (id: number) =>
+  const answer = (id: number | string) =>
     f.send(
       f.item("acp_write", "one", {
         payload: { id, result: { outcome: { outcome: "selected" } } },
@@ -1200,6 +1219,16 @@ it("remembers that a step waits for permission until it is answered", () => {
   ask(9, { title: "Something" });
   expect(steps()).toEqual(["Running a command", "Waiting for permission"]);
   answer(9);
+  expect(steps()).toEqual(["Running a command"]);
+  // An answered request repeated, or arriving after its answer, never waits.
+  ask(7, { toolCallId: "run" });
+  ask(9, { title: "Something" });
+  expect(steps()).toEqual(["Running a command"]);
+  answer(10);
+  ask(10, { toolCallId: "run" });
+  expect(steps()).toEqual(["Running a command"]);
+  // Nor does one whose ID is too long to remember its answer by.
+  ask("x".repeat(257), { toolCallId: "run" });
   expect(steps()).toEqual(["Running a command"]);
   f.activity.dispose();
 });

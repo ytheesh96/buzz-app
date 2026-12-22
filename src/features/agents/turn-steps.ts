@@ -22,13 +22,18 @@ export type TurnSteps = Readonly<{
   done: ReadonlyMap<string, number>;
   /** Unknown steps from before this time may be finished ones forgotten. */
   floor: number;
+  /** Answered permission requests, so that a late or repeated one never waits. */
+  answered: ReadonlySet<string>;
 }>;
 const RUNNING_LIMIT = 64;
 const DONE_LIMIT = 256;
+const ANSWERED_LIMIT = 256;
+const ID_LIMIT = 256;
 const none: TurnSteps = {
   running: new Map(),
   done: new Map(),
   floor: -Infinity,
+  answered: new Set(),
 };
 
 type Json = Record<string, unknown>;
@@ -77,22 +82,27 @@ export function foldSteps(
   const payload = object(item.payload);
   const request = JSON.stringify([item.agentIndex, payload.id]);
   if (item.kind === "acp_write") {
-    // Our answer to a permission request.
-    const asked = [...(previous?.running ?? [])].find(
-      ([, step]) => step.asks === request,
-    );
+    // Our answer to a permission request, which may arrive before the request.
     if (
-      !previous ||
-      !asked ||
       payload.method ||
-      !object(payload.result).outcome
+      !object(payload.result).outcome ||
+      request.length > ID_LIMIT ||
+      previous?.answered.has(request)
     )
       return previous;
-    const running = new Map(previous.running);
-    const [id, step] = asked;
-    if (id === request) running.delete(id);
-    else running.set(id, { ...step, asks: undefined });
-    return { ...previous, running };
+    const { running: before, ...rest } = previous ?? none;
+    const answered = new Set(rest.answered).add(request);
+    for (const oldest of answered) {
+      if (answered.size <= ANSWERED_LIMIT) break;
+      answered.delete(oldest);
+    }
+    const running = new Map(before);
+    for (const [id, step] of before)
+      if (step.asks === request) {
+        if (id === request) running.delete(id);
+        else running.set(id, { ...step, asks: undefined });
+      }
+    return { ...rest, running, answered };
   }
   const params = object(payload.params);
   const update = object(params.update);
@@ -111,7 +121,16 @@ export function foldSteps(
   const id = asks ? str(call.toolCallId) || request : str(update.toolCallId);
   const steps = previous ?? none;
   const step = steps.running.get(id);
-  if (!id || steps.done.has(id) || (!step && at <= steps.floor))
+  if (!id || id.length > ID_LIMIT || (!step && at <= steps.floor))
+    return previous;
+  if (asks && (request.length > ID_LIMIT || steps.answered.has(request)))
+    return previous;
+  // Only a newer start reopens a finished step; its older records stay out.
+  const ended = steps.done.get(id);
+  if (
+    ended !== undefined &&
+    (at <= ended || (!step && update.sessionUpdate !== "tool_call"))
+  )
     return previous;
   const parts = stepParts(asks ? { title: call.title } : update);
   const running = new Map(steps.running);
@@ -123,6 +142,7 @@ export function foldSteps(
     parts.status !== "in_progress"
   ) {
     running.delete(id);
+    done.delete(id);
     done.set(id, at);
   } else {
     // After a gap in the connection a step's end may have been missed: the
@@ -150,7 +170,7 @@ export function foldSteps(
     done.delete(key);
     floor = Math.max(floor, at);
   }
-  return { running, done, floor };
+  return { ...steps, running, done, floor };
 }
 
 /** The label of each running step, in the order they started. */
