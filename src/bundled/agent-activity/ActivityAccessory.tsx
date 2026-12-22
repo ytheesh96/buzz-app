@@ -650,7 +650,7 @@ function currentStepText(
 /** What a connection is made to when no machine is named, as in "connect to the
  * server" or "connect to API". */
 const NO_MACHINE_NAME =
-  /(?:an?|the|any|this|that|these|your|its?|our|their|my|all|another|both|them|us|him|me|you|is|was|has|not|failed|refused|timed|closed|lost|down|at|on|in|over|via|by|after|before|because|since|while|with|within|without|from|for|through|and|or|but|again|using|when|if|until|due|servers?|hosts?|machines?|devices?|computer|peers?|relay|daemon|remote|local|ports?|networks?|internet|proxy|gateway|databases?|services?|backend|upstream|endpoint|socket|provider|model|agents?|app|client|website|site|web|cloud|key|connection|unreachable|api|mcp|anthropic|claude|openai|github|docker|buzz)\b/;
+  /(?:an?|the|any|this|that|these|your|its?|our|their|my|all|another|both|them|us|him|me|you|is|was|has|not|failed|refused|timed|closed|lost|down|at|on|in|over|via|by|after|before|because|since|while|with|within|without|from|for|through|and|or|but|again|using|when|if|until|due|servers?|hosts?|machines?|devices?|computer|peers?|relay|daemon|remote|local|ports?|networks?|internet|proxy|gateway|databases?|services?|backend|upstream|endpoint|socket|provider|model|agents?|app|client|website|site|web|cloud|key|connection|unreachable|api|mcp|anthropic|claude|openai|github|docker|buzz|browser|session|chat|bridge|right|now|anymore|unexpectedly|properly|could|can|cannot|will|would|did|does|may|might|please|try|check|running|stopped|exited|responded|returned|rejected|reset|error)(?![\w-])/;
 /** A file path, or an address: a URL, an email, an IP, a host name or port,
  * or a machine's name where the words around it say it is one. */
 const PRIVATE_DETAIL = new RegExp(
@@ -664,18 +664,31 @@ const PRIVATE_DETAIL = new RegExp(
     /\b[\w-]+\.(?!(?:js|json|txt)\b)[a-z]{2,}\b/,
     /\b(?:ENOTFOUND|EAI_AGAIN|ECONN[A-Z]+|EHOST[A-Z]+|ETIMEDOUT) +[\w-]/,
     /\bhostname +\S/,
-    /\b(?:host|machine|server|device|computer|peer|reach|resolve|connect(?:ed|ing|ion)? to) +(?:["'“‘`]|[a-z]+[-_\d])/,
+    /\b(?:host|machine|server|device|computer|peer|reach|resolve|(?:re)?connect(?:ed|ing|ion)? to) +(?:["'“‘`]|[a-z]+[-_\d])/,
     /\bhost +(?!(?:is|was|has|key|connection)\b)[\w-]+ +(?:is|was|refused|unreachable|down|offline|timed|closed|not)\b/,
-    `\\bconnect(?:ed|ing|ion)? to +(?:(?:the +)?host +)?(?!${NO_MACHINE_NAME.source})[a-z]`,
+    `\\b(?:re)?connect(?:ed|ing|ion)? to +(?:the +)?(?:remote +)?(?:(?:host|server|machine|device|computer|peer) +)?(?!${NO_MACHINE_NAME.source})[a-z]`,
   ]
     .map((part) => (typeof part === "string" ? part : part.source))
     .join("|"),
   "i",
 );
-/** What follows "Bearer", "password=" or "token=", but not words about a token,
- * as in "bearer token expired". */
-const CREDENTIAL =
-  /(\bBearer:? +(?!(?:tokens?|auth|authentication|authorization|header|scheme|credentials?|keys?|is|was|not)(?!\.?[\w+/=~-]))|(?:password|token)=)(?:"[^"]*"?|'[^']*'?|\S*[^\s:;,.!?)]|\S+)/gi;
+/** A word that says what is wrong with a token or a password, as in "token:
+ * expired", rather than being one. */
+const NOT_A_VALUE =
+  /(?:an?|the|this|that|your?|it|its|are|(?:is|was|has|does|did|could)n?|have|had|not|no|none|must|may|can|cannot|should|expire[ds]|invalid|missing|required|revoked|rejected|refused|denied|incorrect|wrong|empty|unknown|malformed|unauthorized|forbidden|failed|failure|error|expected|unexpected|unsupported|mismatch|signature|jwt|for|from|in|on|at|of|to|with|without|and|or|but|if|when|please|check|set|use|try|run|see|too)(?!\.?[\w+/=~-])/;
+/** A word that goes with "Bearer" itself, as in "bearer format". */
+const ABOUT_BEARER =
+  /realm\b|(?:tokens?|auth|authentication|authorization|header|scheme|format|prefix|credentials?|keys?)(?!\.?[\w+/=~-])/;
+/** What follows "Bearer", "Bearer token", or a name such as "password" with ":"
+ * or "=", but not words about it, as in "bearer token expired". */
+const CREDENTIAL = new RegExp(
+  [
+    `(\\bBearer:? +(?:token +)?(?!${NOT_A_VALUE.source}|${ABOUT_BEARER.source})`,
+    `|(?:password|passwd|token|secret|api[ _-]?key)["']?(?: *= *| *: *(?!${NOT_A_VALUE.source})))`,
+    /(?:"[^"]*"?|'[^']*'?|\S*[^\s:;,.!?)]|\S+)/.source,
+  ].join(""),
+  "gi",
+);
 /** An API key, or any run of characters long enough to be one, with any parts
  * after a dot. */
 const SECRET =
@@ -683,7 +696,7 @@ const SECRET =
 /** A lone `/login` to run is a command, not a path. So is one people know, in
  * any sentence. */
 const COMMAND =
-  /\b(?:run|type|try|enter) +["'“‘`]?\/[a-z][\w-]*(?!\.?[\w\\/-])|(?:^|[\s("'“‘`])\/(?:login|compact|clear|new|model)(?!\.?[\w\\/-])/gi;
+  /\b(?:run|type|try|enter) +["'“‘`]?\/[a-z][\w-]*(?!\.?[\w\\/-])|(?:^|[\s("'“‘`])\/(?:login|compact|clear|new|model|upgrade|extra-usage|usage|status|mcp|rewind|resume)(?!\.?[\w\\/-])/gi;
 /** What follows names a tool, not a machine. */
 const MCP_SERVER = /\bMCP server\b/gi;
 const CLAUSE_END = /[:;.!?](?:\s|$)|\n/;
@@ -701,7 +714,7 @@ const ONLY_CODE =
 function failureReason(reason: string | undefined) {
   const plain = (text: string) =>
     /^\s*[{[<]/.test(text) ||
-    PRIVATE_DETAIL.test(text.replace(COMMAND, " ").replace(MCP_SERVER, "the"))
+    PRIVATE_DETAIL.test(text.replace(COMMAND, " ").replace(MCP_SERVER, "MCP"))
       ? ""
       : text;
   let full = (reason ?? "")
