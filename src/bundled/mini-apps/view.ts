@@ -44,6 +44,8 @@ export class AppView {
   private before = this.size;
   /** Device pixels per CSS pixel of the picture on the canvas. */
   private drawn = 0;
+  /** A picture came at just the size this view gave, so `drawn` is no guess. */
+  private sure = false;
   /** Which ways what's under the pointer can scroll. */
   private sides = 0;
   /** A picture was asked for and hasn't come. */
@@ -114,7 +116,8 @@ export class AppView {
     const sharp = Math.min(2, Math.max(1, Math.ceil(devicePixelRatio)));
     const scale = this.moving ? 1 : sharp;
     // The app may still draw as for the denser screen it came from.
-    const most = Math.floor(SIDE / Math.max(sharp, this.drawn));
+    const dense = this.sure ? Math.max(sharp, this.drawn) : 2;
+    const most = Math.floor(SIDE / dense);
     const w = Math.min(most, this.place.clientWidth);
     const h = Math.min(most, this.place.clientHeight);
     if (w < 40 || h < 40) return;
@@ -182,6 +185,7 @@ export class AppView {
     this.shown = this.visible();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
+    this.sure = false;
     this.before = this.size = { w: 0, h: 0, scale: 0 };
     this.resize();
     this.go();
@@ -238,6 +242,8 @@ export class AppView {
   hear(event: AppEvent) {
     if (event.kind === "frame") {
       this.waiting = false;
+      const { w, h, scale } = this.size;
+      this.sure ||= w * scale === event.w && h * scale === event.h;
       const began = performance.now();
       this.paint(event.w, event.h, event.x, event.y, event.dw, event.dh);
       this.pace(event);

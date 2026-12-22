@@ -98,6 +98,27 @@ it("corrects a picture that came before its place had a width", () => {
   expect(shows()).toEqual(["640px", "300px"]);
 });
 
+// A side over 1600 device pixels ends the app.
+it.each([
+  [560, 2],
+  [690, 2],
+  [690, 1],
+])("fits an app from %s px at %sx in a wide window at 1x", (from, scale) => {
+  const { view, said, shows, frame } = viewOf(1000, 640, 1);
+  view.resume(from * scale, 300 * scale);
+  // The app is slow to draw at its new size.
+  vi.advanceTimersByTime(500);
+  const sizes = () => said.filter((line) => line.startsWith("size "));
+  expect(sizes()).toEqual(["size 800 640 1"]);
+  frame(800 * scale, 640 * scale);
+  vi.advanceTimersByTime(250);
+  // One that draws at 1x has room for the whole window.
+  const width = scale === 1 ? 1000 : 800;
+  expect(sizes().at(-1)).toBe(`size ${width} 640 1`);
+  frame(width * scale, 640 * scale);
+  expect(shows()).toEqual([`${width}px`, "640px"]);
+});
+
 it("keeps its size when the screen's density changes", () => {
   const { view, room, said, shows, frame } = viewOf(640, 300, 2);
   view.resume(1280, 600);

@@ -57,6 +57,7 @@ use wayland_server::{
 };
 
 use super::inline::{COPY_AT_MOST, TEXT};
+use super::pictures::SIDE;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Rect {
@@ -104,6 +105,11 @@ impl Rect {
             && x < f64::from(self.x + self.w)
             && y < f64::from(self.y + self.h)
     }
+}
+
+/// Whether Buzz takes a picture of this size. It ends a box that sends another.
+fn fits(w: i32, h: i32, room: usize) -> bool {
+    w <= SIDE && h <= SIDE && w as usize * h as usize * 4 <= room
 }
 
 /// Memory mapped for as long as something uses it.
@@ -497,7 +503,7 @@ impl Screen {
         else {
             return;
         };
-        let fits = (w as usize) * (h as usize) * 4 <= self.frames.size;
+        let fits = fits(w, h, self.frames.size);
         let dirty = self.dirty.and(Rect { x: 0, y: 0, w, h });
         let layers: Vec<WlSurface> = std::iter::once(window)
             .chain(self.above.iter().cloned())
@@ -1313,4 +1319,20 @@ pub fn orders() -> std::io::Result<(
     let (send, receive) = mpsc::channel();
     let (poke, wake) = UnixStream::pair()?;
     Ok((send, receive, poke, wake))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pictures::ROOM;
+    use super::*;
+
+    #[test]
+    fn a_picture_with_a_side_that_buzz_refuses_does_not_fit() {
+        assert!(fits(SIDE, SIDE, ROOM));
+        // Within the memory all the same: 1000 x 640 at double scale.
+        assert!(2000 * 1280 * 4 <= ROOM);
+        assert!(!fits(2000, 1280, ROOM));
+        assert!(!fits(1280, 2000, ROOM));
+        assert!(!fits(SIDE, SIDE, ROOM - 1));
+    }
 }
