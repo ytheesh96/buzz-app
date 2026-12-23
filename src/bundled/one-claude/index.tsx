@@ -58,6 +58,9 @@ export function ClaudeSettingsPage({
   credentials?: (embedded: boolean) => ReactNode;
 }) {
   const connection = useConnection();
+  // Its windows come with the Self-hosted Agents plugin; without that, the
+  // original page is all there is.
+  if (!sources.agents && credentials) return credentials(false);
   return (
     <ClaudePage
       agents={sources.agents}

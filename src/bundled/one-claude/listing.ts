@@ -49,7 +49,12 @@ export function useClaudeListing(
       isClaude(plugin) && here.state === "app" ? "Turn on" : undefined,
     /** True when Claude's own window takes the press. */
     toggle(plugin: PluginInfo): boolean {
-      if (!isClaude(plugin) || here.state === "unavailable") return false;
+      if (
+        !isClaude(plugin) ||
+        here.state === "unavailable" ||
+        !turnOnWindow.mounted()
+      )
+        return false;
       // Too old, or no answer: only what Buzz runs itself can be turned off.
       if (plugin.enabled && here.state !== "app") openTurnOff();
       else turnOnWindow.open();

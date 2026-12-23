@@ -430,6 +430,8 @@ const show = (next: TurnOnWindow | undefined) => {
 /** The one turn-on window of the app (`TurnOnDialog.tsx`). */
 export const turnOnWindow = {
   snapshot: () => shown,
+  /** Whether anything draws it: the Self-hosted Agents plugin does. */
+  mounted: () => windowListeners.size > 0,
   subscribe(listener: () => void) {
     windowListeners.add(listener);
     return () => {

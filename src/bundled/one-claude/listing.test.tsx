@@ -11,7 +11,9 @@ beforeEach(() => {
   localStorage.clear();
   resetRemoteMachinesCache();
 });
+const stops: (() => void)[] = [];
 afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
   cleanup();
   turnOnWindow.close();
 });
@@ -59,6 +61,9 @@ it("opens the window instead of switching, and says Turn on while it needs Buzz"
   await waitFor(() =>
     expect(result.current.label(own.plugins[0] as PluginInfo)).toBe("Turn on"),
   );
+  // Without its window, the plugin's own switch is all there is.
+  expect(result.current.toggle(own.plugins[0] as PluginInfo)).toBe(false);
+  stops.push(turnOnWindow.subscribe(() => {}));
   act(() => {
     expect(result.current.toggle(own.plugins[0] as PluginInfo)).toBe(true);
   });
