@@ -65,7 +65,8 @@ it("shows an incoming typing preview without invented details, retaining navigat
     screen.getByRole("button", { name: "View Agent profile" }),
   ).toBeVisible();
   expect(trigger.querySelector('[data-state="working"]')).not.toBeNull();
-  expect(trigger).not.toHaveTextContent("Working");
+  // Never dots alone, also with no step to name.
+  expect(trigger).toHaveTextContent("Thinking");
   await user.hover(trigger);
   const dialog = await screen.findByRole("dialog", { name: "Working now" });
   expect(
@@ -98,7 +99,7 @@ it("shows an incoming typing preview without invented details, retaining navigat
   claimProfileTranscript(activity ?? "");
   expect(trigger).toHaveFocus();
   trigger.focus();
-  await user.keyboard("{Enter}");
+  await user.keyboard("{ArrowDown}");
   await screen.findByRole("dialog");
   await user.keyboard("{Escape}");
   expect(trigger).toHaveFocus();
@@ -390,10 +391,6 @@ it("opens activity for the composer's explicit thread", async () => {
   await user.click(
     screen.getByRole("button", { name: "Activity: Agent working" }),
   );
-  expect(
-    screen.queryByRole("button", { name: "Open thread for Agent" }),
-  ).toBeNull();
-  await user.click(screen.getByRole("button", { name: "View Agent activity" }));
   const activity = profileActivityViewTarget(agent) ?? "";
   expect(open).toHaveBeenLastCalledWith(activity, { rootId: root });
   expect(claimProfileTranscript(activity)).toBeDefined();
@@ -470,11 +467,11 @@ it.each([null, undefined])(
         canOpenActivity={() => true}
       />,
     );
-    await user.click(
+    await user.hover(
       screen.getByRole("button", { name: "Activity: Agent working" }),
     );
     // Neither the channel already shown nor an unknown conversation is named.
-    const status = screen.getByText(
+    const status = await screen.findByText(
       threadRootId === null
         ? "Only typing updates are reaching this app."
         : "No current step details received.",
@@ -531,10 +528,10 @@ it("names no scope for channel work beside work in an unknown conversation", asy
       canOpenActivity={() => true}
     />,
   );
-  await user.click(
+  await user.hover(
     screen.getByRole("button", { name: "Activity: Agent working" }),
   );
-  const status = screen.getByText("No current step details received.");
+  const status = await screen.findByText("No current step details received.");
   expect(status.parentElement?.textContent).toBe(status.textContent);
   expect(status.parentElement).not.toHaveAttribute("title");
 });
@@ -597,11 +594,11 @@ it.each([
         canOpenActivity={() => true}
       />,
     );
-    await user.click(
+    await user.hover(
       screen.getByRole("button", { name: "Activity: Agent working" }),
     );
     const step = within(
-      screen.getByRole("dialog", { name: "Working now" }),
+      await screen.findByRole("dialog", { name: "Working now" }),
     ).getByText(status);
     expect(step).toBeVisible();
     // The unconfirmed turn adds no label beside the thread known from typing.
@@ -676,14 +673,16 @@ it("hands navigation a retained trigger instead of the disposable popup action",
   const trigger = screen.getByRole("button", {
     name: "Activity: Agent working",
   });
-  await user.click(trigger);
-  await user.click(screen.getByRole("button", { name: "View Agent activity" }));
+  await user.hover(trigger);
+  await user.click(
+    await screen.findByRole("button", { name: "View Agent activity" }),
+  );
   expect(captured).toEqual([trigger]);
   expect(captured[0]).toBeInTheDocument();
 });
 
 it.each(["click", "Enter", "Space"])(
-  "Solo chat single-agent %s opens the popover before full Activity",
+  "Solo chat single-agent %s opens its Activity, also with no step or Stop",
   async (activation) => {
     const f = fixture(),
       user = userEvent.setup(),
@@ -710,10 +709,6 @@ it.each(["click", "Enter", "Space"])(
       trigger.focus();
       await user.keyboard(activation === "Enter" ? "{Enter}" : " ");
     }
-    expect(open).not.toHaveBeenCalled();
-    await user.click(
-      screen.getByRole("button", { name: "View Agent activity" }),
-    );
     expect(open).toHaveBeenCalledExactlyOnceWith(
       profileActivityViewTarget(agent),
       { rootId: root },

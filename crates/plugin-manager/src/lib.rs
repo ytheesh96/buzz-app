@@ -830,6 +830,8 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
             .expect("bundled mermaid manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/charts/manifest.json"))
             .expect("bundled charts manifest"),
+        serde_json::from_str(include_str!("../../../src/bundled/mini-apps/manifest.json"))
+            .expect("bundled mini apps manifest"),
         serde_json::from_str(include_str!(
             "../../../src/bundled/link-previews/manifest.json"
         ))

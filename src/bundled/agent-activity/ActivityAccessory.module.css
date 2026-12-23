@@ -161,6 +161,19 @@
 .inlineStop > button {
   pointer-events: auto;
 }
+/* While stopping, the status sits beside Stop instead of under it, as in the
+   end-of-chat bubble. */
+.overlayControls:has(> .inlineStop[data-stopping]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.overlayControls > .inlineStop[data-stopping] {
+  position: static;
+  grid-area: 1 / 2;
+  width: auto;
+}
+.overlayControls:has(> .inlineStop[data-stopping]) .overlayContent {
+  mask-image: none;
+}
 @media (hover: hover) and (pointer: fine) {
   /* At rest the bubble hugs its content. */
   .overlayControls:has(> .inlineStop) {
@@ -236,10 +249,6 @@
   }
 }
 
-/* This fork always shows Stop beside the step (.activityBubbleStop in
-   Messages.module.css), so the rules above for an overlaid Stop
-   (.overlayControls, .overlayContent, .inlineStop) are unused; they stay as
-   upstream wrote them. */
 .failureText {
   min-width: 0;
   overflow: hidden;

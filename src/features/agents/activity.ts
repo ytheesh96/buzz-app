@@ -5,6 +5,7 @@ import type {
 } from "./local-activity";
 import { sameRequestState } from "./request-activity";
 import { activityPromptThread } from "./activity-transcript";
+import { foldSteps, stepLabels, type TurnSteps } from "./turn-steps";
 import type { EventData } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import type { LiveSnapshot } from "../relay/live";
@@ -39,6 +40,12 @@ export type ActivityTurn = Readonly<{
   turnId: string;
   sessionId?: string;
   threadRootId?: string;
+  /** This running turn is confirmed at its channel's or DM's top level. With
+   * neither this nor a threadRootId, where it runs is unknown. */
+  topLevel?: true;
+  /** What this running turn's unfinished steps do, as compact labels only.
+   * Unlike a step's own record, they last as long as the step. */
+  steps?: readonly string[];
   channelId: string | null;
   timestamp: number;
   state: "working" | "unknown" | "ended";
@@ -113,7 +120,8 @@ function sameTypers(
   return before.every((value) => entries.has(value));
 }
 type TriggerSeq = Readonly<{ id: string; seq: number; order: number }>;
-type Turn = Omit<ActivityTurn, "state" | "requests" | "flat"> & {
+type Turn = Omit<ActivityTurn, "state" | "requests" | "flat" | "steps"> & {
+  steps?: TurnSteps | undefined;
   requests?: ActivityTurn["requests"];
   triggeringEventIds?: readonly string[];
   triggerSeqs?: readonly TriggerSeq[];
@@ -460,6 +468,12 @@ export function createAgentActivity(
         turnId: turn.turnId,
         ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
         ...(turn.threadRootId ? { threadRootId: turn.threadRootId } : {}),
+        ...(turn.topLevel && !turn.ended && !turn.threadRootId
+          ? { topLevel: true as const }
+          : {}),
+        ...(turn.steps && !turn.ended
+          ? { steps: freezeArray(stepLabels(turn.steps)) }
+          : {}),
         ...(turn.ambiguous ? { ambiguous: true } : {}),
         ...(flat ? { flat: true } : {}),
         channelId: turn.channelId,
@@ -599,6 +613,33 @@ export function createAgentActivity(
       previous?.ended ||
       (previous && previous.timestamp > timestamp && !ends.has(item.kind))
     ) {
+      // A step's late start or end still counts, without refreshing its turn.
+      if (
+        previous &&
+        !previous.ended &&
+        previous.channelId === item.channelId
+      ) {
+        const steps = foldSteps(previous.steps, item, timestamp, epoch);
+        if (steps !== previous.steps) {
+          turns.set(key, { ...previous, steps });
+          return;
+        }
+      }
+      // A late prompt still names where its turn runs, without refreshing it.
+      if (
+        item.kind === "acp_write" &&
+        previous &&
+        !previous.ended &&
+        !previous.threadRootId
+      ) {
+        const place = activityPromptThread(payload);
+        if (place || (place === null && !previous.topLevel))
+          turns.set(key, {
+            ...previous,
+            ...(place ? { threadRootId: place } : { topLevel: true }),
+          });
+        return;
+      }
       // Membership is not progress: a late start or steer still names the
       // messages its turn ran for (and fills a missing validated root) without
       // reviving or refreshing it. A late second start makes the turn ambiguous,
@@ -654,13 +695,25 @@ export function createAgentActivity(
           ? { threadRootId: previous.threadRootId }
           : typeof legacyRoot === "string"
             ? { threadRootId: legacyRoot }
-            : {}),
+            : !ends.has(item.kind) &&
+                (legacyRoot === null || previous?.topLevel)
+              ? { topLevel: true }
+              : {}),
       ...(text(sessionId)
         ? { sessionId }
         : previous?.sessionId
           ? { sessionId: previous.sessionId }
           : {}),
       channelId: item.channelId,
+      // A step belongs to the channel it was reported in.
+      steps: ends.has(item.kind)
+        ? undefined
+        : foldSteps(
+            previous?.channelId === item.channelId ? previous.steps : undefined,
+            item,
+            timestamp,
+            epoch,
+          ),
       // Completion may precede liveness on a rolled-back producer clock. Keep
       // the highest observed time so eventual eviction cannot weaken the fence.
       timestamp: Math.max(timestamp, previous?.timestamp ?? timestamp),
@@ -802,6 +855,7 @@ export function createAgentActivity(
         turns.set(`${turn.agent}:${turn.turnId}`, {
           ...current,
           ended: true,
+          steps: undefined,
           outcome,
         });
         publish();

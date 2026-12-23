@@ -31,10 +31,13 @@ import styles from "./Markdown.module.css";
 export type CodeClasses = Readonly<{
   frame: string | undefined;
   actions: string | undefined;
+  /** In place of `frame`, for a block that draws its own. */
+  frameless: string | undefined;
 }>;
 const defaultClasses: CodeClasses = {
   frame: styles.codeFrame,
   actions: styles.codeActions,
+  frameless: styles.frameless,
 };
 
 /** True inside containers (`ThreadPanel`, `ActivityTranscript`) whose
@@ -246,7 +249,7 @@ export function CodeBlock({
   );
   const renderer = resolveMatch(renderers, language);
   if (!renderer) return fallback;
-  const { component: Renderer, action: Action } = renderer;
+  const { component: Renderer, action: Action, frameless } = renderer;
   return (
     <ContributionBoundary
       key={`${contributionKey(renderer)}:${language}:${code}`}
@@ -254,14 +257,16 @@ export function CodeBlock({
     >
       {/* Selection copy reads the source here (selection-copy.ts). */}
       <div
-        className={classes.frame}
+        className={frameless ? classes.frameless : classes.frame}
         data-copy-code={code}
         data-copy-language={language}
       >
         <Renderer code={code} language={language} />
-        <CodeActions code={code} className={classes.actions}>
-          {Action && <Action code={code} language={language} />}
-        </CodeActions>
+        {!frameless && (
+          <CodeActions code={code} className={classes.actions}>
+            {Action && <Action code={code} language={language} />}
+          </CodeActions>
+        )}
       </div>
     </ContributionBoundary>
   );

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -29,6 +30,10 @@ function fixture(t) {
   writeFileSync(join(extracted, "usr/lib/libwayland-client.so.0"), "fixture");
   writeFileSync(join(extracted, "usr/lib/libglib-2.0.so.0"), "fixture");
   writeFileSync(join(extracted, "usr/lib/libwebkit2gtk-4.1.so.0"), "fixture");
+  writeFileSync(
+    join(extracted, "usr/lib/libjavascriptcoregtk-4.1.so.0"),
+    "\0MakeThreadRealtimeWithPID\0",
+  );
   writeFileSync(
     join(extracted, "AppRun.wrapped"),
     "GST_PLUGIN_SYSTEM_PATH_1_0",
@@ -57,6 +62,8 @@ NODE
 `,
     { mode: 0o755 },
   );
+  // The fixture app is no ELF file, so it exports nothing.
+  writeFileSync(join(root, "tools/nm"), "#!/bin/sh\n", { mode: 0o755 });
   const repacked = join(root, "repacked");
   const run = () =>
     spawnSync("bash", [join(root, "scripts/fix-appimage.sh"), image], {
@@ -91,8 +98,32 @@ for (const wayland of ["bundled", "excluded by linuxdeploy"]) {
       readFileSync(join(f.repacked, "usr/bin/Buzz.bin"), "utf8"),
       "fixture app",
     );
+    // Without it WebKit's sandbox, and so every mini app, can't start.
+    assert.equal(
+      readlinkSync(join(f.repacked, "usr/bin/bwrap")),
+      "/usr/bin/bwrap",
+    );
+    assert.equal(
+      readFileSync(
+        join(f.repacked, "usr/lib/libjavascriptcoregtk-4.1.so.0"),
+        "utf8",
+      ),
+      "\0MakeThreadRealtimeNotUsed\0",
+    );
+    assert.doesNotMatch(result.stderr, /WARNING/);
   });
 }
+
+test("AppImage repair warns when WebKit no longer has the real-time method name", (t) => {
+  const f = fixture(t);
+  writeFileSync(
+    join(f.extracted, "usr/lib/libjavascriptcoregtk-4.1.so.0"),
+    "fixture",
+  );
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /WARNING: MakeThreadRealtimeWithPID not found/);
+});
 
 test("AppImage repair refuses a missing library directory before repack", (t) => {
   const f = fixture(t);

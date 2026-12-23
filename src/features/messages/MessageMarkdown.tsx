@@ -537,6 +537,7 @@ type MessageComponents = {
 const MESSAGE_CODE_CLASSES = {
   frame: styles.codeBlock,
   actions: styles.codeActions,
+  frameless: styles.framelessBlock,
 };
 const emptyMentions: readonly string[] = Object.freeze([]);
 const MessageComponentsContext = createContext<MessageComponents | null>(null);

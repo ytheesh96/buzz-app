@@ -382,6 +382,11 @@ export type CodeBlockRenderer = Readonly<{
   component: ComponentType<{ code: string; language: string }>;
   /** A control the host places before its copy action, such as expanding the block. */
   action?: ComponentType<{ code: string; language: string }> | undefined;
+  /** The block is its own frame: it gets the message's full width, up to its
+   * edges, and the host draws no border, background, copy action or `action`.
+   * The component then offers the copy itself. An older host frames it as any
+   * other block. */
+  frameless?: true | undefined;
 }>;
 export type ContributionReader<T> = Readonly<{
   snapshot(): readonly Contribution<T>[];

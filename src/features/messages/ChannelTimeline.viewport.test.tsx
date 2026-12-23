@@ -492,14 +492,8 @@ it.each([1, 4])(
 
 it.each([
   ["no row showing the agent", false, undefined, "Reading notes.txt"],
-  // A row that names no message keeps the cue's step to itself, even once the
-  // conversation names its latest message.
-  [
-    "a recorded row showing its steps",
-    true,
-    undefined,
-    "Activity: agent working",
-  ],
+  // The cue says the step even when a row elsewhere shows it.
+  ["a recorded row showing its steps", true, undefined, "Reading notes.txt"],
   ["a live bubble on the request", true, "request", "Reading notes.txt"],
   ["a live bubble on the reply", true, "reply", undefined],
 ])(

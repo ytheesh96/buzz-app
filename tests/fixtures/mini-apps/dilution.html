@@ -1,0 +1,42 @@
+<title>Dilution calculator</title>
+<style>
+  .row { display: grid; grid-template-columns: 1fr 6.5em; gap: 4px 12px; align-items: center; margin-bottom: 14px; }
+  .row label { grid-column: 1 / -1; color: var(--color-text-secondary); }
+  .row input[type="range"] { width: 100%; margin: 0; }
+  .result { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; padding: 14px; border: 1px solid var(--color-border-primary); border-radius: 12px; background: var(--color-background-secondary); }
+  .result b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .bar { grid-column: 1 / -1; height: 10px; border-radius: 5px; overflow: hidden; background: var(--color-border-secondary); }
+  .bar i { display: block; height: 100%; background: var(--color-ring-primary); }
+</style>
+<h1>Dilution <small>C₁V₁ = C₂V₂</small></h1>
+<div class="row"><label for="c1">Stock concentration (mM)</label><input type="range" min="1" max="1000" value="100" data-for="c1" aria-label="Stock concentration"><input id="c1" type="number" min="0" step="any" value="100"></div>
+<div class="row"><label for="c2">Final concentration (mM)</label><input type="range" min="0.1" max="100" step="0.1" value="5" data-for="c2" aria-label="Final concentration"><input id="c2" type="number" min="0" step="any" value="5"></div>
+<div class="row"><label for="v2">Final volume (mL)</label><input type="range" min="1" max="1000" value="50" data-for="v2" aria-label="Final volume"><input id="v2" type="number" min="0" step="any" value="50"></div>
+<div class="result" aria-live="polite">
+  <div><small>Stock to add</small><b id="v1"></b></div>
+  <div><small>Diluent to add</small><b id="rest"></b></div>
+  <div class="bar"><i id="part"></i></div>
+  <small id="note" style="grid-column: 1 / -1"></small>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const amount = (ml) =>
+    ml < 1 ? `${+(ml * 1000).toPrecision(3)} µL` : `${+ml.toPrecision(4)} mL`;
+  function show() {
+    const [c1, c2, v2] = ["c1", "c2", "v2"].map((id) => Number($(id).value));
+    const v1 = (c2 * v2) / c1;
+    const works = c1 > 0 && c2 >= 0 && v2 > 0 && c2 <= c1;
+    $("v1").textContent = works ? amount(v1) : "–";
+    $("rest").textContent = works ? amount(v2 - v1) : "–";
+    $("part").style.width = works ? `${(v1 / v2) * 100}%` : "0";
+    $("note").textContent = works
+      ? `A 1 in ${+(c1 / c2).toPrecision(3)} dilution`
+      : "The final concentration can't be above the stock's.";
+  }
+  for (const range of document.querySelectorAll("[data-for]")) {
+    const box = $(range.dataset.for);
+    range.oninput = () => { box.value = range.value; show(); };
+    box.oninput = () => { range.value = box.value; show(); };
+  }
+  show();
+</script>
