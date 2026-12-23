@@ -644,7 +644,9 @@ function currentStepText(
   const preview = currentActivity(records, turns);
   return preview
     ? [preview.title, preview.detail].filter(Boolean).join(" · ")
-    : undefined;
+    : // A long step's own record may be dropped before the step ends.
+      turns.find((turn) => turn.state === "working" && turn.steps?.length)
+        ?.steps?.[0];
 }
 
 /** What a connection is made to when no machine is named, as in "connect to the
@@ -1066,14 +1068,15 @@ function ActivityBubble({
     </span>
   );
   if (!entries.length) return null;
-  const stopAction = (entry: Entry) => {
+  const stopAction = (entry: Entry, inline = false) => {
     const control = controls.get(entry.agent);
     if (!control) return null;
     const stopping = stops.has(control.key);
     return (
       <Button
         size="sm"
-        variant="plain"
+        // On the bubble, Stop has its own hover fill beside the activity's.
+        variant={inline ? "ghost" : "plain"}
         aria-label={`Stop ${entry.name}`}
         loading={stopping}
         tabIndex={interactive ? undefined : -1}
@@ -1089,7 +1092,8 @@ function ActivityBubble({
         }}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        <span data-stop-label="">Stop</span>
+        {/* The bubble says "Stopping…" itself, and needs the room. */}
+        {!(stopping && inline) && <span>Stop</span>}
       </Button>
     );
   };
@@ -1249,7 +1253,7 @@ function ActivityBubble({
     >
       <div
         ref={controlsRoot}
-        className={messageStyles.activityBubbleControls}
+        className={`${messageStyles.activityBubbleControls} ${singleControl ? styles.overlayControls : ""}`}
         data-activity-controls=""
       >
         <PopoverTrigger
@@ -1282,8 +1286,14 @@ function ActivityBubble({
               // The bubble cuts a long step to one line.
               title={single && !singleStopping ? stepText : undefined}
             >
-              {singleStopping ? (
-                <ShimmerText active>Stopping…</ShimmerText>
+              {singleControl ? (
+                <span className={styles.overlayContent}>
+                  {singleStopping ? (
+                    <ShimmerText active>Stopping…</ShimmerText>
+                  ) : (
+                    content
+                  )}
+                </span>
               ) : (
                 content
               )}
@@ -1293,10 +1303,11 @@ function ActivityBubble({
         {single && singleControl && (
           <span
             ref={restoreFocusOnRemoval}
-            className={messageStyles.activityBubbleStop}
+            className={styles.inlineStop}
+            data-stopping={singleStopping || undefined}
             data-focus-handoff-skip
           >
-            {stopAction(single)}
+            {stopAction(single, true)}
           </span>
         )}
       </div>

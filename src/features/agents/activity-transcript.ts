@@ -295,6 +295,17 @@ export function promptChannel(sections: readonly PromptSection[]) {
   }
 }
 
+/** Where a turn runs: its thread, null for the top level, or undefined when
+ * unknown. The turn itself remembers it, as `recorded`, the place its retained
+ * records name, may be gone or name only the channel of a turn in a thread. */
+export const turnPlace = (
+  turn: Readonly<{ threadRootId?: string; topLevel?: true }>,
+  recorded: string | null | undefined,
+) =>
+  recorded ??
+  turn.threadRootId ??
+  (turn.topLevel || recorded === null ? null : undefined);
+
 /** Older harnesses supplied thread scope only in the captured ACP prompt. */
 export function activityPromptThread(payload: unknown) {
   const request = object(payload);
@@ -611,7 +622,9 @@ function buildTranscript(
         const sections = promptSections(text);
         const message = promptMessage(sections, name);
         const thread = promptThread(sections);
-        if (thread !== undefined) turn.promptThread = thread;
+        // A later prompt naming only the channel leaves a known thread.
+        if (thread !== undefined)
+          turn.promptThread = thread ?? turn.promptThread ?? null;
         turn.items.push({
           id,
           at,

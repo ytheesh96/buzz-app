@@ -1,0 +1,7 @@
+<p>This mini app keeps taking memory until something ends it.</p>
+<script>
+  const kept = [];
+  setInterval(() => {
+    for (let i = 0; i < 20; i++) kept.push(new Uint8Array(1 << 20).fill(7));
+  }, 20);
+</script>

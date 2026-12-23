@@ -479,3 +479,60 @@ it("lists each working request here by its exact triggers, local work supersedin
     ),
   ).toEqual([["l1"], ["l2"]]);
 });
+
+it("keeps a thread's step out of the channel once the record naming its thread is dropped", () => {
+  const read = (value: Snapshot, scope?: string) =>
+    currentActivity(value, [], new Set(), "channel", scope, false).get(agent);
+  const live = snapshot({}, null);
+  const dropped = {
+    ...live,
+    records: live.records.map((record) => {
+      const batch = JSON.parse(record.plaintext);
+      batch.payload.events.shift();
+      return { ...record, plaintext: JSON.stringify(batch) };
+    }),
+  };
+  const known = {
+    ...dropped,
+    turns: dropped.turns.map((turn) => ({ ...turn, threadRootId: root })),
+  };
+  expect(read(known)).toBeUndefined();
+  expect(read(known, root)).toMatchObject({
+    label: "Editing index.html",
+    roots: [root],
+  });
+  // Never known: the agent works, but its step may be a thread's.
+  expect(read(dropped)).toMatchObject({ label: "Working", roots: [undefined] });
+  // A prompt naming the channel itself keeps its step there.
+  const channelTurn = {
+    ...dropped,
+    records: dropped.records.map((record) => {
+      const batch = JSON.parse(record.plaintext);
+      batch.payload.events.unshift({
+        ...batch.payload.events[0],
+        kind: "acp_write",
+        seq: 0,
+        payload: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "session/prompt",
+          params: {
+            sessionId: "S",
+            prompt: [
+              { type: "text", text: "<context>\nScope: channel\n</context>" },
+            ],
+          },
+        },
+      });
+      return { ...record, plaintext: JSON.stringify(batch) };
+    }),
+  };
+  expect(read(channelTurn)).toMatchObject({
+    label: "Editing index.html",
+    roots: [null],
+  });
+  // A turn known to run in a thread stays there.
+  const later = { ...known, records: channelTurn.records };
+  expect(read(later)).toBeUndefined();
+  expect(read(later, root)?.roots).toEqual([root]);
+});

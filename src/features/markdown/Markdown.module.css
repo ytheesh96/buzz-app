@@ -127,6 +127,13 @@
   border-radius: var(--radius-row);
   background: var(--affordance-subtle);
 }
+/* A plugin's block that draws its own frame. */
+.document .frameless {
+  margin: var(--space-4) 0;
+  overflow: clip;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-row);
+}
 .document pre code {
   display: block;
   /* Leave half a line below the cap as a cue that more code follows. */

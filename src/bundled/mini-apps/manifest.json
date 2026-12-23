@@ -1,0 +1,7 @@
+{
+  "id": "local.mini-apps",
+  "name": "Mini apps",
+  "apiVersion": 1,
+  "description": "Run small interactive pages from messages, sealed off from Buzz and the internet.",
+  "discovery": { "category": "data-insights" }
+}

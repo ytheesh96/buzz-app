@@ -89,6 +89,7 @@ mod managed_unpack;
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
 mod microphone;
+mod mini_app;
 #[cfg(target_os = "macos")]
 mod mouse_nav;
 #[cfg(target_os = "macos")]
@@ -1164,6 +1165,7 @@ fn register_spellcheck_default() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    mini_app::run_if_asked();
     // One process-wide TLS provider before any client exists. Otherwise the
     // updater installs ring on its first check, and reqwest clients and
     // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
@@ -1593,7 +1595,16 @@ pub fn run() {
                 browser_detach,
                 browser_navigate,
                 browser_action,
-                browser_status
+                browser_status,
+                mini_app::mini_app_available,
+                mini_app::mini_app_room,
+                mini_app::mini_app_run,
+                mini_app::mini_app_stop,
+                mini_app::mini_app_order,
+                mini_app::mini_app_look,
+                mini_app::mini_app_float,
+                mini_app::mini_app_show,
+                mini_app::mini_app_put_back
             ];
             let mesh_commands = mesh_compute::commands();
             // Browser embeds a real native view; existing commands also support MockRuntime.
@@ -1601,7 +1612,9 @@ pub fn run() {
                 if request.message.command().starts_with("mesh_compute_") {
                     return mesh_commands(request);
                 }
-                if request.message.command().starts_with("browser_") {
+                if request.message.command().starts_with("browser_")
+                    || request.message.command().starts_with("mini_app_")
+                {
                     browser_commands(request)
                 } else {
                     application_commands(request)
@@ -1621,6 +1634,7 @@ pub fn run() {
             if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 #[cfg(target_os = "macos")]
                 page_recovery::started();
+                mini_app::stop_all();
                 webview.state::<HostSecrets>().page_load();
                 webview.state::<HostCalls>().page_load();
                 webview.state::<pairing::Pairing>().cancel_all();
@@ -1652,6 +1666,7 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostSecrets>().stop(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { mini_app::stop_all(); }
             // The plugin updates its cached geometry here, for its next file save.
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
@@ -1671,6 +1686,7 @@ pub fn run() {
         })
         .build(context)
         .expect("failed to build Buzz Foundation");
+    mini_app::install(&app);
     #[cfg(target_os = "macos")]
     let mut restore_activation_policy = relaunch::is_recovery_launch();
     #[cfg(target_os = "macos")]
@@ -1764,6 +1780,7 @@ pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.state::<HostMcpServers>().stop_all();
     app.state::<HostForward>().stop_all();
     browser::shutdown();
+    mini_app::stop_all();
     if let Err(error) = app.state::<Terminals>().shutdown() {
         eprintln!("Terminal shutdown failed: {error}");
     }

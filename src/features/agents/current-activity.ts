@@ -9,6 +9,7 @@ import type { TypingEntry } from "../relay/typing";
 import {
   activityTranscript,
   buzzToolTitle,
+  turnPlace,
   type ToolItem,
 } from "./activity-transcript";
 
@@ -55,7 +56,8 @@ export function compactDescription(value: string | undefined): string {
 export const stepDescription = (tool: ToolItem, kind = tool.kind) =>
   describedKinds.has(kind) ? compactDescription(tool.description) : "";
 
-function toolLabel(tool: ToolItem): string {
+/** A running step as one compact line, without its command or arguments. */
+export function toolLabel(tool: ToolItem): string {
   if (tool.permission && !tool.permission.outcome)
     return "Waiting for permission";
   if (tool.status === "pending") return "Preparing a tool";
@@ -160,35 +162,39 @@ export function currentActivity(
   const records = snapshot?.records ?? [];
   for (const agent of new Set(working.map((turn) => turn.agent))) {
     const transcript = activityTranscript(records, { agent, channelId }).turns;
-    const tools: ToolItem[] = [];
+    const steps: string[] = [];
     for (const evidence of working.filter((turn) => turn.agent === agent)) {
       const turn = transcript.find((turn) => turn.turnId === evidence.turnId);
+      const root = turnPlace(evidence, turn?.threadRootId);
       if (
         turn?.endedAt ||
-        (threadRootId
-          ? turn?.threadRootId !== threadRootId
-          : !includeThreads && !!turn?.threadRootId)
+        (threadRootId ? root !== threadRootId : !includeThreads && !!root)
       )
         continue;
-      const detail = add(agent, turn?.threadRootId);
+      const detail = add(agent, root);
       detail.detailAvailability = "no-current-step";
-      tools.push(
-        ...(turn?.items.filter(
-          (item): item is ToolItem =>
-            item.type === "tool" &&
-            !!(item.title || item.kind) &&
-            (item.status === "in_progress" || item.status === "pending"),
-        ) ?? []),
+      // A step that may be a thread's is not the channel's to show.
+      if (!threadRootId && !includeThreads && root === undefined) continue;
+      // A long step's own record may be dropped before the step ends.
+      steps.push(
+        ...(evidence.steps ??
+          turn?.items
+            .filter(
+              (item): item is ToolItem =>
+                item.type === "tool" &&
+                !!(item.title || item.kind) &&
+                (item.status === "in_progress" || item.status === "pending"),
+            )
+            .map(toolLabel) ??
+          []),
       );
     }
     const activity = agents.get(agent);
-    const firstTool = tools[0];
-    if (activity && firstTool) {
+    const [firstStep] = steps;
+    if (activity && firstStep) {
       activity.detailAvailability = "available";
       activity.label =
-        tools.length > 1
-          ? `Running ${tools.length} tools`
-          : toolLabel(firstTool);
+        steps.length > 1 ? `Running ${steps.length} tools` : firstStep;
     }
   }
   const localSnapshot =
@@ -259,4 +265,41 @@ export function workingRequests(
           : includeThreads || !turn.threadRootId),
     )
     .map((turn) => [...(turn.triggeringEventIds ?? [])]);
+}
+
+/** Live unpresented remote turn IDs covered by a conversation's remote Stop,
+ * before indicator deduplication, so inline Stop moves focus whenever the set
+ * of turns Stop can interrupt changes. */
+export function remoteStopTurnsKey(
+  snapshot: Snapshot | undefined,
+  agent: string,
+  channelId: string,
+  threadRootId?: string,
+  presentedRequests?: ReadonlySet<string>,
+): string {
+  if (snapshot?.status !== "listening") return "";
+  if (
+    (snapshot.local ?? []).some(
+      (row) =>
+        row.agent === agent &&
+        row.channelId === channelId &&
+        (!threadRootId || localWorkMatchesThread(row, threadRootId)),
+    )
+  )
+    return "";
+  return snapshot.turns
+    .filter((turn) => {
+      if (
+        turn.agent !== agent ||
+        turn.state !== "working" ||
+        turn.channelId !== channelId ||
+        (threadRootId ? turn.threadRootId !== threadRootId : false)
+      )
+        return false;
+      const ids = turn.triggeringEventIds ?? [];
+      return !ids.some((id) => presentedRequests?.has(`${agent}\n${id}`));
+    })
+    .map((turn) => turn.turnId)
+    .sort()
+    .join("\n");
 }

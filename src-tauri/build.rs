@@ -26,6 +26,34 @@ mod relay_policy;
 #[allow(dead_code)]
 mod update_channel_config;
 
+/// The part of mini apps that WebKit loads into Buzz's own page. It links
+/// nothing: the process it goes into has WebKit already.
+#[cfg_attr(test, allow(dead_code))]
+fn build_frames_helper() {
+    const SOURCE: &str = "src/mini_app/linux/frames.c";
+    println!("cargo:rerun-if-changed={SOURCE}");
+    let headers = pkg_config::Config::new()
+        .cargo_metadata(false)
+        .probe("webkit2gtk-web-extension-4.1")
+        .expect("The WebKit extension headers come with WebKitGTK's");
+    let built = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"))
+        .join("libbuzz-frames.so");
+    let built_all = cc::Build::new()
+        .includes(headers.include_paths)
+        .opt_level(3)
+        .get_compiler()
+        .to_command()
+        .args(["-shared", "-fPIC", "-Wl,-z,relro,-z,now", SOURCE, "-o"])
+        .arg(&built)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(built_all, "Could not build {SOURCE}");
+    // Alone in its folder, since WebKit loads all it finds there.
+    let folder = std::path::Path::new("resources/frames");
+    std::fs::create_dir_all(folder).expect("resources/frames");
+    std::fs::copy(&built, folder.join("libbuzz-frames.so")).expect("resources/frames");
+}
+
 #[cfg_attr(test, allow(dead_code))]
 fn main() {
     let root = std::path::PathBuf::from(
@@ -74,6 +102,9 @@ fn main() {
             &std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR")),
         )
         .expect("Could not prepare executable resources");
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        build_frames_helper();
     }
     let mut attributes = tauri_build::Attributes::new();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
@@ -398,6 +429,15 @@ fn main() {
             "browser_navigate",
             "browser_action",
             "browser_status",
+            "mini_app_available",
+            "mini_app_room",
+            "mini_app_run",
+            "mini_app_stop",
+            "mini_app_order",
+            "mini_app_look",
+            "mini_app_float",
+            "mini_app_show",
+            "mini_app_put_back",
             "mesh_compute_catalog",
             "mesh_compute_share",
             "mesh_compute_inventory",

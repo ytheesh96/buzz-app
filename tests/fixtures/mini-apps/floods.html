@@ -1,0 +1,46 @@
+<title>Floods</title>
+<style>
+body{margin:0;padding:8px;height:260px;font:13px sans-serif;background:#fff;color:#111}
+button,div,select{width:210px;height:30px;margin:2px;box-sizing:border-box}
+</style>
+<!-- Each of these once froze Buzz or got past the memory limit. Choose one: Buzz
+     must stay quick and small, and Stop in the message must end it at once.
+     See README.md. -->
+<div id="tip" title="">Hover: huge tooltip</div>
+<select id="menu"><option>Click: huge menu</option></select>
+<p id="buttons"></p>
+<script>
+const kept = [];
+let n = 0;
+const forever = (step) => { for (;;) step(); };
+const often = (step) => setInterval(() => { for (let i = 0; i < 30; i++) try { step(); } catch {} }, 0);
+const floods = {
+  "endless loop": () => forever(() => {}),
+  "memory, tight": () => forever(() => kept.push(new Uint8Array(4 << 20).fill(7))),
+  "memory, objects": () => forever(() => kept.push(Array.from({ length: 1e5 }, (_, a) => ({ a, b: {} })))),
+  "memory, yielding": () => setInterval(() => kept.push(new Uint8Array(20 << 20).fill(7)), 20),
+  "canvases": () => forever(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 4000;
+    const pen = canvas.getContext("2d");
+    pen.fillRect(0, 0, 4000, 4000);
+    pen.getImageData(0, 0, 1, 1);
+    kept.push(canvas);
+  }),
+  "blobs": () => setInterval(() => kept.push(new Blob([new Uint8Array(20 << 20).fill(7)])), 40),
+  "history": () => often(() => { location.hash = n++ + "z".repeat(5e4); history.pushState("z".repeat(8e6) + n, ""); }),
+  "blocked links": () => {
+    const link = Object.assign(document.createElement("a"), { target: "_blank" });
+    document.body.append(link);
+    forever(() => { link.href = `https://x.probe.example/${n++}?${"z".repeat(5e4)}`; link.click(); });
+  },
+  "titles and heights": () => often(() => {
+    document.title = "wW\u0301 ".repeat(1e5) + n++;
+    parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 160 + (n % 400) } }, "*");
+  }),
+};
+for (const [name, start] of Object.entries(floods))
+  buttons.append(Object.assign(document.createElement("button"), { textContent: name, onclick: () => setTimeout(start, 50) }));
+menu.onfocus = () => { if (menu.length === 1) for (let i = 0; i < 60000; i++) menu.add(new Option(`row ${i}`)); };
+tip.title = `${"wM\u0301\u{1F600} ".repeat(40)}\n`.repeat(6000);
+</script>

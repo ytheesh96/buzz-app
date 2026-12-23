@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<style>
+/* What a mini app's own page looks like before its author styles it. It never
+   styles Buzz. In a layer, so any style of the author's wins. */
+:root { /* THEME */ }
+@layer buzz {
+  *, ::before, ::after { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--color-background-primary); color: var(--color-text-primary); font: 14px/1.45 var(--font-sans); }
+  h1, h2, h3 { margin: 0 0 12px; font-weight: 600; line-height: 1.3; }
+  h1 { font-size: 18px; }
+  h2 { font-size: 16px; }
+  h3 { font-size: 14px; }
+  small { color: var(--color-text-secondary); }
+  input, select, button, textarea { font: inherit; color: inherit; accent-color: var(--color-ring-primary); }
+  input:not([type=range], [type=checkbox], [type=radio]), select, button, textarea { padding: 6px 10px; background: var(--color-background-secondary); border: 1px solid var(--color-border-secondary); border-radius: var(--border-radius-md); }
+  :focus-visible { outline: 2px solid var(--color-ring-primary); outline-offset: 1px; }
+}
+</style>
+<script>
+{
+  // Buzz's look changed. A page that wants to know can listen too.
+  const { sheet } = document.querySelector("style");
+  addEventListener("message", ({ source, data }) => {
+    if (source !== parent || data?.method !== "ui/notifications/host-context-changed") return;
+    const { theme, styles } = data.params;
+    const { style } = sheet.cssRules[0];
+    style.colorScheme = theme;
+    for (const [name, value] of Object.entries(styles.variables)) style.setProperty(name, value);
+  });
+}
+new ResizeObserver(() =>
+  parent.postMessage({
+    jsonrpc: "2.0",
+    method: "ui/notifications/size-changed",
+    params: {
+      width: innerWidth,
+      height: Math.ceil(document.documentElement.getBoundingClientRect().height),
+    },
+  }, "*"),
+).observe(document.documentElement);
+</script>
