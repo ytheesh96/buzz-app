@@ -259,7 +259,11 @@ export class AppView {
     } else if (event.kind === "copied") {
       noteClipboardWrite();
       copyOut(event.text);
-    } else if (event.kind === "out") {
+    } else if (
+      event.kind === "out" &&
+      // Only an app that has the keyboard can hand it on.
+      document.activeElement === this.keys
+    ) {
       this.leave(event.forward);
     }
   }

@@ -10,7 +10,7 @@ import {
   type AppEvent,
   type WindowView,
 } from "./native";
-import { halt, heightOf, keepHeight } from "./remembered";
+import { halt, heightOf, keepHeight, tryOut } from "./remembered";
 import type { AppView } from "./view";
 
 /** In CSS pixels, whatever the page asks for. */
@@ -32,6 +32,10 @@ const MOST = 3;
  * the reader has used it. */
 export const MOMENT = 600;
 const USED_KEEPS = 10 * 60 * 1000;
+/** So long an app that the reader hasn't used goes on out of view. */
+const UNUSED_KEEPS = 2 * 60 * 1000;
+/** An app that takes Buzz down does so within this. */
+const TRIED_WITHIN = 5000;
 const LOOK_EVERY = 200;
 const MOST_NOTES = 20;
 
@@ -136,8 +140,9 @@ export function subscribe(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
-/** Reports once that an app has lost its place, until the returned release. */
-export type Follow = (gone: () => void) => () => void;
+/** Reports that an app has lost its place, until the returned release: `changed`
+ * if its message was deleted or edited. */
+export type Follow = (gone: (changed?: boolean) => void) => () => void;
 
 type Run = {
   key: number;
@@ -190,6 +195,8 @@ function look() {
   for (const own of runs.values())
     if (shownOf(own)?.away || own.views.some((view) => view.seen()))
       own.seen = now;
+    else if (!own.touched && own.send && now - own.seen >= UNUSED_KEEPS)
+      void makeWay(own);
 }
 
 /** Whether `own` can make room: it is out of view, and if the reader used it,
@@ -235,7 +242,7 @@ export async function room(own?: Run): Promise<Run[] | Full> {
 export const crowded = () =>
   [...runs.values()].filter((own) => !spare(own)).length >= MOST;
 
-/** Ends an app for another one. It may start again when the reader is back. */
+/** Ends an app nobody looks at. It may start again when the reader is back. */
 async function makeWay(own: Run) {
   takePicture(own);
   own.excused = true;
@@ -253,6 +260,7 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
   clearTimeout(own.grow);
   own.release();
   if (!own.excused) halt(own.home, own.code, true);
+  tryOut(own.home, own.code, false);
   const canvas = own.front?.canvas;
   if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
   if (own.id !== undefined) globalThis.buzzFrameFree?.(own.id);
@@ -347,7 +355,7 @@ export async function run(
   };
   const context = hostContext(node);
   try {
-    own.release = follow(() => leave(own));
+    own.release = follow((changed) => leave(own, changed));
     const end = await room(own);
     if (over()) return;
     if (own.cancelled) {
@@ -362,7 +370,8 @@ export async function run(
     }
     await Promise.all(end.map(makeWay));
     if (over()) return;
-    if (!alone) halt(home, code, false);
+    if (alone) tryOut(home, code, true);
+    else halt(home, code, false);
     const id = await invoke<number>("mini_app_run", {
       html: miniAppDocument(code, context),
       context,
@@ -379,6 +388,8 @@ export async function run(
     own.send = lineSender(id);
     own.seen = performance.now();
     change(own, { started: true });
+    if (alone)
+      setTimeout(() => !over() && tryOut(home, code, false), TRIED_WITHIN);
     // A page that never says its height is shown as it is.
     setTimeout(() => change(own, { ready: true }), ASK_WITHIN);
     if (own.cancelled) void stopApp(id);
@@ -492,10 +503,15 @@ export function stopRunning(key: number) {
   if (own) end(own);
 }
 
+/** Apps that ended because their message changed. */
+const changedOnce = new Set<string>();
 /** Ends it because its place in Buzz is gone, which says nothing against
- * starting it by itself another time. */
-function leave(own: Run) {
-  own.excused = true;
+ * starting it by itself another time. But if its message changed and still
+ * shows it, a second time would be a third soon. */
+function leave(own: Run, changed = false) {
+  if (own.cancelled) return;
+  own.excused = !changed || !changedOnce.has(nameOf(own));
+  if (changed) changedOnce.add(nameOf(own));
   end(own);
 }
 export function leaveAll() {

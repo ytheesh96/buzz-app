@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -96,6 +97,11 @@ for (const wayland of ["bundled", "excluded by linuxdeploy"]) {
     assert.equal(
       readFileSync(join(f.repacked, "usr/bin/Buzz.bin"), "utf8"),
       "fixture app",
+    );
+    // Without it WebKit's sandbox, and so every mini app, can't start.
+    assert.equal(
+      readlinkSync(join(f.repacked, "usr/bin/bwrap")),
+      "/usr/bin/bwrap",
     );
     assert.equal(
       readFileSync(

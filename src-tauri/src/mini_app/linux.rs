@@ -349,6 +349,22 @@ type Launched = (
     BufReader<std::process::ChildStdout>,
 );
 
+/// When the computer runs out of memory, Linux ends this process and what it
+/// starts before Buzz. Only system calls: it runs between fork and exec.
+fn first_to_go() -> std::io::Result<()> {
+    let most = b"1000";
+    unsafe {
+        let file = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+        let wrote = libc::write(file, most.as_ptr().cast(), most.len());
+        let failed = std::io::Error::last_os_error();
+        libc::close(file);
+        match wrote {
+            4 => Ok(()),
+            _ => Err(failed),
+        }
+    }
+}
+
 /// `frames` is the memory the box draws in, the one file it gets.
 fn launch(frames: i32) -> Result<Launched, String> {
     if !pictures::installed() {
@@ -389,6 +405,7 @@ fn launch(frames: i32) -> Result<Launched, String> {
                 close,
             ))?;
             done(libc::fcntl(frames, libc::F_SETFD, 0).into())?;
+            first_to_go()?;
             // An empty ring for the kernel's keys, instead of the reader's.
             let join = libc::KEYCTL_JOIN_SESSION_KEYRING as c_long;
             done(syscall(
@@ -599,6 +616,14 @@ mod tests {
         let said = running[0].inline.waiting().len();
         share(&running);
         assert_eq!(running[0].inline.waiting().len(), said);
+    }
+
+    #[test]
+    fn a_box_goes_before_buzz_when_memory_runs_out() {
+        let mut command = Command::new("cat");
+        command.arg("/proc/self/oom_score_adj");
+        unsafe { command.pre_exec(first_to_go) };
+        assert_eq!(command.output().unwrap().stdout, b"1000\n");
     }
 
     #[test]

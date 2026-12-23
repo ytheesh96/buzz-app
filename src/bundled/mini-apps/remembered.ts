@@ -3,7 +3,12 @@
 const KEY = "buzz.mini-apps.v1";
 const MOST = 200;
 
-type Saved = { heights: [string, number][]; halted: string[] };
+type Saved = {
+  heights: [string, number][];
+  halted: string[];
+  /** Just started by themselves. */
+  tried: string[];
+};
 
 function read(): Saved {
   try {
@@ -14,14 +19,17 @@ function read(): Saved {
         (entry) => typeof entry?.[0] === "string" && entry[1] > 0,
       ),
       halted: list(saved?.halted).filter((key) => typeof key === "string"),
+      tried: list(saved?.tried).filter((key) => typeof key === "string"),
     };
   } catch {
-    return { heights: [], halted: [] };
+    return { heights: [], halted: [], tried: [] };
   }
 }
 const saved = read();
 const heights = new Map(saved.heights);
-const halted = new Set(saved.halted);
+// Still marked from last time: Buzz went down with it.
+const halted = new Set([...saved.halted, ...saved.tried]);
+const tried = new Set<string>();
 
 function write() {
   for (const all of [heights, halted])
@@ -32,7 +40,11 @@ function write() {
   try {
     localStorage.setItem(
       KEY,
-      JSON.stringify({ heights: [...heights], halted: [...halted] }),
+      JSON.stringify({
+        heights: [...heights],
+        halted: [...halted],
+        tried: [...tried],
+      }),
     );
   } catch {
     // Then only until Buzz closes.
@@ -60,13 +72,19 @@ export function keepHeight(code: string, height: number) {
 }
 
 const app = (home: string, code: string) => `${home}:${short(code)}`;
-/** The reader stopped it, or it broke: only Run starts it again. */
-export const isHalted = (home: string, code: string) =>
-  halted.has(app(home, code));
-export function halt(home: string, code: string, on: boolean) {
-  const key = app(home, code);
-  if (halted.has(key) === on) return;
-  if (on) halted.add(key);
-  else halted.delete(key);
-  write();
-}
+/** The reader stopped an app in message `home`, or it broke: only Run starts
+ * one there again, also after an edit. */
+export const isHalted = (home: string) =>
+  [...halted].some((key) => key.startsWith(`${home}:`));
+const mark =
+  (all: Set<string>) => (home: string, code: string, on: boolean) => {
+    const key = app(home, code);
+    if (all.has(key) === on) return;
+    if (on) all.add(key);
+    else all.delete(key);
+    write();
+  };
+export const halt = mark(halted);
+/** An app is about to start by itself. If Buzz ends before the mark is taken
+ * off, the app doesn't start by itself again. */
+export const tryOut = mark(tried);

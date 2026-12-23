@@ -82,7 +82,8 @@ let ready = true;
 /** The session has the messages without asking the relay. */
 let held = true;
 function relayOf() {
-  const views = (filter: { kinds?: number[]; ids?: string[] }) => {
+  type Filter = { kinds?: number[]; ids?: string[]; "#e"?: string[] };
+  const views = (filters: Filter[]) => {
     let last: { status: string; events: Event[] } | undefined;
     let asked = false;
     const refresh = async () => {
@@ -91,10 +92,13 @@ function relayOf() {
     };
     const snapshot = () => {
       const status = ready ? "ready" : "loading";
-      const found = events.filter(
-        (event) =>
-          ((held || asked) && filter.ids?.includes(event.id)) ||
-          (ready && event.kind === 0 && filter.kinds?.includes(0)),
+      const found = events.filter((event) =>
+        filters.some(
+          (filter) =>
+            ((held || asked) && filter.ids?.includes(event.id)) ||
+            (filter["#e"] && filter.kinds?.includes(event.kind)) ||
+            (ready && event.kind === 0 && filter.kinds?.includes(0)),
+        ),
       );
       if (last?.status !== status || last.events.length !== found.length)
         last = { status, events: found };
@@ -114,8 +118,8 @@ function relayOf() {
     names: { resolve: (_: string, name: string) => name },
     media: () => undefined,
     agentChoices: { snapshot: () => choices, subscribe: listen },
-    observe: ([filter]: [object]) => ({
-      ...views(filter),
+    observe: (filters: Filter[]) => ({
+      ...views(filters),
       subscribe: listen,
       dispose() {},
     }),
@@ -143,7 +147,7 @@ const draw = async (id = last) => {
 };
 
 /** Messages m0, m1, … at these places, each with an app of its own. */
-async function chat(tops: number[], wrap?: "blockquote") {
+async function chat(tops: number[], wrap?: "blockquote", code = "") {
   const { MiniApp } = await import("./MiniApp");
   const { LinkMessageIdContext } = await import(
     "../../features/conversation/LinkLabelContext"
@@ -166,7 +170,7 @@ async function chat(tops: number[], wrap?: "blockquote") {
         .map(({ top, at, id }) => (
           <Wrap key={id} data-top={top} data-testid={id}>
             <LinkMessageIdContext value={id}>
-              <MiniApp code={`<title>App ${at}</title>`} relay={relay} />
+              <MiniApp code={`<title>App ${at}</title>${code}`} relay={relay} />
             </LinkMessageIdContext>
           </Wrap>
         ))}
@@ -501,6 +505,80 @@ it("stays off after Stop, a closed window or a crash, also after a reload", asyn
   }
 });
 
+it("stays off after Stop when its message is edited", async () => {
+  const { button } = await chat([100]);
+  await pass(1500);
+  await draw();
+  fireEvent.click(button(0, "Stop") as HTMLElement);
+  cleanup();
+  const edited = await chat([100, 400], undefined, "<p>More</p>");
+  await pass(3000);
+  expect(edited.button(0, "Run")).toBeVisible();
+  // The other message is another matter.
+  expect(await running()).toEqual(["m1"]);
+});
+
+it("doesn't start for ever when the list still shows what has gone", async () => {
+  events.push({ id: "d", kind: 5, pubkey: pub(OTHER) });
+  const { snapshot, subscribe } = await import("./runner");
+  const started = new Set<number>();
+  subscribe(() => {
+    for (const { key } of snapshot().running) started.add(key);
+  });
+  const { button } = await chat([100]);
+  await pass(20_000);
+  expect(started.size).toBe(2);
+  expect(button(0, "Run")).toBeVisible();
+});
+
+it("doesn't start again an app that Buzz went down with", async () => {
+  for (const [after, starts] of [
+    [500, 0],
+    [6000, 1],
+  ] as const) {
+    localStorage.clear();
+    vi.resetModules();
+    await chat([100]);
+    await pass(1000);
+    expect(runs()).toHaveLength(1);
+    await pass(after);
+    // Buzz ends without a word, and is opened again.
+    const left = localStorage.getItem("buzz.mini-apps.v1") ?? "";
+    cleanup();
+    boxes.clear();
+    vi.resetModules();
+    localStorage.setItem("buzz.mini-apps.v1", left);
+    vi.mocked(invoke).mockClear();
+    const { button } = await chat([100]);
+    await pass(1500);
+    expect(runs()).toHaveLength(starts);
+    if (!starts) expect(button(0, "Run")).toBeVisible();
+    cleanup();
+    vi.mocked(invoke).mockClear();
+  }
+});
+
+it.each(["scrolled away", "in another channel"])(
+  "ends an app nobody used two minutes after it was last seen, %s",
+  async (where) => {
+    const { move, at } = await chat([0, 100, 200]);
+    await settle(3);
+    fireEvent.pointerDown(picture(at(2)), { button: 0 });
+    if (where === "scrolled away") move([AWAY, 100, AWAY]);
+    else cleanup();
+    await later(1.9);
+    expect(await running()).toHaveLength(3);
+    await later(0.1);
+    // The one in view stays, and so does the one that was used.
+    const stay = where === "scrolled away" ? ["m2", "m1"] : ["m2"];
+    expect(await running()).toEqual(stay);
+    if (where === "scrolled away") move([0, 100, 200]);
+    else await chat([0, 100, 200]);
+    await settle(where === "scrolled away" ? 1 : 2);
+    expect([...(await running())].sort()).toEqual(["m0", "m1", "m2"]);
+  },
+);
+
 it("offers Run when memory is low, and starts once there is some", async () => {
   spare = 500;
   const { button } = await chat([100]);
@@ -516,6 +594,7 @@ it("keeps the height an app had, though its page first says another", async () =
   await chat([100]);
   await pass(1500);
   await draw();
+  await pass(5000);
   cleanup();
   vi.resetModules();
   await chat([100]);

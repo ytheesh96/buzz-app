@@ -137,6 +137,27 @@ it("draws only while some of it is in view", () => {
   expect(asked()).toBe(before + 1);
 });
 
+it("hands on the keyboard only from an app that has it", () => {
+  const { view } = viewOf(640, 300, 1);
+  const [message, button] = ["textarea", "button"].map((kind) => {
+    const node = document.createElement(kind);
+    Object.defineProperty(node, "offsetParent", { get: () => document.body });
+    return node;
+  }) as [HTMLElement, HTMLElement];
+  Object.defineProperty(view.keys, "offsetParent", {
+    get: () => document.body,
+  });
+  document.body.append(message, view.keys, button);
+  message.focus();
+  view.hear({ kind: "out", forward: true });
+  expect(document.activeElement).toBe(message);
+  view.keys.focus();
+  view.hear({ kind: "out", forward: true });
+  expect(document.activeElement).toBe(button);
+  message.remove();
+  button.remove();
+});
+
 it("keeps its size when the screen's density changes", () => {
   const { view, room, said, shows, frame } = viewOf(640, 300, 2);
   view.resume(1280, 600);

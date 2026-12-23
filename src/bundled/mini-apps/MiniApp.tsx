@@ -32,6 +32,7 @@ import {
   attach,
   bringBack,
   changeLook,
+  type Follow,
   HEIGHT,
   lastPicture,
   openWindow,
@@ -93,7 +94,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   useLayoutEffect(() => setQuoted(!!block.current?.closest("blockquote")), []);
   const height = useRef(heightOf(code));
   const large = tooLarge(code);
-  const alone = ours && !quoted && !large && !refusal && !isHalted(home, code);
+  const alone = ours && !quoted && !large && !refusal && !isHalted(home);
   const waits = alone && refusal === null && !active;
   const begin = useRef<(alone: boolean) => void>(undefined);
   useEffect(() => {
@@ -121,9 +122,9 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
 
   begin.current = (alone) => {
     if (!block.current) return;
-    const follow = (gone: () => void) => {
+    const follow: Follow = (gone) => {
       if (messageId) return followMessage(relay, messageId, code, gone);
-      left.current = gone;
+      left.current = () => gone();
       return () => {
         left.current = undefined;
       };

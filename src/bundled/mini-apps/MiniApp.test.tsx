@@ -36,18 +36,45 @@ HTMLElement.prototype.checkVisibility = () => true;
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 HTMLCanvasElement.prototype.toBlob = () => {};
 /** What the session shows of the message, and how it says that changed. */
-let events: { id: string; kind: number; pubkey: string; content?: string }[] =
-  [];
+type Event = {
+  id: string;
+  kind: number;
+  pubkey: string;
+  content?: string;
+  tags?: string[][];
+};
+let events: Event[] = [];
+/** Whether the relay has answered what withdraws an edit. */
+let answered = true;
 let changed = () => {};
 const profiles = new Map([["p", { name: "Scout" }]]);
 const choices = { identities: [] };
 const session = {
-  profiles: { snapshot: () => profiles, subscribe: () => () => {} },
+  profiles: {
+    snapshot: () => profiles,
+    subscribe: () => () => {},
+    owner: (agent: string) => (agent === "p" ? "owner" : undefined),
+  },
   agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
   names: { resolve: (_: string, name: string) => name },
   media: () => undefined,
-  observe: () => ({
-    snapshot: () => ({ events }),
+  observe: (
+    filters: { ids?: string[]; kinds?: number[]; "#e"?: string[] }[],
+  ) => ({
+    snapshot: () => ({
+      status: answered ? "ready" : "loading",
+      events: events.filter((event) =>
+        filters.some(
+          (filter) =>
+            filter.ids?.includes(event.id) ||
+            (filter.kinds?.includes(event.kind) &&
+              event.tags?.some(
+                ([name, id]) =>
+                  name === "e" && id && filter["#e"]?.includes(id),
+              )),
+        ),
+      ),
+    }),
     subscribe(listener: () => void) {
       changed = listener;
       return () => {};
@@ -194,7 +221,10 @@ it("slows an app down that keeps changing its height", async () => {
 });
 
 it("ends when its message is deleted or can no longer be read", async () => {
-  for (const after of [[{ id: "d", kind: 5, pubkey: "p" }], []]) {
+  for (const after of [
+    [{ id: "d", kind: 5, pubkey: "p", tags: [["e", "m"]] }],
+    [],
+  ]) {
     vi.resetModules();
     events = [{ id: "m", kind: 9, pubkey: "p" }];
     const view = await card(CODE, null, "m");
@@ -207,22 +237,54 @@ it("ends when its message is deleted or can no longer be read", async () => {
   }
 });
 
-it("ends when an edit takes its code away, not when it stays", async () => {
-  const message = { id: "m", kind: 9, pubkey: "p" };
-  const edit = (content: string, created_at: number) => ({
+it("ends when an edit the list shows takes its code away", async () => {
+  const [channel, m] = [
+    ["h", "c"],
+    ["e", "m"],
+  ];
+  const message = {
+    id: "m",
+    kind: 9,
+    pubkey: "p",
+    content: CODE,
+    tags: [channel],
+    created_at: 0,
+  };
+  const edit = (pubkey: string, content: string, created_at: number) => ({
     id: `e${created_at}`,
     kind: 40003,
-    pubkey: "p",
+    pubkey,
     content,
     created_at,
+    tags: [channel, m],
   });
+  const withdrawn = {
+    id: "w",
+    kind: 5,
+    pubkey: "p",
+    content: "",
+    created_at: 9,
+    tags: [["e", "e3"]],
+  };
   events = [message];
   await card(CODE, null, "m");
   await runIt();
-  events = [message, edit(`New words\n> ${CODE}`, 1)];
+  const still = [
+    [edit("p", `New words\n> ${CODE}`, 1)],
+    [edit("stranger", "Not theirs to change", 2)],
+    [edit("p", "Another app", 3), withdrawn],
+  ];
+  for (const more of still) {
+    events = [message, ...more];
+    act(changed);
+    expect(button("Stop")).toBeVisible();
+  }
+  // Not before it is known that nobody withdrew it.
+  answered = false;
+  events = [message, edit("owner", "Another app", 4), edit("p", CODE, 1)];
   act(changed);
   expect(button("Stop")).toBeVisible();
-  events = [message, edit("Another app", 2), edit(CODE, 1)];
+  answered = true;
   act(changed);
   expect(button("Run")).toBeVisible();
 });
