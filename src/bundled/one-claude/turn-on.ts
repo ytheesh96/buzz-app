@@ -1,0 +1,453 @@
+// Turning Claude on, on this computer or another machine: the background
+// program, Claude itself, then a sign-in. It runs outside its window, so
+// closing the window leaves it going and opening it again shows where it is.
+// The sign-in address and the API key pass through; neither is ever in a
+// snapshot, an error or a log.
+import { invoke } from "@tauri-apps/api/core";
+import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
+import type { RemoteMachine } from "../../features/agents/remote-machines";
+import { type ClaudeState, claudeState, saved } from "./claude-state";
+import {
+  type ClaudeInstall,
+  type ClaudeStatus,
+  parseAttempt,
+  parseInstall,
+  signInAddress,
+} from "./claude-status";
+
+export type TurnOnStep =
+  | "ask"
+  | "working"
+  | "program-failed"
+  | "download-failed"
+  /** Its buzz-host is too old to set Claude up. */
+  | "old"
+  | "sign-in"
+  | "opening"
+  | "waiting"
+  | "sign-in-failed"
+  | "key"
+  | "done";
+
+export type TurnOnSnapshot = Readonly<{
+  step: TurnOnStep;
+  /** The background program: this computer's only. */
+  program: Readonly<{ ready: boolean; percent?: number; phase?: string }>;
+  install?: ClaudeInstall;
+  /** What went wrong, in plain words, for the failed steps. */
+  error?: string;
+  /** Claude's sign-in at the last reading. */
+  status?: ClaudeStatus;
+  /** It was signed in before anything was asked here. */
+  alreadySignedIn?: boolean;
+  /** A short call is on its way. */
+  busy: boolean;
+}>;
+
+/** `turn-on` ends with Claude on; `sign-in` only changes how it signs in. */
+export type TurnOnGoal = "turn-on" | "sign-in";
+
+export type TurnOnDeps = Readonly<{
+  state?: ClaudeState;
+  openUrl?: (url: string) => Promise<unknown>;
+  wait?: (ms: number) => Promise<void>;
+}>;
+
+const POLL_MS = 1000;
+/** Failed readings in a row before a run gives up on the machine. */
+const MOST_MISSES = 10;
+/** Starting a sign-in waits for Claude's address. */
+const SIGN_IN_TIMEOUT_MS = 60_000;
+
+const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+/** The background program's download, as a whole percent. */
+const programPercent = ({ download }: LocalBuzzHostSnapshot) =>
+  download?.totalBytes
+    ? Math.min(
+        100,
+        Math.round((download.downloadedBytes / download.totalBytes) * 100),
+      )
+    : undefined;
+
+class Stopped extends Error {}
+
+/** `machineId`: another machine, or undefined for this computer. */
+export function createTurnOn(
+  machineId: string | undefined,
+  {
+    state = claudeState(),
+    openUrl = (url) => invoke("plugin:opener|open_url", { url }),
+    wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  }: TurnOnDeps = {},
+) {
+  const { host, plugin, calls } = state;
+  const listeners = new Set<() => void>();
+  let snapshot: TurnOnSnapshot = {
+    step: "ask",
+    program: { ready: false },
+    busy: false,
+  };
+  let goal: TurnOnGoal = "turn-on";
+  /** The run in progress; a newer one, or Cancel, ends the older. */
+  let run = 0;
+  /** This run started the background program, so Cancel stops it again. */
+  let startedProgram = false;
+
+  const set = (change: Partial<TurnOnSnapshot>) => {
+    snapshot = Object.freeze({ ...snapshot, ...change });
+    for (const listener of [...listeners]) listener();
+  };
+  const go = (
+    step: TurnOnStep,
+    change: Partial<TurnOnSnapshot> & { error?: string } = {},
+  ) => {
+    const { error: _error, ...rest } = snapshot;
+    snapshot = Object.freeze({ ...rest, step, busy: false, ...change });
+    for (const listener of [...listeners]) listener();
+  };
+
+  const machine = (): RemoteMachine | undefined =>
+    machineId ? saved(machineId) : state.hereMachine();
+  const call = (
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+  ) => {
+    const to = machine();
+    if (!to) return Promise.reject(new Error("This machine isn't connected"));
+    return calls.call(to, method, params, timeoutMs);
+  };
+
+  /** Starts a run; `alive` throws once another run or Cancel took over. */
+  const begin = () => {
+    const mine = ++run;
+    return () => {
+      if (mine !== run) throw new Stopped();
+    };
+  };
+  const attempt = async (
+    work: (alive: () => void) => Promise<void>,
+    failed: (error: unknown) => void,
+  ) => {
+    const alive = begin();
+    const mine = run;
+    try {
+      await work(alive);
+    } catch (error) {
+      if (error instanceof Stopped || mine !== run) return;
+      failed(error);
+    }
+  };
+
+  /** Reads `claude.progress` until `ready` says so, forgiving a few misses. */
+  const follow = async (
+    alive: () => void,
+    ready: (progress: Record<string, unknown>) => boolean,
+  ) => {
+    for (let misses = 0; ; ) {
+      await wait(POLL_MS);
+      alive();
+      let progress: Record<string, unknown>;
+      try {
+        progress = (await call("claude.progress")) as Record<string, unknown>;
+        misses = 0;
+      } catch (error) {
+        alive();
+        if (++misses >= MOST_MISSES) throw error;
+        continue;
+      }
+      alive();
+      if (ready(progress)) return;
+    }
+  };
+
+  const read = async (alive: () => void) => {
+    const id = machine()?.id;
+    const claude = id ? await state.read(id) : undefined;
+    alive();
+    return claude;
+  };
+
+  /** The background program, on this computer. False when it can't run. */
+  const program = async (alive: () => void): Promise<boolean> => {
+    if (machine()) {
+      set({ program: { ready: true } });
+      return true;
+    }
+    const show = () => {
+      const now = host.snapshot();
+      const percent = programPercent(now);
+      set({
+        program: {
+          ready: false,
+          phase: now.phase,
+          ...(percent !== undefined ? { percent } : {}),
+        },
+      });
+    };
+    const stop = host.subscribe(show);
+    show();
+    try {
+      startedProgram ||= !host.snapshot().enabled;
+      await host.setEnabled(true);
+    } finally {
+      stop();
+    }
+    alive();
+    if (machine()) {
+      set({ program: { ready: true } });
+      return true;
+    }
+    const { error, status } = host.snapshot();
+    go("program-failed", {
+      program: { ready: false },
+      error:
+        error ??
+        (status?.installKind === "external"
+          ? "It was set up outside Buzz. Start it there, then try again."
+          : "Check your internet connection, then try again."),
+    });
+    return false;
+  };
+
+  const signedIn = (status: ClaudeStatus | undefined, already = false) =>
+    go("done", {
+      ...(status ? { status } : {}),
+      alreadySignedIn: already,
+    });
+
+  const turnOn = () =>
+    attempt(
+      async (alive) => {
+        go("working", { program: { ready: Boolean(machineId) } });
+        if (!machineId && !(await program(alive))) return;
+        const claude = await read(alive);
+        if (claude?.state === "old") return go("old");
+        if (!claude?.status) throw new Error("This machine doesn't answer.");
+        if (claude.status.installed) set({ install: { state: "done" } });
+        else {
+          let install = parseInstall(await call("claude.install.start"));
+          alive();
+          set({ install });
+          while (!["done", "failed", "cancelled"].includes(install.state))
+            await follow(alive, (progress) => {
+              const next = parseInstall(progress.install);
+              // Where a failed download stopped is worth keeping.
+              install =
+                next.percent === undefined && install.percent !== undefined
+                  ? { ...next, percent: install.percent }
+                  : next;
+              set({ install });
+              return !["idle", "downloading", "installing"].includes(
+                install.state,
+              );
+            });
+          if (install.state !== "done")
+            return go("download-failed", {
+              ...(install.error && !/fetch failed/i.test(install.error)
+                ? { error: install.error }
+                : {}),
+            });
+        }
+        await call("claude.set", { enabled: true });
+        alive();
+        if (!machineId) await plugin.set(true);
+        startedProgram = false;
+        const { status } = (await read(alive)) ?? {};
+        if (status?.signedIn) signedIn(status, true);
+        else go("sign-in", status ? { status } : {});
+      },
+      (error) => go("program-failed", { error: messageOf(error) }),
+    );
+
+  const openPage = async (progress: unknown) => {
+    const url = signInAddress(progress);
+    if (!url) return false;
+    await openUrl(url);
+    return true;
+  };
+
+  const startSignIn = async () => {
+    try {
+      return await call("claude.signin.start", {}, SIGN_IN_TIMEOUT_MS);
+    } catch (error) {
+      // Left from a window that was closed, or started on another device.
+      if (!/already waiting/i.test(messageOf(error))) throw error;
+      await call("claude.signin.cancel");
+      return call("claude.signin.start", {}, SIGN_IN_TIMEOUT_MS);
+    }
+  };
+
+  /** A key saved in Buzz wins over a subscription, so choosing the
+   * subscription drops it. */
+  const dropKey = async (alive: () => void) => {
+    if (snapshot.status?.keySaved) await call("claude.key.remove");
+    alive();
+    signedIn((await read(alive))?.status);
+  };
+
+  const failedSignIn = (error: unknown) =>
+    go("sign-in-failed", { error: messageOf(error) });
+
+  return {
+    machineId,
+    snapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    goal: () => goal,
+    /** From a button: asks first when something would be installed or
+     * started, and picks up a run that is still going. */
+    open(next: TurnOnGoal = "turn-on") {
+      if (["working", "opening", "waiting"].includes(snapshot.step)) return;
+      goal = next;
+      startedProgram = false;
+      const now = state.snapshot();
+      const claude = machineId
+        ? now.others.find((other) => other.machine.id === machineId)?.claude
+        : now.here;
+      const status = claude?.status;
+      const known = status ? { status } : {};
+      if (claude?.state === "old") return go("old");
+      if (next === "sign-in" && status?.installed) return go("sign-in", known);
+      if (status?.installed) return void turnOn();
+      go("ask", known);
+    },
+    turnOn,
+    /** Stops what is under way and puts back what this run started. */
+    async cancel() {
+      const { step, install } = snapshot;
+      run++;
+      if (step === "waiting" || step === "opening") {
+        go("sign-in");
+        await call("claude.signin.cancel").catch(() => undefined);
+        return;
+      }
+      go("ask");
+      if (install && ["downloading", "installing"].includes(install.state))
+        await call("claude.install.cancel").catch(() => undefined);
+      if (startedProgram) {
+        startedProgram = false;
+        await host.setEnabled(false);
+      }
+    },
+    subscription: () =>
+      attempt(async (alive) => {
+        go("opening");
+        const { status } = snapshot;
+        if (status?.keySaved && status.subscription) return dropKey(alive);
+        const started = await startSignIn();
+        alive();
+        let opened = await openPage(started);
+        alive();
+        go("waiting");
+        let end = parseAttempt(started);
+        const over = () =>
+          ["done", "failed", "timed-out", "cancelled"].includes(end.state);
+        while (!over())
+          await follow(alive, (progress) => {
+            end = parseAttempt(progress.attempt);
+            if (!opened && signInAddress(progress.attempt)) {
+              opened = true;
+              void openPage(progress.attempt).catch(() => undefined);
+            }
+            return over();
+          });
+        if (end.state === "done") return dropKey(alive);
+        if (end.state === "cancelled") return go("sign-in");
+        go(
+          "sign-in-failed",
+          end.state === "failed" && end.error ? { error: end.error } : {},
+        );
+      }, failedSignIn),
+    /** Opens the waiting page again; its address is asked for, not kept. */
+    async openAgain() {
+      const progress = (await call("claude.progress")) as {
+        attempt?: unknown;
+      };
+      await openPage(progress.attempt);
+    },
+    useKey: () => go("key"),
+    back: () => go("sign-in"),
+    /** Whether the key was saved; the caller holds it and clears it. */
+    async saveKey(key: string): Promise<boolean> {
+      let done = false;
+      await attempt(
+        async (alive) => {
+          go("key", { busy: true });
+          await call("claude.key.set", { key: key.trim() });
+          done = true;
+          alive();
+          signedIn((await read(alive))?.status);
+        },
+        // Never the key itself, should an answer quote it.
+        (error) =>
+          go("key", {
+            error: messageOf(error).split(key.trim()).join("the key"),
+          }),
+      );
+      return done;
+    },
+    /** After a sign-in made on the other machine itself. */
+    checkAgain: () =>
+      attempt(async (alive) => {
+        go("sign-in", { busy: true });
+        await call("claude.status", { refresh: true });
+        alive();
+        const { status } = (await read(alive)) ?? {};
+        if (status?.signedIn) signedIn(status);
+        else
+          go("sign-in", {
+            ...(status ? { status } : {}),
+            error: "Not signed in there yet.",
+          });
+      }, failedSignIn),
+  };
+}
+
+export type TurnOn = ReturnType<typeof createTurnOn>;
+
+export type TurnOnWindow = Readonly<{
+  flow: TurnOn;
+  /** After Claude is on, in place of the last step. */
+  then?: () => void;
+}>;
+
+const flows = new Map<string, TurnOn>();
+const windowListeners = new Set<() => void>();
+let shown: TurnOnWindow | undefined;
+
+const show = (next: TurnOnWindow | undefined) => {
+  shown = next;
+  for (const listener of windowListeners) listener();
+};
+
+/** The one turn-on window of the app (`TurnOnDialog.tsx`). */
+export const turnOnWindow = {
+  snapshot: () => shown,
+  subscribe(listener: () => void) {
+    windowListeners.add(listener);
+    return () => {
+      windowListeners.delete(listener);
+    };
+  },
+  open(
+    machineId?: string,
+    { goal, then }: { goal?: TurnOnGoal; then?: () => void } = {},
+  ) {
+    const key = machineId ?? "";
+    const flow = flows.get(key) ?? createTurnOn(machineId);
+    flows.set(key, flow);
+    flow.open(goal);
+    show({ flow, ...(then ? { then } : {}) });
+  },
+  close: () => show(undefined),
+};
+
+/** This computer's run, for a page that shows how far it is. */
+export const turnOnHere = () => flows.get("");

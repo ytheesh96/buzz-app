@@ -35,7 +35,7 @@ const BUSY_LABELS: Partial<Record<LocalBuzzHostPhase, string>> = {
   downloading: "Downloading…",
   verifying: "Verifying the download…",
   installing: "Installing…",
-  starting: "Starting the background service…",
+  starting: "Starting…",
   adopting: "Connecting…",
   restarting: "Restarting…",
   stopping: "Stopping…",
@@ -70,12 +70,10 @@ function hostSubtitle(snapshot: LocalBuzzHostSnapshot): string {
       "Set up outside Buzz, so Buzz doesn't start or stop it.",
     ].join(" · ");
   if (!snapshot.enabled)
-    return "Run your agents here in the background, so they keep running after Buzz closes.";
+    return "Off. Turn it on to keep your agents answering after Buzz closes.";
   if (!status) return BUSY_LABELS.checking ?? "";
   if (!status.running) return "Stopped";
-  return ["Running", status.version && `v${status.version}`]
-    .filter(Boolean)
-    .join(" · ");
+  return "Running. Keeps your agents answering.";
 }
 
 /** Whether other devices can connect, in plain words. The private link (Iroh)
@@ -114,13 +112,13 @@ export function HostingConfirmDialog({
     <AlertDialog
       title={
         on
-          ? "Run agents on this computer?"
-          : "Stop running agents on this computer?"
+          ? "Turn on the background program?"
+          : "Turn off the background program?"
       }
       description={
         on
-          ? "Buzz downloads a service (about 65 MB) and runs it in the background, so agents here keep running after Buzz closes. When it's ready, choose This computer in Run on when you create an agent."
-          : "Agents on this computer stop, including any reply in progress, until you turn this on again. Their settings are kept."
+          ? "Buzz downloads it (about 65 MB) and keeps it running, so agents here keep answering after Buzz closes."
+          : "Agents on this computer stop, including any reply in progress, until you turn it on again. Chats, memory and settings are kept."
       }
       onClose={onCancel}
       actions={
@@ -351,7 +349,7 @@ export function LocalBuzzHostSection({
             icon={
               compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
             }
-            title="Run agents on this computer"
+            title="Background program"
             subtitle={hostSubtitle(snapshot)}
             trailing={
               running ? (
@@ -362,19 +360,32 @@ export function LocalBuzzHostSection({
             }
           />
         ) : (
-          <SwitchPreferenceRow
+          <PreferenceRow
             icon={
               compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
             }
-            label="Run agents on this computer"
-            description={hostSubtitle(snapshot)}
-            checked={enabled}
-            disabled={busy || unsupported}
-            onCheckedChange={(next) => {
-              if (next ? !status || status.installKind === "none" : running)
-                setAsking(next ? "on" : "off");
-              else void controller.setEnabled(next);
-            }}
+            title="Background program"
+            subtitle={hostSubtitle(snapshot)}
+            trailing={
+              unsupported ? undefined : (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  aria-label={`Turn ${enabled ? "off" : "on"} the background program`}
+                  onClick={() => {
+                    if (
+                      enabled
+                        ? running
+                        : !status || status.installKind === "none"
+                    )
+                      setAsking(enabled ? "off" : "on");
+                    else void controller.setEnabled(!enabled);
+                  }}
+                >
+                  {enabled ? (running ? "Turn off…" : "Turn off") : "Turn on"}
+                </Button>
+              )
+            }
           />
         )}
         <SettingsGroupExpand
@@ -390,7 +401,7 @@ export function LocalBuzzHostSection({
                       <ArrowsClockwiseIcon size={20} aria-hidden="true" />
                     )
                   }
-                  title="Restart service"
+                  title="Restart"
                   subtitle="Agents stop for a moment."
                   trailing={
                     <Button

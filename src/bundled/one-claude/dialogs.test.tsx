@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Agents } from "../../features/agents/service";
+import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
+import { ClaudePage } from "./ClaudePage";
+import { APP_CLAUDE_TYPE } from "./plugin-switch";
+import { TurnOffDialog } from "./TurnOffDialog";
+import { TurnOnDialog } from "./TurnOnDialog";
+import { addMachine, computer, fresh, KEY, signedIn } from "./testing";
+import { createTurnOn } from "./turn-on";
+
+beforeEach(() => {
+  localStorage.clear();
+  resetRemoteMachinesCache();
+});
+afterEach(cleanup);
+
+const agent = (letter: string, name: string, running = true) => ({
+  pubkey: letter.repeat(64),
+  name,
+  running,
+});
+
+/** Claude agents Buzz runs itself. */
+function appAgents(...names: string[]) {
+  const list = names.map((name, index) => ({
+    key: name,
+    pubkey: `${index}`.repeat(64),
+    name,
+    type: APP_CLAUDE_TYPE,
+  }));
+  const snapshot = { status: "ready", agents: list, running: list };
+  return {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as Agents;
+}
+
+it("names who stops and who goes on, then turns off both halves", async () => {
+  const user = userEvent.setup();
+  addMachine("Studio desktop");
+  addMachine("Attic", { claude: 0 });
+  let on = true;
+  const pc = computer({
+    plugin: true,
+    answer: (method, _params, machine) => {
+      if (method === "claude.set") {
+        on = false;
+        return { on: false, stopped: [], failed: [] };
+      }
+      return machine === "Studio desktop"
+        ? fresh({ on: true, agents: [agent("d", "Atlas")] })
+        : fresh({
+            on,
+            agents: [agent("a", "Scout"), agent("b", "Idle", false)],
+          });
+    },
+  });
+  const onClose = vi.fn();
+  render(
+    <TurnOffDialog
+      state={pc.state}
+      agents={appAgents("Quill")}
+      session={undefined}
+      onClose={onClose}
+    />,
+  );
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Turn off Claude on this computer?",
+  });
+  const inside = within(dialog);
+  expect(await inside.findByText("On Studio desktop")).toBeVisible();
+  expect(inside.getByText("Agents on Attic")).toBeVisible();
+  const text = dialog.textContent ?? "";
+  expect(text.indexOf("Scout")).toBeGreaterThan(text.indexOf("Stops"));
+  expect(text.indexOf("Quill")).toBeLessThan(text.indexOf("Keeps"));
+  expect(text.indexOf("Atlas")).toBeGreaterThan(text.indexOf("Keeps"));
+  // It wasn't answering, so nothing about it stops.
+  expect(inside.queryByText("Idle")).toBeNull();
+
+  await user.click(inside.getByRole("button", { name: "Turn off" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(pc.made).toContainEqual([
+    "claude.set",
+    { enabled: false },
+    "This computer",
+  ]);
+  expect(pc.state.plugin.enabled()).toBe(false);
+});
+
+it("says which agent kept running", async () => {
+  const user = userEvent.setup();
+  const pc = computer({
+    answer: (method) =>
+      method === "claude.set"
+        ? { on: false, stopped: [], failed: [{ name: "Scout" }] }
+        : fresh({ on: true, agents: [agent("a", "Scout")] }),
+  });
+  const onClose = vi.fn();
+  render(
+    <TurnOffDialog
+      state={pc.state}
+      agents={undefined}
+      session={undefined}
+      onClose={onClose}
+    />,
+  );
+  await screen.findByText("Scout");
+  await user.click(screen.getByRole("button", { name: "Turn off" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't stop Scout. Try again.",
+  );
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("signs another machine in there or with a key, with nothing dead to press", async () => {
+  const user = userEvent.setup();
+  const mini = addMachine("Mac mini");
+  let status = fresh({ on: true, claude: { installed: true } });
+  const pc = computer({
+    program: false,
+    answer: (method) => {
+      if (method === "claude.key.set")
+        status = { ...status, signIn: signedIn("api-key") };
+      return status;
+    },
+  });
+  const flow = createTurnOn(mini.id, {
+    state: pc.state,
+    wait: () => Promise.resolve(),
+  });
+  flow.open("sign-in");
+  await flow.turnOn();
+  render(
+    <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Sign in to Claude on Mac mini" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: /Claude subscription/ }),
+  ).toBeNull();
+  expect(screen.getByText(/Sign in on Mac mini itself/)).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: /API key/ }));
+  const field = screen.getByLabelText("Anthropic API key");
+  await user.type(field, KEY);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("API key")).toBeVisible();
+  expect(document.body.innerHTML).not.toContain(KEY);
+});
+
+it("offers to turn Claude on for the computer while it answers only with Buzz open", async () => {
+  const pc = computer({
+    program: false,
+    plugin: true,
+    answer: () => fresh(),
+  });
+  render(
+    <ClaudePage
+      state={pc.state}
+      agents={appAgents("Quill")}
+      session={undefined}
+      openMachines={() => {}}
+    />,
+  );
+  expect(
+    await screen.findByText("Answers only while Buzz is open."),
+  ).toBeVisible();
+  expect(screen.getByRole("switch", { name: "Claude" })).toBeChecked();
+  expect(screen.getByText("On · 1 agent")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Turn on" })).toBeEnabled();
+});
+
+it("shows how each machine is signed in, and what an old one needs", async () => {
+  addMachine("Studio desktop");
+  addMachine("Mac mini");
+  addMachine("Attic", { claude: 0 });
+  const pc = computer({
+    answer: (_method, _params, machine) =>
+      machine === "Mac mini"
+        ? fresh({ on: true })
+        : fresh({
+            on: true,
+            signIn: signedIn(),
+            agents: [agent("a", "Scout"), agent("b", "Mailroom")],
+          }),
+  });
+  render(
+    <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
+  );
+  expect(await screen.findByText("Signed in · 2 agents")).toBeVisible();
+  expect(screen.getByText("On · 2 agents")).toBeVisible();
+  expect(screen.getByText("Claude subscription")).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Sign in: Mac mini" }),
+  ).toBeEnabled();
+  expect(
+    screen.getByText("Update this machine to set up Claude there."),
+  ).toBeVisible();
+});

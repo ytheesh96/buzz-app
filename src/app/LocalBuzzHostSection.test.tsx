@@ -127,33 +127,47 @@ it("is off by default, shows download progress when turned on, then the running 
   });
 
   render(<LocalBuzzHostSection controller={controller} />);
-  const host = screen.getByRole("switch", {
-    name: "Run agents on this computer",
+  const turnOn = screen.getByRole("button", {
+    name: "Turn on the background program",
   });
-  expect(host).not.toBeChecked();
   await waitFor(() => expect(status).toHaveBeenCalled());
   expect(up).not.toHaveBeenCalled();
   expect(
-    screen.getByText(/so they keep running after Buzz closes/),
+    screen.getByText(/keep your agents answering after Buzz closes/),
   ).toBeInTheDocument();
   expect(screen.queryByText("Reachable from your other devices")).toBeNull();
 
-  await user.click(host);
+  await user.click(turnOn);
   // Installing a background service asks first.
   expect(up).not.toHaveBeenCalled();
   await user.click(
     within(
-      screen.getByRole("alertdialog", { name: "Run agents on this computer?" }),
+      screen.getByRole("alertdialog", {
+        name: "Turn on the background program?",
+      }),
     ).getByRole("button", { name: "Turn on" }),
   );
   expect(
     await screen.findByText("Downloading · 50% (25.0 MB of 50.0 MB)"),
   ).toBeInTheDocument();
-  expect(host).toBeChecked();
-  expect(host).toHaveAttribute("aria-disabled", "true");
+  const turnOff = screen.getByRole("button", {
+    name: "Turn off the background program",
+  });
+  expect(turnOff).toBeDisabled();
 
   finishUp();
-  expect(await screen.findByText("Running · v0.1.0")).toBeInTheDocument();
+  expect(
+    await screen.findByText("Running. Keeps your agents answering."),
+  ).toBeInTheDocument();
+  // Turning it off stops every agent here, so it asks too.
+  await user.click(turnOff);
+  await user.click(
+    within(
+      screen.getByRole("alertdialog", {
+        name: "Turn off the background program?",
+      }),
+    ).getByRole("button", { name: "Cancel" }),
+  );
   expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
   expect(screen.getByText(/Over a private link/)).toBeInTheDocument();
   expect(screen.getByText("Install from local folder")).toBeInTheDocument();
@@ -204,7 +218,7 @@ it("shows a deploy.sh install read-only, reachable, with its source commit", asy
   expect(screen.getByText("Ready")).toBeInTheDocument();
   // A running deploy.sh host shows its state, not this profile's switch.
   expect(
-    screen.queryByRole("switch", { name: "Run agents on this computer" }),
+    screen.queryByRole("button", { name: /the background program/ }),
   ).toBeNull();
   expect(screen.getByText("Running")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();

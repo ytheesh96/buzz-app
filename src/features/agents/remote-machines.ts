@@ -50,6 +50,9 @@ export type RemoteMachineCapabilities = Readonly<{
    * (`gateway.pair.start` with `person`, confirmed by their signature) and
    * lists those offers (`gateway.pair.list`). Older hosts omit it. */
   gatewayPersonPairing?: boolean;
+  /** The version of buzz-host's `claude.*` methods, which set up the
+   * machine's Claude for its owner. Older hosts omit it and don't have them. */
+  claude?: number;
 }>;
 
 export type RemoteMachine = Readonly<{
@@ -317,6 +320,7 @@ function normalizeCapabilities(
     typeof item.gatewayPersonPairing === "boolean"
       ? item.gatewayPersonPairing
       : undefined;
+  const claude = typeof item.claude === "number" ? item.claude : undefined;
   if (
     desktop === undefined &&
     docker === undefined &&
@@ -324,7 +328,8 @@ function normalizeCapabilities(
     fsWrite === undefined &&
     gatewayDevices === undefined &&
     gatewayPairing === undefined &&
-    gatewayPersonPairing === undefined
+    gatewayPersonPairing === undefined &&
+    claude === undefined
   )
     return undefined;
   return Object.freeze({
@@ -335,6 +340,7 @@ function normalizeCapabilities(
     ...(gatewayDevices !== undefined ? { gatewayDevices } : {}),
     ...(gatewayPairing !== undefined ? { gatewayPairing } : {}),
     ...(gatewayPersonPairing !== undefined ? { gatewayPersonPairing } : {}),
+    ...(claude !== undefined ? { claude } : {}),
   });
 }
 
