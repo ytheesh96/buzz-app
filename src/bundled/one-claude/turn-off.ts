@@ -24,8 +24,13 @@ export function claudeAgentsHere(
   for (const agent of here.status?.agents ?? [])
     if (agent.running || !running)
       list.set(agent.pubkey, { pubkey: agent.pubkey, name: agent.name });
+  // The list also has the ones on the person's other devices.
   for (const agent of (running ? agents?.running : agents?.agents) ?? [])
-    if (agent.type === APP_CLAUDE_TYPE && !list.has(agent.pubkey))
+    if (
+      agent.type === APP_CLAUDE_TYPE &&
+      agent.place === "here" &&
+      !list.has(agent.pubkey)
+    )
       list.set(agent.pubkey, { pubkey: agent.pubkey, name: agent.name });
   return [...list.values()];
 }

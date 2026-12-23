@@ -38,8 +38,19 @@ function appAgents(...names: string[]) {
     pubkey: `${index}`.repeat(64),
     name,
     type: `${claudeManifest.id}/${TYPE_ID}`,
+    place: "here",
   }));
-  const snapshot = { status: "ready", agents: list, running: list };
+  const elsewhere = {
+    ...list[0],
+    pubkey: "9".repeat(64),
+    name: "On my laptop",
+    place: "elsewhere",
+  };
+  const snapshot = {
+    status: "ready",
+    agents: [...list, elsewhere],
+    running: list,
+  };
   return {
     snapshot: () => snapshot,
     subscribe: () => () => {},
