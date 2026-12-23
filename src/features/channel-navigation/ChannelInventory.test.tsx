@@ -3250,6 +3250,33 @@ it("keeps owned and unfiled shared Solo chats out of Team without removing acces
   expect(h.navigator.open).not.toHaveBeenCalled();
 });
 
+it("draws only the Solo chats its card shows, plus the open one", async () => {
+  const chats = Array.from({ length: 30 }, (_, index) => ({
+    id: `chat-${index}`,
+    name: `Chat ${String(index).padStart(2, "0")}`,
+    channelType: "solo" as const,
+    private: true as const,
+    creator: "a".repeat(64),
+  }));
+  const h = fixture(undefined, "ready", chats);
+  const view = render(h.view("chat-0"));
+  await screen.findByRole("button", { name: "Chat 00" });
+  const card = document.querySelector('[data-sidebar-section="solo"]');
+  const row = (id: string) =>
+    card
+      ?.querySelector(`[data-channel-id="${id}"]`)
+      ?.closest("[data-card-row]");
+  // Every chat keeps its place, so shortcuts and unread jumps still find it.
+  expect(card?.querySelectorAll("[data-channel-id]")).toHaveLength(30);
+  expect(card?.querySelectorAll("[data-card-stub]").length).toBeGreaterThan(20);
+  expect(row("chat-29")).toHaveAttribute("data-card-stub");
+  view.rerender(h.view("chat-29"));
+  await waitFor(() =>
+    expect(row("chat-29")).not.toHaveAttribute("data-card-stub"),
+  );
+  expect(screen.getByRole("button", { name: "Chat 29" })).toBeInTheDocument();
+});
+
 it("moves a saved group from its menu, rolls back a failed save, and retries it", async () => {
   const data: SidebarPreferences = {
     sections: [

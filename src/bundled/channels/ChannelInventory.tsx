@@ -556,7 +556,7 @@ function WindowedSectionRows<T extends SectionChannel>({
   renderRow: (row: T) => ReactElement;
 }) {
   const windowLimit = useSidebarCardWindow();
-  const mayWindow = sectionKey !== "solo" && rows.length > DEFAULT_SIZE + 1;
+  const mayWindow = rows.length > DEFAULT_SIZE + 1;
   const fullPrefix = windowLimit === undefined ? rows.length : windowLimit + 1;
   // Keep displayed orders in state and slice with the current fullPrefix and
   // drafts.length during render: shrinking back from ALL/expanded re-stubs
