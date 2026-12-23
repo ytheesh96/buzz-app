@@ -16,6 +16,7 @@ import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { AgentRows } from "./AgentRows";
+import { useReviewsWith } from "./agent-lists";
 import {
   type ClaudeHere,
   type ClaudeSnapshot,
@@ -32,6 +33,7 @@ import {
   signInLabel,
 } from "./claude-status";
 import { NotStarted } from "./NotStarted";
+import { CLAUDE_PLUGIN } from "./plugin-switch";
 import { type NamedAgent, claudeAgentsHere } from "./turn-off";
 import { RUNNING_STEPS, turnOnHere, turnOnWindow } from "./turn-on";
 import { UpdateMachineRow } from "./UpdateMachine";
@@ -101,6 +103,11 @@ function ThisComputer({
   const on = here.state === "on";
   const checked = on || here.state === "app";
   const list = agents.map(({ name }) => name);
+  // Turned off, but these didn't stop.
+  const left = checked ? [] : (status?.agents ?? []).filter((a) => a.running);
+  const waiting = agents
+    .filter(({ pubkey }) => !left.some((agent) => agent.pubkey === pubkey))
+    .map(({ name }) => name);
   return (
     <>
       <SwitchPreferenceRow
@@ -108,17 +115,32 @@ function ThisComputer({
         description={
           checked
             ? `On · ${agentCount(on && status ? status.agents.length : list.length)}`
-            : list.length
-              ? `${agentCount(list.length)} ${list.length === 1 ? "is" : "are"} waiting: ${names(list)}.`
+            : waiting.length
+              ? `${agentCount(waiting.length)} ${waiting.length === 1 ? "is" : "are"} waiting: ${names(waiting)}.`
               : "Off"
         }
         checked={checked}
         disabled={Boolean(turning) && !checked}
         onCheckedChange={(next) => {
-          if (next) turnOnWindow.open();
+          if (next) turnOnWindow.open(undefined, { named: true });
           else openTurnOff();
         }}
       />
+      {left.length > 0 && (
+        <PreferenceRow
+          title={`${names(left.map(({ name }) => name))} didn't stop`}
+          subtitle={
+            left.length === 1
+              ? "It still answers with Claude."
+              : "They still answer with Claude."
+          }
+          trailing={
+            <Button size="sm" onClick={openTurnOff}>
+              Turn off…
+            </Button>
+          }
+        />
+      )}
       {here.state === "app" && !turning && (
         <PreferenceRow
           title="Answers only while Buzz is open."
@@ -256,6 +278,7 @@ export function ClaudePage({
   session,
   openMachines,
   credentials,
+  keyAsked = false,
   onShown,
   state = claudeState(),
 }: {
@@ -264,6 +287,8 @@ export function ClaudePage({
   openMachines?: (() => void) | undefined;
   /** What the original plugin keeps itself: the key of agents Buzz runs. */
   credentials?: ((embedded: boolean) => ReactNode) | undefined;
+  /** Opened to add or change that key, whoever uses it. */
+  keyAsked?: boolean | undefined;
   /** Told while this is on screen (`index.tsx`). */
   onShown?: (() => () => void) | undefined;
   state?: ClaudeState;
@@ -281,6 +306,11 @@ export function ClaudePage({
   // Buzz can't run anything in the background here, so the original page is
   // all there is for this computer.
   const alone = here.state === "unavailable";
+  const reviews = useReviewsWith(CLAUDE_PLUGIN);
+  // Beside a sign-in for agents that are always on it looks like the same key.
+  const [asked, setAsked] = useState(keyAsked);
+  if (keyAsked && !asked) setAsked(true);
+  const usesKey = whileOpen.length > 0 || reviews || asked;
   return (
     <section>
       {alone && credentials ? (
@@ -305,7 +335,7 @@ export function ClaudePage({
             </SettingsGroup>
           </div>
         )}
-        {!alone && credentials?.(true)}
+        {!alone && usesKey && credentials?.(true)}
         <div>
           <InlineHeader title="Other machines" />
           <SettingsGroup>

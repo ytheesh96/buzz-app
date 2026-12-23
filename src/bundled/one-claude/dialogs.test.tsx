@@ -13,6 +13,7 @@ import type { Agents } from "../../features/agents/service";
 import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
 import claudeManifest from "../claude-code/manifest.json";
 import { TYPE_ID } from "../claude-code/run";
+import { provideReviews } from "./agent-lists";
 import { ClaudePage } from "./ClaudePage";
 import { TurnOffDialog } from "./TurnOffDialog";
 import { TurnOnDialog } from "./TurnOnDialog";
@@ -317,4 +318,77 @@ it('never takes "can\'t tell" for no', async () => {
     expect(screen.getAllByText("On · No agents yet")).toHaveLength(2),
   );
   expect(screen.queryByText("Not signed in")).toBeNull();
+});
+
+it("shows the key of agents Buzz runs only where something uses it", async () => {
+  const pc = computer({
+    plugin: true,
+    answer: () => fresh({ on: true, signIn: signedIn("api-key") }),
+  });
+  const page = (names: string[], asked = false) => (
+    <ClaudePage
+      state={pc.state}
+      agents={appAgents(...names)}
+      session={undefined}
+      credentials={() => <p>Key while Buzz is open</p>}
+      keyAsked={asked}
+    />
+  );
+  const { rerender } = render(page([]));
+  expect(await screen.findByText("API key")).toBeVisible();
+  expect(screen.queryByText("Key while Buzz is open")).toBeNull();
+  rerender(page(["Quill"]));
+  expect(screen.getByText("Key while Buzz is open")).toBeVisible();
+  rerender(page([]));
+  expect(screen.queryByText("Key while Buzz is open")).toBeNull();
+
+  // A security review asks Claude with that key.
+  const model = { runtime: claudeManifest.id, id: "default" };
+  const saved = { defaults: { provider: "p", policy: { model } }, agents: [] };
+  const stop = provideReviews({ snapshot: async () => saved } as never);
+  expect(await screen.findByText("Key while Buzz is open")).toBeVisible();
+  stop();
+  await waitFor(() =>
+    expect(screen.queryByText("Key while Buzz is open")).toBeNull(),
+  );
+  // Somebody was sent here to add one.
+  rerender(page([], true));
+  expect(screen.getByText("Key while Buzz is open")).toBeVisible();
+});
+
+it("names who starts along with Claude, and who didn't stop", async () => {
+  const user = userEvent.setup();
+  let on = false;
+  const pc = computer({
+    answer: (method) => {
+      if (method === "claude.set") on = true;
+      return fresh({
+        on,
+        claude: { installed: true },
+        signIn: signedIn(),
+        agents: [agent("a", "Scout", on), agent("b", "Mailroom")],
+      });
+    },
+  });
+  render(
+    <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
+  );
+  expect(await screen.findByText("Mailroom didn't stop")).toBeVisible();
+  expect(screen.getByText("1 agent is waiting: Scout.")).toBeVisible();
+  cleanup();
+
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait: () => Promise.resolve(),
+  });
+  flow.open();
+  render(
+    <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
+  );
+  expect(screen.getByText("Also starts: Scout")).toBeVisible();
+  // It is installed: nothing to download.
+  expect(screen.queryByText(/330 MB/)).toBeNull();
+  expect(on).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(on).toBe(true));
 });

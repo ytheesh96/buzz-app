@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
 import type { RemoteMachine } from "../../features/agents/remote-machines";
+import { agentLists } from "./agent-lists";
 import { type ClaudeState, claudeState, saved } from "./claude-state";
 import {
   type ClaudeInstall,
@@ -14,6 +15,7 @@ import {
   parseInstall,
   signInAddress,
 } from "./claude-status";
+import { APP_CLAUDE_TYPE } from "./plugin-switch";
 
 export type TurnOnStep =
   | "ask"
@@ -36,6 +38,8 @@ export type TurnOnSnapshot = Readonly<{
   /** The background program: this computer's only. */
   program: Readonly<{ ready: boolean; percent?: number; phase?: string }>;
   install?: ClaudeInstall;
+  /** Agents that were off and start with Claude, by name. */
+  starts?: readonly string[];
   /** What went wrong, in plain words, for the failed steps. */
   error?: string;
   /** Claude's sign-in at the last reading. */
@@ -55,6 +59,7 @@ export type TurnOnGoal = "turn-on" | "sign-in";
 
 export type TurnOnDeps = Readonly<{
   state?: ClaudeState;
+  agents?: typeof agentLists;
   openUrl?: (url: string) => Promise<unknown>;
   wait?: (ms: number) => Promise<void>;
 }>;
@@ -78,6 +83,41 @@ export const SWITCH_TIMEOUT_MS = 60_000;
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+/** The background program forgets an install or sign-in when it restarts. */
+const FORGOTTEN = "The background program restarted meanwhile. Try again.";
+
+/** Why a sign-in failed, in Buzz's words. Claude's own can quote an address or
+ * be cut short, so what isn't known here gets the window's plain sentence. */
+const SIGN_IN_FAILURES: readonly [RegExp, string][] = [
+  [/restarted meanwhile/i, FORGOTTEN],
+  [
+    /isn't installed/i,
+    "Claude isn't installed here any more. Turn it on again.",
+  ],
+  [
+    /didn't give an address|can't start claude's sign-in/i,
+    "Claude's sign-in didn't start. Try again.",
+  ],
+  [/isn't signed in/i, "Claude finished, but isn't signed in yet. Try again."],
+  [
+    /not accepted|wasn't accepted|invalid.*(code|grant|request)|\bcode\b.*(invalid|expired)|status code 40[013]/i,
+    "Claude didn't accept that sign-in. Start again in a new page.",
+  ],
+  [
+    /fetch failed|network|ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|timed? ?out/i,
+    "Claude couldn't be reached. Check your internet connection, then try again.",
+  ],
+  [
+    /isn't connected|nothing answered|connection.*closed/i,
+    "The background program doesn't answer. Try again.",
+  ],
+];
+const signInFailure = (text = ""): { error: string } => ({
+  error:
+    SIGN_IN_FAILURES.find(([known]) => known.test(text))?.[1] ??
+    "Claude couldn't sign in. Try again.",
+});
+
 /** The background program's download, as a whole percent. */
 const programPercent = ({ download }: LocalBuzzHostSnapshot) =>
   download?.totalBytes
@@ -94,6 +134,7 @@ export function createTurnOn(
   machineId: string | undefined,
   {
     state = claudeState(),
+    agents = agentLists,
     openUrl = (url) => invoke("plugin:opener|open_url", { url }),
     wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   }: TurnOnDeps = {},
@@ -125,6 +166,30 @@ export function createTurnOn(
     const { error: _error, starting: _starting, ...rest } = snapshot;
     snapshot = Object.freeze({ ...rest, step, busy: false, ...change });
     for (const listener of [...listeners]) listener();
+  };
+
+  /** Who starts along with Claude: its agents on that machine, and here the
+   * ones Buzz runs itself or a stopped background program has. */
+  const starts = (): readonly string[] => {
+    const { here, others } = state.snapshot();
+    const claude = machineId
+      ? others.find((other) => other.machine.id === machineId)?.claude
+      : here;
+    const status = claude?.status;
+    const found = new Map<string, string>();
+    if (status && !status.on)
+      for (const agent of status.agents)
+        if (!agent.running) found.set(agent.pubkey, agent.name);
+    if (!machineId) {
+      const local = host.snapshot().status;
+      if (local && !local.running)
+        for (const agent of local.agents) found.set(agent.pubkey, agent.name);
+      if (plugin.enabled() === false)
+        for (const agent of agents()?.agents ?? [])
+          if (agent.type === APP_CLAUDE_TYPE && agent.place === "here")
+            found.set(agent.pubkey, agent.name);
+    }
+    return [...found.values()];
   };
 
   const machine = (): RemoteMachine | undefined =>
@@ -209,7 +274,9 @@ export function createTurnOn(
     const stop = host.subscribe(show);
     show();
     try {
-      startedProgram ||= !host.snapshot().enabled;
+      const { enabled, status } = host.snapshot();
+      // One that ran already keeps running, and its agents with it.
+      startedProgram ||= !enabled && !status?.running;
       await host.setEnabled(true);
     } finally {
       stop();
@@ -251,21 +318,25 @@ export function createTurnOn(
         if (!claude?.status) throw new Error("This machine doesn't answer.");
         if (claude.status.installed) set({ install: { state: "done" } });
         else {
-          let install = parseInstall(await call("claude.install.start"));
+          // Buzz was reloaded, or another device started it: follow that one.
+          let install = ["downloading", "installing"].includes(
+            claude.status.install.state,
+          )
+            ? claude.status.install
+            : parseInstall(await call("claude.install.start"));
           alive();
           set({ install });
           while (!["done", "failed", "cancelled"].includes(install.state))
             await follow(alive, (progress) => {
               const next = parseInstall(progress.install);
+              if (next.state === "idle") throw new Error(FORGOTTEN);
               // Where a failed download stopped is worth keeping.
               install =
                 next.percent === undefined && install.percent !== undefined
                   ? { ...next, percent: install.percent }
                   : next;
               set({ install });
-              return !["idle", "downloading", "installing"].includes(
-                install.state,
-              );
+              return !["downloading", "installing"].includes(install.state);
             });
           if (install.state !== "done")
             return go("download-failed", {
@@ -318,7 +389,34 @@ export function createTurnOn(
   };
 
   const failedSignIn = (error: unknown) =>
-    go("sign-in-failed", { error: messageOf(error) });
+    go("sign-in-failed", signInFailure(messageOf(error)));
+
+  /** Stops what is under way and puts back what this run started. */
+  const cancel = async () => {
+    const { step, install } = snapshot;
+    run++;
+    if (step === "waiting" || step === "opening") {
+      go("sign-in");
+      await call("claude.signin.cancel").catch(() => undefined);
+      return;
+    }
+    go("ask");
+    if (install && ["downloading", "installing"].includes(install.state))
+      await call("claude.install.cancel").catch(() => undefined);
+    // It is on its way there, so taking it back follows it.
+    const undo = turningOn;
+    turningOn = undefined;
+    if (undo) {
+      await call("claude.set", { enabled: false }, SWITCH_TIMEOUT_MS).catch(
+        () => undefined,
+      );
+      if (!machineId && !undo.plugin) await plugin.set(false);
+    }
+    if (startedProgram) {
+      startedProgram = false;
+      await host.setEnabled(false);
+    }
+  };
 
   return {
     machineId,
@@ -331,8 +429,9 @@ export function createTurnOn(
     },
     goal: () => goal,
     /** From a button: asks first when something would be installed or
-     * started, and picks up a run that is still going. */
-    open(next: TurnOnGoal = "turn-on") {
+     * started, and picks up a run that is still going. `named`: the agents
+     * that start are named beside the button already. */
+    open(next: TurnOnGoal = "turn-on", named = false) {
       if (RUNNING_STEPS.has(snapshot.step)) return;
       goal = next;
       startedProgram = false;
@@ -345,36 +444,18 @@ export function createTurnOn(
       const known = status ? { status } : {};
       if (claude?.state === "old") return go("old");
       if (next === "sign-in" && status?.installed) return go("sign-in", known);
-      if (status?.installed) return void turnOn();
-      go("ask", known);
+      const also = starts();
+      if (status?.installed && (named || !also.length)) return void turnOn();
+      go("ask", { ...known, starts: also });
     },
     turnOn,
-    /** Stops what is under way and puts back what this run started. */
-    async cancel() {
-      const { step, install } = snapshot;
-      run++;
-      if (step === "waiting" || step === "opening") {
-        go("sign-in");
-        await call("claude.signin.cancel").catch(() => undefined);
-        return;
-      }
-      go("ask");
-      if (install && ["downloading", "installing"].includes(install.state))
-        await call("claude.install.cancel").catch(() => undefined);
-      // It is on its way there, so taking it back follows it.
-      const undo = turningOn;
-      turningOn = undefined;
-      if (undo) {
-        await call("claude.set", { enabled: false }, SWITCH_TIMEOUT_MS).catch(
-          () => undefined,
-        );
-        if (!machineId && !undo.plugin) await plugin.set(false);
-      }
-      if (startedProgram) {
-        startedProgram = false;
-        await host.setEnabled(false);
-      }
+    /** Closing the window: goes on by itself, unless it had already failed.
+     * Then nothing it started for this stays behind. */
+    async close() {
+      if (["program-failed", "download-failed"].includes(snapshot.step))
+        await cancel();
     },
+    cancel,
     subscription: () =>
       attempt(async (alive) => {
         const { status } = snapshot;
@@ -391,6 +472,7 @@ export function createTurnOn(
         while (!over())
           await follow(alive, (progress) => {
             end = parseAttempt(progress.attempt);
+            if (end.state === "idle") throw new Error(FORGOTTEN);
             if (!opened && signInAddress(progress.attempt)) {
               opened = true;
               void openPage(progress.attempt).catch(() => undefined);
@@ -401,7 +483,7 @@ export function createTurnOn(
         if (end.state === "cancelled") return go("sign-in");
         go(
           "sign-in-failed",
-          end.state === "failed" && end.error ? { error: end.error } : {},
+          end.state === "failed" ? signInFailure(end.error) : {},
         );
       }, failedSignIn),
     /** Opens the waiting page again; its address is asked for, not kept. */
@@ -479,12 +561,16 @@ export const turnOnWindow = {
   },
   open(
     machineId?: string,
-    { goal, onReady }: { goal?: TurnOnGoal; onReady?: () => void } = {},
+    {
+      goal,
+      named,
+      onReady,
+    }: { goal?: TurnOnGoal; named?: boolean; onReady?: () => void } = {},
   ) {
     const key = machineId ?? "";
     const flow = flows.get(key) ?? createTurnOn(machineId);
     flows.set(key, flow);
-    flow.open(goal);
+    flow.open(goal, named);
     show({ flow, ...(onReady ? { onReady } : {}) });
   },
   close: () => show(undefined),

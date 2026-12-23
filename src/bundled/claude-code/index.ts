@@ -156,6 +156,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           };
         }
         return createElement(ClaudeSettingsPage, {
+          asked: connection?.open === true,
           credentials: (embedded) =>
             createElement(Settings, { setup, active, connection, embedded }),
         });

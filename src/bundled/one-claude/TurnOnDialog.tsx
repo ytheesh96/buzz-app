@@ -2,6 +2,7 @@
 // and what went wrong. `turn-on.ts` does the work; this only shows it.
 import {
   type ReactNode,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import {
   ClaudeLogoIcon,
   CpuIcon,
   LockIcon,
+  RobotIcon,
   UserIcon,
   WarningCircleIcon,
 } from "../../shared/design-system/icons";
@@ -28,7 +30,12 @@ import {
   saved,
   useClaude,
 } from "./claude-state";
-import { insteadOfSubscription, sentence, signInLabel } from "./claude-status";
+import {
+  insteadOfSubscription,
+  names,
+  sentence,
+  signInLabel,
+} from "./claude-status";
 import { NotStarted } from "./NotStarted";
 import type { TurnOnSnapshot, TurnOnWindow } from "./turn-on";
 import { UpdateMachineRows } from "./UpdateMachine";
@@ -87,7 +94,7 @@ function claudeLine({
 
 export function TurnOnDialog({
   window: { flow, onReady },
-  onClose,
+  onClose: hide,
   onCreateAgent,
   state = claudeState(),
 }: {
@@ -121,6 +128,11 @@ export function TurnOnDialog({
     : claude.others.find(({ machine }) => machine.id === machineId)?.claude;
   const seen = live?.state;
 
+  const onClose = useCallback(() => {
+    hide();
+    void flow.close();
+  }, [hide, flow]);
+
   // Updated: go on from where it was held up.
   const { step } = now;
   useEffect(() => {
@@ -139,7 +151,7 @@ export function TurnOnDialog({
   }, [step, onReady, onClose]);
 
   const cancel = () => {
-    onClose();
+    hide();
     void flow.cancel();
   };
   const frame = (
@@ -165,23 +177,33 @@ export function TurnOnDialog({
   );
 
   switch (step) {
-    case "ask":
+    case "ask": {
+      const downloads = !now.status?.installed;
       return frame(
         `Turn on Claude on ${place}?`,
         `Your agents keep answering after you close Buzz, as long as ${place} is on.`,
         <SettingsGroup>
-          {here && (
+          {here && downloads && (
             <PreferenceRow
               icon={<CpuIcon size={20} aria-hidden="true" />}
               title="A small background program"
               subtitle="Keeps your agents running. About 65 MB. Turn it off any time in Settings → Claude."
             />
           )}
-          <PreferenceRow
-            icon={<ClaudeLogoIcon size={20} aria-hidden="true" />}
-            title="Claude, from Anthropic"
-            subtitle={`About 330 MB. Skipped if it's already ${here ? "here" : "there"}.`}
-          />
+          {downloads && (
+            <PreferenceRow
+              icon={<ClaudeLogoIcon size={20} aria-hidden="true" />}
+              title="Claude, from Anthropic"
+              subtitle={`About 330 MB. Skipped if it's already ${here ? "here" : "there"}.`}
+            />
+          )}
+          {now.starts?.length ? (
+            <PreferenceRow
+              icon={<RobotIcon size={20} aria-hidden="true" />}
+              title={`Also starts: ${names(now.starts)}`}
+              subtitle="One you stopped yourself stays off."
+            />
+          ) : null}
         </SettingsGroup>,
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -190,6 +212,7 @@ export function TurnOnDialog({
           </Button>
         </>,
       );
+    }
     case "working":
       return frame(
         "Turning on Claude",
