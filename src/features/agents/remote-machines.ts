@@ -1006,7 +1006,7 @@ export type DiscoveredMachineInput = Readonly<{
   signer?: string;
 }>;
 
-function canonicalWssUrl(url: string): string {
+export function canonicalWssUrl(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return "";
   try {
