@@ -38,6 +38,8 @@ const sizesKey = "sidebar:card-sizes";
 /** Conversations a card shows until its grip is dragged, and after full is
  * toggled off. */
 export const DEFAULT_SIZE = 7;
+/** The most rows a card draws in full just because its grip is pointed at. */
+const EARLY_ROWS = 100;
 /** The saved size of a card opened full. */
 const ALL = Number.MAX_SAFE_INTEGER;
 /** Where a community stood on the tour, kept once known: "earlier" (from the
@@ -239,6 +241,9 @@ export function SidebarCardResize({
     [owner],
   );
   const [count, setCount] = useState(0);
+  // Pointing at the grip draws every row ahead of a drag. In a long card that
+  // takes long enough to feel, so there only a real drag or key press does.
+  const drawEarly = windowLimit !== undefined && count <= EARLY_ROWS;
   // Rows the default would hide: none when they all fit, as icons can.
   const [trims, setTrims] = useState(0);
   useEffect(() => {
@@ -543,7 +548,7 @@ export function SidebarCardResize({
             tabIndex={0}
             onPointerEnter={() => {
               gripHovered.current = true;
-              if (windowLimit !== undefined) setExpandedForResize(true);
+              if (drawEarly) setExpandedForResize(true);
             }}
             onPointerLeave={() => {
               gripHovered.current = false;
@@ -552,7 +557,7 @@ export function SidebarCardResize({
             }}
             onFocus={() => {
               gripFocused.current = true;
-              if (windowLimit !== undefined) setExpandedForResize(true);
+              if (drawEarly) setExpandedForResize(true);
             }}
             onBlur={() => {
               gripFocused.current = false;
