@@ -8,11 +8,13 @@ import {
 } from "react";
 import type { Agents } from "../../features/agents/service";
 import { useAgentsSnapshot } from "../../features/agents/react";
+import type { RemoteMachine } from "../../features/agents/remote-machines";
 import type { RelaySession } from "../../features/relay/session";
 import { CaretRightIcon, CloudIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Header, InlineHeader } from "../../shared/design-system/ui/Header";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { Select } from "../../shared/design-system/ui/Select";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { AgentRows } from "./AgentRows";
@@ -21,9 +23,11 @@ import {
   type ClaudeSnapshot,
   type ClaudeState,
   claudeState,
+  saved,
   useClaude,
 } from "./claude-state";
 import { agentCount, names, signInLabel } from "./claude-status";
+import { setNewAgentModel, useNewAgentModel } from "./new-agent-model";
 import { type NamedAgent, claudeAgentsHere } from "./turn-off";
 import { turnOnHere, turnOnWindow } from "./turn-on";
 import { UpdateMachineRow } from "./UpdateMachine";
@@ -49,6 +53,58 @@ function useTurningOn() {
   return step === "working" || step === "waiting" || step === "opening"
     ? step
     : undefined;
+}
+
+type Model = Readonly<{ id: string; name?: string }>;
+
+/** What new Claude agents start on; its choices are this computer's Claude's. */
+function ModelRow({
+  machine,
+  state,
+}: {
+  machine: RemoteMachine;
+  state: ClaudeState;
+}) {
+  const chosen = useNewAgentModel();
+  const [models, setModels] = useState<readonly Model[]>([]);
+  const { id } = machine;
+  useEffect(() => {
+    let current = true;
+    const here = saved(id);
+    if (here)
+      state.calls.call(here, "models", { runtime: "claude" }, 60_000).then(
+        (answer) => {
+          const list = (answer as { models?: unknown } | null)?.models;
+          if (current && Array.isArray(list))
+            setModels(
+              list.filter(
+                (item): item is Model =>
+                  typeof item?.id === "string" && item.id !== "default",
+              ),
+            );
+        },
+        // Recommended stays, and is what an agent gets then.
+        () => {},
+      );
+    return () => {
+      current = false;
+    };
+  }, [id, state]);
+  const options = [
+    { value: "", label: "Recommended" },
+    ...models.map(({ id, name }) => ({ value: id, label: name || id })),
+  ];
+  if (!options.some(({ value }) => value === chosen))
+    options.push({ value: chosen, label: chosen });
+  return (
+    <Select
+      label="Model for new agents"
+      variant="preference"
+      value={chosen}
+      groups={[{ label: "", options }]}
+      onValueChange={setNewAgentModel}
+    />
+  );
 }
 
 function ThisComputer({
@@ -174,6 +230,7 @@ function ThisComputer({
             }
           />
         ))}
+      {on && here.machine && <ModelRow machine={here.machine} state={state} />}
     </>
   );
 }

@@ -53,23 +53,11 @@ import {
   applySettingsProposal,
   type AgentSettingsProposal,
 } from "../../features/agents/settings-proposal";
+import { PlugIcon, RobotIcon } from "../../shared/design-system/icons";
 import {
-  CloudIcon,
-  CpuIcon,
-  PlugIcon,
-  PlusIcon,
-  RobotIcon,
-} from "../../shared/design-system/icons";
-import {
-  activeMachineIdSnapshot,
-  formatPlatformLabel,
-  selectActiveMachine,
   SELF_HOSTED_TYPE_KEY,
   setAgentMachine,
-  useRemoteMachines,
-  useRemoteMachineStatuses,
 } from "../../features/agents/remote-machines";
-import { MachineEditorDialog } from "../machines/lazy";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -90,6 +78,7 @@ import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { Input } from "../../shared/design-system/ui/Input";
 import { useNamePrompt, useShake } from "./useNamePrompt";
 import { MigrationPreview } from "./AgentSettingsHost";
+import { startingPlace, useAgentPlace } from "../one-claude/agent-place";
 import { ProviderDialog } from "./ProviderDialog";
 import { RemoteAgentIntroduction } from "./RemoteAgentIntroduction";
 
@@ -353,26 +342,23 @@ export function AgentCreateDialog({
   });
   // A new agent starts on Recommended when this build has candidates and
   // this computer can run one; until that is known, the choice waits.
+  // Always-on agents start on Claude instead (one-claude/agent-place.tsx).
   const recommendable =
-    !update && !request && recommendedCandidates().length > 0;
-  // A new agent starts where it runs without a sign-in: a harness on this
-  // computer, else the person's machine. A remote account (such as
-  // Builderlab) is never the default. Automatic is for local harnesses too.
-  const localStart = types.find((item) => !item.remote);
-  const [startingMachineId] = useState(() =>
     !update &&
     !request &&
-    !localStart &&
-    types.some((item) => item.key === SELF_HOSTED_TYPE_KEY)
-      ? (activeMachineIdSnapshot() ?? "")
-      : "",
+    recommendedCandidates().length > 0 &&
+    !types.some((item) => item.key === SELF_HOSTED_TYPE_KEY);
+  // A new agent starts where it runs without a sign-in: a harness on this
+  // computer. A remote account (such as Builderlab) is never the default.
+  // Automatic is for local harnesses too.
+  const localStart = types.find((item) => !item.remote);
+  const [starting] = useState(() =>
+    update || request?.type ? undefined : startingPlace(types),
   );
   const [typeKey, setTypeKey] = useState(
     (update ? (update.request.type ?? update.agent.type) : request?.type) ??
-      (startingMachineId
-        ? types.find((item) => item.key === SELF_HOSTED_TYPE_KEY)
-        : localStart
-      )?.key ??
+      starting?.typeKey ??
+      localStart?.key ??
       types[0]?.key ??
       "",
   );
@@ -412,11 +398,8 @@ export function AgentCreateDialog({
   };
   const [config, setConfig] = useState(() => {
     const seeded = seed(type);
-    return startingMachineId && type?.key === SELF_HOSTED_TYPE_KEY
-      ? {
-          ...(seeded && typeof seeded === "object" ? seeded : {}),
-          machineId: startingMachineId,
-        }
+    return starting && type?.key === SELF_HOSTED_TYPE_KEY
+      ? { ...(seeded as object), ...starting.config }
       : seeded;
   });
   const proposedSettings =
@@ -488,22 +471,7 @@ export function AgentCreateDialog({
   const [dirty, setDirty] = useState(Boolean(update));
   const [pending, setPending] = useState(false);
   const [showRemoteIntro, setShowRemoteIntro] = useState(false);
-  const remoteMachines = useRemoteMachines();
-  const machineStatuses = useRemoteMachineStatuses();
-  const selfHostedType = types.find(
-    (item) => item.key === SELF_HOSTED_TYPE_KEY,
-  );
-  const [selectedMachineId, setSelectedMachineId] = useState(
-    () => activeMachineIdSnapshot() ?? "",
-  );
-  const [addingMachine, setAddingMachine] = useState(false);
   const isSelfHostedSelected = type?.key === SELF_HOSTED_TYPE_KEY;
-  const selectedMachine = isSelfHostedSelected
-    ? (remoteMachines.find((machine) => machine.id === selectedMachineId) ??
-      remoteMachines[0])
-    : undefined;
-  // Machines are only reachable through the Remote Agents plugin's type.
-  const showRunOn = !reviewingSettings && !update && Boolean(selfHostedType);
   // The alert's text and, for a failed create, the value thrown: a type's
   // SetupErrorAction knows its own failures by identity. `error` stays the
   // text, so callers set and compare it as a string.
@@ -569,30 +537,6 @@ export function AgentCreateDialog({
   // The type's own setup, where its credentials are set.
   const [settingUp, setSettingUp] = useState(false);
   const setUpButton = useRef<HTMLButtonElement>(null);
-  const canCreate =
-    admission.state === "open" &&
-    (!Configuration || configurationReady || picked);
-  const close = () => setOpen(false);
-  // Automatic has nothing to create with until, and unless, a pick is found.
-  const waiting = automatic && !type?.remote && !pick;
-  // Said beside a disabled Create button, so it is never a silent dead end.
-  const createBlocked =
-    update || reviewingSettings || pending || avatarBusy || !type
-      ? ""
-      : nothingSetUp
-        ? "Set up a harness first"
-        : admission.state === "held" ||
-            (admission.state === "open" &&
-              Configuration &&
-              !configurationReady &&
-              !picked)
-          ? type.remote && !isSelfHostedSelected
-            ? "Sign in, or pick another harness"
-            : "Finish the setup above"
-          : !waiting && admission.state === "open" && !name.trim()
-            ? "Add a name"
-            : "";
-  const createBlockedId = useId();
   const chooseModel = (
     item: RegisteredAgentType,
     next: unknown,
@@ -617,6 +561,45 @@ export function AgentCreateDialog({
       ? item.adopt({ instructions }, next)
       : next;
   };
+  // Which AI and where it runs, for a new agent (one-claude/agent-place.tsx).
+  const place = useAgentPlace({
+    enabled:
+      !reviewingSettings &&
+      !update &&
+      types.some((item) => item.key === SELF_HOSTED_TYPE_KEY),
+    types,
+    type,
+    config,
+    disabled: pending,
+    carried,
+    choose: chooseModel,
+    onEdit: () => setConfigurationReady(false),
+  });
+  const canCreate =
+    admission.state === "open" &&
+    (!Configuration || configurationReady || picked || !!place.first);
+  const close = () => setOpen(false);
+  // Automatic has nothing to create with until, and unless, a pick is found.
+  const waiting = automatic && !type?.remote && !pick;
+  // Said beside a disabled Create button, so it is never a silent dead end.
+  const createBlocked =
+    update || reviewingSettings || pending || avatarBusy || !type
+      ? ""
+      : nothingSetUp
+        ? "Set up an AI first"
+        : admission.state === "held" ||
+            (admission.state === "open" &&
+              Configuration &&
+              !configurationReady &&
+              !place.first &&
+              !picked)
+          ? type.remote && !isSelfHostedSelected
+            ? "Sign in, or pick another AI"
+            : "Finish the setup above"
+          : !waiting && admission.state === "open" && !name.trim()
+            ? "Add a name"
+            : "";
+  const createBlockedId = useId();
   // Once known, Automatic on this computer takes its harness.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Follows only the pick.
   useEffect(() => {
@@ -632,63 +615,7 @@ export function AgentCreateDialog({
     restoreHarnessFocus.current = item.key;
     setConfigurationReady(false);
     const nextConfig = carried(item);
-    if (item.key === SELF_HOSTED_TYPE_KEY) {
-      const targetId = selectedMachineId || remoteMachines[0]?.id || "";
-      if (targetId) {
-        setSelectedMachineId(targetId);
-        selectActiveMachine(targetId);
-        chooseModel(item, {
-          ...(nextConfig && typeof nextConfig === "object" ? nextConfig : {}),
-          machineId: targetId,
-        });
-        return;
-      }
-    }
     chooseModel(item, nextConfig);
-  };
-  const selectMachineTarget = (machineId: string) => {
-    if (!selfHostedType) return;
-    setSelectedMachineId(machineId);
-    selectActiveMachine(machineId);
-    setAutomatic(false);
-    if (type?.key !== selfHostedType.key) {
-      setConfigurationReady(false);
-    }
-    const base =
-      type?.key === selfHostedType.key ? config : carried(selfHostedType);
-    chooseModel(selfHostedType, {
-      ...(base && typeof base === "object" ? base : {}),
-      machineId,
-    });
-  };
-  const selectRunOn = (value: string) => {
-    if (value === "__add_machine__") {
-      setAddingMachine(true);
-      return;
-    }
-    if (value === "local") {
-      const localType =
-        (pick && !pick.type.remote ? pick.type : undefined) ??
-        types.find((item) => !item.remote);
-      if (!localType) return;
-      if (recommendable) setAutomatic(true);
-      if (localType.key !== type?.key) {
-        setConfigurationReady(false);
-        chooseModel(localType, carried(localType));
-      }
-      return;
-    }
-    if (value === "self-hosted" && selfHostedType) {
-      setAutomatic(false);
-      if (type?.key !== selfHostedType.key) {
-        setConfigurationReady(false);
-        chooseModel(selfHostedType, carried(selfHostedType));
-      }
-      return;
-    }
-    if (value.startsWith("machine:")) {
-      selectMachineTarget(value.slice("machine:".length));
-    }
   };
   /** Automatic, or the harness and model chosen manually. */
   const chooseAutomatic = (on: boolean) => {
@@ -726,7 +653,7 @@ export function AgentCreateDialog({
       if (settings) throw new Error("Name the agent");
       return;
     }
-    if (!update && type.remote && !introduced) {
+    if (!update && type.remote && !introduced && place.introduces) {
       setShowRemoteIntro(true);
       return;
     }
@@ -808,9 +735,9 @@ export function AgentCreateDialog({
               ...input,
               ...(scope ? { community: scope } : {}),
             }));
-        if (type.key === SELF_HOSTED_TYPE_KEY && selectedMachine) {
-          setAgentMachine(created.pubkey, selectedMachine.id);
-        }
+        const { machineId } = (input.config ?? {}) as { machineId?: string };
+        if (type.key === SELF_HOSTED_TYPE_KEY && machineId)
+          setAgentMachine(created.pubkey, machineId);
         onCreated(created);
       }
     } catch (reason) {
@@ -819,31 +746,41 @@ export function AgentCreateDialog({
       setFailure({ text: message(reason), thrown: reason });
     }
   };
+  /** Claude first, then the agent, on the machine it is now on. */
+  const createAfter = (first: NonNullable<typeof place.first>) => {
+    if (!name.trim()) return namePrompt.prompt();
+    first.run((machineId) => {
+      const ready = { ...(config as object), machineId };
+      setConfig(ready);
+      create(true, { config: ready }).catch((reason) =>
+        setFailure({ text: message(reason), thrown: reason }),
+      );
+    });
+  };
   const saveSettings: AgentViewProps["save"] = (config) =>
     create(false, { config });
-  // Run on picks the machine, so Harness lists only harnesses; on a remote
-  // machine, that machine's own rows pick its harness.
-  const harnesses = showRunOn
-    ? choices.filter((item) => item.key !== SELF_HOSTED_TYPE_KEY)
-    : choices;
+  // Create agent calls it AI where it also says where the agent runs.
+  const harnessTitle = types.some((item) => item.key === SELF_HOSTED_TYPE_KEY)
+    ? "AI"
+    : "Harness";
   const harnessRow = (
     <PreferenceRow
       id={harnessId}
-      title="Harness"
+      title={harnessTitle}
       subtitle="The agent program it runs, such as Claude Code."
       trailing={
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <Select
-            label="Harness"
+            label={harnessTitle}
             variant="compact"
             align="end"
             value={type?.key ?? ""}
             leading={<TypeIcon type={type} size={20} />}
-            disabled={pending || harnesses.length < 2}
+            disabled={pending || choices.length < 2}
             groups={[true, false]
               .map((remote) => ({
                 label: remote ? "Remote" : "Local",
-                options: harnesses
+                options: choices
                   .filter((item) => Boolean(item.remote) === remote)
                   .map((item) => ({
                     value: item.key,
@@ -865,7 +802,7 @@ export function AgentCreateDialog({
       }
     />
   );
-  const harnessControl = showRunOn && isSelfHostedSelected ? null : harnessRow;
+  const harnessControl = place.rows ?? harnessRow;
   const SetupErrorAction = type?.SetupErrorAction;
   const errorMessage = error && (
     <p
@@ -1008,7 +945,7 @@ export function AgentCreateDialog({
                 !name.trim()
               }
             >
-              {update ? "Save changes" : "Create agent"}
+              {update ? "Save changes" : (place.first?.label ?? "Create agent")}
             </Button>
           </SetUpFirst>
         )
@@ -1040,7 +977,8 @@ export function AgentCreateDialog({
             ? undefined
             : (event) => {
                 event.preventDefault();
-                void create();
+                if (place.first) createAfter(place.first);
+                else void create();
               }
         }
       >
@@ -1122,141 +1060,9 @@ export function AgentCreateDialog({
               reveal(event.target instanceof HTMLElement ? event.target : null)
             }
           >
-            {showRunOn && (
-              <SettingsGroup>
-                <PreferenceRow
-                  title="Run on"
-                  subtitle={
-                    isSelfHostedSelected
-                      ? selectedMachine
-                        ? [
-                            formatPlatformLabel(selectedMachine.platform),
-                            selectedMachine.capabilities?.desktop === false
-                              ? "No remote desktop"
-                              : undefined,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ") || undefined
-                        : "Connect a machine to run remote agents."
-                      : undefined
-                  }
-                  trailing={
-                    <Select
-                      label="Run on"
-                      variant="compact"
-                      align="end"
-                      disabled={pending}
-                      leading={
-                        isSelfHostedSelected ? (
-                          <CloudIcon size={20} aria-hidden="true" />
-                        ) : (
-                          <CpuIcon size={20} aria-hidden="true" />
-                        )
-                      }
-                      value={
-                        isSelfHostedSelected
-                          ? selectedMachine
-                            ? `machine:${selectedMachine.id}`
-                            : "self-hosted"
-                          : "local"
-                      }
-                      groups={[
-                        {
-                          label: "",
-                          options: [
-                            {
-                              value: "local",
-                              label: "This computer",
-                              leading: <CpuIcon size={20} aria-hidden="true" />,
-                            },
-                          ],
-                        },
-                        ...(remoteMachines.length > 0
-                          ? [
-                              {
-                                label: "Remote machines",
-                                options: remoteMachines.map((machine) => {
-                                  const status = machineStatuses[machine.id];
-                                  const platform = formatPlatformLabel(
-                                    machine.platform,
-                                  );
-                                  const stateLabel =
-                                    status?.state === "online"
-                                      ? "Online"
-                                      : status?.state === "offline"
-                                        ? "Offline"
-                                        : "";
-                                  return {
-                                    value: `machine:${machine.id}`,
-                                    label: machine.name,
-                                    description:
-                                      [platform, stateLabel]
-                                        .filter(Boolean)
-                                        .join(" · ") || undefined,
-                                    leading: (
-                                      <CloudIcon size={20} aria-hidden="true" />
-                                    ),
-                                  };
-                                }),
-                              },
-                            ]
-                          : selfHostedType
-                            ? [
-                                {
-                                  label: "Remote machines",
-                                  options: [
-                                    {
-                                      value: "self-hosted",
-                                      label: selfHostedType.title,
-                                      leading: (
-                                        <CloudIcon
-                                          size={20}
-                                          aria-hidden="true"
-                                        />
-                                      ),
-                                    },
-                                  ],
-                                },
-                              ]
-                            : []),
-                        {
-                          label: "",
-                          separator: true,
-                          options: [
-                            {
-                              value: "__add_machine__",
-                              label: "Add machine…",
-                              leading: (
-                                <PlusIcon size={20} aria-hidden="true" />
-                              ),
-                            },
-                          ],
-                        },
-                      ]}
-                      onValueChange={selectRunOn}
-                    />
-                  }
-                />
-                {isSelfHostedSelected && remoteMachines.length === 0 && (
-                  <PreferenceRow
-                    icon={<CloudIcon size={20} aria-hidden="true" />}
-                    title="No remote machine added"
-                    subtitle="Paste a pairing link or machine address to run agents on another Linux or Mac computer."
-                    trailing={
-                      <Button
-                        type="button"
-                        variant="prominent"
-                        size="sm"
-                        onClick={() => setAddingMachine(true)}
-                      >
-                        Add machine
-                      </Button>
-                    }
-                  />
-                )}
-              </SettingsGroup>
-            )}
-            {reviewingSettings ? (
+            {place.body ? (
+              place.body
+            ) : reviewingSettings ? (
               <SettingsGroup>{harnessControl}</SettingsGroup>
             ) : recommendable && !type?.remote ? (
               // Local harnesses only. A hosted type, chosen under Manual's
@@ -1315,7 +1121,7 @@ export function AgentCreateDialog({
                   <PreferenceRow
                     icon={<PlugIcon size={20} aria-hidden="true" />}
                     title="One thing to set up first"
-                    subtitle="Set up a local harness for Automatic, or choose Custom to select another harness."
+                    subtitle="Set up an AI on this computer for Automatic, or choose Custom to select another one."
                     trailing={
                       openSettings && (
                         <Button
@@ -1334,7 +1140,7 @@ export function AgentCreateDialog({
               <Configuration
                 key={
                   isSelfHostedSelected
-                    ? `${type.key}:${selectedMachine?.id ?? ""}`
+                    ? `${type.key}:${place.machine?.id ?? ""}`
                     : type.key
                 }
                 {...(edited ? { agent: edited } : {})}
@@ -1398,7 +1204,7 @@ export function AgentCreateDialog({
             ) : (
               <p role="alert" className="m-0 text-body-sm text-danger">
                 {edited?.configProblem ??
-                  "Settings are unavailable for this harness."}
+                  "Settings are unavailable for this AI."}
               </p>
             )
           ) : Create ? (
@@ -1438,17 +1244,12 @@ export function AgentCreateDialog({
             avatar={shownAvatar}
             community={community}
             builderlab={type?.key === "block.builderlab/builderlab"}
-            machineName={selectedMachine?.name}
+            machineName={place.machine?.name}
           />
           {errorMessage}
         </div>
       )}
-      {addingMachine && (
-        <MachineEditorDialog
-          onClose={() => setAddingMachine(false)}
-          onSaved={(saved) => selectMachineTarget(saved.id)}
-        />
-      )}
+      {place.dialog}
       {settingUp && (
         <ProviderDialog
           type={type}

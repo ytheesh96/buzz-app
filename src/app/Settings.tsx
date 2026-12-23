@@ -127,6 +127,7 @@ import {
   accessMessage,
   isRequiredPlugin,
   listedPlugin,
+  pluginNote,
   pluginToggleDisabled,
   restrictedPlugin,
 } from "./plugin-rules";
@@ -709,7 +710,11 @@ function PluginDetails({
         <div className="flex flex-auto gap-2">
           <div className={styles.pluginPrimaryAction}>
             {/* Channels is required and has no enable/disable control. */}
-            {plugin.manifest.id === "buzz.channels" ? (
+            {pluginNote(plugin) ? (
+              <span className="text-body-sm text-subtle">
+                {pluginNote(plugin)}
+              </span>
+            ) : plugin.manifest.id === "buzz.channels" ? (
               <Button variant="outline" size="sm" disabled>
                 Required
               </Button>
@@ -2135,6 +2140,10 @@ export function Settings({
                               Update
                             </Button>
                           </Tooltip>
+                        ) : pluginNote(plugin) ? (
+                          <span className="self-center text-body-sm text-subtle">
+                            {pluginNote(plugin)}
+                          </span>
                         ) : isRequiredPlugin(plugin) ? (
                           <Button variant="outline" size="sm" disabled>
                             Required

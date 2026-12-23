@@ -7,7 +7,7 @@ export const CLAUDE_PLUGIN = "buzz.claude-code";
 /** The agents Buzz itself runs with Claude, while it is open. */
 export const APP_CLAUDE_TYPE = `${CLAUDE_PLUGIN}/claude-code`;
 
-export type ClaudePluginSwitch = Readonly<{
+export type PluginSwitch = Readonly<{
   /** Undefined until the plugin list has loaded. */
   enabled(): boolean | undefined;
   subscribe(listener: () => void): () => void;
@@ -15,16 +15,21 @@ export type ClaudePluginSwitch = Readonly<{
   set(enabled: boolean): Promise<boolean>;
 }>;
 
+export type ClaudePluginSwitch = PluginSwitch;
+
 const BUSY_WAIT_MS = 10_000;
 
-export function claudePluginSwitch(
-  plugins: Pick<PluginManager, "snapshot" | "subscribe" | "change">,
-): ClaudePluginSwitch {
+type Plugins = Pick<PluginManager, "snapshot" | "subscribe" | "change">;
+
+export const claudePluginSwitch = (plugins: Plugins): ClaudePluginSwitch =>
+  pluginSwitch(plugins, CLAUDE_PLUGIN);
+
+export function pluginSwitch(plugins: Plugins, id: string): PluginSwitch {
   const enabled = () => {
     const { configuration } = plugins.snapshot();
     return configuration.status === "ready"
       ? configuration.catalog.plugins.find(
-          (plugin) => plugin.manifest.id === CLAUDE_PLUGIN,
+          (plugin) => plugin.manifest.id === id,
         )?.enabled
       : undefined;
   };
@@ -48,7 +53,7 @@ export function claudePluginSwitch(
     async set(next) {
       if (enabled() === next) return true;
       await free();
-      await plugins.change(next ? "enable" : "disable", CLAUDE_PLUGIN);
+      await plugins.change(next ? "enable" : "disable", id);
       return enabled() === next;
     },
   };

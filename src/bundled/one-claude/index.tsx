@@ -10,6 +10,7 @@ import type { RelayData } from "../../features/relay/service";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { claudeState } from "./claude-state";
 import { ClaudePage, ClaudeWindows } from "./lazy";
+import { provideAgentLists } from "./plugin-list";
 import { CLAUDE_PLUGIN, claudePlugin } from "./plugin-switch";
 import { turnOnWindow } from "./turn-on";
 import { useClaudeWindow } from "./windows";
@@ -103,6 +104,7 @@ export function registerOneClaude(
         if (sources === mine) sources = {};
       };
     });
+    scope.effect(() => provideAgentLists(agents));
     scope.pages.registerOverlay({
       id: "claude",
       component: () => <Windows navigation={navigation} />,

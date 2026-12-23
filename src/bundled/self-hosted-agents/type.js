@@ -156,11 +156,11 @@ export function createType({
   }
 
   /**
-   * Harness, Hermes profile, Model, Concurrency, Access and Runner rows, for a
-   * SettingsGroup. With `collapsible` (the Create popup), only Harness and
+   * AI, Hermes profile, Model, Concurrency, Access and Runner rows, for a
+   * SettingsGroup. With `collapsible` (the Create popup), only AI and
    * Model show; the rest sit behind a "More options" row whose subtitle names
    * their current values, so the defaults stay visible without crowding.
-   * An existing agent splits them: `part: "identity"` is Harness, Hermes
+   * An existing agent splits them: `part: "identity"` is AI, Hermes
    * profile and Model (the Identity tab); on the Settings tab,
    * `part: "operations"` is Concurrency and Access, and `part: "advanced"` is
    * Runner.
@@ -176,6 +176,7 @@ export function createType({
     serverInfo,
     machineId = "",
     collapsible = false,
+    chooseRuntime = true,
     part = "all",
     people = [],
   }) {
@@ -241,8 +242,9 @@ export function createType({
       React.Fragment,
       null,
       showIdentity &&
+        chooseRuntime &&
         h(ui.Select, {
-          label: "Harness",
+          label: "AI",
           variant: "preference",
           value: effective.runtime,
           disabled,
@@ -266,8 +268,8 @@ export function createType({
           groupByFamily: choice.byFamily,
           value: effective.model,
           allowCustomModel: true,
-          defaultLabel: "Harness default",
-          defaultDescription: "The model this harness uses on the machine",
+          defaultLabel: "Recommended",
+          defaultDescription: `The model ${runtimeTitle(effective.runtime)} uses on the machine`,
           loading: models === undefined,
           disabled,
           ...(error ? { description: `Model list unavailable: ${error}` } : {}),
@@ -383,7 +385,7 @@ export function createType({
                 : s.respondTo === "allowlist" &&
                   `shared with ${(s.respondToAllowlist ?? []).length} ${(s.respondToAllowlist ?? []).length === 1 ? "person" : "people"}`,
               s.profile && `profile ${s.profile}`,
-              s.model || "harness default",
+              s.model || "recommended model",
             ]
               .filter(Boolean)
               .join(" · ");
@@ -399,8 +401,7 @@ export function createType({
   }
 
   // ----- creation fields -----
-  // New agent: Harness (this server's harness; Buzz's own Harness row is
-  // hidden once Run on picks a machine), Hermes profile and Model rows
+  // New agent: Buzz's own AI and Runs on rows (or an AI row here), Hermes profile and Model rows
   // (CreateConfiguration), then Instructions (Create), as Buzz's hosted types
   // lay them out. In Buzz's review of an agent's proposed edit, only the name and, when proposed, the instructions change,
   // so the rest shows as it is.
@@ -447,6 +448,8 @@ export function createType({
         serverInfo,
         machineId,
         collapsible: true,
+        // Buzz's own AI row, above the machine, chooses it.
+        chooseRuntime: !harnessControl,
       }),
     );
   }

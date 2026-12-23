@@ -343,7 +343,7 @@ function BackupModelPicker({
     groupByFamily: choice.byFamily,
     value,
     allowCustomModel: true,
-    defaultLabel: "Harness default",
+    defaultLabel: "Recommended",
     defaultDescription: `The model ${runtimeTitle(runtime)} uses on the machine`,
     loading: models === undefined,
     disabled,
@@ -421,7 +421,7 @@ export function RecoveryStatusCard({
         key: "primary",
         title: "Try again now",
         subtitle:
-          "Use the agent's own harness for the next reply, without waiting for the reset.",
+          "Use the agent's own AI for the next reply, without waiting for the reset.",
         trailing: h(
           Button,
           {

@@ -150,21 +150,26 @@ it("lets the user pick between This computer and configured remote machines and 
   );
 
   const dialog = screen.getByRole("dialog", { name: "Create agent" });
-  const runOn = within(dialog).getByRole("combobox", { name: "Run on" });
-  expect(runOn).toHaveTextContent("This computer");
+  const runOn = () =>
+    within(dialog).getByRole("combobox", { name: "Runs on" });
+  expect(runOn()).toHaveTextContent("This computer");
 
-  await user.click(runOn);
+  await user.click(runOn());
   await user.click(await screen.findByRole("option", { name: /Mac Mini/ }));
 
-  expect(runOn).toHaveTextContent("Mac Mini");
+  expect(runOn()).toHaveTextContent("Mac Mini");
   expect(activeMachineIdSnapshot()).toBe(mac.id);
   expect(within(dialog).getByTestId("self-hosted-config")).toHaveTextContent(
     `machine:${mac.id}`,
   );
-  expect(within(dialog).getByText(/macOS · No remote desktop/)).toBeVisible();
+  expect(
+    within(dialog).getByText(
+      "Answers while Mac Mini is on. It has its own files.",
+    ),
+  ).toBeVisible();
 
   // Switching to Linux machine updates config and active target cleanly.
-  await user.click(runOn);
+  await user.click(runOn());
   await user.click(await screen.findByRole("option", { name: /Omarchy/ }));
   expect(activeMachineIdSnapshot()).toBe(linux.id);
   expect(within(dialog).getByTestId("self-hosted-config")).toHaveTextContent(
@@ -190,18 +195,19 @@ it("lets the user pick between This computer and configured remote machines and 
   expect(machineForAgent(createdAgent.pubkey)?.id).toBe(linux.id);
 });
 
-it("keeps Self-hosted out of Harness and hides Harness on a remote machine", async () => {
+it("asks for the AI first and keeps Self-hosted out of it", async () => {
   const machine = addRemoteMachine({
     name: "Omarchy",
     url: "wss://omarchy.example.org:8447",
     platform: "linux",
   });
-  const codex: RegisteredAgentType = {
+  const other = {
     ...localHarness,
-    key: "local/codex",
-    id: "codex",
-    title: "Codex",
+    key: "local/other",
+    id: "x",
+    title: "Other",
   };
+  const codex = { ...localHarness, key: "buzz.codex/codex", title: "Codex" };
   const agents = {
     ...noAvatarSources,
     previewRetype: () => undefined,
@@ -210,43 +216,47 @@ it("keeps Self-hosted out of Harness and hides Harness on a remote machine", asy
   render(
     <AgentCreateDialog
       agents={agents}
-      types={[localHarness, codex, makeSelfHostedType([])]}
+      types={[localHarness, other, codex, makeSelfHostedType([])]}
       onClose={() => {}}
       onCreated={() => {}}
       onCreate={vi.fn()}
     />,
   );
-
   const dialog = screen.getByRole("dialog", { name: "Create agent" });
-  await user.click(within(dialog).getByRole("combobox", { name: "Harness" }));
+  const ai = () => within(dialog).getByRole("combobox", { name: "AI" });
+  const names = () =>
+    within(dialog)
+      .getAllByRole("combobox")
+      .map((box) => box.getAttribute("aria-label"));
+  expect(names().slice(0, 2)).toEqual(["AI", "Runs on"]);
+  expect(ai()).toHaveTextContent("Claude");
+  await user.click(ai());
+  expect(await screen.findByRole("option", { name: /Other/ })).toBeVisible();
+  // Nobody here uses Codex, and nobody chooses "Self-hosted" as an AI.
   expect(
-    await screen.findByRole("option", { name: "Codex" }),
-  ).toBeInTheDocument();
-  expect(
-    screen.queryByRole("option", { name: "Self-hosted" }),
-  ).not.toBeInTheDocument();
+    screen.queryByRole("option", { name: /Codex|Self-hosted/ }),
+  ).toBeNull();
   await user.keyboard("{Escape}");
 
-  await user.click(within(dialog).getByRole("combobox", { name: "Run on" }));
+  await user.click(within(dialog).getByRole("combobox", { name: "Runs on" }));
   await user.click(await screen.findByRole("option", { name: /Omarchy/ }));
   expect(within(dialog).getByTestId("self-hosted-config")).toHaveTextContent(
     `machine:${machine.id}`,
   );
-  expect(
-    within(dialog).queryByRole("combobox", { name: "Harness" }),
-  ).not.toBeInTheDocument();
+  expect(ai()).toHaveTextContent("Claude");
 
-  // Back on this computer, Harness returns with the local harnesses.
-  await user.click(within(dialog).getByRole("combobox", { name: "Run on" }));
-  await user.click(
-    await screen.findByRole("option", { name: "This computer" }),
-  );
+  // An AI Buzz runs itself has one place.
+  await user.click(ai());
+  await user.click(await screen.findByRole("option", { name: /Other/ }));
   expect(
-    within(dialog).getByRole("combobox", { name: "Harness" }),
-  ).toHaveTextContent("Claude Code");
+    within(dialog).queryByRole("combobox", { name: "Runs on" }),
+  ).toBeNull();
+  expect(
+    within(dialog).getByText("This computer, only while Buzz is open."),
+  ).toBeVisible();
 });
 
-it("hides Run on and leaves the active machine alone without the Remote Agents plugin", () => {
+it("hides Runs on and leaves the active machine alone without the Remote Agents plugin", () => {
   addRemoteMachine({
     name: "Mac Mini",
     url: "wss://mac-mini.example.org/_buzz-host",
@@ -270,7 +280,7 @@ it("hides Run on and leaves the active machine alone without the Remote Agents p
 
   const dialog = screen.getByRole("dialog", { name: "Create agent" });
   expect(
-    within(dialog).queryByRole("combobox", { name: "Run on" }),
+    within(dialog).queryByRole("combobox", { name: "Runs on" }),
   ).not.toBeInTheDocument();
   expect(within(dialog).queryByText("Mac Mini")).not.toBeInTheDocument();
   expect(activeMachineIdSnapshot()).toBe(before);
