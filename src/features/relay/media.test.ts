@@ -217,6 +217,46 @@ it("bounds decoded images by size and owner and forgets them with session media"
   expect(hasDecodedImage(owner, "current")).toBe(true);
 });
 
+it.each([
+  ["8 GB or less", true, 48],
+  ["more", undefined, 128],
+])(
+  "keeps the newest decoded images within the budget of a computer with %s",
+  (_name, low, budget) => {
+    vi.stubGlobal("window", { __BUZZ_LOW_MEMORY__: low });
+    try {
+      createMediaPreparation().dispose();
+      const owner = {};
+      const capture = decodedImageCapture();
+      // 16 MiB decoded each.
+      const image = { naturalWidth: 2048, naturalHeight: 2048 };
+      for (let i = 0; i < 20; i++)
+        retainDecodedImage(
+          owner,
+          `image-${i}`,
+          image as HTMLImageElement,
+          capture,
+        );
+      const kept = Array.from({ length: 20 }, (_, i) => i).filter((i) =>
+        hasDecodedImage(owner, `image-${i}`),
+      );
+      expect(kept.length * 16).toBe(budget);
+      expect(kept.at(-1)).toBe(19);
+      // The largest original it keeps at all still fits.
+      retainDecodedImage(
+        owner,
+        "largest",
+        { naturalWidth: 4096, naturalHeight: 2048 } as HTMLImageElement,
+        capture,
+      );
+      expect(hasDecodedImage(owner, "largest")).toBe(true);
+    } finally {
+      createMediaPreparation().dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it("retains one decoded element per display of a shared source", () => {
   const image = () =>
     ({ naturalWidth: 2048, naturalHeight: 2048 }) as HTMLImageElement;

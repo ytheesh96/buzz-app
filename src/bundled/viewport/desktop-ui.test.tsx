@@ -109,9 +109,11 @@ function setup({
     turns: [turn("t1", working ? "working" : "completed")],
   };
   const listeners = new Set<() => void>();
+  const subscribed: unknown[][] = [];
   const session = {
     agentActivity: {
-      subscribe: (listener: () => void) => {
+      subscribe: (listener: () => void, ...scope: unknown[]) => {
+        subscribed.push(scope);
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
@@ -173,7 +175,7 @@ function setup({
   );
   const called = (method: string) =>
     calls.filter(([name]) => name === method).map(([, params]) => params);
-  return { desktop, called, nextTurn };
+  return { desktop, called, nextTurn, subscribed };
 }
 const button = (name: string) => screen.findByRole("button", { name });
 const openPopup = (desktop: Desktop) =>
@@ -182,6 +184,14 @@ const openPopup = (desktop: Desktop) =>
       turn: { channelId: "c", threadRootId: "", turnId: "t1" },
     }),
   );
+
+it("a row hears only its own chat's turns start and end", async () => {
+  const { subscribed } = setup();
+  await screen.findByText("Using its desktop");
+  // Without a scope it heard every step of every agent in every chat.
+  expect(subscribed).toContainEqual(["c", "requests"]);
+  expect(subscribed).not.toContainEqual([]);
+});
 
 it("shows the working agent's desktop with one button, Take over", async () => {
   const { called } = setup();

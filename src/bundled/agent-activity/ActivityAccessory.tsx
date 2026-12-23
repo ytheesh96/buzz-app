@@ -1396,14 +1396,32 @@ function threadSteps(
  * the turn ends the summary shows only the thread again. */
 export function ThreadStepSummary(props: ComposerAccessoryProps) {
   const { session, channelId, message, renderMessageSummary, canOpen } = props;
+  const requests = useChannelActivitySubscription(
+    session.agentActivity,
+    channelId,
+    "requests",
+  );
   const subscribe = useChannelActivitySubscription(
     session.agentActivity,
     channelId,
   );
   const applies = !!renderMessageSummary && !!message && !message.threadRootId;
+  // Most rows have no agent at work: they hear requests start and end, and
+  // only a row with live work follows its steps.
+  const hasWork = useSyncExternalStore(
+    applies ? requests : noSubscribe,
+    () =>
+      applies &&
+      !!message &&
+      messageWork(
+        session.agentActivity.snapshot(channelId),
+        channelId,
+        message.id,
+      ).live.length > 0,
+  );
   // A primitive snapshot: rows re-render only when their own step changes.
-  const key = useSyncExternalStore(applies ? subscribe : noSubscribe, () => {
-    if (!applies || !message) return "";
+  const key = useSyncExternalStore(hasWork ? subscribe : noSubscribe, () => {
+    if (!hasWork || !message) return "";
     const steps = threadSteps(
       session.agentActivity.snapshot(channelId),
       channelId,
