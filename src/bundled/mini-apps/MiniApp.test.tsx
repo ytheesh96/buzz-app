@@ -303,6 +303,133 @@ it.each([
   expect(button("Run")).toBeVisible();
 });
 
+it("keeps the keyboard when the pointer crosses the app's other copy", async () => {
+  const place = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 640, 300));
+  const { setPointerCapture } = HTMLCanvasElement.prototype;
+  HTMLCanvasElement.prototype.setPointerCapture = () => {};
+  onTestFinished(() => {
+    place.mockRestore();
+    HTMLCanvasElement.prototype.setPointerCapture = setPointerCapture;
+  });
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const list = await card(CODE, null, "m");
+  await runIt();
+  const thread = await card(CODE, null, "m");
+  const at = ({ container }: typeof list, kind: string) =>
+    container
+      .querySelector("textarea")
+      ?.previousElementSibling?.dispatchEvent(
+        new MouseEvent(kind, { bubbles: true, cancelable: true }),
+      );
+  /** What of the keyboard the app hears while `act` goes on. */
+  const heard = async (act: () => void, key: string) => {
+    const from = told().length;
+    act();
+    await userEvent.keyboard(key);
+    await wait(20);
+    return told()
+      .slice(from)
+      .filter((line) => /^(key \d+ 1|focus|blur)/.test(line));
+  };
+  const click = () => {
+    at(thread, "pointermove");
+    at(thread, "pointerdown");
+    at(thread, "pointerup");
+  };
+  expect(await heard(click, "a")).toEqual(["focus", "key 30 1 0"]);
+  const cross = () => {
+    at(list, "pointermove");
+    at(thread, "pointermove");
+  };
+  expect(await heard(cross, "b")).toEqual(["blur", "focus", "key 48 1 0"]);
+  // It has it already, so it isn't told twice.
+  expect(await heard(click, "c")).toEqual(["key 46 1 0"]);
+  // The pointer may also stay there, or go on to something else.
+  expect(await heard(() => at(list, "pointermove"), "d")).toEqual([
+    "blur",
+    "focus",
+    "key 32 1 0",
+  ]);
+});
+
+it("gives the keyboard's place back when the code closes", async () => {
+  await card();
+  const { Large } = await import("./Large");
+  render(<Large />);
+  const close = async () => {
+    await vi.waitFor(() => expect(screen.getByRole("dialog")).toHaveFocus());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await vi.waitFor(() => expect(button("More")).toHaveFocus());
+  };
+  // On the cover, and at the running app.
+  await choose("View code");
+  await close();
+  await runIt();
+  button("More").focus();
+  await userEvent.keyboard("{Enter}");
+  const item = await screen.findByRole("menuitem", { name: "View code" });
+  while (document.activeElement !== item)
+    await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{Enter}");
+  await close();
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+it("keeps the message's picture only until the app is back in it", async () => {
+  await openLarge();
+  const {
+    closeLarge,
+    openLarge: again,
+    openWindow,
+    snapshot,
+    stillOf,
+  } = await import("./runner");
+  const key = snapshot().running[0]?.key ?? 0;
+  const who = { from: "Scout", picture: null };
+  const context = {
+    putImageData() {},
+  } as unknown as CanvasRenderingContext2D;
+  const draws = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue(context);
+  onTestFinished(() => void draws.mockReturnValue(null));
+  const frame = () =>
+    say?.({ kind: "frame", w: 640, h: 300, x: 0, y: 0, dw: 640, dh: 300 });
+  act(() => closeLarge(key));
+  frame();
+  expect(stillOf(key)).toBeUndefined();
+  act(() => again(key, who));
+  const still = stillOf(key);
+  expect(still).toBeDefined();
+  // Drawn large meanwhile, which is no picture for the message.
+  say?.({ kind: "frame", w: 900, h: 700, x: 0, y: 0, dw: 900, dh: 700 });
+  // Until its first picture back there.
+  act(() => closeLarge(key));
+  expect(stillOf(key)).toBe(still);
+  frame();
+  expect(stillOf(key)).toBeUndefined();
+  // Back, and large again before it was drawn: that is still needed.
+  act(() => again(key, who));
+  say?.({ kind: "frame", w: 900, h: 700, x: 0, y: 0, dw: 900, dh: 700 });
+  act(() => closeLarge(key));
+  act(() => again(key, who));
+  await wait(900);
+  expect(stillOf(key)).toBeDefined();
+  // So it is on the way from there to a window.
+  act(() => closeLarge(key));
+  await act(() => openWindow(key, who));
+  await wait(900);
+  expect(stillOf(key)).toBeDefined();
+  say?.({ kind: "away" });
+  // It draws nothing after it is back.
+  say?.({ kind: "here", w: 640, h: 300, height: 300 });
+  await wait(900);
+  expect(stillOf(key)).toBeUndefined();
+});
+
 it("keeps its message's height when it goes from large to a window", async () => {
   await openLarge();
   say?.({ kind: "height", height: 900 });

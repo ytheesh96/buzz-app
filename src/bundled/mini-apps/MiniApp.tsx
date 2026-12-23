@@ -137,7 +137,10 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       picture: null,
     };
   const more = (onWindow?: () => void) => (
-    <More onCode={() => showSource(code, who().from)} onWindow={onWindow} />
+    <More
+      onCode={(opener) => showSource({ code, from: who().from, opener })}
+      onWindow={onWindow}
+    />
   );
   const why = large
     ? "This one is too large to run."

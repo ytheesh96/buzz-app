@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { RefObject } from "react";
 import type { MakeView } from "./AppPlace";
 import { hostContext, miniAppDocument, pageTitle } from "./document";
 import {
@@ -87,7 +88,13 @@ export type RunnerState = Readonly<{
    * until the reader closes it, so no click meant for the app lands on Buzz. */
   over?: Readonly<{ app: Running; why: string }> | undefined;
   /** The code that is shown over Buzz, and whose it is. */
-  source?: Readonly<{ code: string; from: string }> | undefined;
+  source?: Source | undefined;
+}>;
+export type Source = Readonly<{
+  code: string;
+  from: string;
+  /** Gets the focus back when the code closes. */
+  opener: RefObject<HTMLElement | null>;
 }>;
 
 let state: RunnerState = { refusal: undefined, running: [], notes: [] };
@@ -203,7 +210,9 @@ type Run = {
   picture: { w: number; h: number; scale?: number };
   /** The message's last picture, while the app is shown elsewhere. It is there
    * at once, which an image from `pictures` isn't. */
-  still?: HTMLCanvasElement;
+  still?: HTMLCanvasElement | undefined;
+  /** It is shown elsewhere, or about to be. */
+  out: boolean;
   cancelled: boolean;
   /** Why its message took it away. */
   left?: string;
@@ -359,6 +368,7 @@ export async function run(
     seen: performance.now(),
     excused: false,
     kept: false,
+    out: false,
     picture: { w: 0, h: 0 },
     cancelled: false,
     changes: 0,
@@ -512,7 +522,7 @@ function grow(own: Run, wanted: number) {
  * wheel: scrolling the list turns it over every app on the way. */
 const USED = /^(button \d+ 1|key \d+ 1|text |paste )/;
 /** Lines that only a view the reader sees or uses says. */
-const HERE = /^(show$|move |focus)/;
+const HERE = /^(show$|move |focus|key \d+ 1|text |paste )/;
 
 /** Shows running app `key` in a view, until the returned release. A message can
  * be drawn more than once: in the list and in its thread, or twice for a moment
@@ -579,7 +589,7 @@ export function painted(key: number, height: number) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
   if (!shown || height !== shown.height) return;
-  if (shown.returning) change(own, { returning: false });
+  if (shown.returning) isBack(own);
   if (own.grown > 0 && !shown.ready) change(own, { ready: true });
 }
 
@@ -636,13 +646,20 @@ export function changeLook(key: number, node: HTMLElement, look: string) {
 
 /** Its last picture stays over it in the message until it is drawn there. */
 function comeBack(own: Run) {
+  own.out = false;
   change(own, { returning: true });
-  setTimeout(() => change(own, { returning: false }), RETURNS_WITHIN);
+  setTimeout(() => isBack(own), RETURNS_WITHIN);
+}
+/** The picture that stood in for it is a few megabytes, so it goes. */
+function isBack(own: Run) {
+  change(own, { returning: false });
+  if (!own.out) own.still = undefined;
 }
 
 /** Keeps what the message shows meanwhile, and its width there. */
 function leaveMessage(own: Run) {
   own.touched = true;
+  own.out = true;
   const shown = shownOf(own);
   if (shown?.large || shown?.returning) return;
   own.across = own.front?.across() ?? own.across;
@@ -661,8 +678,7 @@ export const stillOf = (key: number) => runs.get(key)?.still;
 
 /** Shows an app's code over Buzz. In the message it would push the rest away
  * and lie under the app's own buttons. */
-export const showSource = (code: string, from: string) =>
-  update({ ...state, source: { code, from } });
+export const showSource = (source: Source) => update({ ...state, source });
 export function hideSource() {
   if (state.source) update({ ...state, source: undefined });
 }

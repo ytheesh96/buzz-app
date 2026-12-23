@@ -208,6 +208,7 @@ export class AppView {
     this.sure = false;
     this.before = this.size = { w: 0, h: 0, scale: 0 };
     this.first = scale ? { w: w / scale, h: h / scale, scale } : this.size;
+    this.takeKeys();
     this.resize();
     this.go();
     // Only now does this view know how large the picture should look.
@@ -340,14 +341,15 @@ export class AppView {
       "wheel",
       (event) => {
         // The app gets the wheel if what is under the pointer can go that way,
-        // unless the list is already on the move. Large or in a window it is in none.
+        // unless the list is already on the move. Large or in a window it is in
+        // none, though a narrow viewer can scroll as a whole.
         const { deltaX: x, deltaY: y } = event;
         const side =
           Math.abs(y) >= Math.abs(x) ? (y < 0 ? 1 : 2) : x < 0 ? 4 : 8;
         const now = performance.now();
         if (
           !(this.sides & side) ||
-          (now - listMoved < 250 && listOf(this.place))
+          (now - listMoved < 250 && !this.escapes && listOf(this.place))
         ) {
           listMoved = now;
           return;
@@ -431,6 +433,15 @@ export class AppView {
     for (const button of this.pressed) this.send(`button ${button} 0`);
     this.pressed.clear();
     this.send("out");
+  }
+
+  /** Tells the app that it has the keyboard again if only another view of it
+   * took that away: the field here kept the focus, so no event says so. */
+  private takeKeys() {
+    if (this.held || document.activeElement !== this.keys) return;
+    if (!document.hasFocus()) return;
+    this.held = true;
+    this.send("focus");
   }
 
   /** The app no longer has the keyboard, nor any key held down. */

@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 /** A view in a place of `w` x `h` CSS pixels, on a screen of `density`. */
-function viewOf(w: number, h: number, density: number) {
+function viewOf(w: number, h: number, density: number, viewer = false) {
   vi.useFakeTimers();
   vi.stubGlobal("devicePixelRatio", density);
   const place = document.createElement("div");
@@ -37,7 +37,14 @@ function viewOf(w: number, h: number, density: number) {
   Object.defineProperty(place, "clientWidth", { get: () => room.w });
   Object.defineProperty(place, "clientHeight", { get: () => room.h });
   const said: string[] = [];
-  const view = new AppView(7, place, (line) => said.push(line), "app");
+  const view = new AppView(
+    7,
+    place,
+    (line) => said.push(line),
+    "app",
+    undefined,
+    viewer,
+  );
   views.push(view);
   const { canvas } = view;
   // Where the canvas is, as large as its style makes it.
@@ -216,11 +223,13 @@ it("lets go of keys and buttons when it is taken away while they are held", () =
 });
 
 it("scrolls back at once after its end, but not while a list is moving", () => {
-  for (const [overflow, turns] of [
-    ["visible", 3],
-    ["auto", 0],
+  for (const [overflow, viewer, turns] of [
+    ["visible", false, 3],
+    ["auto", false, 0],
+    // The viewer over Buzz, in a narrow window.
+    ["auto", true, 3],
   ] as const) {
-    const { view, said } = viewOf(1500, 900, 1);
+    const { view, said } = viewOf(700, 900, 1, viewer);
     const list = document.createElement("div");
     list.style.overflowY = overflow;
     list.append(view.canvas.parentElement as HTMLElement);

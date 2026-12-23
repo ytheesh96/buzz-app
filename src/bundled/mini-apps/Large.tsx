@@ -22,6 +22,7 @@ import {
   hideSource,
   openWindow,
   type Running,
+  type Source as Shown,
   snapshot,
   stopRunning,
   subscribe,
@@ -52,7 +53,7 @@ const mode = () =>
   document.documentElement.dataset.colorMode === "dark" ? "dark" : "light";
 
 /** The code alone. The app, if it runs, goes on in its message. */
-function Code({ code, from }: { code: string; from: string }) {
+function Code({ code, from, opener }: Shown) {
   useLook();
   const title = pageTitle(code);
   return (
@@ -60,6 +61,7 @@ function Code({ code, from }: { code: string; from: string }) {
       title={title}
       label={`Code of ${title}`}
       onClose={hideSource}
+      restoreFocus={opener}
       actions={
         <span className={styles.from} title={`Code of a mini app from ${from}`}>
           Mini app from <bdi>{from}</bdi>

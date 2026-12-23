@@ -1,3 +1,4 @@
+import { useRef, type RefObject } from "react";
 import {
   ArrowSquareOutIcon,
   CodeIcon,
@@ -19,13 +20,17 @@ export function More({
 }: {
   /** Its code is shown. */
   code?: boolean;
-  onCode(): void;
+  /** `trigger` is the button, for the focus to go back to: by then the menu's
+   * item is gone. */
+  onCode(trigger: RefObject<HTMLElement | null>): void;
   /** Absent when it can't move to a window now. */
   onWindow?: (() => void) | undefined;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <MenuRoot>
       <MenuTrigger
+        ref={trigger}
         render={
           <IconButton
             size="compact"
@@ -42,7 +47,7 @@ export function More({
             Open in separate window
           </MenuItem>
         )}
-        <MenuItem onClick={onCode}>
+        <MenuItem onClick={() => onCode(trigger)}>
           <CodeIcon size={16} aria-hidden="true" />
           {code ? "Hide code" : "View code"}
         </MenuItem>
