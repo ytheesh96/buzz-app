@@ -79,7 +79,7 @@ function claudeLine({ install, program }: TurnOnSnapshot): string | undefined {
 }
 
 export function TurnOnDialog({
-  window: { flow, then },
+  window: { flow, onReady },
   onClose,
   onCreateAgent,
   state = claudeState(),
@@ -121,10 +121,10 @@ export function TurnOnDialog({
   }, [step, seen, flow]);
   // Whoever asked for Claude goes on by itself once it is ready.
   useEffect(() => {
-    if (step !== "done" || !then) return;
+    if (step !== "done" || !onReady) return;
     onClose();
-    then();
-  }, [step, then, onClose]);
+    onReady();
+  }, [step, onReady, onClose]);
 
   const cancel = () => {
     onClose();
