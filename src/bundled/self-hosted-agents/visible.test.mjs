@@ -106,6 +106,117 @@ test("composer: session state rests while hidden, and every open chat is read ag
   assert.equal(reads, stopped);
 });
 
+for (const [state, push, asks] of [
+  ["active", false, 30],
+  ["idle", false, 12],
+  ["idle", true, 4],
+])
+  test(`composer: an unchanged ${state} chat is asked about ${asks} times a minute and redraws at most twice (push: ${push})`, async (t) => {
+    const { hide, show, wait } = setup(t);
+    let reads = 0;
+    let answer = state;
+    const client = {
+      pushes: () => push,
+      call: async () => {
+        reads++;
+        return { state: answer };
+      },
+    };
+    const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
+    const read = () =>
+      hostedSessions.state({ pubkey: "p" }, { channelId: "c" });
+    let draws = 0;
+    const stop = hostedSessions.subscribe(() => {
+      draws++;
+      read();
+    });
+    read();
+    await wait(1, 1);
+    assert.equal(draws, 1, "the first answer");
+    await wait(120_000);
+    reads = draws = 0;
+    await wait(60_000);
+    assert.ok(Math.abs(reads - asks) <= 1, `${reads} reads`);
+    assert.ok(draws <= 2, `${draws} redraws`);
+    // Buzz still reads it, so a change is told however long it was quiet.
+    draws = 0;
+    answer = "compacting";
+    await wait(15_000);
+    assert.equal(draws, 1);
+    assert.equal(read(), "compacting");
+    await hide();
+    reads = 0;
+    await wait(120_000);
+    assert.equal(reads, 0, "never asked while hidden");
+    await show();
+    await wait(1, 1);
+    assert.equal(reads, 1);
+    stop();
+  });
+
+test("composer: an open chat is asked about again after the computer slept", async (t) => {
+  const { settle, wait } = setup(t);
+  let answer = "active";
+  const client = { call: async () => ({ state: answer }) };
+  const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
+  const read = () => hostedSessions.state({ pubkey: "p" }, { channelId: "c" });
+  const stop = hostedSessions.subscribe(read);
+  read();
+  await wait(3_000);
+  assert.equal(read(), "active");
+  // Asleep, no timer runs; awake, the clock is five minutes on.
+  vi.setSystemTime(Date.now() + 5 * 60_000);
+  answer = "idle";
+  await settle();
+  await wait(5_000);
+  assert.equal(
+    hostedSessions.state({ pubkey: "p" }, { channelId: "c" }),
+    "idle",
+  );
+  stop();
+});
+
+test("composer: a chat nobody reads any more is forgotten", async (t) => {
+  const { wait } = setup(t);
+  let reads = 0;
+  const client = {
+    call: async () => {
+      reads++;
+      return { state: "idle" };
+    },
+  };
+  const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
+  const stop = hostedSessions.subscribe(() => {});
+  hostedSessions.state({ pubkey: "p" }, { channelId: "c" });
+  await wait(70_000);
+  reads = 0;
+  await wait(60_000);
+  assert.equal(reads, 0);
+  stop();
+});
+
+test("composer: a chat left while its agent worked doesn't make a quiet one asked about more often", async (t) => {
+  const { wait } = setup(t);
+  let reads = 0;
+  const client = {
+    call: async (_method, { channelId }) => {
+      reads++;
+      return { state: channelId === "left" ? "active" : "idle" };
+    },
+  };
+  const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
+  const read = (channelId) =>
+    hostedSessions.state({ pubkey: "p" }, { channelId });
+  const stop = hostedSessions.subscribe(() => read("open"));
+  read("left");
+  read("open");
+  await wait(120_000);
+  reads = 0;
+  await wait(60_000);
+  assert.ok(Math.abs(reads - 12) <= 1, `${reads} reads`);
+  stop();
+});
+
 test("attention: a read with nothing new redraws nothing until the minute turns", async (t) => {
   const { hide, show, wait, settle } = setup(t);
   let record = { attention: {} };
@@ -232,6 +343,7 @@ test("desktop preview: rests while hidden, redraws only for a new picture, and k
       ];
     },
     useRef: (current) => ({ current }),
+    useCallback: (fn) => fn,
     useMemo: (make) => make(),
     useEffect: (fn) => effects.push(fn),
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),

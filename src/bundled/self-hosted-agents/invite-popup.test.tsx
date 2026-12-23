@@ -50,15 +50,39 @@ function setup(names: Record<string, string> = {}) {
     id: pubkey,
     channelType: "dm",
     participants: [pubkey],
+    lastActivityAt: undefined as number | undefined,
   }));
   let receive: (messages: unknown[]) => void = () => {};
+  const changed = new Set<() => void>();
+  const traffic = new Set<() => void>();
+  const unread = new Map<string, number>();
+  const rows = new Map<string, unknown[]>();
+  const list = vi.fn(() => ({ status: "loading", channels }));
+  const ensure = vi.fn();
   const session = {
     subscribeIncoming: (listener: typeof receive) => {
       receive = listener;
       return () => {};
     },
     profiles: { snapshot: () => profiles },
-    channels: { list: () => ({ status: "loading", channels }) },
+    unread: {
+      snapshot: ({ channelId }: { channelId: string }) => ({
+        observedCount: unread.get(channelId) ?? 0,
+      }),
+    },
+    channels: {
+      list,
+      ensure,
+      window: (id: string) => ({ status: "ready", rows: rows.get(id) ?? [] }),
+      subscribeList: (
+        listener: () => void,
+        options?: { traffic?: boolean },
+      ) => {
+        const listeners = options?.traffic === false ? changed : traffic;
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
   };
   const relay = { status: "ready", session, viewer: VIEWER };
   const machines = { status: "ready" };
@@ -103,7 +127,29 @@ function setup(names: Record<string, string> = {}) {
         },
       ]),
     );
-  return { InviteOverlay, InviteMessageCard, content, invite, tryMachine };
+  return {
+    InviteOverlay,
+    InviteMessageCard,
+    content,
+    invite,
+    tryMachine,
+    channels,
+    list,
+    ensure,
+    unread,
+    rows,
+    /** The list itself changed: a chat was added, or it became ready. */
+    listChanged: (status = "ready") =>
+      act(() => {
+        list.mockImplementation(() => ({ status, channels }));
+        for (const listener of [...changed, ...traffic]) listener();
+      }),
+    /** An ordinary message moved a chat's last activity. */
+    message: () =>
+      act(() => {
+        for (const listener of traffic) listener();
+      }),
+  };
 }
 const button = (name: string) => screen.getByRole("button", { name });
 /** Clicks at a set time (ms), so a double-click doesn't depend on test speed. */
@@ -415,3 +461,81 @@ it.each(["Keep current address", "Change address", "unmount"])(
     expect(screen.queryByText(/Change the private address/)).toBeNull();
   },
 );
+
+it("looks through the chat list a few times a minute, not on every message", async () => {
+  vi.useFakeTimers();
+  try {
+    const feed = setup();
+    const { InviteOverlay, listChanged, message, list, content } = feed;
+    // Quiet for a month, so the look at startup has no reason to read them.
+    for (const channel of feed.channels)
+      channel.lastActivityAt = Date.now() / 1000 - 30 * 86_400;
+    const { unmount } = render(<InviteOverlay />);
+    listChanged();
+    list.mockClear();
+    // A busy minute: two messages a second.
+    for (let i = 0; i < 120; i++) {
+      message();
+      await act(() => vi.advanceTimersByTimeAsync(500));
+    }
+    expect(list.mock.calls.length).toBeLessThanOrEqual(4);
+
+    // An invite sent while this computer was offline is never announced live.
+    feed.unread.set(ALICE, 1);
+    feed.rows.set(ALICE, [
+      {
+        id: "missed",
+        authorId: ALICE,
+        content: content("alice.example.org"),
+        createdAt: Math.floor(Date.now() / 1000) - 60,
+      },
+    ]);
+    expect(screen.queryByText("alice.example.org")).toBeNull();
+    message();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("alice.example.org")).toBeInTheDocument();
+
+    message();
+    unmount();
+    list.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(list).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("finds an invite missed while offline in a chat it already looked through, without asking for it", async () => {
+  vi.useFakeTimers();
+  try {
+    const { InviteOverlay, listChanged, message, content, rows, ensure } =
+      setup();
+    render(<InviteOverlay />);
+    listChanged();
+    expect(ensure).toHaveBeenCalledTimes(3);
+    // Back online, Buzz brings the chat up to date by itself.
+    rows.set(ALICE, [
+      {
+        id: "missed",
+        authorId: ALICE,
+        content: content("alice.example.org"),
+        createdAt: Math.floor(Date.now() / 1000) - 60,
+      },
+    ]);
+    message();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("alice.example.org")).toBeInTheDocument();
+    expect(ensure).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shows a live invite at once while other chats are busy", () => {
+  const { InviteOverlay, listChanged, message, invite } = setup();
+  render(<InviteOverlay />);
+  listChanged();
+  message();
+  invite(ALICE, "alice.example.org");
+  expect(screen.getByText("alice.example.org")).toBeInTheDocument();
+});

@@ -33,6 +33,14 @@
   transition: none !important;
 }
 
+/* Set while nobody can see the window (shared/unseen-motion.ts). */
+:root[data-window-unseen] *,
+:root[data-window-unseen] ::before,
+:root[data-window-unseen] ::after {
+  /* biome-ignore lint/complexity/noImportantStyles: Every animation rests, whatever its component declares. */
+  animation-play-state: paused !important;
+}
+
 /* Legacy utility compatibility. Prefix-specific primary avoids stealing the
    system's text-primary and border-primary meanings. */
 @theme inline {

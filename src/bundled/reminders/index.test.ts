@@ -1397,3 +1397,24 @@ it("asks for a label only in channels whose text may leave the device", () => {
     false,
   );
 });
+
+it("saves the check time every few minutes, and at once when a reminder came due", async () => {
+  const key = `buzz-reminders-checked.v1:origin:${viewer}`;
+  const model = session(Promise.resolve([wire("later", 5_000)]));
+  const { submit, connect } = mount();
+  connect(`origin:${viewer}`, model.capability);
+  await flush();
+  const writes = vi.spyOn(stored, "set");
+  // An hour of checks, one a minute, with one reminder due in it.
+  let due: string | undefined;
+  for (let minute = 1; minute <= 60; minute++) {
+    at(4_000 + minute * 60);
+    model.receive([wire(`far-${minute}`, 100_000)]);
+    await flush();
+    if (submit.mock.calls.length) due ??= stored.get(key);
+  }
+  expect(submit).toHaveBeenCalledTimes(1);
+  // Saved with the notification, so the next launch doesn't show it again.
+  expect(Number(due)).toBeGreaterThanOrEqual(5_000);
+  expect(writes.mock.calls.length).toBeLessThanOrEqual(13);
+});

@@ -84,6 +84,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod low_memory;
 mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
@@ -108,6 +109,8 @@ mod web_inspector;
 mod webhook_gateway;
 mod window_controls;
 mod window_state;
+#[cfg(target_os = "linux")]
+mod window_unseen;
 mod workspace_folder;
 use legacy_communities::legacy_communities;
 use local_skills::local_skills_list;
@@ -1292,6 +1295,7 @@ pub fn run() {
     };
     let builder = builder
         .plugin(window_controls::init())
+        .plugin(low_memory::init())
         .plugin(window_state::builder().build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1327,6 +1331,7 @@ pub fn run() {
                         }
                     })?;
                 }
+                window_unseen::install(app.handle());
             }
             #[cfg(unix)]
             quit_signal::install(app.handle());

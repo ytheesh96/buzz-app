@@ -9,7 +9,8 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* In steps, like TypingDots: a smooth one draws the whole window each frame. */
   .cloud[data-active] {
-    animation: remote-cloud-pulse 1.4s ease-in-out infinite;
+    animation: remote-cloud-pulse 1.6s steps(4) infinite;
   }
 }

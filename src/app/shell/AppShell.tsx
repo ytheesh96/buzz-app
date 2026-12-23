@@ -40,6 +40,7 @@ import { ProfileButton } from "./ProfileButton";
 import { CommunityShortcuts } from "./CommunityShortcuts";
 import { MarkAllReadShortcut } from "./MarkAllReadShortcut";
 import type { Appearance } from "../../shared/theme/service";
+import { stopMotionWhileUnseen } from "../../shared/unseen-motion";
 import { PageSearch, type SearchServices } from "./PageSearch";
 import { FindInPage } from "./FindInPage";
 import { BestieNavigationProvider } from "./BestieNavigation";
@@ -238,6 +239,7 @@ function AppShellContent({
     useState<HTMLDivElement | null>(null);
   const [creationOpen, setCreationOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  useEffect(() => stopMotionWhileUnseen(), []);
   const openSwitcher = useCallback(() => setSwitcherOpen(true), []);
   const connection = useRelayConnection(communities.relay);
   const owner = navigationOwner(pages, selected);

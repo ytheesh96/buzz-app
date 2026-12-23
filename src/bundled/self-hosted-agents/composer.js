@@ -1,6 +1,6 @@
 // Composer integration: model catalog caching, runtime/effort sync, and session controls.
 
-import { onVisibility, pageVisible } from "./visible.js";
+import { onVisibility, pageVisible, pushes } from "./visible.js";
 
 // How long the composer keeps buzz-host's model list; while buzz-host is
 // still probing other runtimes, briefly, so their models show up soon.
@@ -11,6 +11,13 @@ export const CATALOG_TTL = 5 * 60_000;
 export const CATALOG_RETRY_MS = 15_000;
 export const CHAT_CATALOG_REFRESH_MS = 2_000;
 export const CATALOG_CACHE_CAP = 200;
+// A conversation Buzz hasn't read for this long is no longer asked about.
+const SESSION_UNREAD_MS = 60_000;
+// Reading happens on a notify, so one goes out this long after the last read
+// even when nothing changed.
+const SESSION_REREAD_MS = 40_000;
+// Once nothing has changed for a minute.
+const SESSION_SETTLED_MS = 60_000;
 
 /** Cache key for an agent's composer catalog, scoped to conversation and optional runtime preview. */
 export function catalogKey(pubkey, place, runtime) {
@@ -161,7 +168,8 @@ export function createComposer({ client, ctx }) {
 
   // Buzz reads a conversation's session state synchronously and often: answer
   // with what buzz-host last said, and ask buzz-host again every few seconds
-  // for the conversations Buzz is still reading (each notify makes it read).
+  // for the conversations Buzz is still reading. Each notify makes every open
+  // composer read, so it goes out for a change, or to learn who still reads.
   const hostedSessions = (() => {
     const known = new Map();
     const knownChat = new Map();
@@ -169,6 +177,7 @@ export function createComposer({ client, ctx }) {
     const listeners = new Set();
     let timer;
     let polling = false;
+    let changedAt = 0;
     let stopWatching;
     const keyOf = (pubkey, place) =>
       `${pubkey}|${place.channelId}|${place.root ?? ""}`;
@@ -212,29 +221,43 @@ export function createComposer({ client, ctx }) {
       clearTimeout(timer);
       timer = undefined;
       if (!asked.size || !listeners.size || !pageVisible()) return;
-      const busy = [...known.values()].some(
-        (s) => s === "active" || s === "compacting",
+      // Only chats still read: one left while its agent worked stays "active".
+      const busy = [...asked.keys()].some((key) =>
+        ["active", "compacting"].includes(known.get(key)),
       );
-      timer = setTimeout(poll, ms ?? (busy ? 2000 : 5000));
+      // buzz-host has no push for session state, so it is still asked, but
+      // a machine that pushes the rest is asked less about a quiet chat.
+      const settled =
+        !busy && Date.now() - changedAt >= SESSION_SETTLED_MS && pushes(client);
+      timer = setTimeout(poll, ms ?? (busy ? 2000 : settled ? 15_000 : 5000));
     };
     async function poll() {
       if (polling) return;
       polling = true;
+      let notify = false;
       try {
         const now = Date.now();
         await Promise.all(
           [...asked].map(async ([key, a]) => {
-            if (now - a.at > 30000) {
+            if (now - a.at > SESSION_UNREAD_MS) {
               asked.delete(key);
+              // After the computer slept, every chat looks unread for long:
+              // an open composer reads again when told, and is asked about.
+              notify = true;
               return;
             }
-            known.set(key, await fetchState(a));
+            if (now - a.at >= SESSION_REREAD_MS) notify = true;
+            const state = await fetchState(a);
+            if (state === (known.get(key) ?? "unavailable")) return;
+            known.set(key, state);
+            changedAt = Date.now();
+            notify = true;
           }),
         );
       } finally {
         polling = false;
       }
-      emit();
+      if (notify) emit();
       schedule();
     }
     // Nothing was read while hidden, so nothing has gone unread: keep every
@@ -254,6 +277,7 @@ export function createComposer({ client, ctx }) {
           root: place.root,
           at: Date.now(),
         });
+        if (first) changedAt = Date.now();
         if (first && !polling) schedule(0);
         return known.get(key) ?? "unavailable";
       },

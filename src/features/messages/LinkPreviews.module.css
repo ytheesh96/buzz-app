@@ -32,11 +32,13 @@
   overflow: clip;
 }
 /* A sent message's card with the row to itself grows up to 40rem, or the
-   row's width if less; a hidden sibling doesn't count. Not in the composer,
+   row's width if less; a hidden sibling doesn't count. The rail says which one
+   that is: `:has(~ …)` here made WebKit restyle every element on the page for
+   each one added or removed anywhere. Not in the composer,
    where the draft's attachments share the row from outside the rail. The
    slot's width is never a percentage of the row, which would make a bubble
    sized to its content collapse the row to the bubble. */
-[data-sent] > .slot:not([hidden], :not([hidden]) ~ *, :has(~ :not([hidden]))) {
+[data-sent] > .slot[data-alone] {
   flex-shrink: 1;
   max-width: 40rem;
   /* Only SmallCard grows to its text. A card that draws itself, such as a

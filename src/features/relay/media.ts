@@ -77,6 +77,18 @@ export function rememberOpeningFrame(
  * or hiding the document for `HIDDEN_RELEASE_MS` forgets them and refuses
  * retention that began before. The HTTP cache still holds the bytes. */
 const DECODED_IMAGE_BUDGET = 128 * 1024 * 1024;
+/** On a computer with 8 GB or less (`src-tauri/src/low_memory.rs`): room for
+ * the largest original and a few smaller ones. */
+const LOW_MEMORY_IMAGE_BUDGET = 48 * 1024 * 1024;
+declare global {
+  interface Window {
+    __BUZZ_LOW_MEMORY__?: boolean;
+  }
+}
+const decodedImageBudget = () =>
+  typeof window !== "undefined" && window.__BUZZ_LOW_MEMORY__
+    ? LOW_MEMORY_IMAGE_BUDGET
+    : DECODED_IMAGE_BUDGET;
 // 8 MP (a 4K screenshot fits); a larger original would push out many smaller ones.
 const DECODED_IMAGE_LIMIT = 32 * 1024 * 1024;
 const HIDDEN_RELEASE_MS = 5 * 60_000;
@@ -154,8 +166,9 @@ export function retainDecodedImage(
     document.addEventListener("visibilitychange", onVisibility);
     onVisibility();
   }
+  const budget = decodedImageBudget();
   for (const oldest of decodedImages.keys()) {
-    if (decodedImageBytes <= DECODED_IMAGE_BUDGET) break;
+    if (decodedImageBytes <= budget) break;
     forgetDecodedImages(oldest);
   }
 }

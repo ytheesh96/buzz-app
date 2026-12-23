@@ -1529,6 +1529,79 @@ it("shows a threaded turn's live step in its channel request's thread summary", 
     f.dispose();
   }
 });
+it("follows an agent's steps only in the row it works for", () => {
+  const f = fixture();
+  const { threadRootId: _, ...channel } = f.props;
+  // Counts the rows told about each update.
+  let told = 0;
+  const { subscribe } = f.activity.queries;
+  const agentActivity = {
+    ...f.activity.queries,
+    subscribe: (
+      listener: () => void,
+      ...rest: [channelId?: string, changes?: "requests"]
+    ) =>
+      subscribe(
+        () => {
+          told++;
+          listener();
+        },
+        ...rest,
+      ),
+  };
+  const session = { ...channel.session, agentActivity };
+  const rows = Array.from({ length: 60 }, (_, i) =>
+    i ? i.toString(16).padStart(64, "f") : root,
+  );
+  const view = render(
+    <>
+      {rows.map((id) => (
+        <ThreadStepSummary
+          key={id}
+          {...channel}
+          session={session}
+          message={{ ...channel.message, id }}
+          renderMessageSummary={(activity) => (
+            <button type="button">{activity?.label ?? "View thread"}</button>
+          )}
+        />
+      ))}
+    </>,
+  );
+  const step = (seq: number, title: string) =>
+    f.send(A, "own", seq, "acp_read", {
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: `call-${seq}`,
+          title,
+          status: "in_progress",
+        },
+      },
+    });
+  try {
+    f.send(A, "own", 1, "turn_started", {
+      triggeringEventIds: [root],
+      threadRootEventId: root,
+    });
+    step(2, "first_tool");
+    told = 0;
+    for (let seq = 3; seq < 13; seq++) step(seq, `tool_${seq}`);
+    expect(told).toBe(10);
+    expect(
+      screen.getByRole("button", { name: /^Blossom, .*Running/ }),
+    ).toBeInTheDocument();
+    f.send(A, "own", 13, "turn_completed");
+    expect(screen.queryByRole("button", { name: /Blossom/ })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "View thread" })).toHaveLength(
+      60,
+    );
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
 it.each(["thread", "continuation"] as const)(
   "keeps a thread request's stopped note on a %s reply",
   async (layout) => {

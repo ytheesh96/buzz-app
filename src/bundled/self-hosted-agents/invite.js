@@ -17,6 +17,8 @@ import { quotableName } from "../../features/communities/quotable-name";
 export const INVITE_FENCE = "buzz-host-invite";
 export const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
 export const INVITE_MAX_AGE_SECS = 7 * 24 * 60 * 60;
+/** Ordinary messages within this time share one look for a missed invite. */
+export const TRAFFIC_SCAN_MS = 15_000;
 
 export const HEX64 = /^[0-9a-f]{64}$/i;
 export const TOKEN_RE = /^bhg_[0-9a-fA-F]{16,}$/;
@@ -674,8 +676,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 
       const scannedDms = new Set();
       const scanDmWindow = (channelId) => {
-        if (disposed || scannedDms.has(channelId) || !session.channels?.window)
-          return;
+        if (disposed || !session.channels?.window) return;
+        const scanned = scannedDms.has(channelId);
         scannedDms.add(channelId);
         const nowSecs = Math.floor(Date.now() / 1000);
         const inspect = () => {
@@ -717,6 +719,14 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           }
           return true;
         };
+        // Looked through before: only look at what Buzz holds. It brings the
+        // chats it holds up to date after a reconnect, so this asks nothing.
+        // It holds the last three chats used and those on screen, so an invite
+        // missed in any other chat only shows its popup once that is opened.
+        if (scanned) {
+          inspect();
+          return;
+        }
         session.channels.ensure?.(channelId);
         if (inspect()) return;
         let stopWin;
@@ -760,7 +770,19 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         for (const dm of dms) scanDmWindow(dm.id);
       };
 
-      const stopList = session.channels?.subscribeList?.(scanDms);
+      // A live invite arrives above, at once. Ordinary messages change the list
+      // too, so they share one later scan: it finds an invite that came in
+      // while this computer was offline, which is never announced as live.
+      let trafficScan;
+      const stopList = session.channels?.subscribeList?.(scanDms, {
+        traffic: false,
+      });
+      const stopTraffic = session.channels?.subscribeList?.(() => {
+        trafficScan ??= setTimeout(() => {
+          trafficScan = undefined;
+          scanDms();
+        }, TRAFFIC_SCAN_MS);
+      });
       session.channels?.ensureList?.();
       scanDms();
 
@@ -768,6 +790,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         disposed = true;
         stopIncoming?.();
         stopList?.();
+        stopTraffic?.();
+        clearTimeout(trafficScan);
         for (const cleanup of [...windowStops]) cleanup();
         windowStops.clear();
       };

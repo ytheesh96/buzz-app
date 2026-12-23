@@ -4,10 +4,10 @@
 
 /* Live text crossfades from metadata to standard text. Both layers are opaque
    roles, so contrast never drops below metadata text. Only opacity animates,
-   so the glow stays on the compositor; animating colors or a
-   background-clip: text gradient repaints the text every frame while agents
-   work. The glow layer is generated content with empty alt text, so it is
-   not copied, selected or announced. */
+   because animating colors or a background-clip: text gradient repaints the
+   text while agents work. It goes in steps, because WebKit on Linux draws the
+   whole window for each frame of a smooth one. The glow layer is generated
+   content with empty alt text, so it is not copied, selected or announced. */
 @media (prefers-reduced-motion: no-preference) {
   .text:has(> [data-active]) {
     display: inline-grid;
@@ -33,7 +33,7 @@
     opacity: 0;
     pointer-events: none;
     user-select: none;
-    animation: text-glow 1.2s ease-in-out infinite alternate;
+    animation: text-glow 1.2s steps(6) infinite alternate;
   }
 }
 

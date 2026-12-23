@@ -780,6 +780,43 @@ describe("remote-machines", () => {
     });
   });
 
+  it("saves a machine seen again every few minutes, not on every heartbeat", () => {
+    const base = 1_800_000_000_000;
+    const beat = (at: number, name = "Box") =>
+      mergeDiscoveredMachine({
+        machineId: "disc-1",
+        name,
+        routes: [{ type: "iroh", nodeId: "node1" }],
+        lastSeen: at,
+      });
+    beat(base);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      const writes = () =>
+        setItem.mock.calls.filter(([key]) => key === REMOTE_MACHINES_KEY)
+          .length;
+      // An hour of heartbeats.
+      for (let i = 1; i <= 80; i++) {
+        beat(base + i * 45_000);
+        // What is shown is never behind.
+        expect(remoteMachinesSnapshot()[0]?.lastSeen).toBe(base + i * 45_000);
+      }
+      expect(writes()).toBeLessThanOrEqual(12);
+      expect(writes()).toBeGreaterThan(0);
+      // Anything else is saved at once, with the time.
+      setItem.mockClear();
+      beat(base + 81 * 45_000, "Renamed");
+      expect(writes()).toBe(1);
+    } finally {
+      setItem.mockRestore();
+    }
+    resetRemoteMachinesCache();
+    expect(remoteMachinesSnapshot()[0]).toMatchObject({
+      name: "Renamed",
+      lastSeen: base + 81 * 45_000,
+    });
+  });
+
   it("updates discovery statuses respecting 120s freshness, stopped state, and active manual probes", async () => {
     const base = 1_800_000_000_000;
     const discovered = mergeDiscoveredMachine({
