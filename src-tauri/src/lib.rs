@@ -84,6 +84,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod low_memory;
 mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
@@ -1292,6 +1293,7 @@ pub fn run() {
     };
     let builder = builder
         .plugin(window_controls::init())
+        .plugin(low_memory::init())
         .plugin(window_state::builder().build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
