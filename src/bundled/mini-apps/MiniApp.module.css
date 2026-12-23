@@ -224,6 +224,7 @@ html[data-keyboard-navigation] .place:focus-within::after {
   height: 100%;
   padding: var(--space-4);
   outline: none;
+  background: var(--surface-panel);
   color: var(--text-standard);
   font-size: var(--text-body-sm);
   line-height: var(--text-body-sm--line-height);

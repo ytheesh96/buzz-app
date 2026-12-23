@@ -97,6 +97,8 @@ function Viewer({ app, why }: { app: Running; why: string | undefined }) {
             <div
               ref={words}
               className={styles.over}
+              // The stage is dark for pictures. This is Buzz's own surface.
+              data-color-mode={document.documentElement.dataset.colorMode}
               role="status"
               tabIndex={-1}
             >
