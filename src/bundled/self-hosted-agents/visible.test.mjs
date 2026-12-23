@@ -154,6 +154,28 @@ for (const [state, push, asks] of [
     stop();
   });
 
+test("composer: an open chat is asked about again after the computer slept", async (t) => {
+  const { settle, wait } = setup(t);
+  let answer = "active";
+  const client = { call: async () => ({ state: answer }) };
+  const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
+  const read = () => hostedSessions.state({ pubkey: "p" }, { channelId: "c" });
+  const stop = hostedSessions.subscribe(read);
+  read();
+  await wait(3_000);
+  assert.equal(read(), "active");
+  // Asleep, no timer runs; awake, the clock is five minutes on.
+  vi.setSystemTime(Date.now() + 5 * 60_000);
+  answer = "idle";
+  await settle();
+  await wait(5_000);
+  assert.equal(
+    hostedSessions.state({ pubkey: "p" }, { channelId: "c" }),
+    "idle",
+  );
+  stop();
+});
+
 test("composer: a chat nobody reads any more is forgotten", async (t) => {
   const { wait } = setup(t);
   let reads = 0;
