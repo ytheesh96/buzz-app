@@ -53,7 +53,8 @@ const TITLES: Readonly<Record<string, string>> = {
   antigravity: "Antigravity",
 };
 const titleOf = (runtime: string) =>
-  TITLES[runtime] ?? runtime.replace(/^custom:/, "");
+  (Object.hasOwn(TITLES, runtime) ? TITLES[runtime] : undefined) ??
+  runtime.replace(/^custom:/, "");
 
 /** The Claude agents Buzz runs itself, where they are all there is. */
 const appClaude = (types: readonly RegisteredAgentType[]) =>

@@ -99,6 +99,11 @@ const reveal = (element: HTMLElement | null) => {
   if (typeof element.scrollIntoView === "function") {
     element.scrollIntoView({ block: "nearest" });
   }
+  clearButtons(element);
+};
+
+/** Moves `element` out from under the dialog's buttons. */
+const clearButtons = (element: HTMLElement) => {
   const popup = element.closest<HTMLElement>(".buzz-dialog");
   const footer = popup?.querySelector<HTMLElement>(".buzz-dialog-actions");
   if (!popup || !footer) return;
@@ -967,14 +972,12 @@ export function AgentCreateDialog({
               ? `Edit ${edited.name}`
               : "New agent"
         }
-        onFocusCapture={
-          reviewingSettings
-            ? (event) =>
-                reveal(
-                  event.target instanceof HTMLElement ? event.target : null,
-                )
-            : undefined
-        }
+        onFocusCapture={({ target }) => {
+          if (!(target instanceof HTMLElement)) return;
+          if (reviewingSettings) reveal(target);
+          // Not on a mouse press on a button: it would move from under it.
+          else if (target.matches(":focus-visible")) clearButtons(target);
+        }}
         onSubmit={
           reviewingSettings
             ? undefined

@@ -6,6 +6,7 @@ import {
 } from "../../features/agents/avatar-testing";
 stubAvatarBrowserApis();
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -320,4 +321,30 @@ it("starts on the person's machine, not a remote account, when this computer has
   expect(within(dialog).getByTestId("self-hosted-config")).toHaveTextContent(
     `machine:${machine.id}`,
   );
+});
+
+it("scrolls a field reached by keyboard clear of the buttons below it", () => {
+  const agents = {
+    ...noAvatarSources,
+    previewRetype: () => undefined,
+  } as unknown as Agents;
+  render(
+    <AgentCreateDialog
+      agents={agents}
+      types={[localHarness]}
+      onClose={() => {}}
+      onCreated={() => {}}
+      onCreate={vi.fn()}
+    />,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Create agent" });
+  const popup = dialog.closest<HTMLElement>(".buzz-dialog");
+  const buttons = popup?.querySelector<HTMLElement>(".buzz-dialog-actions");
+  if (!popup || !buttons) throw new Error("no dialog");
+  const field = within(dialog).getByRole("textbox", { name: "Name" });
+  field.getBoundingClientRect = () => new DOMRect(0, 775, 400, 114);
+  buttons.getBoundingClientRect = () => new DOMRect(0, 735, 400, 60);
+  popup.scrollTop = 0;
+  act(() => field.focus());
+  expect(popup.scrollTop).toBe(154);
 });
