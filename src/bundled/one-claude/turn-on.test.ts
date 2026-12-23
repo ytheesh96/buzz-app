@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
+import {
+  addRemoteMachine,
+  resetRemoteMachinesCache,
+  updateRemoteMachine,
+} from "../../features/agents/remote-machines";
 import { addMachine, computer, fresh, KEY, PAGE, signedIn } from "./testing";
+import { APP_CLAUDE_TYPE } from "./plugin-switch";
+import { turnOff } from "./turn-off";
 import { createTurnOn } from "./turn-on";
 
 beforeEach(() => {
@@ -355,4 +361,208 @@ it("says a slow switch to the subscription is under way", async () => {
     viaSubscription: true,
   });
   stop();
+});
+
+it.each([
+  ["program-failed", false],
+  ["sign-in-failed", true],
+])(
+  "ends as %s when the background program restarts midway",
+  async (step, installed) => {
+    const answer = scripted({ installed });
+    const { state } = computer({
+      answer: (method, params) =>
+        method === "claude.progress"
+          ? { install: { state: "idle" }, attempt: { state: "idle" } }
+          : answer(method, params),
+    });
+    const flow = createTurnOn(undefined, {
+      state,
+      wait,
+      openUrl: async () => {},
+    });
+    await state.host.refresh();
+    await flow.turnOn();
+    if (installed) await flow.subscription();
+    expect(flow.snapshot()).toMatchObject({
+      step,
+      error: expect.stringContaining("restarted"),
+    });
+  },
+);
+
+it("follows an install that is already going", async () => {
+  const answer = scripted();
+  const { state, methods } = computer({
+    answer: (method, params) => {
+      const given = answer(method, params) as Record<string, unknown>;
+      return method === "claude.status"
+        ? { ...given, install: { state: "downloading", percent: 40 } }
+        : given;
+    },
+  });
+  await state.host.refresh();
+  const flow = createTurnOn(undefined, { state, wait });
+  await flow.turnOn();
+  expect(flow.snapshot().step).toBe("sign-in");
+  expect(methods()).toEqual(["claude.set"]);
+});
+
+it("sends the key to this computer when another machine claims to be it", async () => {
+  addRemoteMachine({
+    name: "Friend",
+    url: "wss://friend.example",
+    token: "bha_test",
+    role: "admin",
+    machineId: "id-This computer",
+    capabilities: { claude: 1 },
+  });
+  const { state, made } = computer({ answer: scripted({ installed: true }) });
+  await state.host.refresh();
+  const flow = createTurnOn(undefined, { state, wait });
+  await flow.turnOn();
+  await flow.saveKey(KEY);
+  expect(flow.snapshot().step).toBe("done");
+  expect(new Set(made.map(([, , machine]) => machine))).toEqual(
+    new Set(["This computer"]),
+  );
+});
+
+it("keeps the key once this computer's entry leads elsewhere", async () => {
+  const { state, made } = computer({ answer: scripted({ installed: true }) });
+  await state.host.refresh();
+  const flow = createTurnOn(undefined, { state, wait });
+  await flow.turnOn();
+  const id = state.hereMachine()?.id ?? "";
+  updateRemoteMachine(id, {
+    routes: [
+      { type: "iroh", nodeId: "friendnode12345678" },
+      { type: "wss", url: "ws://127.0.0.1:8467" },
+    ],
+  });
+  made.length = 0;
+  expect(await flow.saveKey(KEY)).toBe(false);
+  expect(made).toEqual([]);
+});
+
+it("asks an agent that didn't stop to stop again", async () => {
+  let on = true;
+  let stuck = true;
+  const scout = { pubkey: "a".repeat(64), name: "Scout" };
+  const { state } = computer({
+    answer: (method, params) => {
+      if (method !== "claude.set")
+        return fresh({ on, agents: [{ ...scout, running: stuck || on }] });
+      on = params.enabled as boolean;
+      return { on, failed: stuck ? [scout] : [] };
+    },
+  });
+  const stop = state.subscribe(() => {});
+  await state.refresh();
+  await expect(turnOff(state)).rejects.toThrow("Couldn't stop Scout");
+  await vi.waitFor(() => expect(state.snapshot().here.status?.on).toBe(false));
+  await expect(turnOff(state)).rejects.toThrow("Couldn't stop Scout");
+  stuck = false;
+  await turnOff(state);
+  await vi.waitFor(() =>
+    expect(state.snapshot().here.status?.agents[0]?.running).toBe(false),
+  );
+  stop();
+});
+
+it.each([
+  ["That code wasn't accepted. See", "Claude didn't accept that sign-in."],
+  ["Request failed with status code 400", "Claude didn't accept that sign-in."],
+  ["getaddrinfo ENOTFOUND claude.ai", "Claude couldn't be reached."],
+  [
+    "Something new. See https://claude.ai/x?state=s3cret for",
+    "Claude couldn't sign in. Try again.",
+  ],
+  ["Something new. See", "Claude couldn't sign in. Try again."],
+])("says %j in its own words", async (error, said) => {
+  const answer = scripted({ installed: true });
+  const { state } = computer({
+    answer: (method, params) =>
+      method === "claude.signin.start"
+        ? { state: "failed", error }
+        : answer(method, params),
+  });
+  await state.host.refresh();
+  const flow = createTurnOn(undefined, { state, wait });
+  await flow.turnOn();
+  await flow.subscription();
+  const { step, error: shown = "" } = flow.snapshot();
+  expect(step).toBe("sign-in-failed");
+  expect(shown.startsWith(said)).toBe(true);
+  expect(shown).toMatch(/[a-z]\.$/);
+  expect(shown).not.toMatch(/:\/\/|See/);
+});
+
+it("never shows the address when the browser doesn't open", async () => {
+  const { state } = computer({ answer: scripted({ installed: true }) });
+  await state.host.refresh();
+  const flow = createTurnOn(undefined, {
+    state,
+    wait,
+    openUrl: async (url) => {
+      throw new Error(`Command open "${url}" failed`);
+    },
+  });
+  await flow.turnOn();
+  await flow.subscription();
+  expect(flow.snapshot().step).toBe("sign-in-failed");
+  expect(JSON.stringify(flow.snapshot())).not.toContain("claude.ai");
+});
+
+it("leaves nothing on when it is closed after a failure", async () => {
+  const answer = scripted();
+  const pc = computer({
+    program: false,
+    answer: (method, params) =>
+      method === "claude.progress"
+        ? { install: { state: "failed", error: "No space" } }
+        : answer(method, params),
+  });
+  const flow = createTurnOn(undefined, { state: pc.state, wait });
+  await flow.turnOn();
+  expect(flow.snapshot().step).toBe("download-failed");
+  expect(pc.host.snapshot().enabled).toBe(true);
+  await flow.close();
+  expect(pc.host.snapshot()).toMatchObject({ enabled: false });
+  expect(pc.host.snapshot().status?.running).toBe(false);
+});
+
+it("names the agents that start with Claude before it starts them", async () => {
+  const pc = computer({
+    answer: scripted({ installed: true }),
+  });
+  await pc.state.refresh();
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait,
+    agents: () =>
+      ({
+        agents: [
+          {
+            pubkey: "b".repeat(64),
+            name: "Quill",
+            type: APP_CLAUDE_TYPE,
+            place: "here",
+          },
+          {
+            pubkey: "c".repeat(64),
+            name: "Laptop",
+            type: APP_CLAUDE_TYPE,
+            place: "elsewhere",
+          },
+        ],
+      }) as never,
+  });
+  flow.open();
+  expect(flow.snapshot()).toMatchObject({ step: "ask", starts: ["Quill"] });
+  expect(pc.state.plugin.enabled()).toBe(false);
+  // Named beside the button already: nothing to ask.
+  flow.open("turn-on", true);
+  await vi.waitFor(() => expect(flow.snapshot().step).toBe("sign-in"));
+  expect(pc.state.plugin.enabled()).toBe(true);
 });

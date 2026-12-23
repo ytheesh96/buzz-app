@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import {
   type LocalBuzzHostController,
   localBuzzHost,
+  reachesThisComputer,
 } from "../../features/agents/local-buzz-host";
 import {
   machineConnection,
@@ -101,9 +102,13 @@ export function createClaudeState({
   const reads = new Map<string, number>();
   let stop: (() => void) | undefined;
 
+  // Asked again each time: a key and new agents go to whatever this names.
   const hereMachine = () => {
     const { status, adoptedMachineId } = host.snapshot();
-    return status?.running ? saved(adoptedMachineId) : undefined;
+    const machine = status?.running ? saved(adoptedMachineId) : undefined;
+    return machine && status && reachesThisComputer(machine, status)
+      ? machine
+      : undefined;
   };
 
   const here = (): ClaudeHere => {

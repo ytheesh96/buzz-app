@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { attestRemoteMachineDiscovery } from "./remote-machine-discovery";
 import {
   addRemoteMachine,
+  type RemoteMachineRoute,
   removeRemoteMachine,
   remoteMachinesSnapshot,
   resetRemoteMachinesCache,
@@ -13,6 +14,7 @@ import {
   LOCAL_BUZZ_HOST_ENABLED_KEY,
   type LocalHostStatus,
   type LocalHostUpResult,
+  reachesThisComputer,
   startLocalBuzzHost,
 } from "./local-buzz-host";
 
@@ -143,11 +145,10 @@ describe("adoptLocalBuzzHost", () => {
     const attestMachine = vi.fn().mockResolvedValue(true);
     const refreshMachine = vi.fn().mockResolvedValue(undefined);
 
-    const result = await adoptLocalBuzzHost(makeUp(), {
-      probeMachine,
-      attestMachine,
-      refreshMachine,
-    });
+    const result = await adoptLocalBuzzHost(
+      makeUp({ url: "wss://box.example.org/_buzz-host" }),
+      { probeMachine, attestMachine, refreshMachine },
+    );
 
     const machines = remoteMachinesSnapshot();
     expect(machines).toHaveLength(1);
@@ -158,6 +159,74 @@ describe("adoptLocalBuzzHost", () => {
       { type: "wss", url: "wss://box.example.org/_buzz-host" },
       { type: "iroh", nodeId: "irohnode1234567890", endpointAddr: "addr123" },
     ]);
+  });
+
+  it.each([
+    ["its id", {}],
+    ["its id and Iroh key", { iroh: "irohnode1234567890" }],
+    ["its id and public address", { publicGuestUrl: "ws://127.0.0.1:8467" }],
+    ["its id, over its own Iroh key", { url: "", iroh: "friendnode12345678" }],
+  ])(
+    "saves this computer's token on no machine that only claims %s",
+    async (_what, claim: {
+      url?: string;
+      iroh?: string;
+      publicGuestUrl?: string;
+    }) => {
+      const url = claim.url ?? "wss://friend.example/_buzz-host";
+      const friend = addRemoteMachine({
+        name: "Friend",
+        url,
+        token: "bhg_friend",
+        role: "admin",
+        machineId: "machine-local-1",
+        routes: [
+          ...(claim.iroh
+            ? [{ type: "iroh" as const, nodeId: claim.iroh }]
+            : []),
+          ...(url ? [{ type: "wss" as const, url }] : []),
+        ],
+        ...(claim.publicGuestUrl
+          ? { publicGuestUrl: claim.publicGuestUrl }
+          : {}),
+      });
+      const result = await adoptLocalBuzzHost(makeUp(), {
+        probeMachine: vi.fn().mockResolvedValue({
+          machineId: "machine-local-1",
+          publicGuestUrl: null,
+          role: "admin",
+          agents: [],
+        }),
+        attestMachine: vi.fn().mockResolvedValue(true),
+        refreshMachine: vi.fn().mockResolvedValue(undefined),
+      });
+      expect(result.machine?.id).not.toBe(friend.id);
+      expect(result.machine?.url).toBe("ws://127.0.0.1:8467");
+      expect(
+        remoteMachinesSnapshot().find(({ id }) => id === friend.id),
+      ).toMatchObject({ token: "bhg_friend", routes: friend.routes });
+    },
+  );
+
+  it("knows this computer's own machine by any port of its tailnet name", () => {
+    const machine = (url: string, routes: RemoteMachineRoute[] = []) =>
+      ({ url, routes: [...routes, { type: "wss", url }] }) as const;
+    const local = {
+      url: "wss://m1.example.ts.net/_buzz-host",
+      loopbackUrl: "ws://127.0.0.1:8467",
+      irohNodeId: "irohnode1234567890",
+    };
+    const is = (item: ReturnType<typeof machine>) =>
+      reachesThisComputer(item, local);
+    expect(is(machine("wss://m1.example.ts.net:8447"))).toBe(true);
+    expect(is(machine("ws://127.0.0.1:8467"))).toBe(true);
+    // A tunnel to another computer also starts at this one.
+    expect(is(machine("ws://127.0.0.1:9000"))).toBe(false);
+    expect(is(machine("wss://m2.example.ts.net/_buzz-host"))).toBe(false);
+    // Every way to it has to end here.
+    expect(
+      is(machine(local.url, [{ type: "iroh", nodeId: "friendnode12345678" }])),
+    ).toBe(false);
   });
 
   it("handles an externally deployed host without an up-token without failing", async () => {

@@ -8,6 +8,7 @@ import type { Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelayData } from "../../features/relay/service";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
+import { provideAgentLists, provideReviews } from "./agent-lists";
 import { claudeState } from "./claude-state";
 import { ClaudePage, ClaudeWindows } from "./lazy";
 import { provideAgentLists } from "./plugin-list";
@@ -55,8 +56,11 @@ function pageShown() {
 /** Settings → Claude. `credentials` is what the original plugin adds. */
 export function ClaudeSettingsPage({
   credentials,
+  asked,
 }: {
   credentials?: (embedded: boolean) => ReactNode;
+  /** Opened to add or change that key. */
+  asked?: boolean;
 }) {
   const connection = useConnection();
   // Its windows come with the Self-hosted Agents plugin; without that, the
@@ -68,6 +72,7 @@ export function ClaudeSettingsPage({
       session={connection?.status === "ready" ? connection.session : undefined}
       openMachines={sources.openMachines}
       credentials={credentials}
+      keyAsked={asked}
       onShown={pageShown}
     />
   );
@@ -95,6 +100,9 @@ export function registerOneClaude(
   ctx: Context,
   given: Pick<Sources, "relay"> & { openMachines(): void },
 ) {
+  ctx.inject(["agentProtection"], (scope) => {
+    scope.effect(() => provideReviews(scope.agentProtection));
+  });
   ctx.inject(["agents", "pages", "navigation", "settingsCards"], (scope) => {
     const { navigation, agents } = scope;
     scope.effect(() => {
