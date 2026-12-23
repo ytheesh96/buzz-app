@@ -109,6 +109,8 @@ mod web_inspector;
 mod webhook_gateway;
 mod window_controls;
 mod window_state;
+#[cfg(target_os = "linux")]
+mod window_unseen;
 mod workspace_folder;
 use legacy_communities::legacy_communities;
 use local_skills::local_skills_list;
@@ -1329,6 +1331,7 @@ pub fn run() {
                         }
                     })?;
                 }
+                window_unseen::install(app.handle());
             }
             #[cfg(unix)]
             quit_signal::install(app.handle());
