@@ -37,6 +37,7 @@ import {
   claudeState,
   useClaude,
 } from "./claude-state";
+import { needsSignIn } from "./claude-status";
 import { useOffered } from "./plugin-list";
 import { newAgentModel } from "./new-agent-model";
 import { APP_CLAUDE_TYPE } from "./plugin-switch";
@@ -98,7 +99,7 @@ function hereLine(here: ClaudeHere, name = "Claude"): string {
     case "offline":
       return "Buzz's background program doesn't answer.";
     default:
-      return here.status && !here.status.signedIn
+      return here.status && needsSignIn(here.status)
         ? `${name} needs a sign-in here. Buzz asks for it first.`
         : "Answers while this computer is on, even with Buzz closed.";
   }
@@ -334,12 +335,14 @@ export function useAgentPlace({
     const status = runtime === CLAUDE ? claudeOn(item.id) : undefined;
     if (!status) return undefined;
     if (!status.on) return "Claude is off there";
-    return status.signedIn ? undefined : "Claude needs a sign-in there";
+    return needsSignIn(status) ? "Claude needs a sign-in there" : undefined;
   };
   const hereReady =
     runtime !== CLAUDE ||
     here.state === "old" ||
-    (here.state === "on" && here.status?.signedIn === true);
+    (here.state === "on" &&
+      here.status !== undefined &&
+      !needsSignIn(here.status));
   const open = placesFor(runtime);
   const placeOptions = [
     ...(open.here || place === HERE

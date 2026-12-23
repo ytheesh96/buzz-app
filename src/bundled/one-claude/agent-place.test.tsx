@@ -147,6 +147,19 @@ it("asks for the sign-in alone when Claude is on without one", async () => {
   ).toBeVisible();
 });
 
+it("doesn't ask for a sign-in when Claude can't tell whether it has one", async () => {
+  const pc = computer({
+    answer: () => fresh({ on: true, claude: { installed: true } }),
+  });
+  render(<Form state={pc.state} />);
+  expect(
+    await screen.findByText(
+      "Answers while this computer is on, even with Buzz closed.",
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Create agent" })).toBeVisible();
+});
+
 it("offers a machine with Claude off as a choice that can't be taken", async () => {
   const pc = computer({
     answer: (_method, _params, machine) =>

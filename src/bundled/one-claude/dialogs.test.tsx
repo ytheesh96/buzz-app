@@ -233,9 +233,77 @@ it("names an agent that didn't start, and tries it again", async () => {
     <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
   );
   expect(await screen.findByText("Mailroom didn't start")).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Try again: Mailroom" }),
+  );
   await waitFor(() =>
     expect(screen.queryByText("Mailroom didn't start")).toBeNull(),
   );
   expect(pc.methods()).toContain("claude.set");
+});
+
+it("says what Claude really uses after a subscription sign-in", async () => {
+  let done = false;
+  const pc = computer({
+    answer: (method) => {
+      if (method === "claude.signin.start") {
+        done = true;
+        return { state: "done" };
+      }
+      return fresh({
+        on: true,
+        claude: { installed: true },
+        agents: [{ ...agent("a", "Scout", false), startFailed: true }],
+        signIn: {
+          ...signedIn("api-key", { source: "environment" }),
+          subscription: done,
+        },
+      });
+    },
+  });
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait: () => Promise.resolve(),
+  });
+  await pc.state.refresh();
+  await flow.subscription();
+  render(
+    <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
+  );
+  expect(
+    await screen.findByText(
+      "API key set outside Buzz. This key is used and billed, not your subscription.",
+    ),
+  ).toBeVisible();
+  expect(await screen.findByText("Scout didn't start")).toBeVisible();
+});
+
+it('never takes "can\'t tell" for no', async () => {
+  addMachine("Studio desktop");
+  const pc = computer({
+    answer: (_method, _params, machine) =>
+      fresh({
+        on: true,
+        claude: { installed: true },
+        signIn:
+          machine === "Studio desktop"
+            ? { signedIn: null, method: null, subscription: null, key: {} }
+            : {
+                signedIn: true,
+                method: "other",
+                provider: "bedrock",
+                subscription: null,
+                key: { set: false },
+              },
+      }),
+  });
+  render(
+    <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
+  );
+  expect(await screen.findByText("Amazon Bedrock")).toBeVisible();
+  // This computer and the one that can't tell.
+  await waitFor(() =>
+    expect(screen.getAllByText("On · No agents yet")).toHaveLength(2),
+  );
+  expect(screen.queryByText("Not signed in")).toBeNull();
 });

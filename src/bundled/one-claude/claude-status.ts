@@ -52,8 +52,11 @@ export type ClaudeStatus = Readonly<{
   method: ClaudeSignInMethod | null;
   /** Who set the API key in use: Buzz, or the person outside it. */
   keySource?: string;
-  /** A subscription is signed in, even while a key is used instead. */
-  subscription: boolean;
+  /** Who runs Claude for it, when `method` is `other`: Amazon Bedrock, say. */
+  provider?: string;
+  /** A subscription is signed in, even while something else is used instead.
+   * Null when the machine can't tell. */
+  subscription: boolean | null;
   /** Buzz saved an API key on that machine. */
   keySaved: boolean;
   install: ClaudeInstall;
@@ -136,6 +139,7 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
   if (typeof value.on !== "boolean") return undefined;
   const signIn = record(value.signIn);
   const source = words(signIn.source);
+  const provider = words(signIn.provider);
   return {
     on: value.on,
     agents: (Array.isArray(value.agents) ? value.agents : []).flatMap(
@@ -157,7 +161,9 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
     signedIn: typeof signIn.signedIn === "boolean" ? signIn.signedIn : null,
     method: oneOf(signIn.method, METHODS) ?? null,
     ...(source ? { keySource: source } : {}),
-    subscription: signIn.subscription === true,
+    ...(provider ? { provider } : {}),
+    subscription:
+      typeof signIn.subscription === "boolean" ? signIn.subscription : null,
     keySaved: record(signIn.key).set === true,
     install: parseInstall(value.install),
     attempt: parseAttempt(value.attempt),
@@ -168,11 +174,25 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
 export const sentence = (text: string) =>
   /[.!?…)]$/.test(text) ? text : `${text}.`;
 
+/** Nothing to answer with. Not said of a Claude that couldn't be asked. */
+export const needsSignIn = ({
+  signedIn,
+  installed,
+}: Pick<ClaudeStatus, "signedIn" | "installed">) =>
+  signedIn === false || (signedIn === null && !installed);
+
+const PROVIDERS: Readonly<Record<string, string>> = {
+  bedrock: "Amazon Bedrock",
+  vertex: "Google Vertex AI",
+  foundry: "Microsoft Foundry",
+};
+
 /** How Claude is signed in, in words. */
 export function signInLabel({
   method,
   keySource,
-}: Pick<ClaudeStatus, "method" | "keySource">): string {
+  provider,
+}: Pick<ClaudeStatus, "method" | "keySource" | "provider">): string {
   switch (method) {
     case "subscription":
       return "Claude subscription";
@@ -181,8 +201,25 @@ export function signInLabel({
     case "setup-token":
       return "Setup token";
     default:
-      return "Set up outside Buzz";
+      return (
+        (provider && Object.hasOwn(PROVIDERS, provider)
+          ? PROVIDERS[provider]
+          : undefined) ?? "Set up outside Buzz"
+      );
   }
+}
+
+/** Said when a subscription is there and Claude uses something else. */
+export function insteadOfSubscription(
+  { method, subscription }: ClaudeStatus,
+  /** Somebody just signed in with one, whatever the machine can tell. */
+  justSignedIn = false,
+): string | undefined {
+  if (!method || method === "subscription") return undefined;
+  if (!subscription && !justSignedIn) return undefined;
+  return method === "api-key"
+    ? "This key is used and billed, not your subscription."
+    : "This is used, not your subscription.";
 }
 
 /** "Scout, Mailroom and Quill"; more than `most` end in "and 4 more". */

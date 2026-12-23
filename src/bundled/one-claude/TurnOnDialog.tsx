@@ -28,7 +28,8 @@ import {
   saved,
   useClaude,
 } from "./claude-state";
-import { sentence, signInLabel } from "./claude-status";
+import { insteadOfSubscription, sentence, signInLabel } from "./claude-status";
+import { NotStarted } from "./NotStarted";
 import type { TurnOnSnapshot, TurnOnWindow } from "./turn-on";
 import { UpdateMachineRows } from "./UpdateMachine";
 
@@ -63,8 +64,13 @@ function programLine({ program }: TurnOnSnapshot): string | undefined {
   }
 }
 
-function claudeLine({ install, program }: TurnOnSnapshot): string | undefined {
+function claudeLine({
+  install,
+  program,
+  starting,
+}: TurnOnSnapshot): string | undefined {
   if (!program.ready) return "Next";
+  if (starting) return "Starting";
   switch (install?.state) {
     case "downloading":
       return install.percent === undefined
@@ -110,10 +116,10 @@ export function TurnOnDialog({
   const other = machineId ? saved(machineId) : undefined;
   const here = !machineId;
   const place = here ? "this computer" : (other?.name ?? "that machine");
-  const seen = here
-    ? claude.here.state
-    : claude.others.find(({ machine }) => machine.id === machineId)?.claude
-        .state;
+  const live = here
+    ? claude.here
+    : claude.others.find(({ machine }) => machine.id === machineId)?.claude;
+  const seen = live?.state;
 
   // Updated: go on from where it was held up.
   const { step } = now;
@@ -201,7 +207,7 @@ export function TurnOnDialog({
               title="Claude"
               subtitle={claudeLine(now)}
               trailing={
-                now.install?.state === "done" ? (
+                now.install?.state === "done" && !now.starting ? (
                   <Ready />
                 ) : now.program.ready ? (
                   <Working />
@@ -296,6 +302,25 @@ export function TurnOnDialog({
           </SettingsGroup>
         </div>,
         <Button onClick={() => void flow.cancel()}>Cancel</Button>,
+      );
+    case "finishing":
+      return frame(
+        "Signing in to Claude",
+        undefined,
+        <div role="status">
+          <SettingsGroup>
+            <PreferenceRow
+              icon={<Working />}
+              title="Almost done…"
+              subtitle={
+                now.status?.keySaved
+                  ? "Buzz removes the saved API key, so Claude uses your subscription."
+                  : "Claude switches to your subscription."
+              }
+            />
+          </SettingsGroup>
+        </div>,
+        <Button onClick={onClose}>Close</Button>,
       );
     case "sign-in":
       return frame(
@@ -408,6 +433,9 @@ export function TurnOnDialog({
     case "done": {
       const signIn = flow.goal() === "sign-in";
       const label = now.status && signInLabel(now.status);
+      const instead =
+        now.status && insteadOfSubscription(now.status, now.viaSubscription);
+      const machine = here ? claude.here.machine : other;
       return frame(
         signIn ? "Signed in to Claude" : "Claude is on",
         here
@@ -420,9 +448,16 @@ export function TurnOnDialog({
             subtitle={
               now.alreadySignedIn && now.status?.method === "subscription"
                 ? `${label}, the same as Claude in your terminal`
-                : label
+                : instead
+                  ? `${label}. ${instead}`
+                  : label
             }
             trailing={<Ready />}
+          />
+          <NotStarted
+            machine={machine}
+            status={live?.status ?? now.status}
+            state={state}
           />
         </SettingsGroup>,
         signIn || !onCreateAgent ? (
