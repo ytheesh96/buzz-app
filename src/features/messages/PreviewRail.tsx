@@ -359,9 +359,12 @@ export function PreviewRail({
   const largeItems = ordered.filter(isLarge);
   const row = { sent, align, onMedia, brief: briefed };
   // Kept mounted while hidden, so a card goes on reporting.
-  const card = (item: RailItem) => {
+  const card = (item: RailItem, _index: number, all: readonly RailItem[]) => {
     const { key, kind, slot } = item;
     const ratio = typeof slot === "object" ? slot.large : undefined;
+    // The only card its row shows.
+    const alone =
+      !hidden(key) && all.every((other) => other === item || hidden(other.key));
     return (
       <div
         key={key}
@@ -371,6 +374,7 @@ export function PreviewRail({
         data-rail-item={key}
         data-link-preview-card={kind === "link" ? key : undefined}
         data-rail-slot={slot && (ratio === undefined ? "small" : "large")}
+        data-alone={slot && alone ? "" : undefined}
         style={
           ratio === undefined
             ? undefined

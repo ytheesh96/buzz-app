@@ -589,7 +589,7 @@ export function SidebarSection({
             scope={heightScope}
             card={sectionKey}
             label={title}
-            windowable={sectionKey !== "solo"}
+            windowable
           >
             {children}
           </ResizableRows>
