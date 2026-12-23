@@ -161,6 +161,19 @@
 .inlineStop > button {
   pointer-events: auto;
 }
+/* While stopping, the status sits beside Stop instead of under it, as in the
+   end-of-chat bubble. */
+.overlayControls:has(> .inlineStop[data-stopping]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.overlayControls > .inlineStop[data-stopping] {
+  position: static;
+  grid-area: 1 / 2;
+  width: auto;
+}
+.overlayControls:has(> .inlineStop[data-stopping]) .overlayContent {
+  mask-image: none;
+}
 @media (hover: hover) and (pointer: fine) {
   /* At rest the bubble hugs its content. */
   .overlayControls:has(> .inlineStop) {
@@ -198,17 +211,9 @@
   ) .overlayContent {
     mask-image: none;
   }
-  [data-agent-response-preview]:hover .overlayControls .overlayContent {
-    mask-image: linear-gradient(
-      to right,
-      currentColor calc(100% - var(--space-16) - var(--space-4)),
-      transparent calc(100% - var(--space-16))
-    );
-  }
   .overlayControls:hover > .inlineStop,
   .overlayControls > .inlineStop[data-stopping],
   .overlayControls > .inlineStop:has(:focus),
-  [data-agent-response-preview]:hover .overlayControls > .inlineStop,
   html[data-keyboard-navigation]
     .overlayControls:has(:focus-visible)
     > .inlineStop {
@@ -217,7 +222,6 @@
   .overlayControls:hover > .inlineStop > button,
   .overlayControls > .inlineStop[data-stopping] > button,
   .overlayControls > .inlineStop:has(:focus) > button,
-  [data-agent-response-preview]:hover .overlayControls > .inlineStop > button,
   html[data-keyboard-navigation]
     .overlayControls:has(:focus-visible)
     > .inlineStop
@@ -245,10 +249,6 @@
   }
 }
 
-/* This fork always shows Stop beside the step (.activityBubbleStop in
-   Messages.module.css), so the rules above for an overlaid Stop
-   (.overlayControls, .overlayContent, .inlineStop) are unused; they stay as
-   upstream wrote them. */
 .failureText {
   min-width: 0;
   overflow: hidden;

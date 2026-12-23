@@ -328,7 +328,6 @@ test("Solo chat Activity opens the agent's profile locally, restores per convers
   await closeProfile(page).click();
   await expect(trigger).toBeFocused();
   await trigger.press("Enter");
-  await preview.getByRole("button", { name: /^View .+ activity$/ }).click();
   await expect(panel).toBeVisible();
   await sidebar.getByRole("button", { name: "Beta", exact: true }).click();
   await expect(panel).toHaveCount(0);
@@ -349,7 +348,6 @@ test("Solo chat Activity opens the agent's profile locally, restores per convers
   await expect(preview).toBeHidden();
   await expect(trigger).toBeFocused();
   await trigger.press("Enter");
-  await preview.getByRole("button", { name: /^View .+ activity$/ }).click();
   await expect(panel).toBeVisible();
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");

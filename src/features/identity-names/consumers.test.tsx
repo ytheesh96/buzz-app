@@ -422,9 +422,9 @@ it("uses channel scope in link previews and activity, and participant scope in s
       />
     </>,
   );
-  await userEvent
-    .setup()
-    .click(screen.getByRole("button", { name: "Activity: Larry working" }));
+  // A click opens the lone agent's Activity; Down Arrow opens the preview.
+  screen.getByRole("button", { name: "Activity: Larry working" }).focus();
+  await userEvent.setup().keyboard("{ArrowDown}");
   expect(view.container.querySelector("strong")).toHaveTextContent("Larry");
   expect(screen.getByLabelText("DM label")).toHaveTextContent(/^Larry$/);
   expect(

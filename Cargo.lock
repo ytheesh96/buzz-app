@@ -18,6 +18,7 @@ dependencies = [
  "buzz-pairing",
  "buzzodz-plugins",
  "bytes",
+ "cc",
  "chrono",
  "core-foundation",
  "dirs 7.0.0",
@@ -51,6 +52,7 @@ dependencies = [
  "objc2-vision",
  "objc2-web-kit 0.3.2",
  "percent-encoding",
+ "pkg-config",
  "portable-pty",
  "qrcode",
  "rcgen",
@@ -66,6 +68,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "soup3",
  "tar",
  "tauri",
  "tauri-build",
@@ -85,7 +88,10 @@ dependencies = [
  "url",
  "user-idle",
  "uuid",
+ "wayland-protocols",
+ "wayland-server",
  "webkit2gtk",
+ "webkit2gtk-sys",
  "webpki-roots 1.0.12",
  "webview2-com",
  "windows-core",
@@ -11923,6 +11929,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
@@ -11947,6 +11954,19 @@ dependencies = [
  "proc-macro2",
  "quick-xml 0.41.0",
  "quote",
+]
+
+[[package]]
+name = "wayland-server"
+version = "0.31.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
+dependencies = [
+ "bitflags 2.13.1",
+ "downcast-rs",
+ "rustix",
+ "wayland-backend",
+ "wayland-scanner",
 ]
 
 [[package]]

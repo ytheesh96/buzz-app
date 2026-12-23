@@ -11,6 +11,8 @@ import diffsManifest from "./diffs/manifest.json";
 import * as diffs from "./diffs";
 import mermaidManifest from "./mermaid/manifest.json";
 import * as mermaid from "./mermaid";
+import miniAppsManifest from "./mini-apps/manifest.json";
+import * as miniApps from "./mini-apps";
 import webhooksManifest from "./webhooks/manifest.json";
 import * as webhooks from "./webhooks";
 import chartsManifest from "./charts/manifest.json";
@@ -150,6 +152,12 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...chartsManifest, apiVersion: 1 },
     load: () => import("./charts"),
+    enabledByDefault: false,
+  },
+  {
+    // A trial: off until someone turns it on.
+    manifest: { ...miniAppsManifest, apiVersion: 1 },
+    module: miniApps,
     enabledByDefault: false,
   },
   {

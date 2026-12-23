@@ -8,6 +8,7 @@
         "huddle-window",
         "compute-widget",
         "secret-entry",
+        "mini-app-window",
         {
           "identifier": "native-mcp-callbacks",
           "description": "Callbacks for the opt-in native MCP test bridge.",

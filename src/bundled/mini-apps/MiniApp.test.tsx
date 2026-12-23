@@ -1,0 +1,443 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { RelayData } from "../../features/relay/service";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: vi.fn(() => true),
+  invoke: vi.fn(),
+  Channel: class {
+    constructor(public onmessage: (event: unknown) => void) {}
+  },
+}));
+
+const CODE = "<title>Dilution</title><p>hello</p>";
+/** What Buzz's native side says of the running app. */
+let say: ((event: object) => void) | undefined;
+let next = 0;
+class Watcher {
+  observe() {}
+  disconnect() {}
+}
+vi.stubGlobal("ResizeObserver", Watcher);
+vi.stubGlobal("IntersectionObserver", Watcher);
+vi.stubGlobal(
+  "ImageData",
+  class {
+    data = new Uint8ClampedArray(4);
+  },
+);
+vi.stubGlobal("buzzFrameCopy", () => true);
+// jsdom has no layout.
+HTMLElement.prototype.checkVisibility = () => true;
+vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+HTMLCanvasElement.prototype.toBlob = () => {};
+/** What the session shows of the message, and how it says that changed. */
+type Event = {
+  id: string;
+  kind: number;
+  pubkey: string;
+  content?: string;
+  tags?: string[][];
+};
+let events: Event[] = [];
+/** Whether the relay has answered what withdraws an edit. */
+let answered = true;
+let changed = () => {};
+const profiles = new Map([["p", { name: "Scout" }]]);
+const choices = { identities: [] };
+const session = {
+  profiles: {
+    snapshot: () => profiles,
+    subscribe: () => () => {},
+    owner: (agent: string) => (agent === "p" ? "owner" : undefined),
+  },
+  agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
+  names: { resolve: (_: string, name: string) => name },
+  media: () => undefined,
+  observe: (
+    filters: { ids?: string[]; kinds?: number[]; "#e"?: string[] }[],
+  ) => ({
+    snapshot: () => ({
+      status: answered ? "ready" : "loading",
+      events: events.filter((event) =>
+        filters.some(
+          (filter) =>
+            filter.ids?.includes(event.id) ||
+            (filter.kinds?.includes(event.kind) &&
+              event.tags?.some(
+                ([name, id]) =>
+                  name === "e" && id && filter["#e"]?.includes(id),
+              )),
+        ),
+      ),
+    }),
+    subscribe(listener: () => void) {
+      changed = listener;
+      return () => {};
+    },
+    refresh: async () => {},
+    dispose() {},
+  }),
+};
+const shot = { session };
+const relay = {
+  snapshot: () => shot,
+  subscribe: () => () => {},
+} as unknown as RelayData;
+
+async function card(
+  code = CODE,
+  refusal: string | null = null,
+  messageId?: string,
+) {
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "mini_app_available") return refusal;
+    if (command === "mini_app_run") {
+      const { onEvent } = args as {
+        onEvent: { onmessage(event: object): void };
+      };
+      say = (event) => act(() => onEvent.onmessage(event));
+      return ++next;
+    }
+    if (command === "mini_app_stop") say?.({ kind: "ended", why: "stopped" });
+    return undefined;
+  });
+  const { MiniApp } = await import("./MiniApp");
+  const { LinkMessageIdContext } = await import(
+    "../../features/conversation/LinkLabelContext"
+  );
+  const view = render(
+    <LinkMessageIdContext value={messageId}>
+      <MiniApp code={code} relay={relay} />
+    </LinkMessageIdContext>,
+  );
+  await act(async () => {});
+  return view;
+}
+const runs = () =>
+  vi.mocked(invoke).mock.calls.filter(([name]) => name === "mini_app_run");
+
+const button = (name: string) => screen.getByRole("button", { name });
+/** Runs it, up to its first picture. */
+async function runIt() {
+  await userEvent.click(button("Run"));
+  say?.({ kind: "height", height: 300 });
+  say?.({ kind: "frame", w: 640, h: 300, x: 0, y: 0, dw: 640, dh: 300 });
+}
+
+beforeEach(() => vi.resetModules());
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+it("runs nothing until Run, then stops on Stop", async () => {
+  await card();
+  expect(screen.getByText("Dilution")).toBeVisible();
+  expect(runs()).toHaveLength(0);
+  await runIt();
+  expect(runs()).toHaveLength(1);
+  expect(runs()[0]?.[1]).toHaveProperty("html", expect.stringContaining(CODE));
+  await userEvent.click(button("Stop"));
+  expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: next });
+  expect(button("Run")).toBeVisible();
+});
+
+it("says why an app ended by itself and offers Run again", async () => {
+  await card();
+  await runIt();
+  say?.({ kind: "stuck", stuck: true });
+  expect(screen.getByRole("status")).toHaveTextContent("Not responding");
+  say?.({ kind: "ended", why: "memory" });
+  expect(screen.getByRole("status")).toHaveTextContent("too much memory");
+  expect(button("Run")).toBeVisible();
+});
+
+it("moves to a window that says who it's from, and back", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  await card(CODE, null, "m");
+  await runIt();
+  await userEvent.click(button("Open in a window"));
+  expect(invoke).toHaveBeenCalledWith("mini_app_float", {
+    id: next,
+    view: expect.objectContaining({ title: "Dilution", from: "Scout" }),
+  });
+  say?.({ kind: "away" });
+  await userEvent.click(button("Bring back"));
+  expect(invoke).toHaveBeenCalledWith("mini_app_put_back", { id: next });
+  say?.({ kind: "here", w: 640, h: 300, height: 300 });
+  expect(button("Stop")).toBeVisible();
+  expect(runs()).toHaveLength(1);
+});
+
+it("keeps a page's own height within bounds", async () => {
+  const view = await card();
+  await runIt();
+  const { snapshot } = await import("./runner");
+  for (const [asked, given] of [
+    [99999, 640],
+    [1, 160],
+  ]) {
+    say?.({ kind: "height", height: asked });
+    await vi.waitFor(() => expect(snapshot().running[0]?.height).toBe(given));
+  }
+  view.unmount();
+});
+
+it("slows an app down that keeps changing its height", async () => {
+  const view = await card();
+  await runIt();
+  const { snapshot } = await import("./runner");
+  const seen = new Set<number>();
+  const now = vi.spyOn(performance, "now");
+  onTestFinished(() => {
+    vi.useRealTimers();
+    now.mockRestore();
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let at = performance.now();
+  now.mockImplementation(() => at);
+  for (let i = 0; i < 200; i++) {
+    at += 100;
+    vi.advanceTimersByTime(100);
+    say?.({ kind: "height", height: 200 + i });
+    seen.add(snapshot().running[0]?.height ?? 0);
+  }
+  // In 20 seconds. Without the brake it is 60 or more.
+  expect(seen.size).toBeLessThan(15);
+  // After a rest it is quick again.
+  for (const rest of [10000, 20000]) {
+    at += rest;
+    vi.advanceTimersByTime(rest);
+  }
+  say?.({ kind: "height", height: 500 });
+  expect(snapshot().running[0]?.height).toBe(500);
+  view.unmount();
+});
+
+it("ends when its message is deleted or can no longer be read", async () => {
+  for (const after of [
+    [{ id: "d", kind: 5, pubkey: "p", tags: [["e", "m"]] }],
+    [],
+  ]) {
+    vi.resetModules();
+    events = [{ id: "m", kind: 9, pubkey: "p" }];
+    const view = await card(CODE, null, "m");
+    await runIt();
+    events = after;
+    act(changed);
+    expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: next });
+    expect(button("Run")).toBeVisible();
+    view.unmount();
+  }
+});
+
+it("ends when an edit the list shows takes its code away", async () => {
+  const [channel, m] = [
+    ["h", "c"],
+    ["e", "m"],
+  ];
+  const message = {
+    id: "m",
+    kind: 9,
+    pubkey: "p",
+    content: CODE,
+    tags: [channel],
+    created_at: 0,
+  };
+  const edit = (pubkey: string, content: string, created_at: number) => ({
+    id: `e${created_at}`,
+    kind: 40003,
+    pubkey,
+    content,
+    created_at,
+    tags: [channel, m],
+  });
+  const withdrawn = {
+    id: "w",
+    kind: 5,
+    pubkey: "p",
+    content: "",
+    created_at: 9,
+    tags: [["e", "e3"]],
+  };
+  events = [message];
+  await card(CODE, null, "m");
+  await runIt();
+  const still = [
+    [edit("p", `New words\n> ${CODE}`, 1)],
+    [edit("stranger", "Not theirs to change", 2)],
+    [edit("p", "Another app", 3), withdrawn],
+  ];
+  for (const more of still) {
+    events = [message, ...more];
+    act(changed);
+    expect(button("Stop")).toBeVisible();
+  }
+  // Not before it is known that nobody withdrew it.
+  answered = false;
+  events = [message, edit("owner", "Another app", 4), edit("p", CODE, 1)];
+  act(changed);
+  expect(button("Stop")).toBeVisible();
+  answered = true;
+  act(changed);
+  expect(button("Run")).toBeVisible();
+});
+
+it("keeps running while its message is scrolled away", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const view = await card(CODE, null, "m");
+  await runIt();
+  view.unmount();
+  expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
+});
+
+/** The views the runner has, each as the reader sees it. */
+async function views() {
+  const { attach, snapshot } = await import("./runner");
+  const key = snapshot().running[0]?.key ?? 0;
+  const said: string[] = [];
+  vi.mocked(invoke).mockImplementation(async (_, args) => {
+    said.push(...((args as { lines?: string[] }).lines ?? []));
+  });
+  const view = (name: string, seen: boolean) => {
+    const own = {
+      seen,
+      say: (_: string) => {},
+      copied: 0,
+      release: () => {},
+    };
+    own.release = attach(key, (_, send) => {
+      own.say = send;
+      return {
+        seen: () => own.seen,
+        resume: () => send(own.seen ? "show" : "hide"),
+        copy: () => own.copied++,
+        hear: () => send(name),
+        destroy() {},
+      } as never;
+    });
+    return own;
+  };
+  const front = async () => {
+    said.length = 0;
+    say?.({ kind: "frame", w: 64, h: 30, x: 0, y: 0, dw: 64, dh: 30 });
+    await vi.waitFor(() => expect(said).not.toHaveLength(0));
+    return said.at(-1);
+  };
+  return { view, front, said };
+}
+
+it("keeps showing where the reader is when a copy is out of sight", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const card_ = await card(CODE, null, "m");
+  await runIt();
+  const { view, front, said } = await views();
+  const a = view("a", true);
+  card_.unmount();
+  expect(await front()).toBe("a");
+  // The list draws the row again, out of sight, and that says so.
+  const b = view("b", false);
+  b.say("hide");
+  expect(await front()).toBe("a");
+  expect(said).not.toContain("hide");
+  // The reader scrolls to that one, away from the first.
+  a.seen = false;
+  b.seen = true;
+  b.say("show");
+  expect(await front()).toBe("b");
+  // In sight twice, as in a thread: both have the picture, and the one that is
+  // used gets the hands.
+  a.seen = true;
+  await front();
+  expect(a.copied).toBeGreaterThan(0);
+  a.say("move 1 1");
+  expect(await front()).toBe("a");
+  a.release();
+  expect(await front()).toBe("b");
+  // The last one going out of sight does stop the drawing.
+  b.seen = false;
+  b.say("hide");
+  await vi.waitFor(() => expect(said).toContain("hide"));
+});
+
+it("runs in its own message, not in another with the same code", async () => {
+  events = [
+    { id: "m", kind: 9, pubkey: "p" },
+    { id: "n", kind: 9, pubkey: "p" },
+  ];
+  const first = await card(CODE, null, "m");
+  await runIt();
+  first.unmount();
+  const second = await card(CODE, null, "n");
+  expect(button("Run")).toBeVisible();
+  second.unmount();
+  await card(CODE, null, "m");
+  expect(button("Stop")).toBeVisible();
+});
+
+it("ends with its card outside a message", async () => {
+  const view = await card();
+  await runIt();
+  view.unmount();
+  expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: next });
+});
+
+it("stops an app that is still starting", async () => {
+  await card();
+  let hear = (_: object) => {};
+  let fail = (_: string) => {};
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command !== "mini_app_run") return undefined;
+    const { onEvent } = args as { onEvent: { onmessage(event: object): void } };
+    hear = onEvent.onmessage;
+    return new Promise((_, reject) => {
+      fail = reject;
+    });
+  });
+  await userEvent.click(button("Run"));
+  await userEvent.click(button("Stop"));
+  // Before it has a number, and as soon as it does.
+  expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
+  act(() => hear({ kind: "made", id: 77 }));
+  expect(invoke).toHaveBeenLastCalledWith("mini_app_stop", { id: 77 });
+  await act(async () => fail("stopped"));
+  expect(button("Run")).toBeVisible();
+  expect(screen.queryByText("It couldn't start.")).toBeNull();
+});
+
+it("takes Run away when a start finds the box no longer seals", async () => {
+  await card();
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "mini_app_run") throw "can't seal a mini app";
+    return "sealing";
+  });
+  await userEvent.click(button("Run"));
+  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  expect(screen.getByText(CODE)).toBeVisible();
+});
+
+it("shows only the code where nothing can seal it, or it is too large", async () => {
+  const large = "é".repeat(33 * 1024);
+  for (const [code, refusal] of [
+    [CODE, "system"],
+    [CODE, "sealing"],
+    [large, null],
+  ] as const) {
+    vi.resetModules();
+    const view = await card(code, refusal);
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    expect(screen.getByText(code)).toBeVisible();
+    view.unmount();
+  }
+});
+
+it("shows a title as plain words, whatever is in it", async () => {
+  await card("<title>Safe\u202e\u0007 <b>\n</title><title>gub\u202e x</title>");
+  expect(screen.getByText("gub x")).toBeVisible();
+});

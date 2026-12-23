@@ -414,6 +414,26 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 .codeBlock {
   composes: codeFrame from "../markdown/Markdown.module.css";
 }
+/* Out to the bubble's edges, whose corners it takes over where it ends. */
+.text .framelessBlock {
+  --block-inset: calc(-1 * var(--message-inline-padding, 0px));
+  width: 43rem;
+  max-width: calc(100% - 2 * var(--block-inset));
+  margin: var(--space-3) var(--block-inset);
+  overflow: clip;
+}
+.messageBubble > .text > .framelessBlock:first-child {
+  margin-top: calc(-1 * var(--message-block-padding));
+  border-top-left-radius: var(--message-radius);
+  border-top-right-radius: var(--message-radius);
+}
+.messageBubble
+  > .text:is(:last-child, :has(+ .reactions:empty))
+  > .framelessBlock:last-child {
+  margin-bottom: calc(-1 * var(--message-block-padding));
+  border-bottom-left-radius: var(--message-radius);
+  border-bottom-right-radius: var(--message-radius);
+}
 .codeActions {
   composes: codeActions from "../markdown/Markdown.module.css";
 }
@@ -3691,6 +3711,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-link: var(--text-message-link);
   --message-inset: var(--space-2);
   --message-inline-padding: var(--space-4);
+  --message-block-padding: var(--space-3);
   --message-radius: var(--radius-container);
   --message-inner-radius: max(
     0px,
@@ -3702,7 +3723,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
   min-width: 0;
   margin-top: var(--space-1);
-  padding: var(--space-3) var(--message-inline-padding);
+  padding: var(--message-block-padding) var(--message-inline-padding);
   border-radius: var(--message-radius);
   background: var(--surface-message);
   color: var(--text-standard);
@@ -3711,6 +3732,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 /* Compact is a flat list without a bubble surface; see the flat list rules. */
 :where(html[data-message-density="compact"]) .messageBubble {
   --message-inline-padding: 0px;
+  --message-block-padding: 0px;
   --surface-message: transparent;
   --surface-message-hover: transparent;
   margin-top: 0;
@@ -4973,21 +4995,14 @@ html[data-keyboard-navigation] .activityExpansion {
   align-self: stretch;
 }
 
-.activityBubbleControls:has(> .activityBubbleStop) > .activityBubbleTrigger {
-  padding-inline-end: var(--space-2);
-}
-
-/* One agent's Stop, always shown after its step, on the step's line. */
-.activityBubbleStop {
-  display: flex;
-  flex-shrink: 0;
-  padding-inline-end: var(--space-1);
-}
-/* A narrow pane keeps the room for the step: Stop is its icon alone. */
-@container messages (max-width: 22.5rem) {
-  .activityBubbleStop [data-stop-label] {
-    display: none;
-  }
+/* Stop's hover fill stays inside a compact bubble. */
+:where(html[data-message-density="compact"])
+  .messageBubble
+  > .activityBubbleControls
+  > :not(.activityBubbleTrigger)
+  > button {
+  min-height: 0;
+  height: var(--space-6);
 }
 
 /* Activity interactions paint their shared bubble, never a second pill inside it. */
@@ -4995,8 +5010,18 @@ html[data-keyboard-navigation] .activityExpansion {
   background: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  .message[data-agent-response-preview] .messageBubble:hover {
+  /* Pointing at Stop, the bubble's other control, highlights Stop alone. */
+  .message[data-agent-response-preview]
+  .messageBubble:hover:not(
+    :has(> .activityBubbleControls > :not(.activityBubbleTrigger):hover)
+  ) {
     background: var(--affordance-subtle-hover);
+  }
+  /* Pointing at the activity leaves Stop on the panel's own surface. */
+  .activityBubbleControls:hover
+    > :not(.activityBubbleTrigger)
+    > button:not(:hover) {
+    background: var(--surface-panel);
   }
 }
 

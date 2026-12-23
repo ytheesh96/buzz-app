@@ -42,3 +42,5 @@ dist-buzz-mcp/
 # stays so Tauri always finds its bundled resources.
 src-tauri/resources/bin/*
 !src-tauri/resources/bin/.gitkeep
+# Built by src-tauri/build.rs on Linux.
+src-tauri/resources/frames/

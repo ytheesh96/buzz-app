@@ -479,6 +479,14 @@ if that desktop app is up and running.
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
   Types are `bar`, `line` and `scatter`.
+- **Mini apps** is an optional plugin (Linux desktop, trial), enabled in
+  **Settings → Plugins**. A `mini-app` code block holding one HTML page runs in
+  the message with no internet and no access to Buzz. One from your own agent
+  starts when it comes into view; anyone else's waits for **Run**. Up to three
+  run at once, fewer with little free memory; one out of view may end, and
+  starts from the beginning later. **Open in a window** moves it to a floating
+  window that says who it's from. **Stop** ends it. Elsewhere the message shows
+  the code.
 - **GitHub code links.** A link to a file on github.com shows the file's name,
   and opening it shows the whole file highlighted in a side panel. A line or
   range link (`#L42-L60`) also gets a card with those lines under the message.
