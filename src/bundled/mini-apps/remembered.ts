@@ -8,6 +8,8 @@ type Saved = {
   halted: string[];
   /** Just started by themselves. */
   tried: string[];
+  /** Buzz ended right after they last did: a crash, or just closed. */
+  ended: string[];
 };
 
 function read(): Saved {
@@ -20,19 +22,26 @@ function read(): Saved {
       ),
       halted: list(saved?.halted).filter((key) => typeof key === "string"),
       tried: list(saved?.tried).filter((key) => typeof key === "string"),
+      ended: list(saved?.ended).filter((key) => typeof key === "string"),
     };
   } catch {
-    return { heights: [], halted: [], tried: [] };
+    return { heights: [], halted: [], tried: [], ended: [] };
   }
 }
 const saved = read();
 const heights = new Map(saved.heights);
-// Still marked from last time: Buzz went down with it.
-const halted = new Set([...saved.halted, ...saved.tried]);
+const ended = new Set(saved.ended);
+// Still marked from last time, twice in a row: Buzz goes down with it. Once may
+// be a reader who closed Buzz just then.
+const halted = new Set([
+  ...saved.halted,
+  ...saved.tried.filter((key) => ended.has(key)),
+]);
+for (const key of saved.tried) ended.add(key);
 const tried = new Set<string>();
 
 function write() {
-  for (const all of [heights, halted])
+  for (const all of [heights, halted, ended])
     for (const key of all.keys()) {
       if (all.size <= MOST) break;
       all.delete(key);
@@ -44,6 +53,7 @@ function write() {
         heights: [...heights],
         halted: [...halted],
         tried: [...tried],
+        ended: [...ended],
       }),
     );
   } catch {
@@ -86,5 +96,8 @@ const mark =
   };
 export const halt = mark(halted);
 /** An app is about to start by itself. If Buzz ends before the mark is taken
- * off, the app doesn't start by itself again. */
-export const tryOut = mark(tried);
+ * off, twice in a row, the app doesn't start by itself again. */
+export function tryOut(home: string, code: string, on: boolean) {
+  if (!on) ended.delete(app(home, code));
+  mark(tried)(home, code, on);
+}

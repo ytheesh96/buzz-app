@@ -531,31 +531,27 @@ it("doesn't start for ever when the list still shows what has gone", async () =>
   expect(button(0, "Run")).toBeVisible();
 });
 
-it("doesn't start again an app that Buzz went down with", async () => {
-  for (const [after, starts] of [
-    [500, 0],
-    [6000, 1],
-  ] as const) {
-    localStorage.clear();
-    vi.resetModules();
-    await chat([100]);
+it("doesn't start again an app that Buzz went down with twice", async () => {
+  /** Opens Buzz, and `after` this long Buzz ends without a word. */
+  const open = async (after: number) => {
+    const { button } = await chat([100]);
     await pass(1000);
-    expect(runs()).toHaveLength(1);
+    const started = runs().length;
+    if (!started) expect(button(0, "Run")).toBeVisible();
     await pass(after);
-    // Buzz ends without a word, and is opened again.
     const left = localStorage.getItem("buzz.mini-apps.v1") ?? "";
     cleanup();
+    vi.clearAllTimers();
     boxes.clear();
     vi.resetModules();
     localStorage.setItem("buzz.mini-apps.v1", left);
     vi.mocked(invoke).mockClear();
-    const { button } = await chat([100]);
-    await pass(1500);
-    expect(runs()).toHaveLength(starts);
-    if (!starts) expect(button(0, "Run")).toBeVisible();
-    cleanup();
-    vi.mocked(invoke).mockClear();
-  }
+    return started;
+  };
+  // Once may be a reader who closed Buzz. Then it ran well, which clears that.
+  for (const after of [500, 6000, 500, 500]) expect(await open(after)).toBe(1);
+  expect(await open(6000)).toBe(0);
+  expect(await open(6000)).toBe(0);
 });
 
 it.each(["scrolled away", "in another channel"])(
