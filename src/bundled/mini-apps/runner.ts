@@ -47,8 +47,9 @@ const LOOK_EVERY = 200;
 /** An app that moves to another view of it is in none for a moment. It isn't
  * told that it is hidden unless that lasts: a game would pause. */
 const HIDES_AFTER = 400;
-/** An app that is back in its message is drawn there well within this. */
-const RETURNS_WITHIN = 700;
+/** An app that is back in its message is drawn there well within this. The box
+ * may keep a new size back for a second (`PAINTS_WITHIN` in `screen.rs`). */
+const RETURNS_WITHIN = 1200;
 const MOST_NOTES = 20;
 
 /** The author's name and picture. */
@@ -206,6 +207,8 @@ type Run = {
   /** Where it is painted, and which of them speaks for it. */
   views: AppView[];
   front?: AppView | undefined;
+  /** It is just being handed to a view, or from there on to a second one. */
+  handing: number;
   /** The size of the last picture, for a view that comes later. */
   picture: { w: number; h: number; scale?: number };
   /** Which ways it can scroll where the pointer is. It says so only on a
@@ -380,6 +383,7 @@ export async function run(
     look: colors,
     across: Math.round(node.clientWidth),
     views: [],
+    handing: 0,
     release: () => {},
   };
   runs.set(own.key, own);
@@ -546,7 +550,12 @@ export function attach(key: number, make: MakeView) {
     // While what it says still counts.
     if (own.front !== view) own.front?.letGo();
     own.front = view;
-    resume(view);
+    own.handing++;
+    try {
+      resume(view);
+    } finally {
+      own.handing--;
+    }
   };
   const next = () => views.find((view) => view.seen());
   const tell = (line: string) => {
@@ -564,9 +573,13 @@ export function attach(key: number, make: MakeView) {
       own.seen = performance.now();
     }
     if (own.front !== view) {
-      if (!HERE.test(line)) return;
+      // What views say while it changes hands never takes it back, or two of
+      // them could go on like that without end.
+      if (own.handing || !HERE.test(line)) return;
       lead(view);
-    } else if (line === "hide") {
+      // Out of sight, it went straight on to one that is seen.
+      if (own.front !== view) return;
+    } else if (line === "hide" && own.handing < 2) {
       const other = next();
       if (other && other !== view) {
         lead(other);
@@ -711,6 +724,7 @@ export async function openWindow(key: number, who: Who) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
   if (!own || !shown?.started) return;
+  const gone = own.out;
   leaveMessage(own);
   // What it asked for while it was open large says nothing of its message.
   own.wanted = undefined;
@@ -722,7 +736,12 @@ export async function openWindow(key: number, who: Who) {
     w: Math.max(320, own.across),
     h: shown.height + WINDOW_BAR,
   };
-  await invoke("mini_app_float", { id: own.id, view }).catch(() => {});
+  await invoke("mini_app_float", { id: own.id, view }).catch(() => {
+    // It stays in its message, unless it was already on its way elsewhere.
+    if (gone || shownOf(own)?.large) return;
+    own.out = false;
+    if (!shownOf(own)?.returning) own.still = undefined;
+  });
 }
 /** The bar's height in `Window.module.css`. */
 const WINDOW_BAR = 45;

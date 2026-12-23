@@ -166,7 +166,9 @@ export class AppView {
     if (shown === this.shown) return;
     this.shown = shown;
     this.send(shown ? "show" : "hide");
-    if (shown) this.go();
+    if (!shown) return;
+    this.takeKeys();
+    this.go();
   }
 
   /** Asks for the next picture: at most one a screen refresh, and never so
@@ -440,10 +442,11 @@ export class AppView {
   }
 
   /** Tells the app that it has the keyboard again if only another view of it
-   * took that away: the field here kept the focus, so no event says so. */
+   * took that away: the field here kept the focus, so no event says so. Not out
+   * of sight, where the view that is seen would take it back, and so on. */
   private takeKeys() {
-    if (this.held || document.activeElement !== this.keys) return;
-    if (!document.hasFocus()) return;
+    if (!this.shown || this.held) return;
+    if (document.activeElement !== this.keys || !document.hasFocus()) return;
     this.held = true;
     this.send("focus");
   }

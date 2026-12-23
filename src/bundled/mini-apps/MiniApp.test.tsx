@@ -354,6 +354,99 @@ it("keeps the keyboard when the pointer crosses the app's other copy", async () 
   ]);
 });
 
+it.each([
+  ["a key", "list"],
+  ["the way back to Buzz", "list"],
+  ["a key", "none"],
+])(
+  "changes hands at most once when a copy out of sight gets %s, and another is seen: %s",
+  async (how, other) => {
+    let away: Element[] = [];
+    const place = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        const out = away.some((node) => node.contains(this));
+        return new DOMRect(0, out ? 5000 : 0, 640, 300);
+      });
+    onTestFinished(() => void place.mockRestore());
+    events = [{ id: "m", kind: 9, pubkey: "p" }];
+    const list = await card(CODE, null, "m");
+    await runIt();
+    const thread = await card(CODE, null, "m");
+    const keys = thread.container.querySelector("textarea");
+    /** What the app hears of its sight and keyboard. */
+    const heard = async (act: () => unknown, ms = 20) => {
+      const from = told().length;
+      await act();
+      await wait(ms);
+      return told()
+        .slice(from)
+        .filter((line) => /^(key|focus|blur|show|hide)/.test(line));
+    };
+    expect((await heard(() => keys?.focus())).at(-1)).toBe("focus");
+    // The thread scrolls it away, then the list may do so too.
+    away = [thread.container];
+    expect(await heard(() => {}, 300)).toContain("blur");
+    if (other === "none") away.push(list.container);
+    await wait(300);
+    const said = await heard(() => {
+      if (how === "a key") return userEvent.keyboard("a");
+      keys?.dispatchEvent(new FocusEvent("blur"));
+      keys?.dispatchEvent(new FocusEvent("focus"));
+    });
+    expect(said.length).toBeLessThan(6);
+    // It can't have the keyboard for good without being told when it loses it.
+    expect(said.lastIndexOf("focus")).toBeLessThanOrEqual(
+      said.lastIndexOf("blur"),
+    );
+    // Seen again, it has the keyboard again, and no key is still down.
+    away = [];
+    expect(await heard(() => {}, 300)).toContain("focus");
+    expect(await heard(() => userEvent.keyboard("b"))).toEqual([
+      "key 48 1 0",
+      "key 48 0 0",
+    ]);
+    expect(await heard(() => keys?.blur())).toEqual(["blur"]);
+  },
+);
+
+it("never hands an app on without end, whatever its views say", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const card_ = await card(CODE, null, "m");
+  await runIt();
+  const { attach, snapshot } = await import("./runner");
+  const key = snapshot().running[0]?.key ?? 0;
+  card_.unmount();
+  let resumed = 0;
+  let quiet = true;
+  // Each says all that takes an app over or gives it away, at every turn.
+  const views = [0, 1, 2].map(() => {
+    let send = (_: string) => {};
+    attach(key, (_, say) => {
+      send = say;
+      return {
+        seen: () => true,
+        resume() {
+          resumed++;
+          if (quiet) return;
+          for (const line of ["hide", "focus", "show", "key 30 1 0"]) say(line);
+        },
+        letGo() {
+          if (!quiet) send("focus");
+        },
+        density: () => 1,
+        destroy() {},
+      } as never;
+    });
+    return (line: string) => send(line);
+  });
+  quiet = false;
+  resumed = 0;
+  for (const say of views) say("key 30 1 0");
+  expect(resumed).toBeGreaterThan(0);
+  expect(resumed).toBeLessThanOrEqual(6);
+});
+
 it("scrolls at once wherever it is shown, though the app says it can only once", async () => {
   /** What the app hears of a turn, with the pointer where it was. */
   const turn = async () => {
@@ -455,17 +548,39 @@ it("keeps the message's picture only until the app is back in it", async () => {
   say?.({ kind: "frame", w: 900, h: 700, x: 0, y: 0, dw: 900, dh: 700 });
   act(() => closeLarge(key));
   act(() => again(key, who));
-  await wait(900);
+  await wait(1300);
   expect(stillOf(key)).toBeDefined();
   // So it is on the way from there to a window.
   act(() => closeLarge(key));
   await act(() => openWindow(key, who));
-  await wait(900);
+  await wait(1300);
   expect(stillOf(key)).toBeDefined();
   say?.({ kind: "away" });
   // It draws nothing after it is back.
   say?.({ kind: "here", w: 640, h: 300, height: 300, sides: 0 });
-  await wait(900);
+  await wait(1300);
+  expect(stillOf(key)).toBeUndefined();
+  // A window that can't open leaves the app where it is.
+  const { invoke: native } = await import("@tauri-apps/api/core");
+  const does = vi.mocked(native).getMockImplementation();
+  let refuse = (_: string) => {};
+  vi.mocked(native).mockImplementation(async (command, args) =>
+    command === "mini_app_float"
+      ? new Promise((_, reject) => {
+          refuse = reject;
+        })
+      : does?.(command, args),
+  );
+  const opens = openWindow(key, who);
+  expect(stillOf(key)).toBeDefined();
+  // A second click is refused, and the first window still comes.
+  const first = refuse;
+  const second = openWindow(key, who);
+  refuse("This mini app isn't in its message");
+  await second;
+  expect(stillOf(key)).toBeDefined();
+  first("no window");
+  await opens;
   expect(stillOf(key)).toBeUndefined();
 });
 
