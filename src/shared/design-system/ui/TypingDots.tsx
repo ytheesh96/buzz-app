@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { releaseAnimation } from "../releaseAnimation";
+import { STEP_MS, shareSteps } from "../stepMotion";
 import styles from "./TypingDots.module.css";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -39,8 +40,10 @@ function pauseWhileHidden(element: Element, animations: Animation[]) {
     if (stopped) return;
     const seen = entries.at(-1)?.isIntersecting;
     for (const animation of animations)
-      if (seen) animation.play();
-      else animation.pause();
+      if (seen) {
+        animation.play();
+        shareSteps(animation);
+      } else animation.pause();
   });
   observer.observe(element);
   return () => {
@@ -54,7 +57,8 @@ function pauseWhileHidden(element: Element, animations: Animation[]) {
  *
  * The pulse runs through the Web Animations API: an infinite CSS animation
  * dispatches `animationiteration` every cycle, which wakes the main thread once
- * per dot per iteration, however many indicators are on screen.
+ * per dot per iteration, however many indicators are on screen. It moves in
+ * steps, see `STEP_MS`.
  */
 export function TypingDots({
   state = "working",
@@ -79,9 +83,11 @@ export function TypingDots({
         duration,
         delay: index * stagger,
         fill,
+        easing: `steps(${duration / STEP_MS})`,
         iterations: Number.POSITIVE_INFINITY,
       }),
     );
+    for (const animation of animations) shareSteps(animation);
     const stopWatching = pauseWhileHidden(element, animations);
     return () => {
       stopWatching();

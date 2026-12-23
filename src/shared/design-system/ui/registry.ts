@@ -752,7 +752,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     purpose:
       "Give a short live-work label, such as an agent's current step, a glow from metadata to standard text while that work is live.",
     behavior:
-      "CSS-only crossfade between opaque text roles, animating only opacity so it stays on the compositor while agents work. Reduced motion and forced colors show plain text; the caller decides when work is live.",
+      "CSS-only crossfade between opaque text roles, animating only opacity, in steps, so the window is drawn less while agents work. Reduced motion and forced colors show plain text; the caller decides when work is live.",
     variants: ["active (default)", "inactive", "reduced motion"],
     status: "proposed",
     collection: "components",
