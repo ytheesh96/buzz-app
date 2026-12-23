@@ -98,6 +98,8 @@ const tellAll = () =>
     for (const hear of heard) hear();
   });
 let ready = true;
+/** The relay can't be asked. */
+let broken = false;
 /** Profiles are there while the relay is still being asked. */
 let early = false;
 /** The session has the messages without asking the relay. */
@@ -112,7 +114,7 @@ function relayOf() {
       for (const hear of heard) hear();
     };
     const snapshot = () => {
-      const status = ready ? "ready" : "loading";
+      const status = broken ? "error" : ready ? "ready" : "loading";
       const found = events.filter((event) =>
         filters.some(
           (filter) =>
@@ -121,7 +123,11 @@ function relayOf() {
             ((ready || early) && event.kind === 0 && filter.kinds?.includes(0)),
         ),
       );
-      if (last?.status !== status || last.events.length !== found.length)
+      if (
+        last?.status !== status ||
+        last.events.length !== found.length ||
+        last.events.some((event, at) => event !== found[at])
+      )
         last = { status, events: found };
       return last;
     };
@@ -220,6 +226,7 @@ beforeEach(() => {
   boxes.clear();
   heard = new Set();
   ready = true;
+  broken = false;
   early = false;
   checks.wait = [];
   held = true;
@@ -301,6 +308,73 @@ it("waits for Run in a quote of someone else's app", async () => {
   expect(runs()).toHaveLength(0);
   expect(button(0, "Run")).toBeVisible();
 });
+
+it("waits for Run in a quote drawn before the box could start", async () => {
+  let times = 0;
+  instead("mini_app_available", async () => (++times > 1 ? null : "sealing"));
+  await chat([100]);
+  await pass(1000);
+  cleanup();
+  // This one is drawn as code first.
+  const { button } = await chat([100], "blockquote");
+  expect(button(0, "Run")).toBeNull();
+  await pass(40_000);
+  expect(times).toBe(2);
+  expect(button(0, "Run")).toBeVisible();
+  expect(runs()).toHaveLength(0);
+});
+
+it.each([
+  ["waits for Run in a quote", "blockquote", 0],
+  ["starts outside one", "div", 1],
+] as const)(
+  "%s when an edit makes an app small enough to run",
+  async (_, Wrap, started) => {
+    const { MiniApp } = await import("./MiniApp");
+    const { LinkMessageIdContext } = await import(
+      "../../features/conversation/LinkLabelContext"
+    );
+    const relay = relayOf();
+    const message = (code: string) => (
+      <Wrap data-top={100}>
+        <LinkMessageIdContext value="m0">
+          <MiniApp code={code} relay={relay} />
+        </LinkMessageIdContext>
+      </Wrap>
+    );
+    const { rerender, queryByRole } = render(message("x".repeat(70_000)));
+    await pass(1000);
+    expect(queryByRole("button", { name: "Run" })).toBeNull();
+    rerender(message("<title>Small</title>"));
+    await pass(3000);
+    expect(runs()).toHaveLength(started);
+    if (!started) expect(queryByRole("button", { name: "Run" })).toBeVisible();
+  },
+);
+
+it.each([
+  ["has another owner", () => profile(AGENT, OTHER)],
+  ["has no owner", () => ({ ...profile(AGENT, READER), tags: [] })],
+])(
+  "waits for Run once an agent %s, though the relay can't be asked",
+  async (_, now) => {
+    const { move, button } = await chat([100, 3000]);
+    await pass(1500);
+    await draw();
+    expect(runs()).toHaveLength(1);
+    events = [
+      ...written([AGENT, AGENT]),
+      { ...now(), id: "newer", created_at: 2 } as Event,
+    ];
+    broken = true;
+    await tellAll();
+    await pass(100);
+    move([100, 450]);
+    await pass(5000);
+    expect(runs()).toHaveLength(1);
+    expect(button(1, "Run")).toBeVisible();
+  },
+);
 
 it("offers Run until the owner is verified, then starts", async () => {
   ready = false;

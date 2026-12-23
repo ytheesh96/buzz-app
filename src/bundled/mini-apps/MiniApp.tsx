@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -91,14 +90,18 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   );
   const { own: ours, unsure } = useOwn(relay, messageId);
   const turn = useSyncExternalStore(autostart.subscribe, autostart.snapshot);
-  // What an agent quotes is someone else's.
-  const [quoted, setQuoted] = useState(false);
-  useLayoutEffect(() => setQuoted(!!block.current?.closest("blockquote")), []);
+  // What an agent quotes is someone else's. Asked of every block this draws, and
+  // until one has answered, the app waits for Run.
+  const [quoted, setQuoted] = useState<boolean>();
+  const placed = useCallback((node: HTMLDivElement | null) => {
+    block.current = node;
+    setQuoted(node ? !!node.closest("blockquote") : undefined);
+  }, []);
   const height = useRef(heightOf(code));
   const large = tooLarge(code);
   // Effects depend on it, so it is read through a hook (`own.ts`).
   const halted = useSyncExternalStore(onHalt, () => isHalted(home));
-  const alone = ours && !quoted && !large && !refusal && !halted;
+  const alone = ours && quoted === false && !large && !refusal && !halted;
   const waits = alone && refusal === null && !active;
   const begin = useRef<(alone: boolean) => void>(undefined);
   useEffect(() => {
@@ -132,7 +135,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     : refusal && REFUSED[refusal];
   if (why)
     return (
-      <div className={styles.block}>
+      <div ref={placed} className={styles.block}>
         <div className={styles.refused}>
           {title}
           <div className={styles.note}>{why}</div>
@@ -191,7 +194,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     />
   );
   return (
-    <div ref={block} className={styles.block}>
+    <div ref={placed} className={styles.block}>
       {active?.away ? (
         <div className={styles.away}>
           <span className={styles.note}>{title} is open in its own window</span>

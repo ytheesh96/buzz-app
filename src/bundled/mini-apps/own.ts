@@ -63,7 +63,9 @@ export function useOwn(relay: RelayData, id: string | undefined) {
   useEffect(() => {
     if (settled && author) remember(session, author, mine);
   }, [session, author, settled, mine]);
-  const own = agent && (settled ? mine : before);
+  // The profile at hand may name another owner though the relay can't be asked.
+  const lost = evidence.settled && !mine;
+  const own = agent && (settled ? mine : before && !lost);
   return {
     own,
     /** An agent whose owner isn't known yet. */
