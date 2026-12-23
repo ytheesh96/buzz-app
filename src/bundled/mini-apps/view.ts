@@ -12,8 +12,10 @@ const CURSORS =
 const BUTTONS = [0x110, 0x112, 0x111];
 /** From CSS pixels to what makes WebKit in the box scroll as far. */
 const WHEEL = 0.25;
-/** The largest side of a picture, in device pixels (`SIDE` in `pictures.rs`). */
-const SIDE = 1600;
+/** The longest side of a picture and its most pixels, in device pixels (`SIDE`
+ * and `ROOM` in `pictures.rs`). */
+const SIDE = 3200;
+const PIXELS = SIDE * 2000;
 const MOST_TEXT = 64 * 1024;
 
 /** When the list last scrolled by wheel, and the last Tab. */
@@ -69,6 +71,8 @@ export class AppView {
     private readonly send: (line: string) => void,
     label: string,
     private readonly painted: (height: number) => void = () => {},
+    /** Escape is Buzz's here, not the app's: it closes what the app is in. */
+    private readonly escapes = false,
   ) {
     this.canvas.setAttribute("aria-hidden", "true");
     this.keys.setAttribute("aria-label", label);
@@ -121,7 +125,11 @@ export class AppView {
     const dense = this.sure ? Math.max(sharp, this.drawn) : 2;
     const most = Math.floor(SIDE / dense);
     const w = Math.min(most, this.place.clientWidth);
-    const h = Math.min(most, this.place.clientHeight);
+    const h = Math.min(
+      most,
+      Math.floor(PIXELS / dense ** 2 / Math.max(1, w)),
+      this.place.clientHeight,
+    );
     if (w < 40 || h < 40) return;
     const { size } = this;
     if (size.w === w && size.h === h && size.scale === scale) return;
@@ -134,6 +142,11 @@ export class AppView {
   /** The reader sees any of its picture. Only then does it draw. */
   seen() {
     return sight(this.place).seen;
+  }
+
+  /** The width of its place. */
+  across() {
+    return this.place.clientWidth;
   }
 
   /** Another height would push what the reader reads below it. */
@@ -352,6 +365,7 @@ export class AppView {
         return;
       const { code, ctrlKey: control } = event;
       if (event.metaKey || (control && !EDITING.has(code))) return;
+      if (event.key === "Escape" && this.escapes) return;
       event.stopPropagation();
       if (event.key === "Escape" && event.shiftKey) {
         event.preventDefault();
@@ -392,13 +406,15 @@ export class AppView {
 
   /** To what follows the app in Buzz, or comes before it. */
   private leave(forward: boolean) {
+    const viewer = this.place.closest("[role='dialog']");
     const all = [
-      ...document.querySelectorAll<HTMLElement>(
+      ...(viewer ?? document).querySelectorAll<HTMLElement>(
         "button, input, textarea, a[href], [tabindex='0']",
       ),
     ].filter((node) => !node.matches(":disabled") && node.offsetParent);
     const next = all[all.indexOf(this.keys) + (forward ? 1 : -1)];
     if (next) next.focus();
+    else if (viewer) all.at(forward ? 0 : -1)?.focus();
     else this.keys.blur();
   }
 }

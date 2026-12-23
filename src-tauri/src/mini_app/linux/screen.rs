@@ -1350,12 +1350,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_with_a_side_that_buzz_refuses_does_not_fit() {
-        assert!(fits(SIDE, SIDE, ROOM));
-        // Within the memory all the same: 1000 x 640 at double scale.
-        assert!(2000 * 1280 * 4 <= ROOM);
-        assert!(!fits(2000, 1280, ROOM));
-        assert!(!fits(1280, 2000, ROOM));
-        assert!(!fits(SIDE, SIDE, ROOM - 1));
+    fn a_picture_that_buzz_refuses_does_not_fit() {
+        assert!(fits(SIDE, 2000, ROOM));
+        assert!(!fits(SIDE, 2001, ROOM));
+        // Within the memory all the same.
+        assert!(!fits(SIDE + 1, 10, ROOM));
+        assert!(!fits(10, SIDE + 1, ROOM));
+        assert!(!fits(SIDE, 2000, ROOM - 1));
     }
 }

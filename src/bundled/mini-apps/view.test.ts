@@ -99,22 +99,22 @@ it("corrects a picture that came before its place had a width", () => {
   expect(shows()).toEqual(["640px", "300px"]);
 });
 
-// A side over 1600 device pixels ends the app.
+// A side over 3200 device pixels ends the app.
 it.each([
   [560, 2],
   [690, 2],
   [690, 1],
 ])("fits an app from %s px at %sx in a wide window at 1x", (from, scale) => {
-  const { view, said, shows, frame } = viewOf(1000, 640, 1);
+  const { view, said, shows, frame } = viewOf(2000, 640, 1);
   view.resume(from * scale, 300 * scale);
   // The app is slow to draw at its new size.
   vi.advanceTimersByTime(500);
   const sizes = () => said.filter((line) => line.startsWith("size "));
-  expect(sizes()).toEqual(["size 800 640 1"]);
-  frame(800 * scale, 640 * scale);
+  expect(sizes()).toEqual(["size 1600 640 1"]);
+  frame(1600 * scale, 640 * scale);
   vi.advanceTimersByTime(250);
   // One that draws at 1x has room for the whole window.
-  const width = scale === 1 ? 1000 : 800;
+  const width = scale === 1 ? 2000 : 1600;
   expect(sizes().at(-1)).toBe(`size ${width} 640 1`);
   frame(width * scale, 640 * scale);
   expect(shows()).toEqual([`${width}px`, "640px"]);
@@ -168,15 +168,30 @@ it("keeps its size when the screen's density changes", () => {
   frame(1280, 600);
   expect(shows()).toEqual(["640px", "300px"]);
   // In a larger place it must still fit the memory it is drawn in.
-  Object.assign(room, { w: 1000, h: 700 });
+  Object.assign(room, { w: 2000, h: 700 });
   vi.advanceTimersByTime(250);
-  expect(said).toContain("size 800 700 1");
-  frame(1600, 1400);
-  expect(shows()).toEqual(["800px", "700px"]);
-  frame(800, 700);
-  expect(shows()).toEqual(["800px", "700px"]);
+  expect(said).toContain("size 1600 700 1");
+  frame(3200, 1400);
+  expect(shows()).toEqual(["1600px", "700px"]);
+  frame(1600, 700);
+  expect(shows()).toEqual(["1600px", "700px"]);
   vi.stubGlobal("devicePixelRatio", 2);
   vi.advanceTimersByTime(250);
-  frame(800, 700);
-  expect(shows()).toEqual(["800px", "700px"]);
+  frame(1600, 700);
+  expect(shows()).toEqual(["1600px", "700px"]);
+});
+
+it.each([
+  [1, "size 1500 900 1"],
+  [2, "size 1500 900 2"],
+])("has the whole viewer at %sx, as sharp as the screen", (density, size) => {
+  const { view, said } = viewOf(1500, 900, density);
+  view.resume(640 * density, 300 * density);
+  expect(said).toContain(size);
+});
+
+it("never asks for a larger picture than there is memory for", () => {
+  const { view, said } = viewOf(1600, 1400, 2);
+  view.resume(0, 0);
+  expect(said).toContain("size 1600 1000 2");
 });

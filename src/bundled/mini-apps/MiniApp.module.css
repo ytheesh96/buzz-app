@@ -1,8 +1,6 @@
-/* The host gives the block its message's full width, edge to edge. */
+/* The host gives the block its place in the message and its corners. */
 .block {
   position: relative;
-  display: flex;
-  flex-direction: column;
   border-radius: inherit;
   white-space: normal;
   color: var(--text-standard);
@@ -17,79 +15,36 @@
   overflow-wrap: anywhere;
 }
 .note {
-  min-width: 0;
   color: var(--text-subtle);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption--line-height);
-}
-
-/* Before Run. */
-.poster {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-height: 172px;
-  box-sizing: border-box;
-  padding: var(--space-4);
-  border: 1px solid var(--border-standard);
-  border-radius: inherit;
-  background: var(--surface-panel);
-}
-.cover {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  /* Read by the drawing: the dots, and the bright ones. */
-  color: var(--border-prominent);
-  outline: 0 solid var(--affordance-accent-prominent);
-}
-.words,
-.go {
-  position: relative;
-}
-.words .note {
-  max-width: 260px;
-  margin-top: var(--space-1);
   font-size: var(--text-body-sm);
   line-height: var(--text-body-sm--line-height);
 }
-.go {
-  display: flex;
-  gap: var(--space-1);
-}
 
-/* Before its first picture, and after its end: the last one. */
-.still {
+/* Buzz's edge around the picture, in every state. */
+.frame {
+  position: relative;
   display: grid;
-  place-items: center;
   overflow: clip;
+  border-radius: inherit;
   background: var(--surface-panel);
 }
-.still > img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top left;
-}
-.still > .title {
-  color: var(--text-subtle);
-  font-size: var(--text-body-sm);
-  font-weight: inherit;
+.frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--border-standard);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 /* Running. The picture can't reach out of this box, and nothing of Buzz's is
    ever inside it. */
 .app {
-  position: relative;
+  position: absolute;
+  inset: 0 0 auto;
   contain: strict;
-  background: var(--surface-panel);
 }
 .app:not([data-ready]) {
-  position: absolute;
-  inset-inline: 0;
   opacity: 0;
   pointer-events: none;
 }
@@ -119,51 +74,149 @@ html[data-keyboard-navigation] .place:focus-within::after {
   position: absolute;
   inset: 0;
   border: 2px solid var(--border-focus);
+  border-radius: inherit;
   pointer-events: none;
 }
-.foot {
+
+/* Not running: its last picture or its cover, and what Buzz says of it. */
+.poster {
+  position: relative;
   display: flex;
-  /* The buttons come first: the next message's hover bar covers the end. */
-  flex-direction: row-reverse;
-  align-items: center;
+  flex-direction: column;
   justify-content: flex-end;
-  gap: var(--space-2);
-  min-height: 38px;
-  padding-inline: var(--space-2) var(--space-4);
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 172px;
+  box-sizing: border-box;
+  padding: var(--space-4);
 }
-.foot .note {
+.poster[data-plain] {
+  min-height: 0;
+}
+.still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+}
+.poster:not([data-plain]) > .still {
+  opacity: 0.25;
+}
+.cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Read by the drawing: the dots, and the bright ones. */
+  color: var(--border-prominent);
+  outline: 0 solid var(--affordance-accent-prominent);
+}
+.words,
+.go {
+  position: relative;
+}
+.words {
+  min-width: 0;
+}
+.words .note {
+  max-width: 22rem;
+  margin-top: var(--space-half);
+}
+.go {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.go:empty {
+  display: none;
+}
+.refused {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+}
+
+/* Buzz's buttons, on the frame's upper edge: half above it, where the page
+   can't draw, and over no more of the picture than a page's own margin. They
+   stay in view with a tall app. */
+.edge {
+  --rise: var(--space-3);
+  position: absolute;
+  inset: calc(-1 * var(--rise)) var(--space-2) 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.tools {
+  position: sticky;
+  top: var(--space-2);
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  margin-inline-start: auto;
+  padding: 1px;
+  border: 1px solid var(--border-prominent);
+  border-radius: var(--radius-pill);
+  background: var(--surface-panel);
+  box-shadow: var(--elevation-popover);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-state);
+}
+.tools > .note {
+  padding-inline: var(--space-3) var(--space-1);
+  color: var(--text-danger);
+  white-space: nowrap;
+}
+.block:hover .tools,
+.block[data-touched] .tools,
+.tools:is([data-stuck], :has(:focus-visible), :has([data-popup-open])) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* Not while the reader drags something in the app. */
+.frame:active ~ .edge .tools:not([data-stuck]) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* In the viewer over Buzz. */
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  contain: strict;
+}
+.from {
   overflow: hidden;
+  max-width: 16rem;
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.note[data-stuck] {
-  color: var(--text-danger);
-}
-.actions {
-  display: flex;
-  flex: none;
-  gap: var(--space-half);
-}
-.away {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-}
-.away .title {
-  color: var(--text-standard);
-  font-size: var(--text-body-sm);
-  line-height: inherit;
-  letter-spacing: normal;
+@media (max-width: 40rem) {
+  .from:not(:has([role="status"])) {
+    display: none;
+  }
 }
 
-.refused {
-  padding: var(--space-3) var(--space-4);
-}
 .source {
   position: relative;
-  border-top: 1px solid var(--border-standard);
+  min-height: 0;
+}
+.block > .source {
+  margin-top: var(--space-2);
+  overflow: clip;
+  border: 1px solid var(--border-standard);
+  border-radius: inherit;
   background: var(--surface-panel);
 }
 div.source > pre {
@@ -172,7 +225,7 @@ div.source > pre {
   margin: 0;
   overflow: auto;
   padding: var(--space-3) var(--space-4);
-  padding-inline-end: calc(var(--size-control-sm) + var(--space-3));
+  padding-inline-end: calc(2 * var(--size-control-sm) + var(--space-3));
   border: 0;
   border-radius: 0;
   background: none;
@@ -181,6 +234,11 @@ div.source > pre {
   line-height: var(--text-mono-sm--line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+aside div.source,
+aside div.source > pre {
+  height: 100%;
+  max-height: none;
 }
 .copy {
   position: absolute;

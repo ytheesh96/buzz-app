@@ -42,7 +42,12 @@ const TRIED_WITHIN = 5000;
 /** A box that can't be sealed may only have been slow, so it is tried again. */
 const ASK_AGAIN = 30_000;
 const LOOK_EVERY = 200;
+/** An app that is back in its message is drawn there well within this. */
+const RETURNS_WITHIN = 700;
 const MOST_NOTES = 20;
+
+/** The author's name and picture. */
+export type Who = Readonly<{ from: string; picture: string | null }>;
 
 /** An app in a message. Another message can hold the very same code. */
 type Where = Readonly<{ home: string; code: string }>;
@@ -57,6 +62,10 @@ export type Running = Where &
     height: number;
     /** Shown in a window of its own. */
     away: boolean;
+    /** Shown in the viewer over Buzz (`Large.tsx`), which says who it's from. */
+    large?: Who | undefined;
+    /** Back in its message, but not drawn at its size there yet. */
+    returning: boolean;
     stuck: boolean;
     /** Nobody pressed Run. */
     alone: boolean;
@@ -105,11 +114,16 @@ function keepPicture(name: string, canvas: HTMLCanvasElement) {
     0.85,
   );
 }
-/** Only before its end, which empties its memory. */
+/** Only before its end, which empties its memory. While it is open large, the
+ * picture from before that is kept: it has the message's shape. */
 function takePicture(own: Run) {
+  if (own.kept || shownOf(own)?.large) return;
+  own.kept = savePicture(own);
+}
+function savePicture(own: Run) {
   const { id } = own;
   const { w, h } = own.picture;
-  if (own.kept || id === undefined || !w || !h) return;
+  if (id === undefined || !w || !h) return false;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -117,10 +131,10 @@ function takePicture(own: Run) {
   const image = new ImageData(w, h);
   const { buffer } = image.data;
   if (!context || !globalThis.buzzFrameCopy?.(id, buffer, w, 0, 0, w, h))
-    return;
+    return false;
   context.putImageData(image, 0, 0);
-  own.kept = true;
   keepPicture(nameOf(own), canvas);
+  return true;
 }
 
 /** Null when a mini app can run here. */
@@ -184,6 +198,10 @@ type Run = {
   grown: number;
   changes: number;
   look: string;
+  /** Its width in its message. */
+  across: number;
+  /** The height it asked for while it was open large, for its message. */
+  wanted?: number | undefined;
 };
 /** Those in `state.running`. One that has ended may still be heard of, and
  * then it isn't in here. */
@@ -279,7 +297,8 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
   }
   tryOut(own.home, own.code, false, ran);
   const canvas = own.front?.canvas;
-  if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
+  if (!own.kept && !shownOf(own)?.large && canvas?.width)
+    keepPicture(nameOf(own), canvas);
   if (own.id !== undefined) globalThis.buzzFrameFree?.(own.id);
   const { home, code } = own;
   update({
@@ -323,6 +342,7 @@ export async function run(
     changes: 0,
     grown: Number.NEGATIVE_INFINITY,
     look: colors,
+    across: Math.round(node.clientWidth),
     views: [],
     release: () => {},
   };
@@ -341,6 +361,7 @@ export async function run(
         ready: false,
         height: first,
         away: false,
+        returning: false,
         stuck: false,
         alone,
       },
@@ -358,13 +379,17 @@ export async function run(
       own.id = event.id;
       if (own.cancelled) void stopApp(event.id);
     } else if (event.kind === "ended") finish(own, ENDED[event.why]);
-    else if (event.kind === "height") grow(own, event.height);
-    else if (event.kind === "stuck") change(own, { stuck: event.stuck });
+    else if (event.kind === "height") {
+      own.wanted = undefined;
+      if (shownOf(own)?.large) own.wanted = event.height;
+      else grow(own, event.height);
+    } else if (event.kind === "stuck") change(own, { stuck: event.stuck });
     else if (event.kind === "away") change(own, { away: true, stuck: false });
     else if (event.kind === "here") {
       own.picture = { w: event.w, h: event.h };
       own.seen = performance.now();
       change(own, { away: false });
+      comeBack(own);
       if (event.height) grow(own, event.height);
     } else {
       if (event.kind === "frame") own.picture = { w: event.w, h: event.h };
@@ -402,7 +427,7 @@ export async function run(
       context,
       dark: context.theme === "dark",
       size: {
-        w: Math.min(800, Math.max(40, Math.round(node.clientWidth))),
+        w: Math.min(1600, Math.max(40, Math.round(node.clientWidth))),
         h: first,
         scale: Math.min(2, Math.max(1, Math.ceil(devicePixelRatio))),
       },
@@ -511,8 +536,9 @@ export function attach(key: number, make: MakeView) {
 export function painted(key: number, height: number) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
-  if (shown && own.grown > 0 && !shown.ready && height === shown.height)
-    change(own, { ready: true });
+  if (!shown || height !== shown.height) return;
+  if (shown.returning) change(own, { returning: false });
+  if (own.grown > 0 && !shown.ready) change(own, { ready: true });
 }
 
 function end(own: Run) {
@@ -559,21 +585,53 @@ export function changeLook(key: number, node: HTMLElement, look: string) {
   }).catch(() => {});
 }
 
-/** Moves a running app to its own window, as large as it is now. */
-export async function openWindow(
-  key: number,
-  node: HTMLElement,
-  who: { from: string; picture: string | null },
-) {
+/** Its last picture stays over it in the message until it is drawn there. */
+function comeBack(own: Run) {
+  change(own, { returning: true });
+  setTimeout(() => change(own, { returning: false }), RETURNS_WITHIN);
+}
+
+/** Keeps what the message shows meanwhile, and its width there. */
+function leaveMessage(own: Run) {
+  own.touched = true;
+  const shown = shownOf(own);
+  if (shown?.large || shown?.returning) return;
+  own.across = own.front?.across() ?? own.across;
+  savePicture(own);
+}
+
+/** Opens a running app in the viewer over Buzz. It goes on as it is. */
+export function openLarge(key: number, who: Who) {
+  const own = runs.get(key);
+  if (!own || !shownOf(own)?.ready) return;
+  leaveMessage(own);
+  change(own, { large: who });
+}
+export function closeLarge(key: number) {
+  const own = runs.get(key);
+  if (!own || !shownOf(own)?.large) return;
+  change(own, { large: undefined });
+  comeBack(own);
+  // If its height there differs, it says so soon. Otherwise the last one holds.
+  setTimeout(() => {
+    if (own.wanted === undefined || shownOf(own)?.large) return;
+    grow(own, own.wanted);
+    own.wanted = undefined;
+  }, RETURNS_WITHIN);
+}
+
+/** Moves a running app to its own window, as large as it is in its message. */
+export async function openWindow(key: number, who: Who) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
   if (!own || !shown?.started) return;
-  own.touched = true;
+  leaveMessage(own);
   const view: WindowView = {
-    ...who,
+    from: who.from,
+    picture: who.picture,
     title: pageTitle(own.code),
     code: own.code,
-    w: Math.max(320, Math.round(node.clientWidth)),
+    w: Math.max(320, own.across),
     h: shown.height + WINDOW_BAR,
   };
   await invoke("mini_app_float", { id: own.id, view }).catch(() => {});

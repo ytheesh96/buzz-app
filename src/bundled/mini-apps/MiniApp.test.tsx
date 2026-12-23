@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RelayData } from "../../features/relay/service";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -123,6 +123,10 @@ const runs = () =>
   vi.mocked(invoke).mock.calls.filter(([name]) => name === "mini_app_run");
 
 const button = (name: string) => screen.getByRole("button", { name });
+async function choose(name: string) {
+  await userEvent.click(button("More"));
+  await userEvent.click(await screen.findByRole("menuitem", { name }));
+}
 /** Runs it, up to its first picture. */
 async function runIt() {
   await userEvent.click(button("Run"));
@@ -162,7 +166,7 @@ it("moves to a window that says who it's from, and back", async () => {
   events = [{ id: "m", kind: 9, pubkey: "p" }];
   await card(CODE, null, "m");
   await runIt();
-  await userEvent.click(button("Open in a window"));
+  await choose("Open in separate window");
   expect(invoke).toHaveBeenCalledWith("mini_app_float", {
     id: next,
     view: expect.objectContaining({ title: "Dilution", from: "Scout" }),
@@ -173,6 +177,62 @@ it("moves to a window that says who it's from, and back", async () => {
   say?.({ kind: "here", w: 640, h: 300, height: 300 });
   expect(button("Stop")).toBeVisible();
   expect(runs()).toHaveLength(1);
+});
+
+it("keeps the code out of sight until it is asked for", async () => {
+  await card();
+  expect(screen.queryByText(CODE)).toBeNull();
+  await runIt();
+  expect(screen.queryByText(CODE)).toBeNull();
+  await choose("View code");
+  expect(screen.getByText(CODE)).toBeVisible();
+  await userEvent.click(button("Hide code"));
+  expect(screen.queryByText(CODE)).toBeNull();
+});
+
+it("opens over Buzz and comes back as it was, by Escape from the app too", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  await card(CODE, null, "m");
+  await runIt();
+  const { Large } = await import("./Large");
+  render(<Large />);
+  const { snapshot } = await import("./runner");
+  const said = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "mini_app_order")
+      .flatMap(([, args]) => (args as { lines: string[] }).lines);
+  for (const close of [
+    () => userEvent.keyboard("{Escape}"),
+    () => userEvent.click(button("Close fullscreen viewer")),
+  ]) {
+    await userEvent.click(button("Open large"));
+    const viewer = screen.getByRole("dialog", { name: "Dilution" });
+    expect(viewer).toHaveTextContent("Mini app from Scout");
+    // One place at a time.
+    const app = screen.getByRole("textbox", { hidden: true });
+    expect(viewer).toContainElement(app);
+    await vi.waitFor(() => expect(app).toHaveFocus());
+    await userEvent.keyboard("a");
+    // Its height there says nothing of the message.
+    say?.({ kind: "height", height: 900 });
+    expect(snapshot().running[0]?.height).toBe(300);
+    say?.({ kind: "height", height: 300 });
+    await close();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(button("Open large")).toBeInTheDocument();
+  }
+  expect(said()).toContain("key 30 1 0");
+  expect(said().filter((line) => line.startsWith("key 1 "))).toEqual([]);
+  expect(runs()).toHaveLength(1);
+  expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
+  // Stop there ends it, and the message says so.
+  await userEvent.click(button("Open large"));
+  const viewer = screen.getByRole("dialog");
+  await userEvent.click(within(viewer).getByRole("button", { name: "Stop" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Stopped");
+  expect(button("Run")).toBeVisible();
 });
 
 it("keeps a page's own height within bounds", async () => {
@@ -419,10 +479,10 @@ it("takes Run away when a start finds the box no longer seals", async () => {
   });
   await userEvent.click(button("Run"));
   expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
-  expect(screen.getByText(CODE)).toBeVisible();
+  expect(screen.getByText(/can’t run mini apps safely/)).toBeVisible();
 });
 
-it("shows only the code where nothing can seal it, or it is too large", async () => {
+it("says so in a line where nothing can seal it, or it is too large", async () => {
   const large = "é".repeat(33 * 1024);
   for (const [code, refusal] of [
     [CODE, "system"],
@@ -432,6 +492,8 @@ it("shows only the code where nothing can seal it, or it is too large", async ()
     vi.resetModules();
     const view = await card(code, refusal);
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    expect(screen.queryByText(code)).toBeNull();
+    await choose("View code");
     expect(screen.getByText(code)).toBeVisible();
     view.unmount();
   }

@@ -10,13 +10,11 @@ import { useSyncExternalStore } from "react";
 import { LinkMessageIdContext } from "../../features/conversation/LinkLabelContext";
 import type { RelayData } from "../../features/relay/service";
 import {
-  ArrowSquareOutIcon,
-  CodeIcon,
+  ArrowsOutIcon,
   PlayFilledIcon,
   StopIcon,
 } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { AppPlace, type MakeView } from "./AppPlace";
 import * as autostart from "./autostart";
 import { Cover } from "./Cover";
@@ -24,7 +22,8 @@ import { pageTitle, tooLarge } from "./document";
 import { useLook } from "./look";
 import { author, followMessage } from "./message";
 import styles from "./MiniApp.module.css";
-import { SEALED, STUCK } from "./native";
+import { More } from "./More";
+import { STUCK } from "./native";
 import { useOwn } from "./own";
 import { heightOf, isHalted, subscribe as onHalt } from "./remembered";
 import {
@@ -35,6 +34,7 @@ import {
   HEIGHT,
   LATE,
   lastPicture,
+  openLarge,
   openWindow,
   painted,
   run,
@@ -46,23 +46,21 @@ import {
 import { Source } from "./Source";
 
 const REFUSED = {
-  system:
-    "Mini apps run in Buzz for Linux so far, so this shows the app's code.",
-  sealing:
-    "This computer can't seal a mini app off, so Buzz won't run it. This is its code.",
+  system: "Mini apps don’t run on this computer yet.",
+  sealing: "This computer can’t run mini apps safely, so it stays closed.",
 };
 
 /** Why an app of the reader's own agent waits. */
 const WAITS = {
   soon: "Starting…",
-  full: "Three apps run at once, and none of them can make room yet.",
-  memory: "Didn't start by itself: this computer is low on memory.",
+  full: "Three apps are running, the most at once. Stop one to run this.",
+  memory: "This computer is low on memory, so it didn’t start by itself.",
 };
-/** Buzz's line below the app, as high as `.foot`. */
-const FOOT = 38;
+const SAFE = "It can’t go online or see anything in Buzz.";
 
-/** A `mini-app` block: the running app, with Buzz's own line below. The page
- * draws only in its picture (`AppPlace`). An app by one of the reader's own
+/** A `mini-app` block: only the running app, in a frame of Buzz's. Its buttons
+ * (`.edge`) come up on the frame's upper edge, half outside the picture, where
+ * the page can't draw. The page draws only in its picture (`AppPlace`). An app by one of the reader's own
  * agents starts when it comes into view (`autostart.ts`); any other has a cover
  * with Run first. */
 export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
@@ -73,6 +71,8 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const mine = (it: { home: string; code: string }) =>
     it.home === home && it.code === code;
   const [open, setOpen] = useState(false);
+  /** Hover doesn't bring the buttons up for a finger. */
+  const [touched, setTouched] = useState(false);
   const look = useLook();
   /** Ends an app that has no message, such as one in a canvas, with its card. */
   const left = useRef<(() => void) | undefined>(undefined);
@@ -130,17 +130,25 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       changeLook(key, block.current, look);
   }, [key, active?.started, look]);
   const title = <bdi className={styles.title}>{pageTitle(code)}</bdi>;
+  const hide = () => setOpen(false);
+  const source = open && <Source code={code} onHide={hide} />;
+  const more = (onWindow?: () => void) => (
+    <More code={open} onCode={() => setOpen(!open)} onWindow={onWindow} />
+  );
   const why = large
-    ? "This is too large to run (64 KB at most). This is its code."
+    ? "This one is too large to run."
     : refusal && REFUSED[refusal];
   if (why)
     return (
       <div ref={placed} className={styles.block}>
-        <div className={styles.refused}>
-          {title}
-          <div className={styles.note}>{why}</div>
+        <div className={`${styles.frame} ${styles.refused}`}>
+          <div className={styles.words}>
+            {title}
+            <div className={styles.note}>{why}</div>
+          </div>
+          {more()}
         </div>
-        <Source code={code} />
+        {source}
       </div>
     );
 
@@ -155,139 +163,79 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     };
     void run(home, code, block.current, look, follow, alone);
   };
-  const float = () => {
-    if (!block.current || key === undefined) return;
-    void openWindow(
-      key,
-      block.current,
-      (messageId && author(relay, messageId)) || {
-        from: "a page in Buzz",
-        picture: null,
-      },
-    );
-  };
-  const stop = () => key !== undefined && stopRunning(key);
+  const who = () =>
+    (messageId && author(relay, messageId)) || {
+      from: "a page in Buzz",
+      picture: null,
+    };
   const ready = active?.ready;
-  const starting = active ? active.alone && !ready : expected && !late;
+  const starting = active ? !ready : expected && !late;
   const canRun = !active && !starting && (refusal === null || late);
   const picture = lastPicture(home, code);
   // The room it will take, so nothing moves when it starts. The same code may
   // run in another message meanwhile, and that shouldn't move this one.
   if (active || picture) height.current = heightOf(code) ?? height.current;
-  const known = height.current;
   const room =
-    known ?? ((ours || unsure) && !quoted ? HEIGHT.first : undefined);
-  const ended = notes.find(mine)?.text;
-  const waiting =
-    ended ??
-    (late ? TOO_LATE : undefined) ??
-    (waits || starting
-      ? WAITS[active ? "soon" : turn]
-      : "Runs sealed off: no internet, no access to Buzz");
-  const viewCode = (
-    <IconButton
-      aria-label="View code"
-      title="View code"
-      aria-pressed={open}
-      icon={<CodeIcon size={16} />}
-      onClick={() => setOpen(!open)}
-    />
-  );
+    active?.height ??
+    height.current ??
+    ((ours || unsure) && !quoted ? HEIGHT.first : undefined);
+  const gone = active?.away || active?.large;
+  const here = ready && !gone;
+  /** What Buzz says in its place, under the title. */
+  const words = active?.away
+    ? "Open in a separate window"
+    : (notes.find(mine)?.text ??
+      (late ? TOO_LATE : undefined) ??
+      (starting || waits
+        ? WAITS[active ? "soon" : turn]
+        : halted
+          ? "Stopped"
+          : SAFE));
   return (
-    <div ref={placed} className={styles.block}>
-      {active?.away ? (
-        <div className={styles.away}>
-          <span className={styles.note}>{title} is open in its own window</span>
-          <Button size="sm" onClick={() => key !== undefined && bringBack(key)}>
-            Bring back
-          </Button>
-        </div>
-      ) : (
-        <>
-          {active?.started && (
-            <div
-              className={styles.app}
-              data-ready={ready || undefined}
-              style={{ height: active.height }}
-            >
-              <AppPlace
-                attach={place}
-                painted={(height) => painted(active.key, height)}
-              />
-            </div>
-          )}
-          {ready || starting || picture ? (
-            <>
-              {!ready && (
-                <div
-                  className={styles.still}
-                  style={{ height: room ?? HEIGHT.first }}
-                >
-                  {picture ? <img src={picture} alt="" /> : title}
-                </div>
-              )}
-              <div className={styles.foot}>
-                <span
-                  className={styles.note}
-                  role={starting ? undefined : "status"}
-                  data-stuck={active?.stuck || undefined}
-                >
-                  {ready ? (active.stuck ? STUCK : SEALED) : waiting}
-                </span>
-                <div className={styles.actions}>
-                  {canRun && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => begin.current?.(false)}
-                    >
-                      <PlayFilledIcon size={12} aria-hidden="true" /> Run
-                    </Button>
-                  )}
-                  {viewCode}
-                  {active && (
-                    <IconButton
-                      aria-label="Stop"
-                      title="Stop"
-                      icon={<StopIcon size={16} />}
-                      onClick={stop}
-                    />
-                  )}
-                  {ready && (
-                    <IconButton
-                      aria-label="Open in a window"
-                      title="Open in a window"
-                      icon={<ArrowSquareOutIcon size={16} />}
-                      onClick={float}
-                    />
-                  )}
-                </div>
-              </div>
-            </>
-          ) : (
-            <div
-              className={styles.poster}
-              style={
-                room === undefined ? undefined : { minHeight: room + FOOT }
-              }
-            >
+    <div
+      ref={placed}
+      className={styles.block}
+      data-touched={touched || undefined}
+      onPointerDownCapture={({ pointerType }) =>
+        setTouched(pointerType === "touch")
+      }
+    >
+      <div
+        className={styles.frame}
+        style={room === undefined ? undefined : { minHeight: room }}
+      >
+        {active?.started && !gone && (
+          <div
+            className={styles.app}
+            data-ready={ready || undefined}
+            style={{ height: active.height }}
+          >
+            <AppPlace
+              attach={place}
+              painted={(height) => painted(active.key, height)}
+            />
+          </div>
+        )}
+        {here ? (
+          active.returning &&
+          picture && <img className={styles.still} src={picture} alt="" />
+        ) : (
+          <div className={styles.poster} data-plain={active?.large && ""}>
+            {picture ? (
+              <img className={styles.still} src={picture} alt="" />
+            ) : (
               <Cover code={code} />
-              <div className={styles.words}>
-                {title}
-                <div className={styles.note} role="status">
-                  {ended ??
-                    (waits || late
-                      ? waiting
-                      : "Interactive. Runs sealed off: no internet, no access to Buzz.")}
+            )}
+            {!active?.large && (
+              <>
+                <div className={styles.words}>
+                  {title}
+                  <div className={styles.note} role="status">
+                    {words}
+                  </div>
                 </div>
-              </div>
-              <div className={styles.go}>
-                {active ? (
-                  <Button size="md" onClick={stop}>
-                    <StopIcon size={14} aria-hidden="true" /> Stop
-                  </Button>
-                ) : (
-                  canRun && (
+                <div className={styles.go}>
+                  {canRun && (
                     <Button
                       size="md"
                       variant="primary"
@@ -295,22 +243,52 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                     >
                       <PlayFilledIcon size={14} aria-hidden="true" /> Run
                     </Button>
-                  )
-                )}
-                <Button
-                  size="md"
-                  variant="ghost"
-                  aria-expanded={open}
-                  onClick={() => setOpen(!open)}
-                >
-                  {open ? "Hide code" : "View code"}
-                </Button>
-              </div>
-            </div>
-          )}
-        </>
+                  )}
+                  {active?.away && (
+                    <Button
+                      size="md"
+                      variant="primary"
+                      onClick={() => bringBack(active.key)}
+                    >
+                      Bring back
+                    </Button>
+                  )}
+                  {(!active || active.away) && more()}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {active && !active.away && (
+        <div className={styles.edge}>
+          <div className={styles.tools} data-stuck={active.stuck || undefined}>
+            {active.stuck && (
+              <span className={styles.note} role="status">
+                {STUCK}
+              </span>
+            )}
+            {ready && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => openLarge(active.key, who())}
+              >
+                <ArrowsOutIcon size={14} aria-hidden="true" /> Open large
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => stopRunning(active.key)}
+            >
+              <StopIcon size={14} aria-hidden="true" /> Stop
+            </Button>
+            {more(ready ? () => void openWindow(active.key, who()) : undefined)}
+          </div>
+        </div>
       )}
-      {open && <Source code={code} />}
+      {source}
     </div>
   );
 }

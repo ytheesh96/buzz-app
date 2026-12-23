@@ -87,8 +87,7 @@ export const copyOut = (text: string) =>
 
 export const ENDED = {
   stopped: undefined,
-  memory: "Stopped: it used too much memory.",
+  memory: "It used too much memory, so Buzz stopped it.",
   crashed: "It stopped unexpectedly.",
 } as const;
-export const SEALED = "Sealed off: no internet, no access to Buzz";
-export const STUCK = "Not responding. Stop ends it.";
+export const STUCK = "Not responding";

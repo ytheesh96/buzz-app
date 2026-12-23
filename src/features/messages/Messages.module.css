@@ -414,25 +414,33 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 .codeBlock {
   composes: codeFrame from "../markdown/Markdown.module.css";
 }
-/* Out to the bubble's edges, whose corners it takes over where it ends. */
+/* As far from each side of the bubble as from its ends, with its corners inside
+   the bubble's. It asks for 43rem and then takes the bubble as wide as it is. */
 .text .framelessBlock {
-  --block-inset: calc(-1 * var(--message-inline-padding, 0px));
+  --block-inset: 0px;
   width: 43rem;
+  min-width: calc(100% - 2 * var(--block-inset));
   max-width: calc(100% - 2 * var(--block-inset));
   margin: var(--space-3) var(--block-inset);
-  overflow: clip;
+  border-radius: var(--message-inner-radius, var(--radius-row));
+}
+.messageBubble > .text > .framelessBlock {
+  --block-inset: min(
+    0px,
+    calc(var(--message-inset) - var(--message-inline-padding))
+  );
+  --block-end: min(
+    0px,
+    calc(var(--message-inset) - var(--message-block-padding))
+  );
 }
 .messageBubble > .text > .framelessBlock:first-child {
-  margin-top: calc(-1 * var(--message-block-padding));
-  border-top-left-radius: var(--message-radius);
-  border-top-right-radius: var(--message-radius);
+  margin-top: var(--block-end);
 }
 .messageBubble
   > .text:is(:last-child, :has(+ .reactions:empty))
   > .framelessBlock:last-child {
-  margin-bottom: calc(-1 * var(--message-block-padding));
-  border-bottom-left-radius: var(--message-radius);
-  border-bottom-right-radius: var(--message-radius);
+  margin-bottom: var(--block-end);
 }
 .codeActions {
   composes: codeActions from "../markdown/Markdown.module.css";

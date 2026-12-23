@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CodeIcon, XIcon } from "../../shared/design-system/icons";
+import { XIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useKeyboardFocusVisibility } from "../../shared/design-system/useKeyboardFocusVisibility";
 import { AppPlace, type MakeView } from "./AppPlace";
 import styles from "./AppWindow.module.css";
+import { More } from "./More";
 import {
   ENDED,
   lineSender,
@@ -84,20 +85,12 @@ export function AppWindow() {
           </>
         )}
         <div className={styles.actions}>
-          {shown && (
-            <IconButton
-              aria-label="View code"
-              title="View code"
-              aria-pressed={open}
-              icon={<CodeIcon size={16} />}
-              onClick={() => setOpen(!open)}
-            />
-          )}
           {shown && !ended && (
             <Button size="sm" variant="ghost" onClick={() => putBack(shown.id)}>
               Put back
             </Button>
           )}
+          {shown && <More code={open} onCode={() => setOpen(!open)} />}
           <IconButton
             aria-label={ended ? "Close" : "Stop and close"}
             title={ended ? "Close" : "Stop and close"}

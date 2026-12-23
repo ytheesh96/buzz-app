@@ -11,7 +11,10 @@ use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{lock, pictures::SIDE};
+use super::{
+    lock,
+    pictures::{fits, SIDE},
+};
 
 /// What one copy may bring out, the same as a whole mini app may take.
 pub const COPY_AT_MOST: usize = 64 * 1024;
@@ -32,8 +35,9 @@ pub struct Size {
 impl Size {
     fn sane(self) -> bool {
         (1..=3).contains(&self.scale)
-            && (40..=SIDE / self.scale).contains(&self.w)
-            && (40..=SIDE / self.scale).contains(&self.h)
+            && (40..=SIDE).contains(&self.w)
+            && (40..=SIDE).contains(&self.h)
+            && fits(self.w * self.scale, self.h * self.scale)
     }
 }
 
@@ -279,10 +283,7 @@ impl Inline {
         Some(Some(match (word, numbers.as_slice()) {
             ("frame", &[w, h, x, y, dw, dh]) => {
                 let inside = |at: i32, size: i32, all: i32| at >= 0 && size > 0 && at <= all - size;
-                let good = (1..=SIDE).contains(&w)
-                    && (1..=SIDE).contains(&h)
-                    && inside(x, dw, w)
-                    && inside(y, dh, h);
+                let good = fits(w, h) && inside(x, dw, w) && inside(y, dh, h);
                 if !good || !std::mem::take(&mut lock(&self.state).due) {
                     return None;
                 }
@@ -349,7 +350,8 @@ mod tests {
         let (last, events) = hears(&inline, &good.repeat(2));
         assert_eq!((events.len(), last.starts_with("frame")), (1, true));
         for bad in [
-            "frame 1601 10 0 0 10 10",
+            "frame 3201 10 0 0 10 10",
+            "frame 3200 2001 0 0 10 10",
             "frame 100 100 90 0 11 10",
             "frame 100 100 -1 0 10 10",
             "frame 100 100 2147483647 0 2147483647 10",
@@ -441,7 +443,13 @@ mod tests {
 
     #[test]
     fn a_size_the_memory_has_no_room_for_never_reaches_the_box() {
-        for (w, h, scale) in [(39, 480, 1), (801, 480, 2), (640, 1601, 1), (640, 480, 0)] {
+        for (w, h, scale) in [
+            (39, 480, 1),
+            (1601, 480, 2),
+            (1600, 1001, 2),
+            (640, 3201, 1),
+            (640, 480, 0),
+        ] {
             assert!(Inline::new(Size { w, h, scale }).is_none());
         }
         let inline = Inline::new(Size {
@@ -450,11 +458,17 @@ mod tests {
             scale: 1,
         })
         .unwrap();
-        for bad in ["size 1601 10 1", "size 640 480", "size 801 480 2", "go\ngo"] {
+        for bad in [
+            "size 3201 10 1",
+            "size 640 480",
+            "size 1601 480 2",
+            "size 1600 1001 2",
+            "go\ngo",
+        ] {
             inline.order(bad);
         }
         assert!(lock(&inline.state).waiting.is_empty());
-        inline.order("size 800 800 2");
+        inline.order("size 1600 1000 2");
         assert_eq!(lock(&inline.state).waiting.len(), 1);
     }
 
