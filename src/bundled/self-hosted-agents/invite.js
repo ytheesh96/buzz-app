@@ -721,6 +721,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         };
         // Looked through before: only look at what Buzz holds. It brings the
         // chats it holds up to date after a reconnect, so this asks nothing.
+        // It holds the last three chats used and those on screen, so an invite
+        // missed in any other chat only shows its popup once that is opened.
         if (scanned) {
           inspect();
           return;
