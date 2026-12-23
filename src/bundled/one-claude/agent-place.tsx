@@ -39,6 +39,7 @@ import {
 } from "./claude-state";
 import { useOffered } from "./plugin-list";
 import { newAgentModel } from "./new-agent-model";
+import { APP_CLAUDE_TYPE } from "./plugin-switch";
 import { turnOnWindow } from "./turn-on";
 
 const CLAUDE = "claude";
@@ -54,7 +55,7 @@ const titleOf = (runtime: string) =>
 
 /** The Claude agents Buzz runs itself, where they are all there is. */
 const appClaude = (types: readonly RegisteredAgentType[]) =>
-  types.find((item) => item.id === CLAUDE && !item.remote);
+  types.find(({ key }) => key === APP_CLAUDE_TYPE);
 
 const runtimeOf = (config: unknown) => {
   const { runtime } = (config ?? {}) as { runtime?: unknown };

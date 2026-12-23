@@ -35,10 +35,10 @@ vi.mock("motion/react", async (actual) => ({
 }));
 
 const localHarness: RegisteredAgentType = {
-  key: "local/claude",
-  pluginId: "local",
+  key: "buzz.claude-code/claude-code",
+  pluginId: "buzz.claude-code",
   revision: "1",
-  id: "claude",
+  id: "claude-code",
   title: "Claude Code",
   description: "Local Claude Code harness",
   defaults: () => ({ config: { instructions: "" } }),

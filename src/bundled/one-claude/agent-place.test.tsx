@@ -10,6 +10,8 @@ import {
 } from "../../features/agents/remote-machines";
 import type { RegisteredAgentType } from "../../features/agents/service";
 import { startingPlace, useAgentPlace } from "./agent-place";
+import claudeManifest from "../claude-code/manifest.json";
+import { TYPE_ID } from "../claude-code/run";
 import type { ClaudeState } from "./claude-state";
 import { setNewAgentModel } from "./new-agent-model";
 import { addMachine, computer, fresh, signedIn } from "./testing";
@@ -41,7 +43,7 @@ const type = (key: string, extra: object = {}) =>
     ...extra,
   }) as unknown as RegisteredAgentType;
 const types = [
-  type("buzz.claude-code/claude"),
+  type(`${claudeManifest.id}/${TYPE_ID}`, { title: "Claude" }),
   type(SELF_HOSTED_TYPE_KEY, { remote: {} }),
 ];
 
@@ -101,6 +103,10 @@ it("starts on Claude on this computer, with the model chosen for new agents", as
     model: "opus",
     machineId: pc.state.hereMachine()?.id,
   });
+  await userEvent.click(screen.getByRole("combobox", { name: "AI" }));
+  expect(await screen.findAllByRole("option", { name: /Claude/ })).toHaveLength(
+    1,
+  );
 });
 
 it("turns Claude on first, then goes on with this computer's machine", async () => {

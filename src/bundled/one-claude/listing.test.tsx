@@ -155,7 +155,7 @@ it("sets up only the AIs someone uses, and Claude on its own page", () => {
   const types = [
     "local.buzz-host/omarchy",
     "block.builderlab/hosted",
-    "buzz.claude-code/claude",
+    "buzz.claude-code/claude-code",
     "buzz.goose/goose",
   ].map((key) => ({ key }));
   const { result } = renderHook(() => useTypesToSetUp(types));
@@ -165,9 +165,9 @@ it("sets up only the AIs someone uses, and Claude on its own page", () => {
     "block.builderlab/hosted",
   ]);
   act(() => {
-    stops.push(provideAgentLists(agentsOn("buzz.claude-code/claude")));
+    stops.push(provideAgentLists(agentsOn("buzz.claude-code/claude-code")));
   });
-  expect(keys()).toContain("buzz.claude-code/claude");
+  expect(keys()).toContain("buzz.claude-code/claude-code");
   expect(keys()).not.toContain("buzz.goose/goose");
   // Where nothing runs always on, everything is as it was.
   expect(
