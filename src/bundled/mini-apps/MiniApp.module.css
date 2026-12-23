@@ -104,7 +104,7 @@ html[data-keyboard-navigation] .place:focus-within::after {
 .poster:not([data-plain]) > .still {
   opacity: 0.25;
   /* Nothing of it behind the words. */
-  mask-image: linear-gradient(to top, transparent 7rem, #000 12rem);
+  mask-image: linear-gradient(to top, transparent 7rem, black 12rem);
 }
 .cover {
   position: absolute;
