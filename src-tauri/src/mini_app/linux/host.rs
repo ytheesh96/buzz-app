@@ -369,6 +369,12 @@ fn show(view: &WebView, dark: bool) {
     SHOWN.set(Some((window, view.clone(), colors)));
 }
 
+/// Calls one of the shell's own functions.
+fn ask(view: &WebView, call: &str) {
+    let none = webkit2gtk::gio::Cancellable::NONE;
+    view.evaluate_javascript(call, None, None, none, |_| {});
+}
+
 /// From the screen's thread to GTK's.
 fn window_order(line: String) {
     gtk::glib::MainContext::default().invoke(move || {
@@ -380,7 +386,11 @@ fn window_order(line: String) {
                 // Out of sight a page draws nothing and its timers slow down.
                 "hide" => view.hide(),
                 "show" => view.show(),
-                "focus" => view.grab_focus(),
+                "focus" => {
+                    view.grab_focus();
+                    // The shell's page has it now, and the keys are the app's.
+                    ask(view, "keys()");
+                }
                 "focus first" | "focus last" => {
                     window.set_focus(gtk::Widget::NONE);
                     view.child_focus(if line.ends_with("first") {
@@ -397,13 +407,7 @@ fn window_order(line: String) {
                     let context: serde_json::Value = context;
                     style(colors, dark);
                     // The shell's page, which passes it on to the app's.
-                    view.evaluate_javascript(
-                        &format!("look({context})"),
-                        None,
-                        None,
-                        webkit2gtk::gio::Cancellable::NONE,
-                        |_| {},
-                    );
+                    ask(view, &format!("look({context})"));
                 }
             }
         });

@@ -311,7 +311,7 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
 }
 
 const NO_ROOM = {
-  full: "Three apps are running, the most at once. Stop one to run this.",
+  full: "Three apps are already running. Stop one first.",
   memory:
     "This computer is low on memory. Stop another app or close a program first.",
 };

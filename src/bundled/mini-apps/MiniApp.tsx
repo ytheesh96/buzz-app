@@ -47,14 +47,14 @@ import { Source } from "./Source";
 
 const REFUSED = {
   system: "Mini apps don’t run on this computer yet.",
-  sealing: "This computer can’t run mini apps safely, so it stays closed.",
+  sealing: "This computer can’t run mini apps safely.",
 };
 
 /** Why an app of the reader's own agent waits. */
 const WAITS = {
   soon: "Starting…",
-  full: "Three apps are running, the most at once. Stop one to run this.",
-  memory: "This computer is low on memory, so it didn’t start by itself.",
+  full: "Three apps are already running. Stop one first.",
+  memory: "This computer is low on memory.",
 };
 const SAFE = "It can’t go online or see anything in Buzz.";
 
