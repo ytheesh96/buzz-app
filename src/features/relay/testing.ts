@@ -17,6 +17,7 @@ import {
 import { PublishRejected } from "./outbox";
 import { authTagOwner } from "../agents/owner-attestation";
 import type { HeadPersistence } from "./persistence";
+import { mergeEvents } from "./channel-roster-persistence";
 import { threadBinding, type ThreadCursor } from "./thread-window";
 import { selectThreadWindow } from "./thread-window-fixture";
 import type { ReadTransport, Signer } from "./transport";
@@ -32,6 +33,47 @@ export function cachedRoster(
         ? structuredClone([...events])
         : undefined,
     write: async () => {},
+    forgetBaseline() {},
+  };
+}
+
+/** A saved roster that keeps what a session writes, as the device store does:
+ * a scan's complete set drops every saved channel it leaves out. `events`
+ * seeds it, as `cachedRoster` does; the result reads back what was saved. */
+export function writableRoster(
+  relayAuthor: string,
+  events: readonly RelayEvent[] = [],
+): NonNullable<HeadPersistence["roster"]> {
+  const rows = new Map<string, readonly RelayEvent[]>();
+  for (const event of events) {
+    const id = event.tags.find(([name]) => name === "d" || name === "h")?.[1];
+    if (id) rows.set(id, [...(rows.get(id) ?? []), event]);
+  }
+  return {
+    author: async () => (rows.size ? relayAuthor : undefined),
+    read: async (author) =>
+      author === relayAuthor && rows.size
+        ? structuredClone([...rows.values()].flat())
+        : undefined,
+    write: async (_source, snapshot, removals, complete) => {
+      for (const [id, entry] of snapshot) {
+        // As the device store does: what is saved is the incoming roster
+        // merged with the newer evidence already in the row.
+        const saved = rows.get(id);
+        rows.set(
+          id,
+          mergeEvents(
+            entry.events,
+            saved ? ({ events: saved, channelId: id } as never) : undefined,
+            relayAuthor,
+          ),
+        );
+      }
+      for (const id of removals?.keys() ?? []) rows.delete(id);
+      if (complete)
+        for (const id of [...rows.keys()])
+          if (!complete.ids.has(id)) rows.delete(id);
+    },
     forgetBaseline() {},
   };
 }
@@ -405,6 +447,10 @@ export function archiveRelay(
   const archived = new Set<string>();
   /** Channel IDs whose metadata is archived; the relay refuses 9001 there. */
   const archivedChannels = new Set<string>();
+  /** Each channel's `t`, such as "dm"; none carries no type. */
+  const channelTypes: Record<string, string> = {};
+  /** Roles the rosters carry, by channel then key; none carries no role. */
+  const channelRoles: Record<string, Record<string, string>> = {};
   /** NIP-09 coordinates the relay accepted for deletion. */
   const deleted = new Set<string>();
   const published: RelayEvent[] = [];
@@ -427,7 +473,13 @@ export function archiveRelay(
       kind: 39002,
       created_at: time,
       content: "",
-      tags: [["d", id], ...(channels[id] ?? []).map((key) => ["p", key])],
+      tags: [
+        ["d", id],
+        ...(channels[id] ?? []).map((key) => {
+          const role = channelRoles[id]?.[key];
+          return role ? ["p", key, "", role] : ["p", key];
+        }),
+      ],
     });
   const snapshot = () =>
     signed(relay, {
@@ -470,6 +522,7 @@ export function archiveRelay(
                   ["d", id],
                   ["name", id.slice(0, 8)],
                   ...(archivedChannels.has(id) ? [["archived", "true"]] : []),
+                  ...(channelTypes[id] ? [["t", channelTypes[id]]] : []),
                 ],
               }),
             );
@@ -509,10 +562,12 @@ export function archiveRelay(
           published.pop();
           throw new PublishRejected("invalid: channel is archived");
         }
-        channels[tag("h")] = (channels[tag("h")] ?? []).filter(
-          (key) => key !== tag("p"),
-        );
-        time += 1;
+        const refusal = removalRefusal(tag("h"), event.pubkey, tag("p"));
+        if (refusal) {
+          published.pop();
+          throw new PublishRejected(refusal);
+        }
+        leaveChannel(tag("h"), tag("p"));
       },
     },
     identityArchive: {
@@ -555,6 +610,43 @@ export function archiveRelay(
       );
     return (await names(event.tags)) && (await names(profile?.tags));
   }
+  const roleIn = (id: string, key: string) => channelRoles[id]?.[key];
+  /** The relay's kind 9001 rules on owners: nobody removes the last one, and
+   * only an owner removes another. */
+  function removalRefusal(id: string, actor: string, target: string) {
+    if (roleIn(id, target) !== "owner") return undefined;
+    if (actor !== target)
+      return roleIn(id, actor) === "owner"
+        ? undefined
+        : "restricted: actor not authorized";
+    const owners = (channels[id] ?? []).filter(
+      (key) => roleIn(id, key) === "owner",
+    );
+    return owners.length === 1
+      ? "restricted: cannot remove the last owner"
+      : undefined;
+  }
+  function leaveChannel(id: string, key: string) {
+    channels[id] = (channels[id] ?? []).filter((member) => member !== key);
+    delete channelRoles[id]?.[key];
+    time += 1;
+  }
+  /** An agent's own kind 9001, under the same rules. */
+  const leaveAs = async (key: string, id: string) => {
+    const refusal = removalRefusal(id, key, key);
+    if (refusal) throw new PublishRejected(refusal);
+    leaveChannel(id, key);
+  };
+  /** An agent's own kind 9000 making `target` an owner, which only an owner
+   * may. */
+  const makeOwnerAs = async (key: string, id: string, target: string) => {
+    if (roleIn(id, key) !== "owner")
+      throw new PublishRejected(
+        "restricted: only owners may grant ownership or change an owner's role",
+      );
+    channelRoles[id] = { ...channelRoles[id], [target]: "owner" };
+    time += 1;
+  };
   const publishProfile = (event: RelayEvent) => {
     live.push(event);
   };
@@ -577,6 +669,10 @@ export function archiveRelay(
     signedBy,
     script,
     channels,
+    channelRoles,
+    channelTypes,
+    leaveAs,
+    makeOwnerAs,
     archivedChannels,
     removal,
     deleted,
