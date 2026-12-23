@@ -849,14 +849,10 @@ it("checks providers in Agent setup and opens their host-owned dialogs", async (
     ).toBeNull();
     const defaults = render(<AgentSettings agents={agents} active={false} />);
     expect(echoProvider.check).not.toHaveBeenCalled();
-    expect(
-      screen.queryByRole("heading", { name: "AI defaults" }),
-    ).toBeNull();
+    expect(screen.queryByRole("heading", { name: "AI defaults" })).toBeNull();
     defaults.rerender(<AgentSettings agents={agents} />);
     expect(screen.getByRole("heading", { name: "Agent setup" })).toBeVisible();
-    expect(
-      screen.getByRole("heading", { name: "AI defaults" }),
-    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: "AI defaults" })).toBeVisible();
     expect(
       screen.getByRole("switch", { name: "Remember mentioned agents" }),
     ).toBeVisible();

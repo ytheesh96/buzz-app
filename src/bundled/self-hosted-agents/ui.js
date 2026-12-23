@@ -214,7 +214,7 @@ export function modelChoices(models) {
         g.models.map((m) => ({ id: m.id, label: m.label, family: g.label })),
       ),
     };
-  // The runtime's own "default" entry is the picker's Recommended.
+  // The runtime's own "default" entry is the picker's Default.
   return {
     byFamily: false,
     models: (models ?? [])

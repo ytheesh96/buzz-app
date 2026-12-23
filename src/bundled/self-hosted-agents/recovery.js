@@ -343,7 +343,7 @@ function BackupModelPicker({
     groupByFamily: choice.byFamily,
     value,
     allowCustomModel: true,
-    defaultLabel: "Recommended",
+    defaultLabel: "Default",
     defaultDescription: `The model ${runtimeTitle(runtime)} uses on the machine`,
     loading: models === undefined,
     disabled,

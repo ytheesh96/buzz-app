@@ -818,8 +818,7 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
   assert.equal(effortSelect(), null, "no Effort row without levels");
 
   // Codex is offered to nobody; an agent still on it shows so, and can leave it.
-  const harness = () =>
-    r.container.querySelector('select[aria-label="AI"]');
+  const harness = () => r.container.querySelector('select[aria-label="AI"]');
   assert.ok(![...harness().options].some((o) => o.value === "codex"));
   answers["settings.get"] = { ...answers["settings.get"], runtime: "codex" };
   await r.render(

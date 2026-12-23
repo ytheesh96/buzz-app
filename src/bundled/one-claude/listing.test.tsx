@@ -9,7 +9,7 @@ import type { Agents } from "../../features/agents/service";
 import { listedPlugin, pluginNote } from "../../app/plugin-rules";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useClaudeListing } from "./listing";
-import { provideAgentLists } from "./plugin-list";
+import { provideAgentLists, useTypesToSetUp } from "./plugin-list";
 import { addMachine, computer, fresh } from "./testing";
 import { turnOnWindow } from "./turn-on";
 
@@ -149,4 +149,28 @@ it("says which machine has an AI Buzz can't install", () => {
     ["Hermes", "On Studio"],
     ["Antigravity", "Not on your machines"],
   ]);
+});
+
+it("sets up only the AIs someone uses, and Claude on its own page", () => {
+  const types = [
+    "local.buzz-host/omarchy",
+    "block.builderlab/hosted",
+    "buzz.claude-code/claude",
+    "buzz.goose/goose",
+  ].map((key) => ({ key }));
+  const { result } = renderHook(() => useTypesToSetUp(types));
+  const keys = () => result.current.map(({ key }) => key);
+  expect(keys()).toEqual([
+    "local.buzz-host/omarchy",
+    "block.builderlab/hosted",
+  ]);
+  act(() => {
+    stops.push(provideAgentLists(agentsOn("buzz.claude-code/claude")));
+  });
+  expect(keys()).toContain("buzz.claude-code/claude");
+  expect(keys()).not.toContain("buzz.goose/goose");
+  // Where nothing runs always on, everything is as it was.
+  expect(
+    renderHook(() => useTypesToSetUp(types.slice(1))).result.current,
+  ).toHaveLength(3);
 });

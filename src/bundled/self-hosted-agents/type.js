@@ -268,7 +268,7 @@ export function createType({
           groupByFamily: choice.byFamily,
           value: effective.model,
           allowCustomModel: true,
-          defaultLabel: "Recommended",
+          defaultLabel: "Default",
           defaultDescription: `The model ${runtimeTitle(effective.runtime)} uses on the machine`,
           loading: models === undefined,
           disabled,
@@ -385,7 +385,7 @@ export function createType({
                 : s.respondTo === "allowlist" &&
                   `shared with ${(s.respondToAllowlist ?? []).length} ${(s.respondToAllowlist ?? []).length === 1 ? "person" : "people"}`,
               s.profile && `profile ${s.profile}`,
-              s.model || "recommended model",
+              s.model || "default model",
             ]
               .filter(Boolean)
               .join(" · ");

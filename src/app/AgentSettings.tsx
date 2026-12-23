@@ -19,6 +19,7 @@ import {
   setRememberAgentsPreference,
   useRememberAgentsPreference,
 } from "../features/messages/mention-preferences";
+import { useTypesToSetUp } from "../bundled/one-claude/plugin-list";
 import { isTauri } from "@tauri-apps/api/core";
 import { isApplePlatform } from "../features/shortcuts/format";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
@@ -82,6 +83,7 @@ export function AgentSettings({
     agents ? agents.types : emptyTypes,
     agents ? agents.types : emptyTypes,
   );
+  const shown = useTypesToSetUp(types);
   const rememberAgents = useRememberAgentsPreference();
   const keepAwake = useKeepAwakePreference();
   const keepAwakeApplyError = useKeepAwakeApplyError();
@@ -116,7 +118,7 @@ export function AgentSettings({
           {agents && (
             <AutoResumePreference store={agents.storage} active={active} />
           )}
-          {types.map((type) => {
+          {shown.map((type) => {
             const Behavior = type.Behavior;
             if (!Behavior) return null;
             return (

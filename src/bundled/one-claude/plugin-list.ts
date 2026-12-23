@@ -1,10 +1,14 @@
 // Which AIs and parts Buzz offers, by plugin. The plugins themselves stay
 // registered: agents that use one keep running, and only these lists change.
-import { useCallback, useSyncExternalStore } from "react";
-import type { Agents } from "../../features/agents/service";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
+import type {
+  Agents,
+  RegisteredAgentType,
+} from "../../features/agents/service";
 import type { PluginManager } from "../../plugins/manager";
 import type { PluginInfo } from "../../plugins/types";
-import { pluginSwitch } from "./plugin-switch";
+import { CLAUDE_PLUGIN, pluginSwitch } from "./plugin-switch";
 
 /** Parts of always-on agents: on for everyone, with nothing to choose. */
 const ALWAYS_ON: ReadonlySet<string> = new Set([
@@ -52,19 +56,37 @@ const subscribe = (listener: () => void) => {
   };
 };
 
-/** The ids of the while-open plugins some agent uses, sorted and joined. */
+/** The ids of the plugins whose agents Buzz runs that some agent uses. */
 const inUse = () => {
   if (!source) return "";
   const { agents, running } = source.snapshot();
   const ids = new Set(
     [...agents, ...running].map((agent) => pluginOf(agent.type)),
   );
-  return [...WHILE_OPEN].filter((id) => ids.has(id)).join(" ");
+  return [...WHILE_OPEN, CLAUDE_PLUGIN].filter((id) => ids.has(id)).join(" ");
 };
+
+const useInUse = () => useSyncExternalStore(subscribe, inUse, inUse);
+
+/** The agent types to set up in Settings → Agent setup. Claude has its own
+ * page, so there it is only for the agents Buzz runs with it. */
+export function useTypesToSetUp<T extends Pick<RegisteredAgentType, "key">>(
+  types: readonly T[],
+): readonly T[] {
+  const used = useInUse();
+  return useMemo(() => {
+    if (!types.some(({ key }) => key === SELF_HOSTED_TYPE_KEY)) return types;
+    const ids = used.split(" ");
+    return types.filter(({ key }) => {
+      const id = pluginOf(key);
+      return !(WHILE_OPEN.has(id) || id === CLAUDE_PLUGIN) || ids.includes(id);
+    });
+  }, [types, used]);
+}
 
 /** Whether an AI is offered, by its plugin's id or an agent type's key. */
 export function useOffered(): (idOrTypeKey: string) => boolean {
-  const used = useSyncExternalStore(subscribe, inUse, inUse);
+  const used = useInUse();
   return useCallback(
     (idOrTypeKey) => {
       const id = idOrTypeKey.includes("/")

@@ -1,5 +1,5 @@
 // The model new Claude agents start on, chosen in Settings → Claude and kept on
-// this device; "" follows Claude's own recommendation.
+// this device; "" is Claude's own default.
 import { useSyncExternalStore } from "react";
 
 const KEY = "local.buzz-host.claude.new-agent-model.v1";
@@ -18,7 +18,7 @@ export function setNewAgentModel(model: string) {
     if (model) localStorage.setItem(KEY, model);
     else localStorage.removeItem(KEY);
   } catch {
-    // It stays on the recommended model.
+    // It stays on the default.
   }
   for (const listener of listeners) listener();
 }

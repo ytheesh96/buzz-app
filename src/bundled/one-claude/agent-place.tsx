@@ -6,6 +6,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -238,14 +239,16 @@ export function useAgentPlace({
   };
 
   const focus = useRef<"ai" | "place" | undefined>(undefined);
-  const aiRow = useRef<HTMLDivElement>(null);
-  const placeRow = useRef<HTMLDivElement>(null);
+  const aiRow = useId();
+  const placeRow = useId();
   // Choosing remounts the settings these rows sit in; keyboard focus stays.
   useLayoutEffect(() => {
-    const row = focus.current === "ai" ? aiRow : placeRow;
-    if (!focus.current || !row.current) return;
+    const row =
+      focus.current &&
+      document.getElementById(focus.current === "ai" ? aiRow : placeRow);
+    if (!row) return;
     focus.current = undefined;
-    row.current.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+    row.querySelector<HTMLElement>('[role="combobox"]')?.focus();
   });
 
   if (!enabled || !type) return { rows: undefined, introduces: true };
@@ -410,101 +413,99 @@ export function useAgentPlace({
 
   const rows = (
     <>
-      <div ref={aiRow} className="contents">
-        <PreferenceRow
-          title="AI"
-          trailing={
-            <Select
-              label="AI"
-              variant="compact"
-              align="end"
-              value={aiValue}
-              disabled={disabled}
-              leading={
-                onMachine
-                  ? icon(runtime)
-                  : appIsClaude
-                    ? icon(CLAUDE)
-                    : typeIcon(type)
-              }
-              groups={[
-                {
-                  label: "",
-                  options: [
-                    {
-                      value: `runtime:${CLAUDE}`,
-                      label: titleOf(CLAUDE),
-                      leading: icon(CLAUDE),
-                    },
-                    ...others.map((id) => ({
-                      value: `runtime:${id}`,
-                      label: titleOf(id),
-                      description: where(id),
-                      leading: icon(id),
+      <PreferenceRow
+        id={aiRow}
+        title="AI"
+        trailing={
+          <Select
+            label="AI"
+            variant="compact"
+            align="end"
+            value={aiValue}
+            disabled={disabled}
+            leading={
+              onMachine
+                ? icon(runtime)
+                : appIsClaude
+                  ? icon(CLAUDE)
+                  : typeIcon(type)
+            }
+            groups={[
+              {
+                label: "",
+                options: [
+                  {
+                    value: `runtime:${CLAUDE}`,
+                    label: titleOf(CLAUDE),
+                    leading: icon(CLAUDE),
+                  },
+                  ...others.map((id) => ({
+                    value: `runtime:${id}`,
+                    label: titleOf(id),
+                    description: where(id),
+                    leading: icon(id),
+                  })),
+                  ...types
+                    .filter(
+                      (item) =>
+                        item !== hosted &&
+                        item !== app &&
+                        (item === type || offered(item.key)),
+                    )
+                    .map((item) => ({
+                      value: `type:${item.key}`,
+                      label: item.title,
+                      ...(item.remote
+                        ? {}
+                        : { description: "Only while Buzz is open" }),
+                      leading: typeIcon(item),
                     })),
-                    ...types
-                      .filter(
-                        (item) =>
-                          item !== hosted &&
-                          item !== app &&
-                          (item === type || offered(item.key)),
-                      )
-                      .map((item) => ({
-                        value: `type:${item.key}`,
-                        label: item.title,
-                        ...(item.remote
-                          ? {}
-                          : { description: "Only while Buzz is open" }),
-                        leading: typeIcon(item),
-                      })),
-                  ],
-                },
-              ]}
-              onValueChange={chooseAi}
-            />
+                ],
+              },
+            ]}
+            onValueChange={chooseAi}
+          />
+        }
+      />
+      {(canChoose || !type.remote) && (
+        <PreferenceRow
+          id={placeRow}
+          title="Runs on"
+          subtitle={placeLine}
+          trailing={
+            canChoose && (
+              <Select
+                label="Runs on"
+                variant="compact"
+                align="end"
+                value={appIsClaude ? "app" : place}
+                disabled={disabled}
+                leading={
+                  place === HERE || appIsClaude ? (
+                    <LaptopIcon size={20} aria-hidden="true" />
+                  ) : (
+                    <CloudIcon size={20} aria-hidden="true" />
+                  )
+                }
+                groups={[
+                  { label: "", options: placeOptions },
+                  {
+                    label: "",
+                    separator: true,
+                    options: [
+                      {
+                        value: ADD,
+                        label: "Add machine…",
+                        leading: <PlusIcon size={20} aria-hidden="true" />,
+                      },
+                    ],
+                  },
+                ]}
+                onValueChange={choosePlace}
+              />
+            )
           }
         />
-      </div>
-      {(canChoose || !type.remote) && (
-        <div ref={placeRow} className="contents">
-          <PreferenceRow
-            title="Runs on"
-            subtitle={placeLine}
-            trailing={
-              canChoose && (
-                <Select
-                  label="Runs on"
-                  variant="compact"
-                  align="end"
-                  value={appIsClaude ? "app" : place}
-                  disabled={disabled}
-                  leading={
-                    place === HERE || appIsClaude ? (
-                      <LaptopIcon size={20} aria-hidden="true" />
-                    ) : (
-                      <CloudIcon size={20} aria-hidden="true" />
-                    )
-                  }
-                  groups={[
-                    { label: "", options: placeOptions },
-                    {
-                      label: "",
-                      separator: true,
-                      options: [
-                        {
-                          value: ADD,
-                          label: "Add machine…",
-                          leading: <PlusIcon size={20} aria-hidden="true" />,
-                        },
-                      ],
-                    },
-                  ]}
-                  onValueChange={choosePlace}
-                />
-              )
-            }
-          />
-        </div>
       )}
     </>
   );
@@ -514,10 +515,7 @@ export function useAgentPlace({
   const body = onMachine && (waits || !machine) && (
     <SettingsGroup>
       {rows}
-      <PreferenceRow
-        title="Model"
-        trailing={newAgentModel() || "Recommended"}
-      />
+      <PreferenceRow title="Model" trailing={newAgentModel() || "Default"} />
     </SettingsGroup>
   );
   return {

@@ -83,7 +83,7 @@ function ModelRow({
               ),
             );
         },
-        // Recommended stays, and is what an agent gets then.
+        // Default stays, and is what an agent gets then.
         () => {},
       );
     return () => {
@@ -91,7 +91,7 @@ function ModelRow({
     };
   }, [id, state]);
   const options = [
-    { value: "", label: "Recommended" },
+    { value: "", label: "Default" },
     ...models.map(({ id, name }) => ({ value: id, label: name || id })),
   ];
   if (!options.some(({ value }) => value === chosen))

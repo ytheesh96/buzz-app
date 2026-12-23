@@ -214,8 +214,7 @@ async function renderIdentity({ hello, runtime, restart }) {
   );
   const options = () =>
     [
-      ...(r.container.querySelector('select[aria-label="AI"]')?.options ??
-        []),
+      ...(r.container.querySelector('select[aria-label="AI"]')?.options ?? []),
     ].map((o) => [o.value, o.textContent]);
   const submit = async () => {
     const form = r.container.querySelector("form");
