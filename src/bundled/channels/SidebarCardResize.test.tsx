@@ -925,6 +925,54 @@ it("falls back to stops() when leaving rows overlap reflowed survivors", () => {
   expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "2");
 });
 
+it("draws a long card in full for a key press on its grip, not for pointing at it", () => {
+  function Rows() {
+    const limit = useSidebarCardWindow();
+    const ids = Array.from({ length: 150 }, (_, index) => `r${index}`);
+    return ids.map((id) => (
+      <div
+        key={id}
+        data-card-row=""
+        data-window-limit={id === "r0" ? (limit ?? "full") : undefined}
+      />
+    ));
+  }
+  render(
+    <SidebarCardResize
+      label="Solo"
+      size={5}
+      onResize={vi.fn()}
+      onToggle={vi.fn()}
+      windowable
+    >
+      <Rows />
+    </SidebarCardResize>,
+  );
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const list = rows[0]?.parentElement as HTMLElement;
+  for (const [index, row] of rows.entries()) {
+    row.getBoundingClientRect = () =>
+      ({ top: index * 32, bottom: (index + 1) * 32 }) as DOMRect;
+  }
+  list.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  Object.defineProperty(list, "scrollHeight", {
+    value: rows.length * 32,
+    configurable: true,
+  });
+  resized();
+  const probe = document.querySelector<HTMLElement>("[data-window-limit]");
+  const grip = screen.getByRole("separator");
+
+  fireEvent.pointerEnter(grip);
+  fireEvent.focus(grip);
+  expect(probe).toHaveAttribute("data-window-limit", "7");
+  fireEvent.keyDown(grip, { key: "ArrowDown" });
+  expect(probe).toHaveAttribute("data-window-limit", "full");
+  fireEvent.pointerLeave(grip);
+  fireEvent.blur(grip);
+  expect(probe).toHaveAttribute("data-window-limit", "7");
+});
+
 it("exposes windowLimit while clipped and resets expansion after grip hover and blur", () => {
   function Probe() {
     const limit = useSidebarCardWindow();
