@@ -405,6 +405,9 @@ const REPAIR_OVERLAP = LIVE_RESUME_LAG;
 /** Rows one repair read asks for per batch. A read that returns this many may
  * have been cut off, and says nothing about what lay beyond the cut. */
 const REPAIR_LIMIT = 500;
+/** How long access must be unchanged before a repair it abandoned starts again
+ * (ms). Chats lost one after another then cost one repair, not one each. */
+const REPAIR_RESTART_DELAY = 250;
 const MESSAGES_LIMIT = 200;
 const MESSAGES_MAX = 500;
 /** Retained evidence bounds. A full window drops its oldest rows down to the
@@ -608,6 +611,7 @@ export function createUnread({
     epoch = 0;
   let requested = false;
   let repairAgain = false;
+  let repairRestart: ReturnType<typeof setTimeout> | undefined;
   let freshness: UnreadSnapshot["freshness"] = "unknown";
   /** A repair failed, the evidence overflowed or the stream dropped, and no
    * repair has completed since. Live traffic marks evidence observed again
@@ -3078,9 +3082,23 @@ export function createUnread({
     saved = undefined;
     followsChanged();
   });
+  function cancelRepairRestart() {
+    clearTimeout(repairRestart);
+    repairRestart = undefined;
+  }
   function purge() {
     // A revoke/regrant must not revive a transaction accepted under the old access epoch.
     epoch++;
+    // That abandons a running repair, which the channels still allowed are owed.
+    if (requested && (refresh || repairAgain)) {
+      repairAgain = true;
+      cancelRepairRestart();
+      repairRestart = setTimeout(() => {
+        repairRestart = undefined;
+        // An abandoned repair still running starts the next one as it settles.
+        if (!closed && repairAgain && !refresh) void repair();
+      }, REPAIR_RESTART_DELAY);
+    }
     forget();
     for (const channelId of channelReadGenerations.keys())
       if (!allowed(channelId)) channelReadGenerations.delete(channelId);
@@ -3196,6 +3214,8 @@ export function createUnread({
       const observe = requested && (confirmed || gained || !!refresh);
       if (observe) sampled = false;
       purge();
+      // Channels to observe for the first time do not wait out the delay.
+      if (confirmed || gained) cancelRepairRestart();
       if (observe) {
         repairAgain = true;
         if (!refresh) void repair();
@@ -3510,6 +3530,7 @@ export function createUnread({
     if (closed) return;
     if (refresh) return refresh;
     repairAgain = false;
+    cancelRepairRestart();
     inboxLoading = true;
     const generation = epoch;
     const reset = resets;
@@ -3613,9 +3634,10 @@ export function createUnread({
       }
     })().finally(() => {
       refresh = undefined;
-      inboxLoading = false;
+      // Rows may still be missing until the repair that is owed has read them.
+      inboxLoading = !closed && repairAgain;
       publish();
-      if (!closed && repairAgain) void repair();
+      if (!closed && repairAgain && !repairRestart) void repair();
     });
     publish();
     return refresh;
@@ -4090,7 +4112,10 @@ export function createUnread({
         membershipListeners.delete(listener);
       };
     },
-    ensure: () => refresh ?? (requested ? Promise.resolve() : repair()),
+    ensure: () =>
+      refresh ??
+      // A restart still waiting out its delay is owed: someone asks for it now.
+      (requested && !repairRestart ? Promise.resolve() : repair()),
     refresh: async () => {
       // An explicit refresh re-observes everything. The reset fences a running
       // repair, which the refresh waits out rather than joins.
@@ -6251,6 +6276,7 @@ export function createUnread({
     },
     dispose() {
       closed = true;
+      cancelRepairRestart();
       epoch++;
       channelReadGenerations.clear();
       lifetime.abort();

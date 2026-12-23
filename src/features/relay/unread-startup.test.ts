@@ -1,5 +1,6 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { ReadFilter, RelayEvent } from "./events";
+import { ReadError } from "./errors";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession, UNREAD_BACKSTOP_INTERVAL } from "./session";
 import {
@@ -1387,6 +1388,41 @@ it("observes a channel again when the viewer regains access to it", async () => 
   expect(h.snapshot().observedCount).toBeNull();
   h.receive([roster(h.relay, "other", [h.viewer.pubkey], 30)]);
   await vi.waitFor(() => expect(h.snapshot().observedCount).toBe(1));
+});
+
+it("chats that vanish while unread is first read leave the other chats' marks, after one more read", async () => {
+  const h = setup();
+  const gone = Array.from({ length: 50 }, (_, i) => `gone-${i}`);
+  // Chats the viewer can see without being a member, as remembered ones are.
+  h.receive(gone.map((id) => metadata(h.relay, id, id, 10)));
+  const answer = h.query.getMockImplementation();
+  assert(answer);
+  h.query.mockImplementation(async (filters, signal) => {
+    if (filters[0]?.["#h"]?.[0]?.startsWith("gone-"))
+      throw new ReadError("denied", "restricted: not a member", 403);
+    return answer(filters, signal);
+  });
+  const checks = () => evidenceReads(h).filter((filter) => filter?.include_aux);
+  const release = holdNextRepair(h);
+  void h.session.unread.ensure();
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  // One denial after another, each ending whatever is being read.
+  for (const id of gone)
+    await expect(
+      h.session.read([{ kinds: [1], "#h": [id], limit: 1 }]),
+    ).rejects.toThrow("not a member");
+  release();
+  await vi.waitFor(() =>
+    expect(h.snapshot()).toMatchObject({ observedCount: 1, sampled: true }),
+  );
+  expect(checks()).toHaveLength(2);
+  // Nothing of a vanished chat is read or shown again.
+  expect(checks()[1]?.["#h"]).toEqual(["other"]);
+  h.receive([message(h.peer, "gone-0", "late", 12)]);
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "gone-0" })
+      .observedCount,
+  ).toBeNull();
 });
 
 // Repair reads of one batch, in dispatch order. Lookups carry ids or authors.
