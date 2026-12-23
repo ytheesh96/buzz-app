@@ -1114,9 +1114,20 @@ export function createDesktop({ React, client, ctx, uiKit, Icon }) {
       desktopAgents.snapshot,
     );
     const activity = session?.agentActivity;
-    const keys = React.useSyncExternalStore(
-      activity?.subscribe ?? noSubscribe,
-      () => previewKeys(activity?.snapshot(), channelId, message?.id, agents),
+    // Only this chat's turns starting and ending: every row on screen listens,
+    // and neither other chats nor an agent's steps change which cards show.
+    const subscribe = React.useCallback(
+      (listener) =>
+        activity?.subscribe(listener, channelId, "requests") ?? (() => {}),
+      [activity, channelId],
+    );
+    const keys = React.useSyncExternalStore(subscribe, () =>
+      previewKeys(
+        activity?.snapshot(channelId),
+        channelId,
+        message?.id,
+        agents,
+      ),
     );
     if (!keys) return null;
     return h(

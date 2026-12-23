@@ -299,6 +299,7 @@ test("desktop preview: rests while hidden, redraws only for a new picture, and k
       ];
     },
     useRef: (current) => ({ current }),
+    useCallback: (fn) => fn,
     useMemo: (make) => make(),
     useEffect: (fn) => effects.push(fn),
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
