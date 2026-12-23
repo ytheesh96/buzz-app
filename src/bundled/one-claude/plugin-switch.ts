@@ -5,7 +5,7 @@ import type { PluginManager } from "../../plugins/manager";
 
 export const CLAUDE_PLUGIN = "buzz.claude-code";
 /** The agents Buzz itself runs with Claude, while it is open. */
-export const APP_CLAUDE_TYPE = `${CLAUDE_PLUGIN}/claude`;
+export const APP_CLAUDE_TYPE = `${CLAUDE_PLUGIN}/claude-code`;
 
 export type ClaudePluginSwitch = Readonly<{
   /** Undefined until the plugin list has loaded. */

@@ -11,8 +11,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Agents } from "../../features/agents/service";
 import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
+import claudeManifest from "../claude-code/manifest.json";
+import { TYPE_ID } from "../claude-code/run";
 import { ClaudePage } from "./ClaudePage";
-import { APP_CLAUDE_TYPE } from "./plugin-switch";
 import { TurnOffDialog } from "./TurnOffDialog";
 import { TurnOnDialog } from "./TurnOnDialog";
 import { addMachine, computer, fresh, KEY, signedIn } from "./testing";
@@ -36,7 +37,7 @@ function appAgents(...names: string[]) {
     key: name,
     pubkey: `${index}`.repeat(64),
     name,
-    type: APP_CLAUDE_TYPE,
+    type: `${claudeManifest.id}/${TYPE_ID}`,
   }));
   const snapshot = { status: "ready", agents: list, running: list };
   return {
