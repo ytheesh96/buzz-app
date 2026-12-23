@@ -82,10 +82,14 @@ export function keepHeight(code: string, height: number) {
 }
 
 const app = (home: string, code: string) => `${home}:${short(code)}`;
+/** Messages whose app didn't get as far as running: only Run starts one there
+ * until Buzz closes. */
+const failed = new Set<string>();
+export const waitForRun = (home: string) => void failed.add(home);
 /** The reader stopped an app in message `home`, or it broke: only Run starts
  * one there again, also after an edit. */
 export const isHalted = (home: string) =>
-  [...halted].some((key) => key.startsWith(`${home}:`));
+  failed.has(home) || [...halted].some((key) => key.startsWith(`${home}:`));
 const mark =
   (all: Set<string>) => (home: string, code: string, on: boolean) => {
     const key = app(home, code);
@@ -99,12 +103,14 @@ export function halt(home: string, code: string, on: boolean) {
   if (on) return markHalted(home, code, true);
   // Run also undoes a Stop from before an edit.
   if (!isHalted(home)) return;
+  failed.delete(home);
   for (const key of halted) if (key.startsWith(`${home}:`)) halted.delete(key);
   write();
 }
 /** An app is about to start by itself. If Buzz ends before the mark is taken
- * off, twice in a row, the app doesn't start by itself again. */
-export function tryOut(home: string, code: string, on: boolean) {
-  if (!on) ended.delete(app(home, code));
+ * off, twice in a row, the app doesn't start by itself again. One that never
+ * `ran` says nothing about the time before. */
+export function tryOut(home: string, code: string, on: boolean, ran = true) {
+  if (!on && ran) ended.delete(app(home, code));
   mark(tried)(home, code, on);
 }

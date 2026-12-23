@@ -61,7 +61,8 @@ const MOST: usize = 3;
 /// Megabytes that no app may count on, so that the computer stays usable.
 const SPARE: u64 = 512;
 /// Megabytes that an ordinary app takes. The few that take more, up to `LIMITS`,
-/// live off `SPARE`, and Linux ends them before Buzz (`first_to_go`).
+/// live off `SPARE`. When that is used up, the kernel ends them before Buzz
+/// (`first_to_go`), but systemd-oomd, where it runs, may end Buzz first.
 const BOX_TAKES: u64 = 256;
 
 struct Running {
@@ -351,8 +352,10 @@ type Launched = (
     BufReader<std::process::ChildStdout>,
 );
 
-/// When the computer runs out of memory, Linux ends this process and what it
-/// starts before Buzz. Only system calls: it runs between fork and exec.
+/// When the computer runs out of memory, the kernel ends this process and what
+/// it starts before Buzz. systemd-oomd ignores this mark: it chooses by how much
+/// memory is being reclaimed, or by swap used. Only system calls: it runs between
+/// fork and exec.
 fn first_to_go() -> std::io::Result<()> {
     let most = b"1000";
     unsafe {

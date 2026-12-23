@@ -55,7 +55,11 @@ function look() {
   // scroll event nor WebKit's observer reports dependably.
   let next: { app: Waiting; top: number; mostly: boolean } | undefined;
   for (const app of waiting) {
-    const { seen, mostly, top } = sight(app.node);
+    // The app alone, not Buzz's line below it: with only that in view it would
+    // end as unused, and start again.
+    const { seen, mostly, top } = sight(
+      (app.node.firstElementChild as HTMLElement | null) ?? app.node,
+    );
     const rests = seen && Math.abs(top - app.top) < FAST;
     app.top = top;
     if (!rests) app.since = Number.POSITIVE_INFINITY;

@@ -36,12 +36,15 @@ vi.stubGlobal("buzzFrameCopy", () => true);
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 HTMLCanvasElement.prototype.toBlob = () => {};
 // jsdom has no layout: a message is where its `data-top` says, `tall` px high,
-// in a window of 768.
+// in a window of 768. Its block is higher by Buzz's line below the app.
 let tall = 300;
+let foot = 0;
 HTMLElement.prototype.checkVisibility = () => true;
 HTMLElement.prototype.getBoundingClientRect = function () {
   const top = Number(this.closest<HTMLElement>("[data-top]")?.dataset.top);
-  return new DOMRect(0, Number.isNaN(top) ? 0 : top, 600, tall);
+  const block = this.parentElement?.dataset.top !== undefined;
+  const high = block ? tall + foot : tall;
+  return new DOMRect(0, Number.isNaN(top) ? 0 : top, 600, high);
 };
 
 const key = (byte: number) => new Uint8Array(32).fill(byte);
@@ -203,6 +206,7 @@ beforeEach(() => {
   held = true;
   spare = 8000;
   tall = 300;
+  foot = 0;
   events = [...written(Array(6).fill(AGENT)), profile(AGENT, READER) as Event];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "mini_app_available") return null;
@@ -314,6 +318,96 @@ it.each([
     expect(runs()).toHaveLength(1);
     await draw();
     expect(button(0, "Stop")).toBeVisible();
+  },
+);
+
+it("doesn't start again and again with only Buzz's line below it in view", async () => {
+  foot = 38;
+  const { move } = await chat([100]);
+  await settle(1);
+  move([-310]);
+  for (let time = 0; time < 5; time++) await later(2);
+  expect(runs()).toHaveLength(1);
+  expect(await running()).toEqual([]);
+  // A little of the app itself is enough.
+  move([-290]);
+  await pass(1500);
+  expect(runs()).toHaveLength(2);
+});
+
+/** Closes Buzz without a word, and what it saved is there at the next opening. */
+const quit = () => {
+  const left = localStorage.getItem("buzz.mini-apps.v1") ?? "";
+  cleanup();
+  vi.clearAllTimers();
+  boxes.clear();
+  vi.resetModules();
+  localStorage.setItem("buzz.mini-apps.v1", left);
+  vi.mocked(invoke).mockClear();
+};
+/** From now on `command` does this instead, until the returned undo. */
+const instead = (command: string, act: () => Promise<unknown>) => {
+  const answer = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (name, args) =>
+    name === command ? act() : answer?.(name, args),
+  );
+  return () => void (answer && vi.mocked(invoke).mockImplementation(answer));
+};
+const failLate = () =>
+  new Promise((_, fail) => setTimeout(() => fail("too late"), 15_000));
+
+it.each([
+  ["failed", failLate],
+  ["never answered", () => new Promise(() => {})],
+])("waits for Run only until Buzz closes when a start %s", async (_, start) => {
+  const undo = instead("mini_app_run", start);
+  for (let opening = 0; opening < 2; opening++) {
+    const { button } = await chat([100]);
+    await pass(60_000);
+    expect(runs()).toHaveLength(1);
+    expect(button(0, "Run")).toBeVisible();
+    quit();
+  }
+  undo();
+  const { button } = await chat([100]);
+  await pass(1500);
+  await draw();
+  expect(runs()).toHaveLength(1);
+  expect(button(0, "Stop")).toBeVisible();
+});
+
+it("still counts an app that Buzz went down with when a start fails between", async () => {
+  for (const fails of [false, true, false]) {
+    const undo = fails ? instead("mini_app_run", failLate) : () => {};
+    await chat([100]);
+    await pass(fails ? 20_000 : 1500);
+    expect(runs()).toHaveLength(1);
+    quit();
+    undo();
+  }
+  const { button } = await chat([100]);
+  await pass(3000);
+  expect(runs()).toHaveLength(0);
+  expect(button(0, "Run")).toBeVisible();
+});
+
+it.each([
+  ["runs apps after all", null, 1],
+  ["gives up", "sealing", 0],
+])(
+  "asks once more when the first box didn't start, and %s",
+  async (_, second, started) => {
+    let times = 0;
+    instead("mini_app_available", async () =>
+      ++times > 1 ? second : "sealing",
+    );
+    const { button } = await chat([100]);
+    await pass(20_000);
+    expect(times).toBe(1);
+    expect(button(0, "Run")).toBeNull();
+    await pass(120_000);
+    expect(times).toBe(2);
+    expect(runs()).toHaveLength(started);
   },
 );
 
