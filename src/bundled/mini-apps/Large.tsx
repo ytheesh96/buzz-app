@@ -56,6 +56,8 @@ function Viewer({ app, why }: { app: Running; why: string | undefined }) {
   useEffect(() => {
     if (why) words.current?.focus({ preventScroll: true });
   }, [why]);
+  const mode =
+    document.documentElement.dataset.colorMode === "dark" ? "dark" : "light";
   const from = `Mini app from ${large?.from}`;
   return (
     <ReviewViewer
@@ -96,9 +98,9 @@ function Viewer({ app, why }: { app: Running; why: string | undefined }) {
           {why ? (
             <div
               ref={words}
-              className={styles.over}
+              className={`${styles.over} ${mode}`}
               // The stage is dark for pictures. This is Buzz's own surface.
-              data-color-mode={document.documentElement.dataset.colorMode}
+              data-color-mode={mode}
               role="status"
               tabIndex={-1}
             >
