@@ -17,6 +17,8 @@ import { quotableName } from "../../features/communities/quotable-name";
 export const INVITE_FENCE = "buzz-host-invite";
 export const INVITE_STATE_KEY = "local.buzz-host.invite-state.v1";
 export const INVITE_MAX_AGE_SECS = 7 * 24 * 60 * 60;
+/** Ordinary messages within this time share one look for a missed invite. */
+export const TRAFFIC_SCAN_MS = 15_000;
 
 export const HEX64 = /^[0-9a-f]{64}$/i;
 export const TOKEN_RE = /^bhg_[0-9a-fA-F]{16,}$/;
@@ -760,7 +762,19 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         for (const dm of dms) scanDmWindow(dm.id);
       };
 
-      const stopList = session.channels?.subscribeList?.(scanDms);
+      // A live invite arrives above, at once. Ordinary messages change the list
+      // too, so they share one later scan: it finds an invite that came in
+      // while this computer was offline, which is never announced as live.
+      let trafficScan;
+      const stopList = session.channels?.subscribeList?.(scanDms, {
+        traffic: false,
+      });
+      const stopTraffic = session.channels?.subscribeList?.(() => {
+        trafficScan ??= setTimeout(() => {
+          trafficScan = undefined;
+          scanDms();
+        }, TRAFFIC_SCAN_MS);
+      });
       session.channels?.ensureList?.();
       scanDms();
 
@@ -768,6 +782,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
         disposed = true;
         stopIncoming?.();
         stopList?.();
+        stopTraffic?.();
+        clearTimeout(trafficScan);
         for (const cleanup of [...windowStops]) cleanup();
         windowStops.clear();
       };
