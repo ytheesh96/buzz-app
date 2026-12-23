@@ -30,7 +30,7 @@ export type ToolCall = Readonly<{
   /** The Pi conversation whose run called. */
   conversation: number;
   /** Where the tools default to for that conversation. */
-  context: Context;
+  context: Context & Readonly<{ workspaceConversation?: boolean }>;
   /** That conversation's context size when it called: the tokens of its
    * latest model call; absent when unknown. */
   contextTokens?: number;
@@ -43,10 +43,18 @@ export type ToolResult = Readonly<{
   isError?: boolean;
   final?: boolean;
 }>;
+/** What an answer records of its model request. */
+export type PiAnswer = Readonly<{
+  responseId?: string;
+  model?: string;
+  usage?: unknown;
+}>;
 export type PiEvent = Readonly<
   { agent: string; conversation: number } & (
     | { type: "placed"; request: string; entry: number }
     | { type: "step"; tool: string; target?: string; origin?: "buzz" }
+    /** An answer's own record of the model request it came from. */
+    | { type: "usage"; message: PiAnswer }
   )
 >;
 export type PiHookCall = Readonly<{

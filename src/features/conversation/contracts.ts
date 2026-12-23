@@ -460,6 +460,43 @@ export type ComposerAccessory = Readonly<{
   order?: number;
   component: ComponentType<ComposerAccessoryProps>;
 }>;
+/** Where the host is drawing a message. A thread supplies its loaded root
+ * for first-level replies only. This conveys no change to the signed message. */
+export type MinimizedMessageContext = Readonly<{
+  layout: "timeline" | "thread";
+  threadRoot?: ChannelMessage | undefined;
+}>;
+
+/** Optional single-line presentation of the first matching renderer.
+ * The host controls placement, grouping and inline disclosure. */
+export type MinimizedMessagePresentation = Readonly<{
+  /** Pure, synchronous. Defaults to !!message.threadTitle. A throw declines. */
+  eligible?(message: ChannelMessage, context: MinimizedMessageContext): boolean;
+  /** Plain text. Missing, blank or throwing uses the host's message title. */
+  title?(message: ChannelMessage): string;
+  /** Missing or failed badges fall back to the matching gutter mark, then the host. */
+  badge?: ComponentType<{ message: ChannelMessage; className?: string }>;
+  /** Only true consumes activation. Otherwise the host opens the card inline. */
+  open?(message: ChannelMessage): boolean;
+  /** Notify when eligibility or title may have changed. */
+  subscribe?(listener: () => void): () => void;
+}>;
+
+/** Synchronous, local presentation only. In contribution-key order, the first
+ * true keeps the message full size. Throws are logged and count as false.
+ * Cannot make a message eligible or grant access to it. */
+export type MinimizationPolicy = Readonly<{
+  id: string;
+  keepExpanded(
+    context: MinimizedMessageContext &
+      Readonly<{
+        message: ChannelMessage;
+        viewer: string | undefined;
+      }>,
+  ): boolean;
+  subscribe(listener: () => void): () => void;
+}>;
+
 /** A whole message body, not an inline Markdown segment. No data or delivery ownership. */
 export type MessageRenderer = Readonly<{
   id: string;
@@ -478,6 +515,7 @@ export type MessageRenderer = Readonly<{
    * the host leaves out the message bubble's padding and fill, as it does for
    * a diff. The bubble returns if the component fails and the text shows. */
   ownsSurface?: boolean;
+  minimized?: MinimizedMessagePresentation;
 }>;
 /** The message menu groups a message action can join. */
 export type MessageActionGroup = "primary" | "share" | "more";
@@ -666,16 +704,42 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks, in hover rows and on the
    * message's thread-title line. */
-  badge: ComponentType<{ className?: string }>;
+  badge: ComponentType<{ message?: ChannelMessage; className?: string }>;
   /** Opens a matching thread from a hover-card row, a title line in the
    * expanded tray, or a Command/Control-click on a single mark. A plain click
    * or Enter on any mark expands it. Return true after opening the
-   * destination; other results open the host thread. Reply and the reply
-   * count still open the host thread. */
+   * destination. Otherwise a plain Solo title without replies opens inline,
+   * and ordinary thread titles open their thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 
+/** Hides the thread composer's channel broadcast choice, "Also send to
+ * channel". Buzz asks while it renders a thread and again when a listener
+ * given to `subscribe` is called, so `hide` must answer at once from local
+ * state and may be asked often, including where the host offers no choice.
+ *
+ * Any one policy that answers exactly `true` hides the choice and clears a
+ * check the viewer made, and Buzz then asks no further policy. Any other
+ * answer leaves the choice to the host's usual eligibility rules and to other
+ * policies. A `hide` that throws counts as false and is logged, so a policy
+ * that fails does not hide the choice: it shows wherever the host offers it,
+ * unless another policy hides it. Policies can only hide: none can show a
+ * choice the host would not offer. */
+export type ThreadBroadcastPolicy = Readonly<{
+  id: string;
+  hide(
+    context: Readonly<{
+      channelId: string;
+      threadRootId: string;
+      /** Whether a loaded root or reply was posted by another person. */
+      hasOtherHuman: boolean;
+    }>,
+  ): boolean;
+  subscribe(listener: () => void): () => void;
+}>;
+
 export type ConversationExtensions = Readonly<{
+  minimizationPolicies?: ContributionReader<MinimizationPolicy>;
   gutterMarks?: ContributionReader<GutterMark>;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
@@ -695,8 +759,15 @@ export type ConversationExtensions = Readonly<{
   sendGates?: ContributionReader<SendGate>;
   timelineItems?: ContributionReader<TimelineItemSource>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
+  threadBroadcastPolicies?: ContributionReader<ThreadBroadcastPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
 }>;
+/** An opt-in automatic recipient set, or the eligible agents tagged by the
+ * viewer's latest message in this conversation. Empty sets suppress fallback;
+ * neither form changes a saved draft or anything the viewer edited. */
+export type ComposerRecipientSet =
+  | readonly string[]
+  | Readonly<{ source: "latest-message" }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
  * agent a channel is assigned to. While the composer holds nothing the viewer
  * typed, edited or attached, Buzz tags this recipient instead of the agents
@@ -712,10 +783,20 @@ export type ConversationExtensions = Readonly<{
  * answers a key that can be tagged in that conversation wins. Any other
  * answer, or a throw, passes to the next. `recipient` must answer at once
  * from local state: Buzz asks on render. Call the listener given to
- * `subscribe` whenever an answer may have changed. */
+ * `subscribe` whenever an answer may have changed.
+ *
+ * With `conversation.composerRecipientSets`, an array claims the default even
+ * when empty or all its keys are ineligible. `{ source: "latest-message" }`
+ * takes only the eligible agents tagged by the viewer's latest message here,
+ * respecting their history preference; it never searches older messages or
+ * falls back to other defaults. These forms also refresh an untouched Solo
+ * toolbar. Membership, name resolution and send checks still apply. */
 export type ComposerDefault = Readonly<{
   id: string;
-  recipient(channelId: string, session: RelaySession): string | undefined;
+  recipient(
+    channelId: string,
+    session: RelaySession,
+  ): string | ComposerRecipientSet | undefined;
   subscribe(listener: () => void): () => void;
 }>;
 /** Decides whether a message a conversation composer is about to publish
@@ -830,6 +911,9 @@ export type CompletionQuery = Readonly<{
 export type CompletionPending = Readonly<{
   name: string;
   resolve(signal: AbortSignal): Promise<CompletionResolution>;
+  /** Bundled providers only: the typed `@.name` settles as a name given
+   * without notifying them. */
+  quiet?: true | undefined;
 }>;
 /** The recipient; null for prose; or, when only longer known names kept the
  * name from selecting over the complete choice set, those names, each
@@ -977,6 +1061,8 @@ export type WorkspaceSlots = Readonly<{
   /** An embedded thread uses only local history while `replyHold` is set. */
   heldThreadReads?: true;
   composerDefault?: true;
+  /** `composerDefault` accepts a `ComposerRecipientSet`. */
+  composerRecipientSets?: true;
   /** The workspace's `ref` takes a `ConversationWorkspaceHandle`. */
   openMessage?: true;
 }>;
@@ -1086,7 +1172,9 @@ export type ConversationWorkspaceProps = {
    * confirmed `target` in the same render that clears it. The main composer
    * keeps text typed while held for this `id` only, apart from any target's
    * draft. Clearing the hold adds that text to the confirmed target's draft,
-   * after any saved text. Until then, no other `id` or conversation shows it.
+   * after any saved text. Saved recipients take precedence over automatic
+   * suggestions while held; manually inserted mentions are retained.
+   * Until then, no other `id` or conversation shows it.
    * Keep `id` the same through a hold and its release. */
   replyHold?: boolean;
   /** Who the workspace's main composer, in the thread or channel that
@@ -1096,8 +1184,10 @@ export type ConversationWorkspaceProps = {
    * edited or attached, follows a changed value, and tags it again after a
    * send that addressed no one. A saved draft keeps its own recipients.
    * Conversations the workspace opens beside it, and the same thread shown
-   * elsewhere, keep their usual seed. */
-  composerDefault?: string | undefined;
+   * elsewhere, keep their usual seed. With `workspaceSlots.composerRecipientSets`,
+   * arrays and the latest-message source also follow while untouched, including
+   * empty answers; see `ComposerRecipientSet`. New chat composers are unaffected. */
+  composerDefault?: string | ComposerRecipientSet | undefined;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,
