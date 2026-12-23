@@ -3634,8 +3634,7 @@ export function createUnread({
       }
     })().finally(() => {
       refresh = undefined;
-      // Rows may still be missing until the repair that is owed has read them.
-      inboxLoading = !closed && repairAgain;
+      inboxLoading = false;
       publish();
       if (!closed && repairAgain && !repairRestart) void repair();
     });
