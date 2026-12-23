@@ -1,6 +1,6 @@
 import { EDITING, KEYS, typedByBox } from "./keys";
 import { copyOut, type AppEvent } from "./native";
-import { sight } from "./sight";
+import { listOf, sight } from "./sight";
 import { noteClipboardWrite } from "../../shared/clipboard";
 
 /** `wp_cursor_shape_device_v1`, in its order from 1. */
@@ -12,8 +12,10 @@ const CURSORS =
 const BUTTONS = [0x110, 0x112, 0x111];
 /** From CSS pixels to what makes WebKit in the box scroll as far. */
 const WHEEL = 0.25;
-/** The largest side of a picture, in device pixels (`SIDE` in `pictures.rs`). */
-const SIDE = 1600;
+/** The longest side of a picture and its most pixels, in device pixels (`SIDE`
+ * and `ROOM` in `pictures.rs`). */
+const SIDE = 3200;
+const PIXELS = SIDE * 2000;
 const MOST_TEXT = 64 * 1024;
 
 /** When the list last scrolled by wheel, and the last Tab. */
@@ -37,12 +39,15 @@ export class AppView {
   readonly keys = document.createElement("textarea");
   private readonly context = this.canvas.getContext("2d", { alpha: false });
   private readonly down = new Set<number>();
+  private readonly pressed = new Set<number>();
   private readonly gone = new AbortController();
   private readonly sized = new ResizeObserver(() => this.resize());
   private image: ImageData | undefined;
   /** What the app was last told to be, and what before that. */
   private size = { w: 0, h: 0, scale: 0 };
   private before = this.size;
+  /** And how the view before this one showed the picture. */
+  private first = this.size;
   /** Device pixels per CSS pixel of the picture on the canvas. */
   private drawn = 0;
   /** A picture came at just the size this view gave, so `drawn` is no guess. */
@@ -62,6 +67,8 @@ export class AppView {
   private still = 0;
   private readonly watch: number;
   private shown = true;
+  /** The app was told that it has the keyboard. */
+  private held = false;
 
   constructor(
     private readonly id: number,
@@ -69,6 +76,8 @@ export class AppView {
     private readonly send: (line: string) => void,
     label: string,
     private readonly painted: (height: number) => void = () => {},
+    /** Escape is Buzz's here, not the app's: it closes what the app is in. */
+    private readonly escapes = false,
   ) {
     this.canvas.setAttribute("aria-hidden", "true");
     this.keys.setAttribute("aria-label", label);
@@ -92,12 +101,14 @@ export class AppView {
 
   destroy() {
     if (document.activeElement === this.keys) this.keys.blur();
+    this.letGo();
     this.gone.abort();
     clearTimeout(this.later);
     clearTimeout(this.still);
     clearInterval(this.watch);
     this.sized.disconnect();
     this.canvas.remove();
+    this.place.style.backgroundColor = "";
     this.keys.remove();
   }
 
@@ -121,7 +132,11 @@ export class AppView {
     const dense = this.sure ? Math.max(sharp, this.drawn) : 2;
     const most = Math.floor(SIDE / dense);
     const w = Math.min(most, this.place.clientWidth);
-    const h = Math.min(most, this.place.clientHeight);
+    const h = Math.min(
+      most,
+      Math.floor(PIXELS / dense ** 2 / Math.max(1, w)),
+      this.place.clientHeight,
+    );
     if (w < 40 || h < 40) return;
     const { size } = this;
     if (size.w === w && size.h === h && size.scale === scale) return;
@@ -136,6 +151,11 @@ export class AppView {
     return sight(this.place).seen;
   }
 
+  /** The width of its place. */
+  across() {
+    return this.place.clientWidth;
+  }
+
   /** Another height would push what the reader reads below it. */
   cut() {
     return sight(this.place).cut;
@@ -146,7 +166,9 @@ export class AppView {
     if (shown === this.shown) return;
     this.shown = shown;
     this.send(shown ? "show" : "hide");
-    if (shown) this.go();
+    if (!shown) return;
+    this.takeKeys();
+    this.go();
   }
 
   /** Asks for the next picture: at most one a screen refresh, and never so
@@ -181,22 +203,30 @@ export class AppView {
 
   /** From now on the app is shown here: first the picture as another view of it
    * left it, then new ones. */
-  resume(w: number, h: number) {
+  resume(w: number, h: number, scale = 0, sides = 0) {
+    this.sides = sides;
     this.shown = this.seen();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
     this.sure = false;
     this.before = this.size = { w: 0, h: 0, scale: 0 };
+    this.first = scale ? { w: w / scale, h: h / scale, scale } : this.size;
+    this.takeKeys();
     this.resize();
     this.go();
     // Only now does this view know how large the picture should look.
     if (w && h) this.paint(w, h, 0, 0, w, h);
   }
 
+  /** Device pixels per CSS pixel of the picture it shows, or 0. */
+  density() {
+    return this.drawn;
+  }
+
   /** Device pixels per CSS pixel of a picture. It may be from before the last
    * size, or drawn for another view of the app. */
   private scaleOf(w: number, h: number) {
-    for (const size of [this.size, this.before])
+    for (const size of [this.size, this.before, this.first])
       if (size.w * size.scale === w && size.h * size.scale === h)
         return size.scale;
     const { w: across } = this.size;
@@ -230,6 +260,11 @@ export class AppView {
     const { buffer } = this.image.data;
     if (!globalThis.buzzFrameCopy?.(this.id, buffer, w, x, y, dw, dh)) return;
     this.context?.putImageData(this.image, x, y);
+    // Until the app has drawn itself larger, its own color is around it.
+    if (dw === w && dh === h) {
+      const [r, g, b] = this.image.data.subarray(4 * w * (h - 1));
+      this.place.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+    }
     this.painted(Number.parseFloat(canvas.style.height));
   }
 
@@ -276,8 +311,12 @@ export class AppView {
 
   private pointer() {
     const { canvas } = this;
-    const button = (event: PointerEvent, down: 0 | 1) =>
-      this.send(`button ${BUTTONS[event.button] ?? 0} ${down}`);
+    const button = (event: PointerEvent, down: 0 | 1) => {
+      const number = BUTTONS[event.button] ?? 0;
+      if (down) this.pressed.add(number);
+      else this.pressed.delete(number);
+      this.send(`button ${number} ${down}`);
+    };
     this.on<PointerEvent>(canvas, "pointermove", (event) =>
       this.send(this.at(event)),
     );
@@ -290,7 +329,10 @@ export class AppView {
       button(event, 1);
     });
     this.on<PointerEvent>(canvas, "pointerup", (event) => button(event, 0));
-    this.on(canvas, "pointercancel", () => this.send("out"));
+    this.on(canvas, "pointercancel", () => {
+      this.pressed.clear();
+      this.send("out");
+    });
     // Buzz's own menus and selection are for the message around it.
     for (const kind of ["mousedown", "contextmenu"])
       this.on(canvas, kind, (event) => {
@@ -302,17 +344,24 @@ export class AppView {
       "wheel",
       (event) => {
         // The app gets the wheel if what is under the pointer can go that way,
-        // unless the list is already on the move.
+        // unless the list is already on the move. Large or in a window it is in
+        // none, though a narrow viewer can scroll as a whole.
         const { deltaX: x, deltaY: y } = event;
         const side =
           Math.abs(y) >= Math.abs(x) ? (y < 0 ? 1 : 2) : x < 0 ? 4 : 8;
         const now = performance.now();
-        if (now - listMoved < 250 || !(this.sides & side)) {
+        if (
+          !(this.sides & side) ||
+          (now - listMoved < 250 && !this.escapes && listOf(this.place))
+        ) {
           listMoved = now;
           return;
         }
         event.preventDefault();
         event.stopPropagation();
+        // The view may have come under a pointer that hasn't moved since, and
+        // the box turns the wheel only where it knows the pointer to be.
+        this.send(this.at(event));
         const line = event.deltaMode === 0 ? 1 : 40;
         const part = (delta: number) => (delta * line * WHEEL).toFixed(2);
         this.send(`wheel ${part(x)} ${part(y)}`);
@@ -337,21 +386,19 @@ export class AppView {
   private keyboard() {
     const { keys } = this;
     this.on(keys, "focus", () => {
+      this.held = true;
       // By Tab it starts at that end of the app. Otherwise, as when the reader
       // comes back to Buzz's window, it goes on where it was.
       const tab = performance.now() - tabbed.at < 100;
       this.send(!tab ? "focus" : tabbed.back ? "focus last" : "focus first");
     });
-    this.on(keys, "blur", () => {
-      for (const code of this.down) this.send(`key ${code} 0 0`);
-      this.down.clear();
-      this.send("blur");
-    });
+    this.on(keys, "blur", () => this.release());
     this.on<KeyboardEvent>(keys, "keydown", (event) => {
       if (event.isComposing || event.key === "Process" || event.key === "Dead")
         return;
       const { code, ctrlKey: control } = event;
       if (event.metaKey || (control && !EDITING.has(code))) return;
+      if (event.key === "Escape" && this.escapes) return;
       event.stopPropagation();
       if (event.key === "Escape" && event.shiftKey) {
         event.preventDefault();
@@ -385,6 +432,34 @@ export class AppView {
     });
   }
 
+  /** Takes the reader's hands off the app. A view that is taken out of the page
+   * never hears of a blur, of the pointer leaving or of a button let go. */
+  letGo() {
+    this.release();
+    for (const button of this.pressed) this.send(`button ${button} 0`);
+    this.pressed.clear();
+    this.send("out");
+  }
+
+  /** Tells the app that it has the keyboard again if only another view of it
+   * took that away: the field here kept the focus, so no event says so. Not out
+   * of sight, where the view that is seen would take it back, and so on. */
+  private takeKeys() {
+    if (!this.shown || this.held) return;
+    if (document.activeElement !== this.keys || !document.hasFocus()) return;
+    this.held = true;
+    this.send("focus");
+  }
+
+  /** The app no longer has the keyboard, nor any key held down. */
+  private release() {
+    if (!this.held) return;
+    this.held = false;
+    for (const code of this.down) this.send(`key ${code} 0 0`);
+    this.down.clear();
+    this.send("blur");
+  }
+
   private write(text: string) {
     this.keys.value = "";
     if (text) this.send(`text ${JSON.stringify(text)}`);
@@ -392,13 +467,15 @@ export class AppView {
 
   /** To what follows the app in Buzz, or comes before it. */
   private leave(forward: boolean) {
+    const viewer = this.place.closest("[role='dialog']");
     const all = [
-      ...document.querySelectorAll<HTMLElement>(
+      ...(viewer ?? document).querySelectorAll<HTMLElement>(
         "button, input, textarea, a[href], [tabindex='0']",
       ),
     ].filter((node) => !node.matches(":disabled") && node.offsetParent);
     const next = all[all.indexOf(this.keys) + (forward ? 1 : -1)];
     if (next) next.focus();
+    else if (viewer) all.at(forward ? 0 : -1)?.focus();
     else this.keys.blur();
   }
 }

@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CodeIcon, XIcon } from "../../shared/design-system/icons";
+import { XIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useKeyboardFocusVisibility } from "../../shared/design-system/useKeyboardFocusVisibility";
 import { AppPlace, type MakeView } from "./AppPlace";
 import styles from "./AppWindow.module.css";
+import { More } from "./More";
 import {
   ENDED,
   lineSender,
@@ -31,10 +32,13 @@ export function AppWindow() {
   const [ended, setEnded] = useState<string>();
   const view = useRef<AppView>(undefined);
   const picture = useRef({ w: 0, h: 0 });
+  const sides = useRef(0);
   useEffect(() => {
     const hear = (event: AppEvent) => {
       if (event.kind === "frame" || event.kind === "here")
         picture.current = { w: event.w, h: event.h };
+      if (event.kind === "reach" || event.kind === "here")
+        sides.current = event.sides;
       if (event.kind === "look")
         document.documentElement.dataset.colorMode = event.dark
           ? "dark"
@@ -57,7 +61,8 @@ export function AppWindow() {
       if (id === undefined) return;
       const own = make(id, lineSender(id));
       view.current = own;
-      own.resume(picture.current.w, picture.current.h);
+      const { w, h } = picture.current;
+      own.resume(w, h, 0, sides.current);
       return () => {
         view.current = undefined;
         own.destroy();
@@ -84,20 +89,12 @@ export function AppWindow() {
           </>
         )}
         <div className={styles.actions}>
-          {shown && (
-            <IconButton
-              aria-label="View code"
-              title="View code"
-              aria-pressed={open}
-              icon={<CodeIcon size={16} />}
-              onClick={() => setOpen(!open)}
-            />
-          )}
           {shown && !ended && (
             <Button size="sm" variant="ghost" onClick={() => putBack(shown.id)}>
               Put back
             </Button>
           )}
+          {shown && <More code={open} onCode={() => setOpen(!open)} />}
           <IconButton
             aria-label={ended ? "Close" : "Stop and close"}
             title={ended ? "Close" : "Stop and close"}

@@ -322,8 +322,18 @@ fn show(view: &WebView, dark: bool) {
     let edge = |forward: bool| {
         let edge = gtk::EventBox::new();
         edge.set_can_focus(true);
-        edge.connect_focus_in_event(move |_, _| {
+        edge.connect_focus_in_event(move |edge, _| {
             say(if forward { "past 1" } else { "past 0" });
+            // Left here, it would say so again as soon as the app gets the
+            // keyboard back, and Buzz would move on to its next button.
+            let window = edge
+                .toplevel()
+                .and_then(|top| top.downcast::<gtk::Window>().ok());
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(window) = window {
+                    window.set_focus(gtk::Widget::NONE);
+                }
+            });
             gtk::glib::Propagation::Proceed
         });
         edge
@@ -359,6 +369,12 @@ fn show(view: &WebView, dark: bool) {
     SHOWN.set(Some((window, view.clone(), colors)));
 }
 
+/// Calls one of the shell's own functions.
+fn ask(view: &WebView, call: &str) {
+    let none = webkit2gtk::gio::Cancellable::NONE;
+    view.evaluate_javascript(call, None, None, none, |_| {});
+}
+
 /// From the screen's thread to GTK's.
 fn window_order(line: String) {
     gtk::glib::MainContext::default().invoke(move || {
@@ -370,7 +386,11 @@ fn window_order(line: String) {
                 // Out of sight a page draws nothing and its timers slow down.
                 "hide" => view.hide(),
                 "show" => view.show(),
-                "focus" => view.grab_focus(),
+                "focus" => {
+                    view.grab_focus();
+                    // The shell's page has it now, and the keys are the app's.
+                    ask(view, "keys()");
+                }
                 "focus first" | "focus last" => {
                     window.set_focus(gtk::Widget::NONE);
                     view.child_focus(if line.ends_with("first") {
@@ -387,13 +407,7 @@ fn window_order(line: String) {
                     let context: serde_json::Value = context;
                     style(colors, dark);
                     // The shell's page, which passes it on to the app's.
-                    view.evaluate_javascript(
-                        &format!("look({context})"),
-                        None,
-                        None,
-                        webkit2gtk::gio::Cancellable::NONE,
-                        |_| {},
-                    );
+                    ask(view, &format!("look({context})"));
                 }
             }
         });

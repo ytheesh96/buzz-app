@@ -1,8 +1,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { RefObject } from "react";
 import type { MakeView } from "./AppPlace";
 import { hostContext, miniAppDocument, pageTitle } from "./document";
 import {
   ENDED,
+  LEFT,
   lineSender,
   listen,
   putBack,
@@ -42,7 +44,16 @@ const TRIED_WITHIN = 5000;
 /** A box that can't be sealed may only have been slow, so it is tried again. */
 const ASK_AGAIN = 30_000;
 const LOOK_EVERY = 200;
+/** An app that moves to another view of it is in none for a moment. It isn't
+ * told that it is hidden unless that lasts: a game would pause. */
+const HIDES_AFTER = 400;
+/** An app that is back in its message is drawn there well within this. The box
+ * may keep a new size back for a second (`PAINTS_WITHIN` in `screen.rs`). */
+const RETURNS_WITHIN = 1200;
 const MOST_NOTES = 20;
+
+/** The author's name and picture. */
+export type Who = Readonly<{ from: string; picture: string | null }>;
 
 /** An app in a message. Another message can hold the very same code. */
 type Where = Readonly<{ home: string; code: string }>;
@@ -57,6 +68,10 @@ export type Running = Where &
     height: number;
     /** Shown in a window of its own. */
     away: boolean;
+    /** Shown in the viewer over Buzz (`Large.tsx`), which says who it's from. */
+    large?: Who | undefined;
+    /** Back in its message, but not drawn at its size there yet. */
+    returning: boolean;
     stuck: boolean;
     /** Nobody pressed Run. */
     alone: boolean;
@@ -70,6 +85,17 @@ export type RunnerState = Readonly<{
   running: readonly Running[];
   /** Why the last ones ended. */
   notes: readonly (Where & Readonly<{ text: string }>)[];
+  /** One that ended by itself while it was open large, and why. The viewer stays
+   * until the reader closes it, so no click meant for the app lands on Buzz. */
+  over?: Readonly<{ app: Running; why: string }> | undefined;
+  /** The code that is shown over Buzz, and whose it is. */
+  source?: Source | undefined;
+}>;
+export type Source = Readonly<{
+  code: string;
+  from: string;
+  /** Gets the focus back when the code closes. */
+  opener: RefObject<HTMLElement | null>;
 }>;
 
 let state: RunnerState = { refusal: undefined, running: [], notes: [] };
@@ -105,11 +131,16 @@ function keepPicture(name: string, canvas: HTMLCanvasElement) {
     0.85,
   );
 }
-/** Only before its end, which empties its memory. */
+/** Only before its end, which empties its memory. While it is open large, the
+ * picture from before that is kept: it has the message's shape. */
 function takePicture(own: Run) {
+  if (own.kept || shownOf(own)?.large) return;
+  own.kept = savePicture(own);
+}
+function savePicture(own: Run) {
   const { id } = own;
   const { w, h } = own.picture;
-  if (own.kept || id === undefined || !w || !h) return;
+  if (id === undefined || !w || !h) return false;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -117,10 +148,11 @@ function takePicture(own: Run) {
   const image = new ImageData(w, h);
   const { buffer } = image.data;
   if (!context || !globalThis.buzzFrameCopy?.(id, buffer, w, 0, 0, w, h))
-    return;
+    return false;
   context.putImageData(image, 0, 0);
-  own.kept = true;
+  own.still = canvas;
   keepPicture(nameOf(own), canvas);
+  return true;
 }
 
 /** Null when a mini app can run here. */
@@ -175,15 +207,32 @@ type Run = {
   /** Where it is painted, and which of them speaks for it. */
   views: AppView[];
   front?: AppView | undefined;
+  /** It is just being handed to a view, or from there on to a second one. */
+  handing: number;
   /** The size of the last picture, for a view that comes later. */
-  picture: { w: number; h: number };
+  picture: { w: number; h: number; scale?: number };
+  /** Which ways it can scroll where the pointer is. It says so only on a
+   * change, so a new view starts from this. */
+  sides: number;
+  /** The message's last picture, while the app is shown elsewhere. It is there
+   * at once, which an image from `pictures` isn't. */
+  still?: HTMLCanvasElement | undefined;
+  /** It is shown elsewhere, or about to be. */
+  out: boolean;
   cancelled: boolean;
+  /** Why its message took it away. */
+  left?: string;
   release(): void;
+  hides?: ReturnType<typeof setTimeout> | undefined;
   grow?: ReturnType<typeof setTimeout> | undefined;
   /** When its height last changed, and how often without a rest. */
   grown: number;
   changes: number;
   look: string;
+  /** Its width in its message. */
+  across: number;
+  /** The height it asked for while it was open large, for its message. */
+  wanted?: number | undefined;
 };
 /** Those in `state.running`. One that has ended may still be heard of, and
  * then it isn't in here. */
@@ -264,12 +313,14 @@ async function makeWay(own: Run) {
 
 /** `own` is over, whatever is still heard of it. */
 function finish(own: Run, text?: string, refusal = state.refusal) {
+  const app = shownOf(own);
   if (!runs.delete(own.key)) return;
   if (!runs.size) {
     clearInterval(clock);
     clock = undefined;
   }
   clearTimeout(own.grow);
+  clearTimeout(own.hides);
   own.release();
   const ran = !!own.send;
   if (!own.excused) {
@@ -279,10 +330,15 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
   }
   tryOut(own.home, own.code, false, ran);
   const canvas = own.front?.canvas;
-  if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
+  if (!own.kept && !app?.large && canvas?.width)
+    keepPicture(nameOf(own), canvas);
   if (own.id !== undefined) globalThis.buzzFrameFree?.(own.id);
   const { home, code } = own;
+  // After the reader's own Stop the viewer closes: the message says the rest.
+  const why = own.left ?? (own.cancelled ? undefined : text);
   update({
+    ...state,
+    ...(app?.large && why ? { over: { app, why } } : {}),
     refusal,
     running: state.running.filter(({ key }) => key !== own.key),
     notes: text
@@ -292,7 +348,7 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
 }
 
 const NO_ROOM = {
-  full: "Three apps are running, the most at once. Stop one to run this.",
+  full: "Three apps are already running. Stop one first.",
   memory:
     "This computer is low on memory. Stop another app or close a program first.",
 };
@@ -318,19 +374,23 @@ export async function run(
     seen: performance.now(),
     excused: false,
     kept: false,
+    out: false,
     picture: { w: 0, h: 0 },
+    sides: 0,
     cancelled: false,
     changes: 0,
     grown: Number.NEGATIVE_INFINITY,
     look: colors,
+    across: Math.round(node.clientWidth),
     views: [],
+    handing: 0,
     release: () => {},
   };
   runs.set(own.key, own);
   clock ??= setInterval(look, LOOK_EVERY);
   const first = heightOf(code) ?? HEIGHT.first;
   update({
-    refusal: state.refusal,
+    ...state,
     running: [
       ...state.running,
       {
@@ -341,6 +401,7 @@ export async function run(
         ready: false,
         height: first,
         away: false,
+        returning: false,
         stuck: false,
         alone,
       },
@@ -358,17 +419,28 @@ export async function run(
       own.id = event.id;
       if (own.cancelled) void stopApp(event.id);
     } else if (event.kind === "ended") finish(own, ENDED[event.why]);
-    else if (event.kind === "height") grow(own, event.height);
-    else if (event.kind === "stuck") change(own, { stuck: event.stuck });
+    else if (event.kind === "height") {
+      own.wanted = undefined;
+      if (shownOf(own)?.large) own.wanted = event.height;
+      else grow(own, event.height);
+    } else if (event.kind === "stuck") change(own, { stuck: event.stuck });
     else if (event.kind === "away") change(own, { away: true, stuck: false });
     else if (event.kind === "here") {
       own.picture = { w: event.w, h: event.h };
+      own.sides = event.sides;
       own.seen = performance.now();
       change(own, { away: false });
+      comeBack(own);
       if (event.height) grow(own, event.height);
     } else {
-      if (event.kind === "frame") own.picture = { w: event.w, h: event.h };
       own.front?.hear(event);
+      if (event.kind === "reach") own.sides = event.sides;
+      if (event.kind === "frame")
+        own.picture = {
+          w: event.w,
+          h: event.h,
+          scale: own.front?.density() ?? 0,
+        };
       if (event.kind === "frame")
         for (const view of own.views) if (view !== own.front) view.copy(event);
     }
@@ -402,7 +474,7 @@ export async function run(
       context,
       dark: context.theme === "dark",
       size: {
-        w: Math.min(800, Math.max(40, Math.round(node.clientWidth))),
+        w: Math.min(1600, Math.max(40, Math.round(node.clientWidth))),
         h: first,
         scale: Math.min(2, Math.max(1, Math.ceil(devicePixelRatio))),
       },
@@ -460,7 +532,7 @@ function grow(own: Run, wanted: number) {
  * wheel: scrolling the list turns it over every app on the way. */
 const USED = /^(button \d+ 1|key \d+ 1|text |paste )/;
 /** Lines that only a view the reader sees or uses says. */
-const HERE = /^(show$|move |focus)/;
+const HERE = /^(show$|move |focus|key \d+ 1|text |paste )/;
 
 /** Shows running app `key` in a view, until the returned release. A message can
  * be drawn more than once: in the list and in its thread, or twice for a moment
@@ -470,32 +542,56 @@ export function attach(key: number, make: MakeView) {
   const own = runs.get(key);
   if (!own?.send || own.id === undefined) return () => {};
   const { id, send, views } = own;
+  const resume = (view: AppView) => {
+    const { w, h, scale } = own.picture;
+    view.resume(w, h, scale, own.sides);
+  };
   const lead = (view: AppView) => {
+    // While what it says still counts.
+    if (own.front !== view) own.front?.letGo();
     own.front = view;
-    view.resume(own.picture.w, own.picture.h);
+    own.handing++;
+    try {
+      resume(view);
+    } finally {
+      own.handing--;
+    }
   };
   const next = () => views.find((view) => view.seen());
+  const tell = (line: string) => {
+    if (line === "hide") {
+      clearTimeout(own.hides);
+      own.hides = setTimeout(send, HIDES_AFTER, line);
+      return;
+    }
+    if (line === "show") clearTimeout(own.hides);
+    send(line);
+  };
   const view: AppView = make(id, (line) => {
     if (USED.test(line)) {
       own.touched = true;
       own.seen = performance.now();
     }
     if (own.front !== view) {
-      if (!HERE.test(line)) return;
+      // What views say while it changes hands never takes it back, or two of
+      // them could go on like that without end.
+      if (own.handing || !HERE.test(line)) return;
       lead(view);
-    } else if (line === "hide") {
+      // Out of sight, it went straight on to one that is seen.
+      if (own.front !== view) return;
+    } else if (line === "hide" && own.handing < 2) {
       const other = next();
       if (other && other !== view) {
         lead(other);
         return;
       }
     }
-    send(line);
+    tell(line);
   });
   views.push(view);
   if (!own.front || view.seen()) lead(view);
   // Not in charge yet, it shows the last picture. What it says is dropped.
-  else view.resume(own.picture.w, own.picture.h);
+  else resume(view);
   return () => {
     view.destroy();
     views.splice(views.indexOf(view), 1);
@@ -503,7 +599,7 @@ export function attach(key: number, make: MakeView) {
     own.front = undefined;
     const other = next() ?? views.at(-1);
     if (other) lead(other);
-    else send("hide");
+    else tell("hide");
   };
 }
 
@@ -511,8 +607,9 @@ export function attach(key: number, make: MakeView) {
 export function painted(key: number, height: number) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
-  if (shown && own.grown > 0 && !shown.ready && height === shown.height)
-    change(own, { ready: true });
+  if (!shown || height !== shown.height) return;
+  if (shown.returning) isBack(own);
+  if (own.grown > 0 && !shown.ready) change(own, { ready: true });
 }
 
 function end(own: Run) {
@@ -540,10 +637,17 @@ function leave(own: Run, changed = false) {
   if (own.cancelled) return;
   own.excused = !changed || !changedOnce.has(nameOf(own));
   if (changed) changedOnce.add(nameOf(own));
+  own.left = changed ? LEFT.changed : LEFT.gone;
   end(own);
 }
 export function leaveAll() {
-  for (const own of [...runs.values()]) leave(own);
+  for (const own of [...runs.values()]) {
+    leave(own);
+    // The viewer goes too, so there is nobody to tell.
+    delete own.left;
+  }
+  closeOver();
+  hideSource();
 }
 
 /** Tells the app of Buzz's look at `node`, where its message is, if it changed. */
@@ -559,24 +663,85 @@ export function changeLook(key: number, node: HTMLElement, look: string) {
   }).catch(() => {});
 }
 
-/** Moves a running app to its own window, as large as it is now. */
-export async function openWindow(
-  key: number,
-  node: HTMLElement,
-  who: { from: string; picture: string | null },
-) {
+/** Its last picture stays over it in the message until it is drawn there. */
+function comeBack(own: Run) {
+  own.out = false;
+  change(own, { returning: true });
+  setTimeout(() => isBack(own), RETURNS_WITHIN);
+}
+/** The picture that stood in for it is a few megabytes, so it goes. */
+function isBack(own: Run) {
+  change(own, { returning: false });
+  if (!own.out) own.still = undefined;
+}
+
+/** Keeps what the message shows meanwhile, and its width there. */
+function leaveMessage(own: Run) {
+  own.touched = true;
+  own.out = true;
+  const shown = shownOf(own);
+  if (shown?.large || shown?.returning) return;
+  own.across = own.front?.across() ?? own.across;
+  savePicture(own);
+}
+
+/** Opens a running app in the viewer over Buzz. It goes on as it is. */
+export function openLarge(key: number, who: Who) {
+  const own = runs.get(key);
+  if (!own || !shownOf(own)?.ready) return;
+  leaveMessage(own);
+  change(own, { large: who });
+}
+/** The message's last picture of app `key`, which is shown elsewhere. */
+export const stillOf = (key: number) => runs.get(key)?.still;
+
+/** Shows an app's code over Buzz. In the message it would push the rest away
+ * and lie under the app's own buttons. */
+export const showSource = (source: Source) => update({ ...state, source });
+export function hideSource() {
+  if (state.source) update({ ...state, source: undefined });
+}
+
+/** Closes the viewer of one that has ended. */
+export function closeOver() {
+  if (state.over) update({ ...state, over: undefined });
+}
+export function closeLarge(key: number) {
+  const own = runs.get(key);
+  if (!own || !shownOf(own)?.large) return;
+  change(own, { large: undefined });
+  comeBack(own);
+  // If its height there differs, it says so soon. Otherwise the last one holds.
+  setTimeout(() => {
+    if (own.wanted === undefined || shownOf(own)?.large) return;
+    grow(own, own.wanted);
+    own.wanted = undefined;
+  }, RETURNS_WITHIN);
+}
+
+/** Moves a running app to its own window, as large as it is in its message. */
+export async function openWindow(key: number, who: Who) {
   const own = runs.get(key);
   const shown = own && shownOf(own);
   if (!own || !shown?.started) return;
-  own.touched = true;
+  const gone = own.out;
+  leaveMessage(own);
+  // What it asked for while it was open large says nothing of its message.
+  own.wanted = undefined;
   const view: WindowView = {
-    ...who,
+    from: who.from,
+    picture: who.picture,
     title: pageTitle(own.code),
     code: own.code,
-    w: Math.max(320, Math.round(node.clientWidth)),
+    w: Math.max(320, own.across),
     h: shown.height + WINDOW_BAR,
   };
-  await invoke("mini_app_float", { id: own.id, view }).catch(() => {});
+  await invoke("mini_app_float", { id: own.id, view }).catch(() => {
+    // It stays in its message, unless it was already on its way elsewhere.
+    if (gone || shownOf(own)?.large) return;
+    own.out = false;
+    if (!shownOf(own)?.returning) own.still = undefined;
+  });
 }
 /** The bar's height in `Window.module.css`. */
 const WINDOW_BAR = 45;

@@ -8,6 +8,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   within,
 } from "@testing-library/react";
 import { bytesToHex } from "nostr-tools/utils";
@@ -51,7 +52,7 @@ vi.stubGlobal("buzzFrameCopy", () => true);
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 HTMLCanvasElement.prototype.toBlob = () => {};
 // jsdom has no layout: a message is where its `data-top` says, `tall` px high,
-// in a window of 768. Its block is higher by Buzz's line below the app.
+// in a window of 768. Its block is higher by what is below the app.
 let tall = 300;
 let foot = 0;
 HTMLElement.prototype.checkVisibility = () => true;
@@ -437,7 +438,7 @@ it.each([
   },
 );
 
-it("doesn't start again and again with only Buzz's line below it in view", async () => {
+it("doesn't start again and again with only its code below it in view", async () => {
   foot = 38;
   const { move } = await chat([100]);
   await settle(1);
@@ -678,7 +679,11 @@ it("never ends an app in a window", async () => {
   await pass(1500);
   await draw();
   const box = last;
-  fireEvent.click(button(0, "Open in a window") as HTMLElement);
+  fireEvent.click(button(0, "More") as HTMLElement);
+  await pass(100);
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Open in separate window" }),
+  );
   await act(async () => boxes.get(box)?.({ kind: "away" }));
   move([AWAY, 100, 200, 300, 400]);
   await settle(3);

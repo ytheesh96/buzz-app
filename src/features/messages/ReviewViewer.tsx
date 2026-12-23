@@ -1,4 +1,9 @@
-import { useRef, type ComponentProps, type ReactNode } from "react";
+import {
+  useRef,
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   PanelHeader,
   PanelHeaderLabel,
@@ -99,6 +104,8 @@ export type ReviewViewerProps = Readonly<{
     | undefined;
   /** Escape, the backdrop and the close button ask the caller to unmount it. */
   onClose(): void;
+  /** Gets the focus back instead of its opener, which may be gone by then. */
+  restoreFocus?: RefObject<HTMLElement | null> | undefined;
 }>;
 
 /** The media review viewer's fullscreen shell with caller-supplied pieces:
@@ -113,6 +120,7 @@ export function ReviewViewer({
   stage,
   aside,
   onClose,
+  restoreFocus,
 }: ReviewViewerProps) {
   const frame = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -129,6 +137,7 @@ export function ReviewViewer({
         origin={undefined}
         commentsOpen={open}
         close={onClose}
+        restoreFocus={restoreFocus}
         actions={
           <>
             {actions}

@@ -21,7 +21,7 @@ export type AppEvent =
   | { kind: "copied"; text: string }
   | { kind: "stuck"; stuck: boolean }
   | { kind: "away" }
-  | { kind: "here"; w: number; h: number; height: number }
+  | { kind: "here"; w: number; h: number; height: number; sides: number }
   | { kind: "look"; dark: boolean }
   | { kind: "ended"; why: "stopped" | "memory" | "crashed" };
 
@@ -87,8 +87,12 @@ export const copyOut = (text: string) =>
 
 export const ENDED = {
   stopped: undefined,
-  memory: "Stopped: it used too much memory.",
+  memory: "It used too much memory, so Buzz stopped it.",
   crashed: "It stopped unexpectedly.",
 } as const;
-export const SEALED = "Sealed off: no internet, no access to Buzz";
-export const STUCK = "Not responding. Stop ends it.";
+/** Why it ended with its message, for a reader who has it open large. */
+export const LEFT = {
+  changed: "Its message was deleted or edited, so it ended.",
+  gone: "Its message is no longer here, so it ended.",
+} as const;
+export const STUCK = "Not responding";

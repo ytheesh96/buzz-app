@@ -11,9 +11,16 @@ use std::sync::OnceLock;
 
 use gtk::glib::{self, gobject_ffi, translate::IntoGlib, translate::ToGlibPtr, variant::ToVariant};
 
-/// The largest picture, in device pixels: 800 x 800 at double scale.
-pub const SIDE: i32 = 1600;
-pub const ROOM: usize = (SIDE * SIDE * 4) as usize;
+/// The longest side of a picture, in device pixels.
+pub const SIDE: i32 = 3200;
+/// The largest picture: 1600 x 1000 at double scale, all that Buzz's viewer
+/// has. Only what an app draws in takes memory.
+pub const ROOM: usize = (SIDE * 2000 * 4) as usize;
+
+/// Whether a picture of this size, in device pixels, may be drawn.
+pub fn fits(w: i32, h: i32) -> bool {
+    (1..=SIDE).contains(&w) && (1..=SIDE).contains(&h) && w as usize * h as usize * 4 <= ROOM
+}
 
 /// What one app is drawn in, for as long as its box runs.
 pub struct Frames(OwnedFd);

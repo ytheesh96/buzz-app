@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 /** A view in a place of `w` x `h` CSS pixels, on a screen of `density`. */
-function viewOf(w: number, h: number, density: number) {
+function viewOf(w: number, h: number, density: number, viewer = false) {
   vi.useFakeTimers();
   vi.stubGlobal("devicePixelRatio", density);
   const place = document.createElement("div");
@@ -37,7 +37,14 @@ function viewOf(w: number, h: number, density: number) {
   Object.defineProperty(place, "clientWidth", { get: () => room.w });
   Object.defineProperty(place, "clientHeight", { get: () => room.h });
   const said: string[] = [];
-  const view = new AppView(7, place, (line) => said.push(line), "app");
+  const view = new AppView(
+    7,
+    place,
+    (line) => said.push(line),
+    "app",
+    undefined,
+    viewer,
+  );
   views.push(view);
   const { canvas } = view;
   // Where the canvas is, as large as its style makes it.
@@ -99,22 +106,22 @@ it("corrects a picture that came before its place had a width", () => {
   expect(shows()).toEqual(["640px", "300px"]);
 });
 
-// A side over 1600 device pixels ends the app.
+// A side over 3200 device pixels ends the app.
 it.each([
   [560, 2],
   [690, 2],
   [690, 1],
 ])("fits an app from %s px at %sx in a wide window at 1x", (from, scale) => {
-  const { view, said, shows, frame } = viewOf(1000, 640, 1);
+  const { view, said, shows, frame } = viewOf(2000, 640, 1);
   view.resume(from * scale, 300 * scale);
   // The app is slow to draw at its new size.
   vi.advanceTimersByTime(500);
   const sizes = () => said.filter((line) => line.startsWith("size "));
-  expect(sizes()).toEqual(["size 800 640 1"]);
-  frame(800 * scale, 640 * scale);
+  expect(sizes()).toEqual(["size 1600 640 1"]);
+  frame(1600 * scale, 640 * scale);
   vi.advanceTimersByTime(250);
   // One that draws at 1x has room for the whole window.
-  const width = scale === 1 ? 1000 : 800;
+  const width = scale === 1 ? 2000 : 1600;
   expect(sizes().at(-1)).toBe(`size ${width} 640 1`);
   frame(width * scale, 640 * scale);
   expect(shows()).toEqual([`${width}px`, "640px"]);
@@ -168,15 +175,84 @@ it("keeps its size when the screen's density changes", () => {
   frame(1280, 600);
   expect(shows()).toEqual(["640px", "300px"]);
   // In a larger place it must still fit the memory it is drawn in.
-  Object.assign(room, { w: 1000, h: 700 });
+  Object.assign(room, { w: 2000, h: 700 });
   vi.advanceTimersByTime(250);
-  expect(said).toContain("size 800 700 1");
-  frame(1600, 1400);
-  expect(shows()).toEqual(["800px", "700px"]);
-  frame(800, 700);
-  expect(shows()).toEqual(["800px", "700px"]);
+  expect(said).toContain("size 1600 700 1");
+  frame(3200, 1400);
+  expect(shows()).toEqual(["1600px", "700px"]);
+  frame(1600, 700);
+  expect(shows()).toEqual(["1600px", "700px"]);
   vi.stubGlobal("devicePixelRatio", 2);
   vi.advanceTimersByTime(250);
-  frame(800, 700);
-  expect(shows()).toEqual(["800px", "700px"]);
+  frame(1600, 700);
+  expect(shows()).toEqual(["1600px", "700px"]);
+});
+
+it.each([
+  [1, "size 1500 900 1"],
+  [2, "size 1500 900 2"],
+])("has the whole viewer at %sx, as sharp as the screen", (density, size) => {
+  const { view, said } = viewOf(1500, 900, density);
+  view.resume(640 * density, 300 * density);
+  expect(said).toContain(size);
+});
+
+it("never asks for a larger picture than there is memory for", () => {
+  const { view, said } = viewOf(1600, 1400, 2);
+  view.resume(0, 0);
+  expect(said).toContain("size 1600 1000 2");
+});
+
+it("lets go of keys and buttons when it is taken away while they are held", () => {
+  const { view, said } = viewOf(640, 300, 1);
+  document.body.append(view.keys);
+  view.keys.focus();
+  view.keys.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW" }));
+  view.canvas.setPointerCapture = () => {};
+  view.canvas.dispatchEvent(new MouseEvent("pointerdown", { button: 0 }));
+  // As React does it: out of the page first.
+  view.keys.remove();
+  const from = said.length;
+  view.destroy();
+  expect(said.slice(from)).toEqual([
+    "key 17 0 0",
+    "blur",
+    "button 272 0",
+    "out",
+  ]);
+});
+
+it("scrolls back at once after its end, but not while a list is moving", () => {
+  for (const [overflow, viewer, turns] of [
+    ["visible", false, 3],
+    ["auto", false, 0],
+    // The viewer over Buzz, in a narrow window.
+    ["auto", true, 3],
+  ] as const) {
+    const { view, said } = viewOf(700, 900, 1, viewer);
+    const list = document.createElement("div");
+    list.style.overflowY = overflow;
+    list.append(view.canvas.parentElement as HTMLElement);
+    const wheel = (deltaY: number) => {
+      vi.advanceTimersByTime(16);
+      view.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+    };
+    // Only up from here.
+    view.hear({ kind: "reach", sides: 1 });
+    wheel(10);
+    for (let i = 0; i < 3; i++) wheel(-10);
+    const scrolled = said.filter((line) => line.startsWith("wheel "));
+    expect(scrolled).toHaveLength(turns);
+  }
+});
+
+it("keeps the message's picture at its own size as it opens large", () => {
+  // 1376 device pixels would also be about right for 1198 at 1x.
+  const { view, shows, frame } = viewOf(1198, 670, 2);
+  view.resume(1376, 424, 2);
+  expect(shows()).toEqual(["688px", "212px"]);
+  frame(1376, 424);
+  expect(shows()).toEqual(["688px", "212px"]);
+  frame(2396, 1340);
+  expect(shows()).toEqual(["1198px", "670px"]);
 });

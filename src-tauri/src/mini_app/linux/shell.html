@@ -44,6 +44,12 @@
         "*",
       );
     };
+    // Called by the box when the app gets the keyboard. It goes on in the field
+    // it was in, if any.
+    globalThis.keys = () => {
+      frame.focus();
+      frame.contentWindow.focus();
+    };
     addEventListener("message", (event) => {
       if (event.source !== frame.contentWindow) return;
       const message = event.data;

@@ -1,8 +1,14 @@
-/** How much of `node` the reader sees, in the list it scrolls in. */
-export function sight(node: HTMLElement) {
-  let list: HTMLElement | null = node.parentElement;
+/** What `node` scrolls in, if anything. */
+export function listOf(node: HTMLElement) {
+  let list = node.parentElement;
   while (list && !/auto|scroll/.test(getComputedStyle(list).overflowY))
     list = list.parentElement;
+  return list;
+}
+
+/** How much of `node` the reader sees, in the list it scrolls in. */
+export function sight(node: HTMLElement) {
+  const list = listOf(node);
   const box = node.getBoundingClientRect();
   const frame = list?.getBoundingClientRect();
   const top = Math.max(0, frame?.top ?? 0);

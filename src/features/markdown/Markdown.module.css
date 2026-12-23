@@ -130,8 +130,6 @@
 /* A plugin's block that draws its own frame. */
 .document .frameless {
   margin: var(--space-4) 0;
-  overflow: clip;
-  border: 1px solid var(--border-standard);
   border-radius: var(--radius-row);
 }
 .document pre code {

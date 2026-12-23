@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wayland_protocols::wp::cursor_shape::v1::server::{
     wp_cursor_shape_device_v1::{self as shape, WpCursorShapeDeviceV1},
@@ -157,6 +157,25 @@ struct Pixels {
     h: i32,
     stride: usize,
 }
+impl Pixels {
+    /// Whether the page has drawn all of it. GTK shows a new size before the
+    /// page has, and what the page still owes is clear, which would be black.
+    /// A page itself is never clear: its background is solid.
+    fn painted(&self) -> bool {
+        (0..self.h as usize).all(|y| {
+            // `CreateBuffer` checked that the rows are inside the memory.
+            let row = unsafe {
+                let start = self.memory.at.add(self.offset + y * self.stride);
+                std::slice::from_raw_parts(start.cast::<u32>(), self.w as usize)
+            };
+            row.iter().all(|pixel| pixel >> 24 != 0)
+        })
+    }
+}
+
+/// So long Buzz keeps the picture from before while the page draws a new size.
+/// A page that is stuck shows as it is after that.
+const PAINTS_WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Surface {
@@ -204,6 +223,8 @@ struct Screen {
     returns: bool,
     /// The size of the picture that Buzz has.
     shown: (i32, i32),
+    /// Since when the window has a size that the page may not have drawn yet.
+    resized: Option<Instant>,
     pointers: Vec<WlPointer>,
     over: Option<WlSurface>,
     held: u32,
@@ -274,6 +295,7 @@ pub fn start(
         hidden: false,
         returns: false,
         shown: (0, 0),
+        resized: None,
         pointers: Vec::new(),
         over: None,
         held: 0,
@@ -300,7 +322,9 @@ pub fn start(
                 events: libc::POLLIN,
                 revents: 0,
             });
-            unsafe { libc::poll(wait.as_mut_ptr(), 2, -1) };
+            // A stuck page says nothing more, and is shown all the same.
+            let late = screen.wanted && !screen.hidden && screen.resized.is_some();
+            unsafe { libc::poll(wait.as_mut_ptr(), 2, if late { 50 } else { -1 }) };
             let _ = wake.read(&mut [0; 256]);
             while let Ok(order) = orders.try_recv() {
                 match order {
@@ -464,6 +488,7 @@ impl Screen {
         let shown = window == Some(surface.id()) || parent.is_some();
         if window == Some(surface.id()) && std::mem::take(&mut self.returns) {
             self.hidden = false;
+            self.resized = Some(Instant::now());
         }
         let Some(state) = self.surfaces.get_mut(&surface.id()) else {
             return;
@@ -483,6 +508,9 @@ impl Screen {
             }
         }
         let mut damage = std::mem::take(&mut state.damage);
+        if whole && window == Some(surface.id()) {
+            self.resized.get_or_insert_with(Instant::now);
+        }
         if whole {
             damage = Rect {
                 x: 0,
@@ -528,10 +556,15 @@ impl Screen {
         };
         let fits = fits(w, h, self.frames.size);
         let dirty = self.dirty.and(Rect { x: 0, y: 0, w, h });
+        let ready = fits && !self.hidden && !dirty.empty();
+        if self.wanted && ready && self.unpainted(&window) {
+            // The page's own drawing comes next, for which GTK has to go on.
+            return self.call_back(&window);
+        }
         let layers: Vec<WlSurface> = std::iter::once(window)
             .chain(self.above.iter().cloned())
             .collect();
-        if self.wanted && fits && !self.hidden && !dirty.empty() {
+        if self.wanted && ready {
             self.dirty = Rect::default();
             self.ahead = false;
             let whole = std::mem::replace(&mut self.shown, (w, h)) != (w, h);
@@ -549,6 +582,22 @@ impl Screen {
         for layer in &layers {
             self.call_back(layer);
         }
+    }
+
+    /// The window has a new size and the page hasn't drawn all of it.
+    fn unpainted(&mut self, window: &WlSurface) -> bool {
+        let Some(since) = self.resized else {
+            return false;
+        };
+        let painted = self
+            .surfaces
+            .get(&window.id())
+            .and_then(|state| state.buffer.as_ref()?.data::<Pixels>())
+            .is_none_or(Pixels::painted);
+        if painted || since.elapsed() >= PAINTS_WITHIN {
+            self.resized = None;
+        }
+        self.resized.is_some()
     }
 
     /// Returns what is different now. WebKit says all of it is, every time.
@@ -1350,12 +1399,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_with_a_side_that_buzz_refuses_does_not_fit() {
-        assert!(fits(SIDE, SIDE, ROOM));
-        // Within the memory all the same: 1000 x 640 at double scale.
-        assert!(2000 * 1280 * 4 <= ROOM);
-        assert!(!fits(2000, 1280, ROOM));
-        assert!(!fits(1280, 2000, ROOM));
-        assert!(!fits(SIDE, SIDE, ROOM - 1));
+    fn a_picture_that_buzz_refuses_does_not_fit() {
+        assert!(fits(SIDE, 2000, ROOM));
+        assert!(!fits(SIDE, 2001, ROOM));
+        // Within the memory all the same.
+        assert!(!fits(SIDE + 1, 10, ROOM));
+        assert!(!fits(10, SIDE + 1, ROOM));
+        assert!(!fits(SIDE, 2000, ROOM - 1));
+    }
+
+    #[test]
+    fn a_picture_with_a_part_the_page_has_not_drawn_is_told_from_a_black_page() {
+        let (w, h, stride) = (4, 3, 5);
+        let picture = |clear: Option<usize>| {
+            let fd = unsafe { libc::memfd_create(c"picture".as_ptr(), libc::MFD_CLOEXEC) };
+            let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+            for at in 0..stride * h {
+                // Black, and clear past the end of each row.
+                let solid = at % stride < w && Some(at) != clear;
+                let pixel = if solid { 0xff00_0000_u32 } else { 0 };
+                file.write_all(&pixel.to_ne_bytes()).unwrap();
+            }
+            Pixels {
+                memory: Arc::new(Mapped::new(&file, stride * h * 4, false).unwrap()),
+                offset: 0,
+                w: w as i32,
+                h: h as i32,
+                stride: stride * 4,
+            }
+        };
+        assert!(picture(None).painted());
+        // The last pixel of the first row, and the last of all.
+        assert!(!picture(Some(w - 1)).painted());
+        assert!(!picture(Some(stride * (h - 1) + w - 1)).painted());
     }
 }
