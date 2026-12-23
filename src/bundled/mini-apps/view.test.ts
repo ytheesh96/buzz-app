@@ -236,3 +236,14 @@ it("scrolls back at once after its end, but not while a list is moving", () => {
     expect(scrolled).toHaveLength(turns);
   }
 });
+
+it("keeps the message's picture at its own size as it opens large", () => {
+  // 1376 device pixels would also be about right for 1198 at 1x.
+  const { view, shows, frame } = viewOf(1198, 670, 2);
+  view.resume(1376, 424, 2);
+  expect(shows()).toEqual(["688px", "212px"]);
+  frame(1376, 424);
+  expect(shows()).toEqual(["688px", "212px"]);
+  frame(2396, 1340);
+  expect(shows()).toEqual(["1198px", "670px"]);
+});

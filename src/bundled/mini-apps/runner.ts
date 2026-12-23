@@ -86,6 +86,8 @@ export type RunnerState = Readonly<{
   /** One that ended by itself while it was open large, and why. The viewer stays
    * until the reader closes it, so no click meant for the app lands on Buzz. */
   over?: Readonly<{ app: Running; why: string }> | undefined;
+  /** The code that is shown over Buzz, and whose it is. */
+  source?: Readonly<{ code: string; from: string }> | undefined;
 }>;
 
 let state: RunnerState = { refusal: undefined, running: [], notes: [] };
@@ -140,6 +142,7 @@ function savePicture(own: Run) {
   if (!context || !globalThis.buzzFrameCopy?.(id, buffer, w, 0, 0, w, h))
     return false;
   context.putImageData(image, 0, 0);
+  own.still = canvas;
   keepPicture(nameOf(own), canvas);
   return true;
 }
@@ -197,7 +200,10 @@ type Run = {
   views: AppView[];
   front?: AppView | undefined;
   /** The size of the last picture, for a view that comes later. */
-  picture: { w: number; h: number };
+  picture: { w: number; h: number; scale?: number };
+  /** The message's last picture, while the app is shown elsewhere. It is there
+   * at once, which an image from `pictures` isn't. */
+  still?: HTMLCanvasElement;
   cancelled: boolean;
   /** Why its message took it away. */
   left?: string;
@@ -408,8 +414,13 @@ export async function run(
       comeBack(own);
       if (event.height) grow(own, event.height);
     } else {
-      if (event.kind === "frame") own.picture = { w: event.w, h: event.h };
       own.front?.hear(event);
+      if (event.kind === "frame")
+        own.picture = {
+          w: event.w,
+          h: event.h,
+          scale: own.front?.density() ?? 0,
+        };
       if (event.kind === "frame")
         for (const view of own.views) if (view !== own.front) view.copy(event);
     }
@@ -511,11 +522,15 @@ export function attach(key: number, make: MakeView) {
   const own = runs.get(key);
   if (!own?.send || own.id === undefined) return () => {};
   const { id, send, views } = own;
+  const resume = (view: AppView) => {
+    const { w, h, scale } = own.picture;
+    view.resume(w, h, scale);
+  };
   const lead = (view: AppView) => {
     // While what it says still counts.
     if (own.front !== view) own.front?.letGo();
     own.front = view;
-    view.resume(own.picture.w, own.picture.h);
+    resume(view);
   };
   const next = () => views.find((view) => view.seen());
   const tell = (line: string) => {
@@ -547,7 +562,7 @@ export function attach(key: number, make: MakeView) {
   views.push(view);
   if (!own.front || view.seen()) lead(view);
   // Not in charge yet, it shows the last picture. What it says is dropped.
-  else view.resume(own.picture.w, own.picture.h);
+  else resume(view);
   return () => {
     view.destroy();
     views.splice(views.indexOf(view), 1);
@@ -603,6 +618,7 @@ export function leaveAll() {
     delete own.left;
   }
   closeOver();
+  hideSource();
 }
 
 /** Tells the app of Buzz's look at `node`, where its message is, if it changed. */
@@ -640,6 +656,17 @@ export function openLarge(key: number, who: Who) {
   leaveMessage(own);
   change(own, { large: who });
 }
+/** The message's last picture of app `key`, which is shown elsewhere. */
+export const stillOf = (key: number) => runs.get(key)?.still;
+
+/** Shows an app's code over Buzz. In the message it would push the rest away
+ * and lie under the app's own buttons. */
+export const showSource = (code: string, from: string) =>
+  update({ ...state, source: { code, from } });
+export function hideSource() {
+  if (state.source) update({ ...state, source: undefined });
+}
+
 /** Closes the viewer of one that has ended. */
 export function closeOver() {
   if (state.over) update({ ...state, over: undefined });

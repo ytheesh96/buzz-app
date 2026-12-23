@@ -8,7 +8,7 @@ Runs small interactive pages that agents and teammates post in messages, such as
 2. The mini app runs in the message. It has no internet and can't reach Buzz, your files, clipboard, camera or microphone.
 3. Point at it, touch it or press Tab, and **Open large**, **Stop** and **…** appear on its lower edge.
 4. **Open large** shows the running app over Buzz. Close it with X, Escape or a click beside it, and it goes on in the message where it was. If it ends by itself meanwhile, the view stays and says why until you close it.
-5. **…** has **Open in separate window** and **View code**. **Put back** in that window, or **Bring back** in the message, returns the app.
+5. **…** has **Open in separate window** and **View code**. **Put back** in that window, or **Bring back** in the message, returns the app. In a message the code opens over Buzz, and the app goes on.
 6. **Stop**, or closing the separate window, ends it, even when it has stopped responding.
 
 Everything inside the frame in a message, and everything below the bar in the large view and in the window, comes from the app, even if it looks like Buzz. The buttons on the frame's lower edge and the bar are Buzz's. The bar says who the app is from.

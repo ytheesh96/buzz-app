@@ -93,7 +93,12 @@ html[data-keyboard-navigation] .place:focus-within::after {
 .poster[data-plain] {
   min-height: 0;
 }
-.still {
+.kept {
+  position: absolute;
+  inset: 0;
+}
+.still,
+.kept > canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -218,14 +223,16 @@ html[data-keyboard-navigation] .place:focus-within::after {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sheet {
+  background: var(--surface-panel);
+  color: var(--text-standard);
+}
 .over {
   display: grid;
   place-content: center;
   height: 100%;
   padding: var(--space-4);
   outline: none;
-  background: var(--surface-panel);
-  color: var(--text-standard);
   font-size: var(--text-body-sm);
   line-height: var(--text-body-sm--line-height);
   text-align: center;
@@ -234,13 +241,6 @@ html[data-keyboard-navigation] .place:focus-within::after {
 .source {
   position: relative;
   min-height: 0;
-}
-.block > .source {
-  margin-top: var(--space-2);
-  overflow: clip;
-  border: 1px solid var(--border-standard);
-  border-radius: inherit;
-  background: var(--surface-panel);
 }
 div.source > pre {
   box-sizing: border-box;
@@ -258,8 +258,8 @@ div.source > pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-aside div.source,
-aside div.source > pre {
+:is(aside, .stage) div.source,
+:is(aside, .stage) div.source > pre {
   height: 100%;
   max-height: none;
 }

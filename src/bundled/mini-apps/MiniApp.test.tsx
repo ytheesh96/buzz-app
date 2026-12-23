@@ -181,13 +181,23 @@ it("moves to a window that says who it's from, and back", async () => {
 
 it("keeps the code out of sight until it is asked for", async () => {
   await card();
+  const { Large } = await import("./Large");
+  render(<Large />);
   expect(screen.queryByText(CODE)).toBeNull();
   await runIt();
   expect(screen.queryByText(CODE)).toBeNull();
   await choose("View code");
-  expect(screen.getByText(CODE)).toBeVisible();
-  await userEvent.click(button("Hide code"));
+  // Over Buzz, so none of the app's buttons can lie on it.
+  const viewer = screen.getByRole("dialog", { name: "Code of Dilution" });
+  expect(viewer).toHaveTextContent(CODE);
+  expect(
+    within(viewer).getByRole("button", { name: "Copy code" }),
+  ).toBeVisible();
+  expect(within(viewer).queryByRole("button", { name: "Stop" })).toBeNull();
+  await userEvent.keyboard("{Escape}");
   expect(screen.queryByText(CODE)).toBeNull();
+  expect(button("Stop")).toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
 });
 
 it("opens over Buzz and comes back as it was, by Escape from the app too", async () => {
@@ -475,6 +485,7 @@ async function views() {
         copy: () => own.copied++,
         hear: () => send(name),
         letGo() {},
+        density: () => 1,
         destroy() {},
       } as never;
     });
@@ -587,10 +598,13 @@ it("says so in a line where nothing can seal it, or it is too large", async () =
   ] as const) {
     vi.resetModules();
     const view = await card(code, refusal);
+    const { Large } = await import("./Large");
+    const over = render(<Large />);
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
     expect(screen.queryByText(code)).toBeNull();
     await choose("View code");
     expect(screen.getByText(code)).toBeVisible();
+    over.unmount();
     view.unmount();
   }
 });

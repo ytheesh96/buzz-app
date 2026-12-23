@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -38,12 +39,13 @@ import {
   openWindow,
   painted,
   run,
+  showSource,
   snapshot,
+  stillOf,
   stopRunning,
   subscribe,
   TOO_LATE,
 } from "./runner";
-import { Source } from "./Source";
 
 const REFUSED = {
   system: "Mini apps don’t run on this computer yet.",
@@ -70,7 +72,6 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const home = messageId ?? own;
   const mine = (it: { home: string; code: string }) =>
     it.home === home && it.code === code;
-  const [open, setOpen] = useState(false);
   /** Hover doesn't bring the buttons up for a finger. */
   const [touched, setTouched] = useState(false);
   const look = useLook();
@@ -130,10 +131,13 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
       changeLook(key, block.current, look);
   }, [key, active?.started, look]);
   const title = <bdi className={styles.title}>{pageTitle(code)}</bdi>;
-  const hide = () => setOpen(false);
-  const source = open && <Source code={code} onHide={hide} />;
+  const who = () =>
+    (messageId && author(relay, messageId)) || {
+      from: "a page in Buzz",
+      picture: null,
+    };
   const more = (onWindow?: () => void) => (
-    <More code={open} onCode={() => setOpen(!open)} onWindow={onWindow} />
+    <More onCode={() => showSource(code, who().from)} onWindow={onWindow} />
   );
   const why = large
     ? "This one is too large to run."
@@ -148,7 +152,6 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
           </div>
           {more()}
         </div>
-        {source}
       </div>
     );
 
@@ -163,11 +166,6 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     };
     void run(home, code, block.current, look, follow, alone);
   };
-  const who = () =>
-    (messageId && author(relay, messageId)) || {
-      from: "a page in Buzz",
-      picture: null,
-    };
   const ready = active?.ready;
   const starting = active ? !ready : expected && !late;
   const canRun = !active && !starting && (refusal === null || late);
@@ -181,6 +179,10 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     ((ours || unsure) && !quoted ? HEIGHT.first : undefined);
   const gone = active?.away || active?.large;
   const here = ready && !gone;
+  const still =
+    active && (active.large || active.returning)
+      ? stillOf(active.key)
+      : undefined;
   /** What Buzz says in its place, under the title. */
   const words = active?.away
     ? "Open in a separate window"
@@ -216,7 +218,9 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
             />
           </div>
         )}
-        {here ? (
+        {still ? (
+          <Still key="still" picture={still} />
+        ) : here ? (
           active.returning &&
           picture && <img className={styles.still} src={picture} alt="" />
         ) : (
@@ -290,7 +294,13 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
           </div>
         </div>
       )}
-      {source}
     </div>
   );
+}
+
+/** The message's last picture, until the app is drawn there again. */
+function Still({ picture }: { picture: HTMLCanvasElement }) {
+  const place = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => place.current?.replaceChildren(picture), [picture]);
+  return <div ref={place} className={styles.kept} aria-hidden="true" />;
 }

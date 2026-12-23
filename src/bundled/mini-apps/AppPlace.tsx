@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { AppView } from "./view";
 import styles from "./MiniApp.module.css";
 
@@ -21,7 +21,8 @@ export function AppPlace({
   const place = useRef<HTMLDivElement>(null);
   const latest = useRef(painted);
   latest.current = painted;
-  useEffect(() => {
+  // Before the browser paints, so no frame is without a picture.
+  useLayoutEffect(() => {
     const node = place.current;
     if (!node) return;
     let keys: HTMLElement | undefined;

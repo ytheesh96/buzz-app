@@ -46,6 +46,8 @@ export class AppView {
   /** What the app was last told to be, and what before that. */
   private size = { w: 0, h: 0, scale: 0 };
   private before = this.size;
+  /** And how the view before this one showed the picture. */
+  private first = this.size;
   /** Device pixels per CSS pixel of the picture on the canvas. */
   private drawn = 0;
   /** A picture came at just the size this view gave, so `drawn` is no guess. */
@@ -106,6 +108,7 @@ export class AppView {
     clearInterval(this.watch);
     this.sized.disconnect();
     this.canvas.remove();
+    this.place.style.backgroundColor = "";
     this.keys.remove();
   }
 
@@ -198,22 +201,28 @@ export class AppView {
 
   /** From now on the app is shown here: first the picture as another view of it
    * left it, then new ones. */
-  resume(w: number, h: number) {
+  resume(w: number, h: number, scale = 0) {
     this.shown = this.seen();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
     this.sure = false;
     this.before = this.size = { w: 0, h: 0, scale: 0 };
+    this.first = scale ? { w: w / scale, h: h / scale, scale } : this.size;
     this.resize();
     this.go();
     // Only now does this view know how large the picture should look.
     if (w && h) this.paint(w, h, 0, 0, w, h);
   }
 
+  /** Device pixels per CSS pixel of the picture it shows, or 0. */
+  density() {
+    return this.drawn;
+  }
+
   /** Device pixels per CSS pixel of a picture. It may be from before the last
    * size, or drawn for another view of the app. */
   private scaleOf(w: number, h: number) {
-    for (const size of [this.size, this.before])
+    for (const size of [this.size, this.before, this.first])
       if (size.w * size.scale === w && size.h * size.scale === h)
         return size.scale;
     const { w: across } = this.size;
@@ -247,6 +256,11 @@ export class AppView {
     const { buffer } = this.image.data;
     if (!globalThis.buzzFrameCopy?.(this.id, buffer, w, x, y, dw, dh)) return;
     this.context?.putImageData(this.image, x, y);
+    // Until the app has drawn itself larger, its own color is around it.
+    if (dw === w && dh === h) {
+      const [r, g, b] = this.image.data.subarray(4 * w * (h - 1));
+      this.place.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+    }
     this.painted(Number.parseFloat(canvas.style.height));
   }
 

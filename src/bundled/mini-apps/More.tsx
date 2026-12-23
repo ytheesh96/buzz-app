@@ -13,12 +13,12 @@ import {
 
 /** What few readers need of an app, behind one quiet button. */
 export function More({
-  code,
+  code = false,
   onCode,
   onWindow,
 }: {
   /** Its code is shown. */
-  code: boolean;
+  code?: boolean;
   onCode(): void;
   /** Absent when it can't move to a window now. */
   onWindow?: (() => void) | undefined;
