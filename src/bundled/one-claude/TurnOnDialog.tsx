@@ -3,6 +3,7 @@
 import {
   type ReactNode,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -27,7 +28,7 @@ import {
   saved,
   useClaude,
 } from "./claude-state";
-import { signInLabel } from "./claude-status";
+import { sentence, signInLabel } from "./claude-status";
 import type { TurnOnSnapshot, TurnOnWindow } from "./turn-on";
 import { UpdateMachineRows } from "./UpdateMachine";
 
@@ -100,6 +101,11 @@ export function TurnOnDialog({
   useEffect(() => {
     if (now.step !== "key") setKey("");
   }, [now.step]);
+  const keyField = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (now.step === "key") keyField.current?.querySelector("input")?.focus();
+  }, [now.step]);
+  const error = now.error && sentence(now.error);
   const { machineId } = flow;
   const other = machineId ? saved(machineId) : undefined;
   const here = !machineId;
@@ -212,7 +218,7 @@ export function TurnOnDialog({
         here && !now.program.ready
           ? "Couldn't start the background program"
           : "Couldn't turn on Claude",
-        now.error ?? "Try again.",
+        error ?? "Try again.",
         undefined,
         <>
           <Button onClick={onClose}>Close</Button>
@@ -224,7 +230,7 @@ export function TurnOnDialog({
     case "download-failed":
       return frame(
         "Couldn't download Claude",
-        now.error ?? "Check your internet connection, then try again.",
+        error ?? "Check your internet connection, then try again.",
         <SettingsGroup>
           {here && (
             <PreferenceRow title="Background program" trailing={<Ready />} />
@@ -321,9 +327,9 @@ export function TurnOnDialog({
                 </Button>
               }
               feedback={
-                now.error && (
+                error && (
                   <p role="status" className="m-0 text-body-sm text-subtle">
-                    {now.error}
+                    {error}
                   </p>
                 )
               }
@@ -342,7 +348,7 @@ export function TurnOnDialog({
     case "sign-in-failed":
       return frame(
         "Sign-in didn't finish",
-        now.error ??
+        error ??
           "The page was closed, or the code ran out. Everything else is ready.",
         <SettingsGroup>
           <PreferenceRow
@@ -367,23 +373,25 @@ export function TurnOnDialog({
       return frame(
         "Use an API key",
         "Create one in the Claude Console, then paste it here.",
-        <ApiKeyForm
-          label="Anthropic API key"
-          description={`Kept on ${place}. Only Claude gets it.`}
-          value={key}
-          onValueChange={setKey}
-          saving={now.busy}
-          onSave={() => {
-            if (key.trim() && !now.busy) void flow.saveKey(key);
-          }}
-          feedback={
-            now.error && (
-              <p role="alert" className="buzz-field-error m-0">
-                {now.error}
-              </p>
-            )
-          }
-        />,
+        <div ref={keyField}>
+          <ApiKeyForm
+            label="Anthropic API key"
+            description={`Kept on ${place}. Only Claude gets it.`}
+            value={key}
+            onValueChange={setKey}
+            saving={now.busy}
+            onSave={() => {
+              if (key.trim() && !now.busy) void flow.saveKey(key);
+            }}
+            feedback={
+              error && (
+                <p role="alert" className="buzz-field-error m-0">
+                  {error}
+                </p>
+              )
+            }
+          />
+        </div>,
         <Button disabled={now.busy} onClick={flow.back}>
           Back
         </Button>,

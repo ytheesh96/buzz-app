@@ -13,6 +13,8 @@ export type ClaudeAgent = Readonly<{
   pubkey: string;
   name: string;
   running: boolean;
+  /** Turning Claude on couldn't start it; doing that again tries again. */
+  startFailed?: boolean;
 }>;
 
 export type ClaudeInstall = Readonly<{
@@ -138,13 +140,14 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
     on: value.on,
     agents: (Array.isArray(value.agents) ? value.agents : []).flatMap(
       (agent) => {
-        const { pubkey, name, running } = record(agent);
+        const { pubkey, name, running, startFailed } = record(agent);
         return typeof pubkey === "string" && /^[0-9a-f]{64}$/.test(pubkey)
           ? [
               {
                 pubkey,
                 name: words(name) ?? pubkey.slice(0, 8),
                 running: running === true,
+                ...(startFailed === true ? { startFailed } : {}),
               },
             ]
           : [];
@@ -160,6 +163,10 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
     attempt: parseAttempt(value.attempt),
   };
 }
+
+/** What a machine says went wrong, closed as the sentence it is shown as. */
+export const sentence = (text: string) =>
+  /[.!?…)]$/.test(text) ? text : `${text}.`;
 
 /** How Claude is signed in, in words. */
 export function signInLabel({

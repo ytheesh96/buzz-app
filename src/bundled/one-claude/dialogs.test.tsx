@@ -153,6 +153,7 @@ it("signs another machine in there or with a key, with nothing dead to press", a
 
   await user.click(screen.getByRole("button", { name: /API key/ }));
   const field = screen.getByLabelText("Anthropic API key");
+  expect(field).toHaveFocus();
   await user.type(field, KEY);
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("API key")).toBeVisible();
@@ -207,4 +208,33 @@ it("shows how each machine is signed in, and what an old one needs", async () =>
   expect(
     screen.getByText("Update this machine to set up Claude there."),
   ).toBeVisible();
+});
+
+it("names an agent that didn't start, and tries it again", async () => {
+  let failed = true;
+  const pc = computer({
+    answer: (method) => {
+      if (method === "claude.set") failed = false;
+      return fresh({
+        on: true,
+        signIn: signedIn(),
+        agents: [
+          agent("a", "Scout"),
+          {
+            ...agent("b", "Mailroom", !failed),
+            ...(failed ? { startFailed: true } : {}),
+          },
+        ],
+      });
+    },
+  });
+  render(
+    <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
+  );
+  expect(await screen.findByText("Mailroom didn't start")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() =>
+    expect(screen.queryByText("Mailroom didn't start")).toBeNull(),
+  );
+  expect(pc.methods()).toEqual(["claude.set"]);
 });

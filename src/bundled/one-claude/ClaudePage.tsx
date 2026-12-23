@@ -137,6 +137,7 @@ function ThisComputer({
           }
         />
       )}
+      {on && <NotStarted here={here} state={state} />}
       {on &&
         status &&
         !turning &&
@@ -174,6 +175,38 @@ function ThisComputer({
           />
         ))}
     </>
+  );
+}
+
+/** Agents that turning Claude on left behind, with another try. */
+function NotStarted({ here, state }: { here: ClaudeHere; state: ClaudeState }) {
+  const [busy, setBusy] = useState(false);
+  const { machine, status } = here;
+  const failed = status?.agents.filter((agent) => agent.startFailed) ?? [];
+  if (!machine || !failed.length) return null;
+  const again = async () => {
+    setBusy(true);
+    // What still doesn't start stays named here.
+    await state.calls
+      .call(machine, "claude.set", { enabled: true }, 60_000)
+      .catch(() => undefined);
+    await state.read(machine.id);
+    setBusy(false);
+  };
+  return (
+    <PreferenceRow
+      title={`${names(failed.map(({ name }) => name))} didn't start`}
+      subtitle={
+        failed.length === 1
+          ? "It can't answer until it starts."
+          : "They can't answer until they start."
+      }
+      trailing={
+        <Button size="sm" loading={busy} onClick={() => void again()}>
+          Try again
+        </Button>
+      }
+    />
   );
 }
 
