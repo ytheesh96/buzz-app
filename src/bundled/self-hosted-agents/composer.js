@@ -221,8 +221,9 @@ export function createComposer({ client, ctx }) {
       clearTimeout(timer);
       timer = undefined;
       if (!asked.size || !listeners.size || !pageVisible()) return;
-      const busy = [...known.values()].some(
-        (s) => s === "active" || s === "compacting",
+      // Only chats still read: one left while its agent worked stays "active".
+      const busy = [...asked.keys()].some((key) =>
+        ["active", "compacting"].includes(known.get(key)),
       );
       // buzz-host has no push for session state, so it is still asked, but
       // a machine that pushes the rest is asked less about a quiet chat.

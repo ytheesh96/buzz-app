@@ -195,6 +195,28 @@ test("composer: a chat nobody reads any more is forgotten", async (t) => {
   stop();
 });
 
+test("composer: a chat left while its agent worked doesn't make a quiet one asked about more often", async (t) => {
+  const { wait } = setup(t);
+  let reads = 0;
+  const client = {
+    call: async (_method, { channelId }) => {
+      reads++;
+      return { state: channelId === "left" ? "active" : "idle" };
+    },
+  };
+  const { hostedSessions } = createComposer({ client, ctx: { agents: {} } });
+  const read = (channelId) =>
+    hostedSessions.state({ pubkey: "p" }, { channelId });
+  const stop = hostedSessions.subscribe(() => read("open"));
+  read("left");
+  read("open");
+  await wait(120_000);
+  reads = 0;
+  await wait(60_000);
+  assert.ok(Math.abs(reads - 12) <= 1, `${reads} reads`);
+  stop();
+});
+
 test("attention: a read with nothing new redraws nothing until the minute turns", async (t) => {
   const { hide, show, wait, settle } = setup(t);
   let record = { attention: {} };
