@@ -88,3 +88,23 @@ it("rests until both the app and the page say it is seen", () => {
   hide("visible");
   expect(playing.has(avatar)).toBe(true);
 });
+
+it("leaves alone what was paused or given another source meanwhile", () => {
+  const paused = video(true);
+  const emptied = video(true);
+  const again = video(true);
+  tell(true);
+  paused.pause();
+  emptied.dispatchEvent(new Event("emptied"));
+  // Paused by its owner, then started again: that is what it should do.
+  again.pause();
+  void again.play();
+  expect(playing.size).toBe(0);
+  tell(false);
+  expect(playing).toEqual(new Set([again]));
+  // From then on its own again.
+  again.pause();
+  tell(true);
+  tell(false);
+  expect(playing.size).toBe(0);
+});

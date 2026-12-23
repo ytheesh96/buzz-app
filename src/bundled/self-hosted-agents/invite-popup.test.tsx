@@ -58,6 +58,7 @@ function setup(names: Record<string, string> = {}) {
   const unread = new Map<string, number>();
   const rows = new Map<string, unknown[]>();
   const list = vi.fn(() => ({ status: "loading", channels }));
+  const ensure = vi.fn();
   const session = {
     subscribeIncoming: (listener: typeof receive) => {
       receive = listener;
@@ -71,6 +72,7 @@ function setup(names: Record<string, string> = {}) {
     },
     channels: {
       list,
+      ensure,
       window: (id: string) => ({ status: "ready", rows: rows.get(id) ?? [] }),
       subscribeList: (
         listener: () => void,
@@ -133,6 +135,7 @@ function setup(names: Record<string, string> = {}) {
     tryMachine,
     channels,
     list,
+    ensure,
     unread,
     rows,
     /** The list itself changed: a chat was added, or it became ready. */
@@ -497,6 +500,32 @@ it("looks through the chat list a few times a minute, not on every message", asy
     list.mockClear();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(list).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("finds an invite missed while offline in a chat it already looked through, without asking for it", async () => {
+  vi.useFakeTimers();
+  try {
+    const { InviteOverlay, listChanged, message, content, rows, ensure } =
+      setup();
+    render(<InviteOverlay />);
+    listChanged();
+    expect(ensure).toHaveBeenCalledTimes(3);
+    // Back online, Buzz brings the chat up to date by itself.
+    rows.set(ALICE, [
+      {
+        id: "missed",
+        authorId: ALICE,
+        content: content("alice.example.org"),
+        createdAt: Math.floor(Date.now() / 1000) - 60,
+      },
+    ]);
+    message();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("alice.example.org")).toBeInTheDocument();
+    expect(ensure).toHaveBeenCalledTimes(3);
   } finally {
     vi.useRealTimers();
   }

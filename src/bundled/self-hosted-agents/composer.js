@@ -240,6 +240,9 @@ export function createComposer({ client, ctx }) {
           [...asked].map(async ([key, a]) => {
             if (now - a.at > SESSION_UNREAD_MS) {
               asked.delete(key);
+              // After the computer slept, every chat looks unread for long:
+              // an open composer reads again when told, and is asked about.
+              notify = true;
               return;
             }
             if (now - a.at >= SESSION_REREAD_MS) notify = true;

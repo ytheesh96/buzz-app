@@ -676,8 +676,8 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
 
       const scannedDms = new Set();
       const scanDmWindow = (channelId) => {
-        if (disposed || scannedDms.has(channelId) || !session.channels?.window)
-          return;
+        if (disposed || !session.channels?.window) return;
+        const scanned = scannedDms.has(channelId);
         scannedDms.add(channelId);
         const nowSecs = Math.floor(Date.now() / 1000);
         const inspect = () => {
@@ -719,6 +719,12 @@ export function createInviteFeature({ React, client, relay, uiKit, Btn }) {
           }
           return true;
         };
+        // Looked through before: only look at what Buzz holds. It brings the
+        // chats it holds up to date after a reconnect, so this asks nothing.
+        if (scanned) {
+          inspect();
+          return;
+        }
         session.channels.ensure?.(channelId);
         if (inspect()) return;
         let stopWin;
