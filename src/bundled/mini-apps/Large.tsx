@@ -1,15 +1,24 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ReviewViewer } from "../../features/messages/ReviewViewer";
 import { CodeIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { AppPlace, type MakeView } from "./AppPlace";
 import { pageTitle } from "./document";
+import { useLook } from "./look";
 import styles from "./MiniApp.module.css";
 import { More } from "./More";
 import { STUCK } from "./native";
 import {
   attach,
+  changeLook,
   closeLarge,
+  closeOver,
   openWindow,
   type Running,
   snapshot,
@@ -19,26 +28,43 @@ import {
 import { Source } from "./Source";
 
 /** The app that is open large, over all of Buzz. It isn't drawn by its message:
- * the list may drop that row meanwhile. */
+ * the list may drop that row meanwhile. When it ends by itself, the viewer stays
+ * and says why. */
 export function Large() {
-  const { running } = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const app = running.find(({ large }) => large);
-  return app ? <Viewer key={app.key} app={app} /> : null;
+  const { running, over } = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const app = running.find(({ large }) => large) ?? over?.app;
+  return app ? (
+    <Viewer
+      key={app.key}
+      app={app}
+      why={app === over?.app ? over.why : undefined}
+    />
+  ) : null;
 }
 
 /** Buzz's shared viewer around it, so the header and the edge are Buzz's. */
-function Viewer({ app }: { app: Running }) {
+function Viewer({ app, why }: { app: Running; why: string | undefined }) {
   const { key, code, large, stuck } = app;
   const [open, setOpen] = useState(false);
   const place = useCallback((make: MakeView) => attach(key, make), [key]);
+  const look = useLook();
+  // Its message does this too, but may have left the list. The stage is always
+  // dark, so Buzz's look is read from the page.
+  useEffect(() => changeLook(key, document.body, look), [key, look]);
+  const words = useRef<HTMLDivElement>(null);
+  // Not on a button: the reader may still be pressing keys meant for the app.
+  useEffect(() => {
+    if (why) words.current?.focus({ preventScroll: true });
+  }, [why]);
+  const from = `Mini app from ${large?.from}`;
   return (
     <ReviewViewer
       title={pageTitle(code)}
-      onClose={() => closeLarge(key)}
+      onClose={() => (why ? closeOver() : closeLarge(key))}
       actions={
         <>
-          <span className={styles.from}>
-            {stuck ? (
+          <span className={styles.from} title={from}>
+            {stuck && !why ? (
               <span role="status">{STUCK}</span>
             ) : (
               <>
@@ -46,22 +72,39 @@ function Viewer({ app }: { app: Running }) {
               </>
             )}
           </span>
-          <Button size="sm" onClick={() => stopRunning(key)}>
-            Stop
-          </Button>
+          {!why && (
+            <Button size="sm" onClick={() => stopRunning(key)}>
+              Stop
+            </Button>
+          )}
           <More
             code={open}
             onCode={() => setOpen(!open)}
-            onWindow={() => {
-              closeLarge(key);
-              if (large) void openWindow(key, large);
-            }}
+            onWindow={
+              why
+                ? undefined
+                : () => {
+                    closeLarge(key);
+                    if (large) void openWindow(key, large);
+                  }
+            }
           />
         </>
       }
       stage={
         <div className={styles.stage}>
-          <AppPlace attach={place} viewer />
+          {why ? (
+            <div
+              ref={words}
+              className={styles.over}
+              role="status"
+              tabIndex={-1}
+            >
+              {why}
+            </div>
+          ) : (
+            <AppPlace attach={place} viewer />
+          )}
         </div>
       }
       aside={

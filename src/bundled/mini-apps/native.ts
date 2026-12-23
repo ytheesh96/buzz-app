@@ -90,4 +90,9 @@ export const ENDED = {
   memory: "It used too much memory, so Buzz stopped it.",
   crashed: "It stopped unexpectedly.",
 } as const;
+/** Why it ended with its message, for a reader who has it open large. */
+export const LEFT = {
+  changed: "Its message was deleted or edited, so it ended.",
+  gone: "Its message is no longer here, so it ended.",
+} as const;
 export const STUCK = "Not responding";

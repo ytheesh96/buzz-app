@@ -7,7 +7,7 @@ Runs small interactive pages that agents and teammates post in messages, such as
 1. A code block marked `mini-app` is a mini app. When one of your own agents posted it, it starts by itself a moment after any of it comes into view. Anyone else's appears as a cover with the page's title and a **Run** button, and nothing runs until you choose it.
 2. The mini app runs in the message. It has no internet and can't reach Buzz, your files, clipboard, camera or microphone.
 3. Point at it, touch it or press Tab, and **Open large**, **Stop** and **…** appear on its lower edge.
-4. **Open large** shows the running app over Buzz. Close it with X, Escape or a click beside it, and it goes on in the message where it was.
+4. **Open large** shows the running app over Buzz. Close it with X, Escape or a click beside it, and it goes on in the message where it was. If it ends by itself meanwhile, the view stays and says why until you close it.
 5. **…** has **Open in separate window** and **View code**. **Put back** in that window, or **Bring back** in the message, returns the app.
 6. **Stop**, or closing the separate window, ends it, even when it has stopped responding.
 

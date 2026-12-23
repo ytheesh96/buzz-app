@@ -197,11 +197,6 @@ it("opens over Buzz and comes back as it was, by Escape from the app too", async
   const { Large } = await import("./Large");
   render(<Large />);
   const { snapshot } = await import("./runner");
-  const said = () =>
-    vi
-      .mocked(invoke)
-      .mock.calls.filter(([name]) => name === "mini_app_order")
-      .flatMap(([, args]) => (args as { lines: string[] }).lines);
   for (const close of [
     () => userEvent.keyboard("{Escape}"),
     () => userEvent.click(button("Close fullscreen viewer")),
@@ -222,8 +217,8 @@ it("opens over Buzz and comes back as it was, by Escape from the app too", async
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(button("Open large")).toBeInTheDocument();
   }
-  expect(said()).toContain("key 30 1 0");
-  expect(said().filter((line) => line.startsWith("key 1 "))).toEqual([]);
+  expect(told()).toContain("key 30 1 0");
+  expect(told().filter((line) => line.startsWith("key 1 "))).toEqual([]);
   expect(runs()).toHaveLength(1);
   expect(invoke).not.toHaveBeenCalledWith("mini_app_stop", expect.anything());
   // Stop there ends it, and the message says so.
@@ -233,6 +228,104 @@ it("opens over Buzz and comes back as it was, by Escape from the app too", async
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent("Stopped");
   expect(button("Run")).toBeVisible();
+});
+
+/** Everything the app was told. */
+const told = () =>
+  vi
+    .mocked(invoke)
+    .mock.calls.filter(([name]) => name === "mini_app_order")
+    .map(([, args]) => args as { id: number; lines: string[] })
+    .flatMap(({ id, lines }) => (id === next ? lines : []));
+const wait = (ms: number) =>
+  act(async () => {
+    await new Promise((done) => setTimeout(done, ms));
+  });
+/** Opens a running app of message "m" large, with the keyboard in it. */
+async function openLarge() {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  await card(CODE, null, "m");
+  await runIt();
+  const { Large } = await import("./Large");
+  render(<Large />);
+  await userEvent.click(button("Open large"));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("textbox", { hidden: true })).toHaveFocus(),
+  );
+  return screen.getByRole("dialog");
+}
+
+it("lets go of the keyboard on Escape, and is never hidden on the way", async () => {
+  // All of it is in view, wherever it is.
+  const place = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 640, 300));
+  onTestFinished(() => place.mockRestore());
+  await openLarge();
+  await userEvent.keyboard("{w>}{Escape}");
+  await wait(600);
+  expect(told().filter((line) => /^(key|blur)/.test(line))).toEqual([
+    "key 17 1 0",
+    "key 17 0 0",
+    "blur",
+  ]);
+  expect(told()).not.toContain("hide");
+});
+
+it.each([
+  ["memory", "too much memory"],
+  ["deleted", "deleted or edited"],
+])("stays open and says why when it ends by itself: %s", async (how, why) => {
+  const viewer = await openLarge();
+  if (how === "memory") say?.({ kind: "ended", why: "memory" });
+  else {
+    events = [{ id: "d", kind: 5, pubkey: "p", tags: [["e", "m"]] }];
+    act(changed);
+  }
+  expect(viewer).toBeInTheDocument();
+  const words = within(viewer).getByText(why, { exact: false });
+  // What the reader still types is for no button.
+  expect(words).toHaveFocus();
+  expect(viewer).toHaveTextContent("Mini app from Scout");
+  expect(within(viewer).queryByRole("button", { name: "Stop" })).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(button("Run")).toBeVisible();
+});
+
+it("keeps its message's height when it goes from large to a window", async () => {
+  await openLarge();
+  say?.({ kind: "height", height: 900 });
+  await userEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "More" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Open in separate window" }),
+  );
+  say?.({ kind: "away" });
+  await wait(900);
+  const { snapshot } = await import("./runner");
+  expect(snapshot().running[0]).toMatchObject({ away: true, height: 300 });
+});
+
+it("follows Buzz's look while it is large and its message has left the list", async () => {
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  const list = await card(CODE, null, "m");
+  await runIt();
+  const { Large } = await import("./Large");
+  render(<Large />);
+  await userEvent.click(button("Open large"));
+  list.unmount();
+  onTestFinished(() => {
+    delete document.documentElement.dataset.colorMode;
+  });
+  document.documentElement.dataset.colorMode = "dark";
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith(
+      "mini_app_look",
+      expect.objectContaining({ dark: true }),
+    ),
+  );
 });
 
 it("keeps a page's own height within bounds", async () => {
@@ -363,7 +456,9 @@ async function views() {
   const key = snapshot().running[0]?.key ?? 0;
   const said: string[] = [];
   vi.mocked(invoke).mockImplementation(async (_, args) => {
-    said.push(...((args as { lines?: string[] }).lines ?? []));
+    const { id, lines = [] } = args as { id?: number; lines?: string[] };
+    // An app of the test before may still be going out of sight.
+    if (id === next) said.push(...lines);
   });
   const view = (name: string, seen: boolean) => {
     const own = {
@@ -379,6 +474,7 @@ async function views() {
         resume: () => send(own.seen ? "show" : "hide"),
         copy: () => own.copied++,
         hear: () => send(name),
+        letGo() {},
         destroy() {},
       } as never;
     });

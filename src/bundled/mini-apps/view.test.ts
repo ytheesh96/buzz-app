@@ -195,3 +195,44 @@ it("never asks for a larger picture than there is memory for", () => {
   view.resume(0, 0);
   expect(said).toContain("size 1600 1000 2");
 });
+
+it("lets go of keys and buttons when it is taken away while they are held", () => {
+  const { view, said } = viewOf(640, 300, 1);
+  document.body.append(view.keys);
+  view.keys.focus();
+  view.keys.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW" }));
+  view.canvas.setPointerCapture = () => {};
+  view.canvas.dispatchEvent(new MouseEvent("pointerdown", { button: 0 }));
+  // As React does it: out of the page first.
+  view.keys.remove();
+  const from = said.length;
+  view.destroy();
+  expect(said.slice(from)).toEqual([
+    "key 17 0 0",
+    "blur",
+    "button 272 0",
+    "out",
+  ]);
+});
+
+it("scrolls back at once after its end, but not while a list is moving", () => {
+  for (const [overflow, turns] of [
+    ["visible", 3],
+    ["auto", 0],
+  ] as const) {
+    const { view, said } = viewOf(1500, 900, 1);
+    const list = document.createElement("div");
+    list.style.overflowY = overflow;
+    list.append(view.canvas.parentElement as HTMLElement);
+    const wheel = (deltaY: number) => {
+      vi.advanceTimersByTime(16);
+      view.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+    };
+    // Only up from here.
+    view.hear({ kind: "reach", sides: 1 });
+    wheel(10);
+    for (let i = 0; i < 3; i++) wheel(-10);
+    const scrolled = said.filter((line) => line.startsWith("wheel "));
+    expect(scrolled).toHaveLength(turns);
+  }
+});

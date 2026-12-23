@@ -1,6 +1,6 @@
 import { EDITING, KEYS, typedByBox } from "./keys";
 import { copyOut, type AppEvent } from "./native";
-import { sight } from "./sight";
+import { listOf, sight } from "./sight";
 import { noteClipboardWrite } from "../../shared/clipboard";
 
 /** `wp_cursor_shape_device_v1`, in its order from 1. */
@@ -39,6 +39,7 @@ export class AppView {
   readonly keys = document.createElement("textarea");
   private readonly context = this.canvas.getContext("2d", { alpha: false });
   private readonly down = new Set<number>();
+  private readonly pressed = new Set<number>();
   private readonly gone = new AbortController();
   private readonly sized = new ResizeObserver(() => this.resize());
   private image: ImageData | undefined;
@@ -64,6 +65,8 @@ export class AppView {
   private still = 0;
   private readonly watch: number;
   private shown = true;
+  /** The app was told that it has the keyboard. */
+  private held = false;
 
   constructor(
     private readonly id: number,
@@ -96,6 +99,7 @@ export class AppView {
 
   destroy() {
     if (document.activeElement === this.keys) this.keys.blur();
+    this.letGo();
     this.gone.abort();
     clearTimeout(this.later);
     clearTimeout(this.still);
@@ -289,8 +293,12 @@ export class AppView {
 
   private pointer() {
     const { canvas } = this;
-    const button = (event: PointerEvent, down: 0 | 1) =>
-      this.send(`button ${BUTTONS[event.button] ?? 0} ${down}`);
+    const button = (event: PointerEvent, down: 0 | 1) => {
+      const number = BUTTONS[event.button] ?? 0;
+      if (down) this.pressed.add(number);
+      else this.pressed.delete(number);
+      this.send(`button ${number} ${down}`);
+    };
     this.on<PointerEvent>(canvas, "pointermove", (event) =>
       this.send(this.at(event)),
     );
@@ -303,7 +311,10 @@ export class AppView {
       button(event, 1);
     });
     this.on<PointerEvent>(canvas, "pointerup", (event) => button(event, 0));
-    this.on(canvas, "pointercancel", () => this.send("out"));
+    this.on(canvas, "pointercancel", () => {
+      this.pressed.clear();
+      this.send("out");
+    });
     // Buzz's own menus and selection are for the message around it.
     for (const kind of ["mousedown", "contextmenu"])
       this.on(canvas, kind, (event) => {
@@ -315,12 +326,15 @@ export class AppView {
       "wheel",
       (event) => {
         // The app gets the wheel if what is under the pointer can go that way,
-        // unless the list is already on the move.
+        // unless the list is already on the move. Large or in a window it is in none.
         const { deltaX: x, deltaY: y } = event;
         const side =
           Math.abs(y) >= Math.abs(x) ? (y < 0 ? 1 : 2) : x < 0 ? 4 : 8;
         const now = performance.now();
-        if (now - listMoved < 250 || !(this.sides & side)) {
+        if (
+          !(this.sides & side) ||
+          (now - listMoved < 250 && listOf(this.place))
+        ) {
           listMoved = now;
           return;
         }
@@ -350,16 +364,13 @@ export class AppView {
   private keyboard() {
     const { keys } = this;
     this.on(keys, "focus", () => {
+      this.held = true;
       // By Tab it starts at that end of the app. Otherwise, as when the reader
       // comes back to Buzz's window, it goes on where it was.
       const tab = performance.now() - tabbed.at < 100;
       this.send(!tab ? "focus" : tabbed.back ? "focus last" : "focus first");
     });
-    this.on(keys, "blur", () => {
-      for (const code of this.down) this.send(`key ${code} 0 0`);
-      this.down.clear();
-      this.send("blur");
-    });
+    this.on(keys, "blur", () => this.release());
     this.on<KeyboardEvent>(keys, "keydown", (event) => {
       if (event.isComposing || event.key === "Process" || event.key === "Dead")
         return;
@@ -397,6 +408,24 @@ export class AppView {
       this.send("key 47 1 4");
       this.send("key 47 0 0");
     });
+  }
+
+  /** Takes the reader's hands off the app. A view that is taken out of the page
+   * never hears of a blur, of the pointer leaving or of a button let go. */
+  letGo() {
+    this.release();
+    for (const button of this.pressed) this.send(`button ${button} 0`);
+    this.pressed.clear();
+    this.send("out");
+  }
+
+  /** The app no longer has the keyboard, nor any key held down. */
+  private release() {
+    if (!this.held) return;
+    this.held = false;
+    for (const code of this.down) this.send(`key ${code} 0 0`);
+    this.down.clear();
+    this.send("blur");
   }
 
   private write(text: string) {

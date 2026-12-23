@@ -3,6 +3,7 @@ import type { MakeView } from "./AppPlace";
 import { hostContext, miniAppDocument, pageTitle } from "./document";
 import {
   ENDED,
+  LEFT,
   lineSender,
   listen,
   putBack,
@@ -42,6 +43,9 @@ const TRIED_WITHIN = 5000;
 /** A box that can't be sealed may only have been slow, so it is tried again. */
 const ASK_AGAIN = 30_000;
 const LOOK_EVERY = 200;
+/** An app that moves to another view of it is in none for a moment. It isn't
+ * told that it is hidden unless that lasts: a game would pause. */
+const HIDES_AFTER = 400;
 /** An app that is back in its message is drawn there well within this. */
 const RETURNS_WITHIN = 700;
 const MOST_NOTES = 20;
@@ -79,6 +83,9 @@ export type RunnerState = Readonly<{
   running: readonly Running[];
   /** Why the last ones ended. */
   notes: readonly (Where & Readonly<{ text: string }>)[];
+  /** One that ended by itself while it was open large, and why. The viewer stays
+   * until the reader closes it, so no click meant for the app lands on Buzz. */
+  over?: Readonly<{ app: Running; why: string }> | undefined;
 }>;
 
 let state: RunnerState = { refusal: undefined, running: [], notes: [] };
@@ -192,7 +199,10 @@ type Run = {
   /** The size of the last picture, for a view that comes later. */
   picture: { w: number; h: number };
   cancelled: boolean;
+  /** Why its message took it away. */
+  left?: string;
   release(): void;
+  hides?: ReturnType<typeof setTimeout> | undefined;
   grow?: ReturnType<typeof setTimeout> | undefined;
   /** When its height last changed, and how often without a rest. */
   grown: number;
@@ -282,12 +292,14 @@ async function makeWay(own: Run) {
 
 /** `own` is over, whatever is still heard of it. */
 function finish(own: Run, text?: string, refusal = state.refusal) {
+  const app = shownOf(own);
   if (!runs.delete(own.key)) return;
   if (!runs.size) {
     clearInterval(clock);
     clock = undefined;
   }
   clearTimeout(own.grow);
+  clearTimeout(own.hides);
   own.release();
   const ran = !!own.send;
   if (!own.excused) {
@@ -297,11 +309,15 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
   }
   tryOut(own.home, own.code, false, ran);
   const canvas = own.front?.canvas;
-  if (!own.kept && !shownOf(own)?.large && canvas?.width)
+  if (!own.kept && !app?.large && canvas?.width)
     keepPicture(nameOf(own), canvas);
   if (own.id !== undefined) globalThis.buzzFrameFree?.(own.id);
   const { home, code } = own;
+  // After the reader's own Stop the viewer closes: the message says the rest.
+  const why = own.left ?? (own.cancelled ? undefined : text);
   update({
+    ...state,
+    ...(app?.large && why ? { over: { app, why } } : {}),
     refusal,
     running: state.running.filter(({ key }) => key !== own.key),
     notes: text
@@ -350,7 +366,7 @@ export async function run(
   clock ??= setInterval(look, LOOK_EVERY);
   const first = heightOf(code) ?? HEIGHT.first;
   update({
-    refusal: state.refusal,
+    ...state,
     running: [
       ...state.running,
       {
@@ -496,10 +512,21 @@ export function attach(key: number, make: MakeView) {
   if (!own?.send || own.id === undefined) return () => {};
   const { id, send, views } = own;
   const lead = (view: AppView) => {
+    // While what it says still counts.
+    if (own.front !== view) own.front?.letGo();
     own.front = view;
     view.resume(own.picture.w, own.picture.h);
   };
   const next = () => views.find((view) => view.seen());
+  const tell = (line: string) => {
+    if (line === "hide") {
+      clearTimeout(own.hides);
+      own.hides = setTimeout(send, HIDES_AFTER, line);
+      return;
+    }
+    if (line === "show") clearTimeout(own.hides);
+    send(line);
+  };
   const view: AppView = make(id, (line) => {
     if (USED.test(line)) {
       own.touched = true;
@@ -515,7 +542,7 @@ export function attach(key: number, make: MakeView) {
         return;
       }
     }
-    send(line);
+    tell(line);
   });
   views.push(view);
   if (!own.front || view.seen()) lead(view);
@@ -528,7 +555,7 @@ export function attach(key: number, make: MakeView) {
     own.front = undefined;
     const other = next() ?? views.at(-1);
     if (other) lead(other);
-    else send("hide");
+    else tell("hide");
   };
 }
 
@@ -566,10 +593,16 @@ function leave(own: Run, changed = false) {
   if (own.cancelled) return;
   own.excused = !changed || !changedOnce.has(nameOf(own));
   if (changed) changedOnce.add(nameOf(own));
+  own.left = changed ? LEFT.changed : LEFT.gone;
   end(own);
 }
 export function leaveAll() {
-  for (const own of [...runs.values()]) leave(own);
+  for (const own of [...runs.values()]) {
+    leave(own);
+    // The viewer goes too, so there is nobody to tell.
+    delete own.left;
+  }
+  closeOver();
 }
 
 /** Tells the app of Buzz's look at `node`, where its message is, if it changed. */
@@ -607,6 +640,10 @@ export function openLarge(key: number, who: Who) {
   leaveMessage(own);
   change(own, { large: who });
 }
+/** Closes the viewer of one that has ended. */
+export function closeOver() {
+  if (state.over) update({ ...state, over: undefined });
+}
 export function closeLarge(key: number) {
   const own = runs.get(key);
   if (!own || !shownOf(own)?.large) return;
@@ -626,6 +663,8 @@ export async function openWindow(key: number, who: Who) {
   const shown = own && shownOf(own);
   if (!own || !shown?.started) return;
   leaveMessage(own);
+  // What it asked for while it was open large says nothing of its message.
+  own.wanted = undefined;
   const view: WindowView = {
     from: who.from,
     picture: who.picture,

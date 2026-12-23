@@ -210,17 +210,24 @@ html[data-keyboard-navigation] .place:focus-within::after {
 }
 .from {
   overflow: hidden;
-  max-width: 16rem;
+  /* In a narrow window it gives way, but never the words "Mini app". */
+  max-width: clamp(3.5rem, 50vw - 6rem, 16rem);
   margin-inline-end: var(--space-2);
   color: var(--text-subtle);
   font-size: var(--text-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 40rem) {
-  .from:not(:has([role="status"])) {
-    display: none;
-  }
+.over {
+  display: grid;
+  place-content: center;
+  height: 100%;
+  padding: var(--space-4);
+  outline: none;
+  color: var(--text-standard);
+  font-size: var(--text-body-sm);
+  line-height: var(--text-body-sm--line-height);
+  text-align: center;
 }
 
 .source {
