@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
@@ -108,6 +109,39 @@ it("lets a card that renders nothing suppress the generic card without leaving a
   rerender(draw("https://q.example/", "https://a.example/"));
   expect(screen.getByText("web https://a.example/")).toBeTruthy();
   expect(screen.queryByText("web https://q.example/")).toBeNull();
+});
+
+it("marks a sent card that has its row to itself, counting no hidden one", () => {
+  const nothing = () => null;
+  const draw = (...urls: string[]) => (
+    <LinkPreviews
+      links={urls.map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([
+        entry("web", () => true, 100, card("web")),
+        entry("q", (u) => u.includes("q."), -1, nothing),
+      ])}
+      onOpenLink={() => true}
+    />
+  );
+  const alone = () =>
+    [...document.querySelectorAll("[data-alone]")].map(
+      (slot) => slot.textContent,
+    );
+  const { rerender } = render(draw("https://a.example/"));
+  expect(alone()).toEqual(["web https://a.example/"]);
+  rerender(draw("https://q.example/", "https://a.example/"));
+  expect(alone()).toEqual(["web https://a.example/"]);
+  rerender(draw("https://a.example/", "https://b.example/"));
+  expect(alone()).toEqual([]);
+});
+
+it("asks nothing about later siblings in its styles, which WebKit answers by restyling the page", () => {
+  const css = readFileSync(
+    "src/features/messages/LinkPreviews.module.css",
+    "utf8",
+  ).replace(/\/\*[\s\S]*?\*\//g, "");
+  expect(css).not.toMatch(/:has\(\s*~/);
 });
 
 const sizedRenderer = (
