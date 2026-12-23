@@ -42,6 +42,8 @@ export const inject = [
 const CHECKED_KEY = "buzz-reminders-checked.v1";
 /** Labels change by the minute, so half a minute keeps them current. */
 const PAGE_TICK_MS = 30_000;
+/** While no reminder comes due, the last check time is saved this seldom. */
+const CHECKED_SAVE_SECONDS = 5 * 60;
 const storage = () =>
   typeof localStorage === "undefined" ? undefined : localStorage;
 function readChecked(scope: string) {
@@ -117,6 +119,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // keys shown since the baseline.
     const baselines = new Map<string, number>();
     const notified = new Map<string, Set<string>>();
+    // The check time this window last saved, per community.
+    const saved = new Map<string, number>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let bound: Reminders | undefined;
     let boundScope = "";
@@ -216,7 +220,17 @@ export const apply: PluginModule["apply"] = (ctx) => {
         read.error === undefined &&
         connection.session.live.snapshot().status === "connected"
       ) {
-        writeChecked(boundScope, now);
+        // Checks run with every live state change. An older saved time means
+        // the same to the next launch unless a reminder came due since.
+        const last = saved.get(boundScope);
+        if (
+          last === undefined ||
+          Math.abs(now - last) >= CHECKED_SAVE_SECONDS ||
+          dueSince(reminders, last, now).length
+        ) {
+          saved.set(boundScope, now);
+          writeChecked(boundScope, now);
+        }
       }
       // After sleep the timer fires late; the baseline still covers the gap.
       const delay = nextDelay(reminders, now);

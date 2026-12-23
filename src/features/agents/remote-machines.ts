@@ -563,16 +563,39 @@ function syncLegacyKeys(
   cachedLegacyTokenRaw = url && selected?.token ? selected.token : null;
 }
 
+/** How far the saved "last seen" times may fall behind the ones in use. */
+const LAST_SEEN_SAVE_MS = 5 * 60_000;
+
+/** Whether `machines` are the saved ones, only seen again a moment later. A
+ * machine is seen every minute or so, which alone is not worth a write. */
+function onlySeenAgain(store: Storage, machines: readonly RemoteMachine[]) {
+  const raw = store.getItem(REMOTE_MACHINES_KEY);
+  // Another window saved since: write over it as before.
+  if (!raw || raw !== cachedMachinesRaw) return false;
+  const saved = JSON.parse(raw) as readonly RemoteMachine[];
+  const unseen = (list: readonly RemoteMachine[]) =>
+    JSON.stringify(list.map((machine) => ({ ...machine, lastSeen: 0 })));
+  return (
+    unseen(saved) === unseen(machines) &&
+    machines.every(
+      ({ lastSeen = 0 }, i) =>
+        Math.abs(lastSeen - (saved[i]?.lastSeen ?? 0)) < LAST_SEEN_SAVE_MS,
+    )
+  );
+}
+
 function writeMachinesToStorage(
   machines: readonly RemoteMachine[],
   preferredId?: string,
 ) {
   const store = storage();
   if (!store) return;
-  const serialized = JSON.stringify(machines);
-  store.setItem(REMOTE_MACHINES_KEY, serialized);
-  syncLegacyKeys(store, machines, preferredId);
-  cachedMachinesRaw = serialized;
+  if (preferredId !== undefined || !onlySeenAgain(store, machines)) {
+    const serialized = JSON.stringify(machines);
+    store.setItem(REMOTE_MACHINES_KEY, serialized);
+    syncLegacyKeys(store, machines, preferredId);
+    cachedMachinesRaw = serialized;
+  }
   cachedMachines = machines.length
     ? freezeArray([...machines])
     : EMPTY_MACHINES;
