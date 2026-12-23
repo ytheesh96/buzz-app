@@ -54,10 +54,12 @@ export function useClaudeListing(
   const machines = useRemoteMachines();
   const hereId = here.machine?.id;
   const listed = useMemo(() => {
-    if (!catalog) return catalog;
+    // Without always-on agents, the plugins are all there is to list.
+    const always = catalog?.plugins.some(isAlwaysOn);
+    if (!catalog || !(always || line)) return catalog;
     const plugins = catalog.plugins.map((plugin): Listed => {
       if (isAlwaysOn(plugin)) return { ...plugin, unlisted: true };
-      if (isWhileOpen(plugin))
+      if (always && isWhileOpen(plugin))
         return offered(plugin.manifest.id)
           ? {
               ...plugin,
@@ -72,8 +74,7 @@ export function useClaudeListing(
           }
         : plugin;
     });
-    // Without always-on agents there is no machine to run them on.
-    if (plugins.some(isAlwaysOn))
+    if (always)
       for (const [id, name] of ON_MACHINES) {
         const having = machines.filter(({ runtimes }) =>
           runtimes?.includes(id),

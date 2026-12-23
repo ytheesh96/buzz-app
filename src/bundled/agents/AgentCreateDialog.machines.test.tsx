@@ -114,7 +114,6 @@ it("lets the user pick between This computer and configured remote machines and 
   const mac = addRemoteMachine({
     name: "Mac Mini",
     url: "wss://mac-mini.example.org/_buzz-host",
-    token: "bha_mac",
     platform: "darwin",
     capabilities: { desktop: false },
   });
@@ -150,8 +149,7 @@ it("lets the user pick between This computer and configured remote machines and 
   );
 
   const dialog = screen.getByRole("dialog", { name: "Create agent" });
-  const runOn = () =>
-    within(dialog).getByRole("combobox", { name: "Runs on" });
+  const runOn = () => within(dialog).getByRole("combobox", { name: "Runs on" });
   expect(runOn()).toHaveTextContent("This computer");
 
   await user.click(runOn());

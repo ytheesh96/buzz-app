@@ -3088,7 +3088,7 @@ describe("Recommended setup", () => {
     ).toBeInTheDocument();
     expect(
       within(dialog).getByText(
-        "Set up a local harness for Automatic, or choose Custom to select another harness.",
+        "Set up an AI on this computer for Automatic, or choose Custom to select another one.",
       ),
     ).toBeInTheDocument();
     expect(unready.recommends).toHaveBeenCalled();

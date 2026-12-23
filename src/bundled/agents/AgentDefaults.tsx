@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
 import type {
   Agents,
   RegisteredAgentType,
@@ -41,13 +42,14 @@ export function AgentDefaults({
     }
   }, [types]);
   const offered = useOffered();
+  const always = types.some((type) => type.key === SELF_HOSTED_TYPE_KEY);
   // Remote harnesses first, as in the Create agent Harness picker.
   const ordered = [true, false].flatMap((remote) =>
     types.filter(
       (type) =>
         Boolean(type.remote) === remote &&
         type.provider &&
-        offered(type.key) &&
+        (!always || offered(type.key)) &&
         !type.provider.hideInDefaults,
     ),
   );

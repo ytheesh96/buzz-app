@@ -88,7 +88,7 @@ it("keeps the plain switch where nothing can run in the background", async () =>
   await waitFor(() =>
     expect(pc.state.snapshot().here.state).toBe("unavailable"),
   );
-  expect(result.current.catalog).toEqual(own);
+  expect(result.current.catalog).toBe(own);
   expect(result.current.toggle(own.plugins[0] as PluginInfo)).toBe(false);
 });
 

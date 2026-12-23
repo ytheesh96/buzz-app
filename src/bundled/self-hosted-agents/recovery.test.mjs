@@ -603,7 +603,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     /Limit reached/,
     "the Identity banner while a hold is active",
   );
-  assert.match(r.text(), /Harness/);
+  assert.match(r.text(), /\bAI\b/);
   assert.match(r.text(), /Model: default/);
   for (const moved of [
     /Continue when the limit resets/,
