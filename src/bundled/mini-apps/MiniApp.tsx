@@ -59,10 +59,10 @@ const WAITS = {
 const SAFE = "It can’t go online or see anything in Buzz.";
 
 /** A `mini-app` block: only the running app, in a frame of Buzz's. Its buttons
- * (`.edge`) come up on the frame's upper edge, half outside the picture, where
- * the page can't draw. The page draws only in its picture (`AppPlace`). An app by one of the reader's own
- * agents starts when it comes into view (`autostart.ts`); any other has a cover
- * with Run first. */
+ * (`.edge`) come up on the frame's lower edge, partly outside the picture, where
+ * the page can't draw. The page draws only in its picture (`AppPlace`). An app
+ * by one of the reader's own agents starts when it comes into view
+ * (`autostart.ts`); any other has a cover with Run first. */
 export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const block = useRef<HTMLDivElement>(null);
   const messageId = useContext(LinkMessageIdContext);
@@ -274,7 +274,8 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                 variant="ghost"
                 onClick={() => openLarge(active.key, who())}
               >
-                <ArrowsOutIcon size={14} aria-hidden="true" /> Open large
+                <ArrowsOutIcon size={14} aria-hidden="true" />
+                <span className={styles.label}>Open large</span>
               </Button>
             )}
             <Button
@@ -282,7 +283,8 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
               variant="ghost"
               onClick={() => stopRunning(active.key)}
             >
-              <StopIcon size={14} aria-hidden="true" /> Stop
+              <StopIcon size={14} aria-hidden="true" />
+              <span className={styles.label}>Stop</span>
             </Button>
             {more(ready ? () => void openWindow(active.key, who()) : undefined)}
           </div>

@@ -322,8 +322,18 @@ fn show(view: &WebView, dark: bool) {
     let edge = |forward: bool| {
         let edge = gtk::EventBox::new();
         edge.set_can_focus(true);
-        edge.connect_focus_in_event(move |_, _| {
+        edge.connect_focus_in_event(move |edge, _| {
             say(if forward { "past 1" } else { "past 0" });
+            // Left here, it would say so again as soon as the app gets the
+            // keyboard back, and Buzz would move on to its next button.
+            let window = edge
+                .toplevel()
+                .and_then(|top| top.downcast::<gtk::Window>().ok());
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(window) = window {
+                    window.set_focus(gtk::Widget::NONE);
+                }
+            });
             gtk::glib::Propagation::Proceed
         });
         edge
