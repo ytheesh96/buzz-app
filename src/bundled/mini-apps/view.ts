@@ -201,7 +201,8 @@ export class AppView {
 
   /** From now on the app is shown here: first the picture as another view of it
    * left it, then new ones. */
-  resume(w: number, h: number, scale = 0) {
+  resume(w: number, h: number, scale = 0, sides = 0) {
+    this.sides = sides;
     this.shown = this.seen();
     this.send(this.shown ? "show" : "hide");
     this.waiting = false;
@@ -356,6 +357,9 @@ export class AppView {
         }
         event.preventDefault();
         event.stopPropagation();
+        // The view may have come under a pointer that hasn't moved since, and
+        // the box turns the wheel only where it knows the pointer to be.
+        this.send(this.at(event));
         const line = event.deltaMode === 0 ? 1 : 40;
         const part = (delta: number) => (delta * line * WHEEL).toFixed(2);
         this.send(`wheel ${part(x)} ${part(y)}`);

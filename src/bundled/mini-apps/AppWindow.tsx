@@ -32,10 +32,13 @@ export function AppWindow() {
   const [ended, setEnded] = useState<string>();
   const view = useRef<AppView>(undefined);
   const picture = useRef({ w: 0, h: 0 });
+  const sides = useRef(0);
   useEffect(() => {
     const hear = (event: AppEvent) => {
       if (event.kind === "frame" || event.kind === "here")
         picture.current = { w: event.w, h: event.h };
+      if (event.kind === "reach" || event.kind === "here")
+        sides.current = event.sides;
       if (event.kind === "look")
         document.documentElement.dataset.colorMode = event.dark
           ? "dark"
@@ -58,7 +61,8 @@ export function AppWindow() {
       if (id === undefined) return;
       const own = make(id, lineSender(id));
       view.current = own;
-      own.resume(picture.current.w, picture.current.h);
+      const { w, h } = picture.current;
+      own.resume(w, h, 0, sides.current);
       return () => {
         view.current = undefined;
         own.destroy();

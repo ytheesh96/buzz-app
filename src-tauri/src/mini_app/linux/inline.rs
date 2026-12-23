@@ -88,12 +88,13 @@ pub enum Event {
     },
     /// The app is shown in Buzz's other window now.
     Away,
-    /// It is shown here, with the size of the picture in memory and the height
-    /// the page asked for last.
+    /// It is shown here, with the size of the picture in memory, the height the
+    /// page asked for last and the ways it can scroll, which it says on a change.
     Here {
         w: i32,
         h: i32,
         height: i32,
+        sides: u32,
     },
     Look {
         dark: bool,

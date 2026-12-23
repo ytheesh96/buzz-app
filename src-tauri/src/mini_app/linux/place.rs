@@ -22,6 +22,8 @@ struct Shown {
     /// The size of the picture in memory, and the height the page wants.
     picture: (i32, i32),
     height: i32,
+    /// Which ways it could scroll last.
+    sides: u32,
 }
 
 static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
@@ -58,6 +60,7 @@ pub fn run(
         window: None,
         picture: (0, 0),
         height: 0,
+        sides: 0,
     });
     super::run(
         app,
@@ -89,6 +92,7 @@ fn tell(id: u32, event: Event) {
         match event {
             Event::Frame { w, h, .. } => shown.picture = (w, h),
             Event::Height { height } => shown.height = height,
+            Event::Reach { sides } => shown.sides = sides,
             _ => {}
         }
         let _ = shown.window.as_ref().unwrap_or(&shown.message).send(event);
@@ -193,8 +197,13 @@ pub fn put_back(id: u32) {
 
 impl Shown {
     fn here(&self) -> Event {
-        let ((w, h), height) = (self.picture, self.height);
-        Event::Here { w, h, height }
+        let ((w, h), height, sides) = (self.picture, self.height, self.sides);
+        Event::Here {
+            w,
+            h,
+            height,
+            sides,
+        }
     }
 }
 
@@ -264,6 +273,7 @@ mod tests {
             window: None,
             picture: (0, 0),
             height: 0,
+            sides: 0,
         });
         heard
     }
@@ -276,6 +286,11 @@ mod tests {
         tell(one, Event::Height { height: 200 });
         assert_eq!((lock(&first).len(), lock(&second).len()), (1, 0));
         assert_eq!(with(two, |shown| shown.height), Some(0));
+        // The page it moves to hears what the app won't say again.
+        tell(two, Event::Reach { sides: 2 });
+        put_back(two);
+        let back = lock(&second).split_off(0);
+        assert!(back[1].contains(r#""here""#) && back[1].contains(r#""sides":2"#));
         ended(one, "crashed");
         assert!(lock(&first)[1].contains("crashed"));
         // The one that takes its place hears nothing late.

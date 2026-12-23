@@ -21,7 +21,7 @@ export type AppEvent =
   | { kind: "copied"; text: string }
   | { kind: "stuck"; stuck: boolean }
   | { kind: "away" }
-  | { kind: "here"; w: number; h: number; height: number }
+  | { kind: "here"; w: number; h: number; height: number; sides: number }
   | { kind: "look"; dark: boolean }
   | { kind: "ended"; why: "stopped" | "memory" | "crashed" };
 

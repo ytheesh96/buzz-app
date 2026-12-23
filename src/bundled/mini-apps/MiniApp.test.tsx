@@ -174,7 +174,7 @@ it("moves to a window that says who it's from, and back", async () => {
   say?.({ kind: "away" });
   await userEvent.click(button("Bring back"));
   expect(invoke).toHaveBeenCalledWith("mini_app_put_back", { id: next });
-  say?.({ kind: "here", w: 640, h: 300, height: 300 });
+  say?.({ kind: "here", w: 640, h: 300, height: 300, sides: 0 });
   expect(button("Stop")).toBeVisible();
   expect(runs()).toHaveLength(1);
 });
@@ -354,6 +354,45 @@ it("keeps the keyboard when the pointer crosses the app's other copy", async () 
   ]);
 });
 
+it("scrolls at once wherever it is shown, though the app says it can only once", async () => {
+  /** What the app hears of a turn, with the pointer where it was. */
+  const turn = async () => {
+    await wait(20);
+    const from = told().length;
+    screen
+      .getAllByRole("textbox", { hidden: true })
+      .at(-1)
+      ?.previousElementSibling?.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 40, bubbles: true }),
+      );
+    await wait(20);
+    return told()
+      .slice(from)
+      .map((line) => line.split(" ")[0])
+      .filter((word) => word === "move" || word === "wheel");
+  };
+  events = [{ id: "m", kind: 9, pubkey: "p" }];
+  await card(CODE, null, "m");
+  await runIt();
+  expect(await turn()).toEqual([]);
+  say?.({ kind: "reach", sides: 2 });
+  expect(await turn()).toEqual(["move", "wheel"]);
+  const { Large } = await import("./Large");
+  render(<Large />);
+  await userEvent.click(button("Open large"));
+  expect(await turn()).toEqual(["move", "wheel"]);
+  await userEvent.keyboard("{Escape}");
+  expect(await turn()).toEqual(["move", "wheel"]);
+  // Back from a window, where it scrolled to its end.
+  say?.({ kind: "away" });
+  say?.({ kind: "here", w: 640, h: 300, height: 300, sides: 1 });
+  expect(await turn()).toEqual([]);
+  // The other way from there, on a copy of it that comes later.
+  say?.({ kind: "reach", sides: 2 });
+  await card(CODE, null, "m");
+  expect(await turn()).toEqual(["move", "wheel"]);
+});
+
 it("gives the keyboard's place back when the code closes", async () => {
   await card();
   const { Large } = await import("./Large");
@@ -425,7 +464,7 @@ it("keeps the message's picture only until the app is back in it", async () => {
   expect(stillOf(key)).toBeDefined();
   say?.({ kind: "away" });
   // It draws nothing after it is back.
-  say?.({ kind: "here", w: 640, h: 300, height: 300 });
+  say?.({ kind: "here", w: 640, h: 300, height: 300, sides: 0 });
   await wait(900);
   expect(stillOf(key)).toBeUndefined();
 });

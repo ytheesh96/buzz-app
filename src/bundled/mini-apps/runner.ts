@@ -208,6 +208,9 @@ type Run = {
   front?: AppView | undefined;
   /** The size of the last picture, for a view that comes later. */
   picture: { w: number; h: number; scale?: number };
+  /** Which ways it can scroll where the pointer is. It says so only on a
+   * change, so a new view starts from this. */
+  sides: number;
   /** The message's last picture, while the app is shown elsewhere. It is there
    * at once, which an image from `pictures` isn't. */
   still?: HTMLCanvasElement | undefined;
@@ -370,6 +373,7 @@ export async function run(
     kept: false,
     out: false,
     picture: { w: 0, h: 0 },
+    sides: 0,
     cancelled: false,
     changes: 0,
     grown: Number.NEGATIVE_INFINITY,
@@ -419,12 +423,14 @@ export async function run(
     else if (event.kind === "away") change(own, { away: true, stuck: false });
     else if (event.kind === "here") {
       own.picture = { w: event.w, h: event.h };
+      own.sides = event.sides;
       own.seen = performance.now();
       change(own, { away: false });
       comeBack(own);
       if (event.height) grow(own, event.height);
     } else {
       own.front?.hear(event);
+      if (event.kind === "reach") own.sides = event.sides;
       if (event.kind === "frame")
         own.picture = {
           w: event.w,
@@ -534,7 +540,7 @@ export function attach(key: number, make: MakeView) {
   const { id, send, views } = own;
   const resume = (view: AppView) => {
     const { w, h, scale } = own.picture;
-    view.resume(w, h, scale);
+    view.resume(w, h, scale, own.sides);
   };
   const lead = (view: AppView) => {
     // While what it says still counts.
