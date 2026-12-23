@@ -294,3 +294,65 @@ it("turns another machine on without touching this computer", async () => {
     new Set(["Mac mini"]),
   );
 });
+
+it("says it is starting agents, and takes that back on Cancel", async () => {
+  const answer = scripted({ installed: true });
+  let release = () => {};
+  const { state, made } = computer({
+    answer: async (method, params) => {
+      if (method === "claude.set" && params.enabled)
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return answer(method, params);
+    },
+  });
+  const flow = createTurnOn(undefined, { state, wait });
+  const run = flow.turnOn();
+  await vi.waitFor(() =>
+    expect(flow.snapshot()).toMatchObject({ step: "working", starting: true }),
+  );
+  const cancelled = flow.cancel();
+  expect(flow.snapshot().starting).toBeUndefined();
+  release();
+  await Promise.all([run, cancelled]);
+  expect(
+    made.flatMap(([method, params]) =>
+      method === "claude.set" ? [params.enabled] : [],
+    ),
+  ).toEqual([true, false]);
+  expect(flow.snapshot().step).toBe("ask");
+  expect(state.plugin.enabled()).toBe(false);
+});
+
+it("says a slow switch to the subscription is under way", async () => {
+  const answer = scripted({
+    installed: true,
+    signIn: signedIn("api-key", { subscription: true }),
+  });
+  let release = () => {};
+  const { state, methods } = computer({
+    answer: async (method, params) => {
+      if (method === "claude.key.remove")
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return answer(method, params);
+    },
+  });
+  const stop = state.subscribe(() => {});
+  await state.refresh();
+  const flow = createTurnOn(undefined, { state, wait });
+  flow.open("sign-in");
+  const run = flow.subscription();
+  // The login is there already, so no page opens.
+  await vi.waitFor(() => expect(methods()).toEqual(["claude.key.remove"]));
+  expect(flow.snapshot().step).toBe("finishing");
+  release();
+  await run;
+  expect(flow.snapshot()).toMatchObject({
+    step: "done",
+    viaSubscription: true,
+  });
+  stop();
+});

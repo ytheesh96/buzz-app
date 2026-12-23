@@ -25,6 +25,8 @@ export type TurnOnStep =
   | "sign-in"
   | "opening"
   | "waiting"
+  /** Signed in; Claude is being switched to it. */
+  | "finishing"
   | "sign-in-failed"
   | "key"
   | "done";
@@ -40,6 +42,10 @@ export type TurnOnSnapshot = Readonly<{
   status?: ClaudeStatus;
   /** It was signed in before anything was asked here. */
   alreadySignedIn?: boolean;
+  /** The subscription was signed in or chosen just now. */
+  viaSubscription?: boolean;
+  /** Claude is there, and its agents are being started. */
+  starting?: boolean;
   /** A short call is on its way. */
   busy: boolean;
 }>;
@@ -53,11 +59,21 @@ export type TurnOnDeps = Readonly<{
   wait?: (ms: number) => Promise<void>;
 }>;
 
+/** Steps that go on by themselves, with or without the window. */
+export const RUNNING_STEPS: ReadonlySet<TurnOnStep> = new Set([
+  "working",
+  "opening",
+  "waiting",
+  "finishing",
+] as const);
+
 const POLL_MS = 1000;
 /** Failed readings in a row before a run gives up on the machine. */
 const MOST_MISSES = 10;
 /** Starting a sign-in waits for Claude's address. */
 const SIGN_IN_TIMEOUT_MS = 60_000;
+/** These wait for agents to start, or to take up another sign-in. */
+export const SWITCH_TIMEOUT_MS = 60_000;
 
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -94,6 +110,9 @@ export function createTurnOn(
   let run = 0;
   /** This run started the background program, so Cancel stops it again. */
   let startedProgram = false;
+  /** This run is turning Claude on where it was off, so Cancel turns it off
+   * again, and the plugin too unless that was on before. */
+  let turningOn: { plugin: boolean | undefined } | undefined;
 
   const set = (change: Partial<TurnOnSnapshot>) => {
     snapshot = Object.freeze({ ...snapshot, ...change });
@@ -103,7 +122,7 @@ export function createTurnOn(
     step: TurnOnStep,
     change: Partial<TurnOnSnapshot> & { error?: string } = {},
   ) => {
-    const { error: _error, ...rest } = snapshot;
+    const { error: _error, starting: _starting, ...rest } = snapshot;
     snapshot = Object.freeze({ ...rest, step, busy: false, ...change });
     for (const listener of [...listeners]) listener();
   };
@@ -212,10 +231,14 @@ export function createTurnOn(
     return false;
   };
 
-  const signedIn = (status: ClaudeStatus | undefined, already = false) =>
+  const signedIn = (
+    status: ClaudeStatus | undefined,
+    how: "already" | "subscription" | "other" = "other",
+  ) =>
     go("done", {
       ...(status ? { status } : {}),
-      alreadySignedIn: already,
+      alreadySignedIn: how === "already",
+      viaSubscription: how === "subscription",
     });
 
   const turnOn = () =>
@@ -251,12 +274,16 @@ export function createTurnOn(
                 : {}),
             });
         }
-        await call("claude.set", { enabled: true });
+        if (!claude.status.on) turningOn = { plugin: plugin.enabled() };
+        set({ starting: true });
+        // Agents that don't start are named by the status read below.
+        await call("claude.set", { enabled: true }, SWITCH_TIMEOUT_MS);
         alive();
         if (!machineId) await plugin.set(true);
-        startedProgram = false;
         const { status } = (await read(alive)) ?? {};
-        if (status?.signedIn) signedIn(status, true);
+        startedProgram = false;
+        turningOn = undefined;
+        if (status?.signedIn) signedIn(status, "already");
         else go("sign-in", status ? { status } : {});
       },
       (error) => go("program-failed", { error: messageOf(error) }),
@@ -283,9 +310,11 @@ export function createTurnOn(
   /** A key saved in Buzz wins over a subscription, so choosing the
    * subscription drops it. */
   const dropKey = async (alive: () => void) => {
-    if (snapshot.status?.keySaved) await call("claude.key.remove");
+    go("finishing");
+    if (snapshot.status?.keySaved)
+      await call("claude.key.remove", {}, SWITCH_TIMEOUT_MS);
     alive();
-    signedIn((await read(alive))?.status);
+    signedIn((await read(alive))?.status, "subscription");
   };
 
   const failedSignIn = (error: unknown) =>
@@ -304,9 +333,10 @@ export function createTurnOn(
     /** From a button: asks first when something would be installed or
      * started, and picks up a run that is still going. */
     open(next: TurnOnGoal = "turn-on") {
-      if (["working", "opening", "waiting"].includes(snapshot.step)) return;
+      if (RUNNING_STEPS.has(snapshot.step)) return;
       goal = next;
       startedProgram = false;
+      turningOn = undefined;
       const now = state.snapshot();
       const claude = machineId
         ? now.others.find((other) => other.machine.id === machineId)?.claude
@@ -331,6 +361,15 @@ export function createTurnOn(
       go("ask");
       if (install && ["downloading", "installing"].includes(install.state))
         await call("claude.install.cancel").catch(() => undefined);
+      // It is on its way there, so taking it back follows it.
+      const undo = turningOn;
+      turningOn = undefined;
+      if (undo) {
+        await call("claude.set", { enabled: false }, SWITCH_TIMEOUT_MS).catch(
+          () => undefined,
+        );
+        if (!machineId && !undo.plugin) await plugin.set(false);
+      }
       if (startedProgram) {
         startedProgram = false;
         await host.setEnabled(false);
@@ -338,9 +377,9 @@ export function createTurnOn(
     },
     subscription: () =>
       attempt(async (alive) => {
-        go("opening");
         const { status } = snapshot;
         if (status?.keySaved && status.subscription) return dropKey(alive);
+        go("opening");
         const started = await startSignIn();
         alive();
         let opened = await openPage(started);
@@ -380,7 +419,7 @@ export function createTurnOn(
       await attempt(
         async (alive) => {
           go("key", { busy: true });
-          await call("claude.key.set", { key: key.trim() });
+          await call("claude.key.set", { key: key.trim() }, SWITCH_TIMEOUT_MS);
           done = true;
           alive();
           signedIn((await read(alive))?.status);

@@ -23,9 +23,17 @@ import {
   claudeState,
   useClaude,
 } from "./claude-state";
-import { agentCount, names, signInLabel } from "./claude-status";
+import {
+  agentCount,
+  type ClaudeStatus,
+  insteadOfSubscription,
+  names,
+  needsSignIn,
+  signInLabel,
+} from "./claude-status";
+import { NotStarted } from "./NotStarted";
 import { type NamedAgent, claudeAgentsHere } from "./turn-off";
-import { turnOnHere, turnOnWindow } from "./turn-on";
+import { RUNNING_STEPS, turnOnHere, turnOnWindow } from "./turn-on";
 import { UpdateMachineRow } from "./UpdateMachine";
 import { openTurnOff } from "./windows";
 
@@ -33,6 +41,12 @@ const SUBTITLES: Partial<Record<ClaudeHere["state"], string>> = {
   on: "Your agents answer even when Buzz is closed, as long as this computer is on.",
   app: "Your agents here answer only while Buzz is open.",
   off: "Off on this computer.",
+};
+
+/** What Claude uses, and that it isn't the subscription that is there too. */
+const signInLine = (status: ClaudeStatus) => {
+  const instead = insteadOfSubscription(status);
+  return instead ? `${signInLabel(status)}. ${instead}` : signInLabel(status);
 };
 
 const noSubscribe = () => () => {};
@@ -46,9 +60,7 @@ function useTurningOn() {
     () => flow?.snapshot().step,
     nothing,
   );
-  return step === "working" || step === "waiting" || step === "opening"
-    ? step
-    : undefined;
+  return step && RUNNING_STEPS.has(step) ? step : undefined;
 }
 
 function ThisComputer({
@@ -128,7 +140,9 @@ function ThisComputer({
           subtitle={
             turning === "working"
               ? "You can keep using Buzz."
-              : "Finish in your browser."
+              : turning === "finishing"
+                ? "Almost done."
+                : "Finish in your browser."
           }
           trailing={
             <Button size="sm" onClick={() => turnOnWindow.open()}>
@@ -137,14 +151,16 @@ function ThisComputer({
           }
         />
       )}
-      {on && <NotStarted here={here} state={state} />}
+      {on && (
+        <NotStarted machine={here.machine} status={status} state={state} />
+      )}
       {on &&
         status &&
         !turning &&
         (status.signedIn ? (
           <PreferenceRow
             title="Signed in"
-            subtitle={signInLabel(status)}
+            subtitle={signInLine(status)}
             trailing={
               <Button
                 size="sm"
@@ -154,6 +170,16 @@ function ThisComputer({
                 }
               >
                 Change
+              </Button>
+            }
+          />
+        ) : !needsSignIn(status) ? (
+          <PreferenceRow
+            title="Couldn't check the sign-in"
+            subtitle="Claude here didn't say how it is signed in."
+            trailing={
+              <Button size="sm" onClick={() => void state.refresh()}>
+                Check again
               </Button>
             }
           />
@@ -178,42 +204,11 @@ function ThisComputer({
   );
 }
 
-/** Agents that turning Claude on left behind, with another try. */
-function NotStarted({ here, state }: { here: ClaudeHere; state: ClaudeState }) {
-  const [busy, setBusy] = useState(false);
-  const { machine, status } = here;
-  const failed = status?.agents.filter((agent) => agent.startFailed) ?? [];
-  if (!machine || !failed.length) return null;
-  const again = async () => {
-    setBusy(true);
-    // What still doesn't start stays named here.
-    await state.calls
-      .call(machine, "claude.set", { enabled: true }, 60_000)
-      .catch(() => undefined);
-    await state.read(machine.id);
-    setBusy(false);
-  };
-  return (
-    <PreferenceRow
-      title={`${names(failed.map(({ name }) => name))} didn't start`}
-      subtitle={
-        failed.length === 1
-          ? "It can't answer until it starts."
-          : "They can't answer until they start."
-      }
-      trailing={
-        <Button size="sm" loading={busy} onClick={() => void again()}>
-          Try again
-        </Button>
-      }
-    />
-  );
-}
-
 function OtherMachine({
   machine,
   claude: { state, status },
-}: ClaudeSnapshot["others"][number]) {
+  view,
+}: ClaudeSnapshot["others"][number] & { view: ClaudeState }) {
   const action = (label: string, open: () => void) => (
     <Button size="sm" aria-label={`${label}: ${machine.name}`} onClick={open}>
       {label}
@@ -239,14 +234,21 @@ function OtherMachine({
       "Off",
       action("Turn on", () => turnOnWindow.open(machine.id)),
     );
-  if (!status.signedIn)
+  if (needsSignIn(status))
     return row(
       "Not signed in",
       action("Sign in", () =>
         turnOnWindow.open(machine.id, { goal: "sign-in" }),
       ),
     );
-  return row(`Signed in · ${agentCount(status.agents.length)}`);
+  return (
+    <>
+      {row(
+        `${status.signedIn ? "Signed in" : "On"} · ${agentCount(status.agents.length)}`,
+      )}
+      <NotStarted machine={machine} status={status} state={view} />
+    </>
+  );
 }
 
 export function ClaudePage({
@@ -308,7 +310,7 @@ export function ClaudePage({
           <InlineHeader title="Other machines" />
           <SettingsGroup>
             {others.map((other) => (
-              <OtherMachine key={other.machine.id} {...other} />
+              <OtherMachine key={other.machine.id} {...other} view={state} />
             ))}
             {openMachines && (
               <PreferenceRow
