@@ -57,6 +57,7 @@ use wayland_server::{
 };
 
 use super::inline::{COPY_AT_MOST, TEXT};
+use super::pace::Pace;
 use super::pictures::SIDE;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -220,6 +221,9 @@ struct Screen {
 }
 
 type Regions = Mutex<Vec<Rect>>;
+
+/// How fast the page may go.
+pub static PACE: Pace = Pace::new();
 
 /// Starts the screen and points GTK at it. Before GTK starts.
 pub fn start(
@@ -400,6 +404,7 @@ impl Screen {
                     self.offer(text);
                 }
             }
+            ("slow", &[on]) => PACE.slow(on != 0.0),
             ("show" | "hide" | "look", _) => {
                 match word {
                     "hide" => (self.hidden, self.returns) = (true, false),
@@ -490,6 +495,7 @@ impl Screen {
             damage.x += place.0 * self.scale;
             damage.y += place.1 * self.scale;
             self.dirty = self.dirty.with(damage);
+            PACE.drew();
         } else {
             self.call_back(surface);
         }

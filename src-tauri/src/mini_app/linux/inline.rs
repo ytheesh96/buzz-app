@@ -107,6 +107,12 @@ struct State {
     /// A picture has been asked for and hasn't come.
     due: bool,
     copy: Option<Instant>,
+    /// The reader sees it, has the pointer on it, has the keyboard in it.
+    seen: bool,
+    pointer: bool,
+    keys: bool,
+    /// What the box was told last (`pace.rs`).
+    slow: bool,
 }
 
 /// An app in a message, as Buzz's page drives it.
@@ -154,6 +160,14 @@ impl Inline {
             // page before asked for is on its way. It gets that one.
             "go" if std::mem::replace(&mut state.due, true) => return,
             "copy" => state.copy = Some(Instant::now()),
+            // Another view may have taken over, and says anew what it has.
+            "show" | "hide" => {
+                (state.seen, state.pointer, state.keys) = (word == "show", false, false);
+            }
+            "move" | "button" => state.pointer = true,
+            "out" => state.pointer = false,
+            "focus" | "key" | "text" | "paste" => state.keys = true,
+            "blur" => state.keys = false,
             _ => {}
         }
         // Only the last of several moves in a row matters.
@@ -169,6 +183,23 @@ impl Inline {
             state.waiting.push_back(format!("{line}\n"));
         }
         self.more.notify_one();
+    }
+
+    pub fn seen(&self) -> bool {
+        lock(&self.state).seen
+    }
+
+    /// Tells the box whether it shares the processor. Not the app the reader is
+    /// using, nor one out of view, which draws nothing.
+    pub fn share(&self, crowded: bool) {
+        let mut state = lock(&self.state);
+        let slow = crowded && state.seen && !state.pointer && !state.keys;
+        if std::mem::replace(&mut state.slow, slow) != slow {
+            state
+                .waiting
+                .push_back(format!("slow {}\n", u8::from(slow)));
+            self.more.notify_one();
+        }
     }
 
     /// Writes what is waiting. On its own thread, which a stuck box may block.

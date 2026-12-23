@@ -222,6 +222,15 @@ fn start(
                     leave(CRASHED)
                 };
                 respond(&request, &html, APP_POLICY);
+                let page = renderers();
+                std::thread::spawn(move || {
+                    screen::PACE.keep(|run| {
+                        let signal = if run { libc::SIGCONT } else { libc::SIGSTOP };
+                        for process in &page {
+                            unsafe { libc::kill(*process, signal) };
+                        }
+                    })
+                });
                 show(&shown, dark);
                 gtk::glib::ControlFlow::Break
             }
@@ -253,15 +262,9 @@ fn sealed() -> Result<(), String> {
             .and_then(|count| count.trim().parse::<u32>().ok())
     };
     let ours = filters(&read("/proc/self/status")?);
-    let mut renderers = 0;
-    for entry in std::fs::read_dir("/proc").map_err(|error| error.to_string())? {
-        let process = entry.map_err(|error| error.to_string())?.path();
-        let process = process.display();
-        // Linux keeps 15 letters. Not every entry is a process.
-        if !read(&format!("{process}/comm")).is_ok_and(|name| name.trim() == "WebKitWebProces") {
-            continue;
-        }
-        renderers += 1;
+    let renderers = renderers();
+    for process in &renderers {
+        let process = format!("/proc/{process}");
         let status = read(&format!("{process}/status"))?;
         let has = |line: &str| {
             status
@@ -280,10 +283,23 @@ fn sealed() -> Result<(), String> {
             }
         }
     }
-    if renderers == 0 {
+    if renderers.is_empty() {
         return Err("The page has no process".into());
     }
     Ok(())
+}
+
+/// The processes that run the page's code: one.
+fn renderers() -> Vec<i32> {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    // Not every entry is a process.
+    all.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|process: &i32| {
+            // Linux keeps 15 letters.
+            std::fs::read_to_string(format!("/proc/{process}/comm"))
+                .is_ok_and(|name| name.trim() == "WebKitWebProces")
+        })
+        .collect()
 }
 
 thread_local! {

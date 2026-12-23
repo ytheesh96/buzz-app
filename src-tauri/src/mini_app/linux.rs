@@ -16,6 +16,7 @@
 mod calls;
 mod host;
 pub mod inline;
+mod pace;
 mod pictures;
 pub mod place;
 mod screen;
@@ -225,6 +226,17 @@ fn order(id: u32, lines: &[String]) {
             running.inline.order(line);
         }
     }
+    share(&running);
+}
+
+/// With several apps in view, each gets about 15 pictures a second and at most
+/// half a processor core, but for the one the reader is using.
+fn share(running: &[Running]) {
+    let seen = running.iter().filter(|running| running.inline.seen());
+    let crowded = seen.count() > 1;
+    for running in running {
+        running.inline.share(crowded);
+    }
 }
 
 /// Ends app `id`, also while it is starting. Never waits.
@@ -248,7 +260,9 @@ fn stop_all() {
 fn take(id: u32) -> Option<Running> {
     let mut running = lock(&RUNNING);
     let at = running.iter().position(|running| running.id == id)?;
-    Some(running.remove(at))
+    let own = running.remove(at);
+    share(&running);
+    Some(own)
 }
 
 /// Whether app `id` is still wanted, now that it has a box.
@@ -530,6 +544,61 @@ mod tests {
         for app in &apps[1..] {
             assert!(take(app.id).is_some());
         }
+    }
+
+    #[test]
+    fn apps_in_view_together_are_slowed_but_for_the_one_in_use() {
+        let size = inline::Size {
+            w: 640,
+            h: 480,
+            scale: 1,
+        };
+        let mut running: Vec<Running> = (0..3)
+            .map(|id| Running {
+                id,
+                inline: Inline::new(size).unwrap(),
+                sandbox: None,
+            })
+            .collect();
+        // What each was told last.
+        let slow = |running: &[Running]| {
+            share(running);
+            let told = |running: &Running| {
+                let waiting = running.inline.waiting();
+                waiting.iter().rfind(|line| line.starts_with("slow")) == Some(&"slow 1\n".into())
+            };
+            running.iter().map(told).collect::<Vec<_>>()
+        };
+        running[0].inline.order("show");
+        assert_eq!(slow(&running), [false; 3]);
+        running[1].inline.order("show");
+        assert_eq!(slow(&running), [true, true, false]);
+        running[2].inline.order("show");
+        assert_eq!(slow(&running), [true; 3]);
+        for (on, off) in [
+            ("move 1 1", "out"),
+            ("focus", "blur"),
+            ("key 30 1 0", "blur"),
+        ] {
+            running[1].inline.order(on);
+            assert_eq!(slow(&running), [true, false, true], "{on}");
+            running[1].inline.order(off);
+            assert_eq!(slow(&running), [true; 3], "{off}");
+        }
+        // Scrolled away with the pointer on it, and back.
+        running[1].inline.order("move 1 1");
+        running[1].inline.order("hide");
+        assert_eq!(slow(&running), [true, false, true]);
+        running[1].inline.order("show");
+        assert_eq!(slow(&running), [true; 3]);
+        // One left in view, by scrolling and by an end.
+        running[1].inline.order("hide");
+        running.remove(0);
+        assert_eq!(slow(&running), [false; 2]);
+        // Said once, not with every line.
+        let said = running[0].inline.waiting().len();
+        share(&running);
+        assert_eq!(running[0].inline.waiting().len(), said);
     }
 
     #[test]

@@ -13,6 +13,8 @@ A mini app also ends when its message is deleted or edited, you leave the channe
 
 When another app needs room, Buzz ends the one that has been out of view longest. It keeps its last picture, and one from your own agent starts again when you come back. An app that you clicked, typed in or started with **Run** goes last, and only after ten minutes out of view. An app that you can see, or that is in a window, never makes room. If none can, the next app shows **Run**, which works once you stop one.
 
+When two or more apps are in view, each draws about 15 times a second and gets at most half a processor core. The one you point at or type in runs at full speed.
+
 Fewer apps run when the computer has little memory to spare: 1 GB for the first one and up to 768 MB for each one more. After **Stop**, closing its window or a crash, an app starts again only with **Run**.
 
 Press Shift+Escape to move the keyboard out of an app.
