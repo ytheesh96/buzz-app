@@ -648,8 +648,8 @@ if that desktop app is up and running.
   unfinished setup's provider isn't installed, Delete shows the provider's
   error and offers **Remove from Buzz anyway**. That takes the agent out of
   Buzz only, so its provider may still hold it.
-- **Settings → Agent setup → Environment variables**, below **AI
-  defaults** where that is shown, is one list every local agent on this device except custom ACP
+- **Settings → Agent setup → Environment variables**, below **Harness
+  defaults**, is one list every local agent on this device except custom ACP
   agents starts with. An
   agent's own list wins over it for a variable with the same name. **Restart
   agents** asks first, then reloads Buzz, which ends calls and turns in

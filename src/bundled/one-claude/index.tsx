@@ -11,7 +11,6 @@ import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { provideAgentLists, provideReviews } from "./agent-lists";
 import { claudeState } from "./claude-state";
 import { ClaudePage, ClaudeWindows } from "./lazy";
-import { provideAgentLists } from "./plugin-list";
 import { CLAUDE_PLUGIN, claudePlugin } from "./plugin-switch";
 import { turnOnWindow } from "./turn-on";
 import { useClaudeWindow } from "./windows";

@@ -1,18 +1,24 @@
 // Which AIs and parts Buzz offers, by plugin. The plugins themselves stay
 // registered: agents that use one keep running, and only these lists change.
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
-import type {
-  Agents,
-  RegisteredAgentType,
-} from "../../features/agents/service";
+import type { RegisteredAgentType } from "../../features/agents/service";
+import { localBuzzHost } from "../../features/agents/local-buzz-host";
 import type { PluginManager } from "../../plugins/manager";
 import type { PluginInfo } from "../../plugins/types";
+import {
+  agentLists,
+  readReviews,
+  reviewsWith,
+  subscribeAgentLists,
+} from "./agent-lists";
 import { CLAUDE_PLUGIN, pluginSwitch } from "./plugin-switch";
 
+/** The plugin that starts the background program. */
+const HOST_PLUGIN = "local.buzz-host";
 /** Parts of always-on agents: on for everyone, with nothing to choose. */
 const ALWAYS_ON: ReadonlySet<string> = new Set([
-  "local.buzz-host",
+  HOST_PLUGIN,
   "local.buzz-host.orchestrator",
   "local.buzz-host.viewport",
 ]);
@@ -32,41 +38,22 @@ export const isWhileOpen = (plugin: PluginInfo) => bundled(plugin, WHILE_OPEN);
 /** An agent type's key starts with its plugin's id. */
 const pluginOf = (typeKey: string) => typeKey.slice(0, typeKey.indexOf("/"));
 
-type AgentLists = Pick<Agents, "snapshot" | "subscribe">;
-let source: AgentLists | undefined;
-const listeners = new Set<() => void>();
-const changed = () => {
-  for (const listener of [...listeners]) listener();
-};
-/** The agents service, from the plugin that has it (index.tsx). */
-export function provideAgentLists(next: AgentLists): () => void {
-  source = next;
-  const stop = next.subscribe(changed);
-  changed();
-  return () => {
-    stop();
-    if (source === next) source = undefined;
-    changed();
-  };
-}
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
-/** The ids of the plugins whose agents Buzz runs that some agent uses. */
+/** The ids of the plugins whose agents Buzz runs that some agent, or a
+ * security review, uses. */
 const inUse = () => {
-  if (!source) return "";
-  const { agents, running } = source.snapshot();
+  const { agents = [], running = [] } = agentLists() ?? {};
   const ids = new Set(
     [...agents, ...running].map((agent) => pluginOf(agent.type)),
   );
-  return [...WHILE_OPEN, CLAUDE_PLUGIN].filter((id) => ids.has(id)).join(" ");
+  return [...WHILE_OPEN, CLAUDE_PLUGIN]
+    .filter((id) => ids.has(id) || reviewsWith(id))
+    .join(" ");
 };
 
-const useInUse = () => useSyncExternalStore(subscribe, inUse, inUse);
+function useInUse() {
+  useEffect(() => void readReviews(), []);
+  return useSyncExternalStore(subscribeAgentLists, inUse, inUse);
+}
 
 /** The agent types to set up in Settings → Agent setup. Claude has its own
  * page, so there it is only for the agents Buzz runs with it. */
@@ -99,9 +86,11 @@ export function useOffered(): (idOrTypeKey: string) => boolean {
 }
 
 /** Turns the always-on parts back on where one was once turned off: the list
- * no longer has their switch. Tried once each while Buzz is open. */
+ * no longer has their switch. Tried once each while Buzz is open. A background
+ * program that was stopped meanwhile stays off. */
 export function keepPartsOn(
   plugins: Pick<PluginManager, "snapshot" | "subscribe" | "change">,
+  host: Pick<ReturnType<typeof localBuzzHost>, "keepStopped"> = localBuzzHost(),
 ): () => void {
   const tried = new Set<string>();
   const check = () => {
@@ -111,8 +100,9 @@ export function keepPartsOn(
       const { id } = plugin.manifest;
       if (!isAlwaysOn(plugin) || plugin.enabled || tried.has(id)) continue;
       tried.add(id);
-      void pluginSwitch(plugins, id)
-        .set(true)
+      const before = id === HOST_PLUGIN ? host.keepStopped() : undefined;
+      void Promise.resolve(before)
+        .then(() => pluginSwitch(plugins, id).set(true))
         .catch(() => {});
     }
   };

@@ -577,6 +577,7 @@ export function AgentCreateDialog({
   });
   const canCreate =
     admission.state === "open" &&
+    !place.refused &&
     (!Configuration || configurationReady || picked || !!place.first);
   const close = () => setOpen(false);
   // Automatic has nothing to create with until, and unless, a pick is found.
@@ -587,18 +588,20 @@ export function AgentCreateDialog({
       ? ""
       : nothingSetUp
         ? "Set up an AI first"
-        : admission.state === "held" ||
-            (admission.state === "open" &&
-              Configuration &&
-              !configurationReady &&
-              !place.first &&
-              !picked)
-          ? type.remote && !isSelfHostedSelected
-            ? "Sign in, or pick another AI"
-            : "Finish the setup above"
-          : !waiting && admission.state === "open" && !name.trim()
-            ? "Add a name"
-            : "";
+        : place.refused
+          ? place.refused
+          : admission.state === "held" ||
+              (admission.state === "open" &&
+                Configuration &&
+                !configurationReady &&
+                !place.first &&
+                !picked)
+            ? type.remote && !isSelfHostedSelected
+              ? "Sign in, or pick another AI"
+              : "Finish the setup above"
+            : !waiting && admission.state === "open" && !name.trim()
+              ? "Add a name"
+              : "";
   const createBlockedId = useId();
   // Once known, Automatic on this computer takes its harness.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Follows only the pick.

@@ -470,6 +470,9 @@ export type LocalBuzzHostController = Readonly<{
     enabled: boolean,
     options?: { releaseDir?: string },
   ): Promise<void>;
+  /** Before the plugin that starts the service comes back on without anybody
+   * asking for the service: one that was stopped meanwhile stays off. */
+  keepStopped(): Promise<void>;
   /** Installs (or reinstalls from `releaseDir`) and starts the service. */
   start(options?: {
     releaseDir?: string;
@@ -856,6 +859,14 @@ export function createLocalBuzzHostController(
     else await stop();
   };
 
+  const keepStopped = async () => {
+    if (!desktop || disposed || !state.enabled) return;
+    const status = await callStatus().catch(() => undefined);
+    if (disposed || status?.running) return;
+    writeEnabled(false);
+    emit({ enabled: false });
+  };
+
   const getPairingLink = async () => {
     if (!desktop) {
       throw new Error(
@@ -932,6 +943,7 @@ export function createLocalBuzzHostController(
     refresh,
     ensureRunningIfEnabled,
     setEnabled,
+    keepStopped,
     start,
     restart,
     setTailscaleServe,

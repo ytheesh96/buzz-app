@@ -27,6 +27,7 @@ import {
   PlusIcon,
   RobotIcon,
 } from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { Select } from "../../shared/design-system/ui/Select";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
@@ -96,6 +97,8 @@ function hereLine(here: ClaudeHere, name = "Claude"): string {
       return `${name} is off here. Buzz turns it on first.`;
     case "checking":
       return "Checking…";
+    case "unavailable":
+      return "Buzz can't run agents in the background here. Add a Linux or Mac computer to run them on.";
     case "offline":
       return "Buzz's background program doesn't answer.";
     default:
@@ -122,6 +125,9 @@ export type AgentPlace = Readonly<{
   machine?: RemoteMachine;
   /** A remote agent introduces itself first; this computer needs no meeting. */
   introduces: boolean;
+  /** Why the chosen machine can't take the agent now, beside a disabled
+   * Create button. */
+  refused?: string;
   /** What the Create button does first. */
   first?: Readonly<{
     label: string;
@@ -239,6 +245,15 @@ export function useAgentPlace({
       ),
     };
   };
+
+  // The form can go while Claude is being turned on; nothing is made then.
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   const focus = useRef<"ai" | "place" | undefined>(undefined);
   const aiRow = useId();
@@ -358,8 +373,10 @@ export function useAgentPlace({
                   ? "Doesn't answer"
                   : here.state === "checking"
                     ? "Checking…"
-                    : "Claude is off here",
-            disabled: here.state === "offline",
+                    : here.state === "unavailable"
+                      ? "Can't run agents in the background"
+                      : "Claude is off here",
+            disabled: here.state === "offline" || here.state === "unavailable",
             leading: <LaptopIcon size={20} aria-hidden="true" />,
           },
         ]
@@ -412,6 +429,8 @@ export function useAgentPlace({
         ? (refusal(machine) ??
           `Answers while ${machine.name} is on. It has its own files.`)
         : "Add a Linux or Mac computer to run agents on it.";
+  const refused =
+    onMachine && place !== HERE && machine ? refusal(machine) : undefined;
   // An agent Buzz runs itself has one place; Claude may have others.
   const canChoose = onMachine || appIsClaude;
 
@@ -519,7 +538,18 @@ export function useAgentPlace({
   const body = onMachine && (waits || !machine) && (
     <SettingsGroup>
       {rows}
-      <PreferenceRow title="Model" trailing={newAgentModel() || "Default"} />
+      {here.state === "unavailable" ? (
+        <PreferenceRow
+          title="No machine added"
+          trailing={
+            <Button type="button" size="sm" onClick={() => setAdding(true)}>
+              Add machine
+            </Button>
+          }
+        />
+      ) : (
+        <PreferenceRow title="Model" trailing={newAgentModel() || "Default"} />
+      )}
     </SettingsGroup>
   );
   return {
@@ -535,6 +565,7 @@ export function useAgentPlace({
     ),
     ...(body ? { body } : {}),
     ...(machine ? { machine } : {}),
+    ...(refused ? { refused } : {}),
     introduces: !onMachine || place !== HERE,
     ...(waits && ["on", "off", "app"].includes(here.state)
       ? {
@@ -545,7 +576,7 @@ export function useAgentPlace({
                 goal: signIn ? "sign-in" : "turn-on",
                 onReady: () => {
                   const id = state.hereMachine()?.id;
-                  if (id) then(id);
+                  if (id && shown.current) then(id);
                 },
               }),
           },

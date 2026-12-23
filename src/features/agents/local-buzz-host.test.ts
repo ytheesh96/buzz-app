@@ -632,6 +632,29 @@ describe("createLocalBuzzHostController", () => {
     });
   });
 
+  it.each([
+    [true, true, 1],
+    [false, false, 0],
+  ])(
+    "with the program running %s, its plugin coming back leaves it on %s",
+    async (running, enabled, starts) => {
+      localStorage.setItem(LOCAL_BUZZ_HOST_ENABLED_KEY, "true");
+      const up = vi.fn().mockResolvedValue(makeUp());
+      const controller = createLocalBuzzHostController({
+        isTauri: () => true,
+        status: vi.fn().mockResolvedValue(makeStatus({ running })),
+        up,
+        probeMachine: vi.fn().mockResolvedValue({ role: "admin", agents: [] }),
+        attestMachine: vi.fn().mockResolvedValue(true),
+        refreshMachine: vi.fn().mockResolvedValue(undefined),
+      });
+      await controller.keepStopped();
+      expect(controller.snapshot().enabled).toBe(enabled);
+      await controller.ensureRunningIfEnabled();
+      expect(up).toHaveBeenCalledTimes(starts);
+    },
+  );
+
   it("turning off during an install waits for it to finish, then stops", async () => {
     let finishUp!: () => void;
     const up = vi.fn().mockImplementation(

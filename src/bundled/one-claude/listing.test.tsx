@@ -9,7 +9,8 @@ import type { Agents } from "../../features/agents/service";
 import { listedPlugin, pluginNote } from "../../app/plugin-rules";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useClaudeListing } from "./listing";
-import { provideAgentLists, useTypesToSetUp } from "./plugin-list";
+import { provideAgentLists } from "./agent-lists";
+import { useTypesToSetUp } from "./plugin-list";
 import { addMachine, computer, fresh } from "./testing";
 import { turnOnWindow } from "./turn-on";
 

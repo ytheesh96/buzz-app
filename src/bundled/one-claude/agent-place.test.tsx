@@ -75,6 +75,7 @@ function Form({ state }: { state: ClaudeState }) {
       <button type="button" onClick={() => place.first?.run(made)}>
         {place.first?.label ?? "Create agent"}
       </button>
+      {place.refused && <output>{place.refused}</output>}
       {place.dialog}
     </>
   );
@@ -195,4 +196,58 @@ it("keeps the agents Buzz runs itself where nothing runs in the background", () 
       screen.getByText("This computer, only while Buzz is open."),
     ).toBeVisible();
   });
+});
+
+it("offers a machine to add where nothing can run", async () => {
+  const pc = computer({
+    program: false,
+    supported: false,
+    answer: () => fresh(),
+  });
+  await pc.host.refresh();
+  // Claude's own plugin is off, so there are no agents for Buzz to run either.
+  const app = types.shift();
+  render(<Form state={pc.state} />);
+  if (app) types.unshift(app);
+  expect(screen.queryByText(/even with Buzz closed/)).toBeNull();
+  expect(screen.queryByText("Model")).toBeNull();
+  expect(screen.getByRole("button", { name: "Add machine" })).toBeEnabled();
+});
+
+it("says why a chosen machine can't take the agent any more", async () => {
+  let status = fresh({ on: true, signIn: signedIn() });
+  const pc = computer({ answer: () => status });
+  const mini = addMachine("Mini");
+  const user = userEvent.setup();
+  render(<Form state={pc.state} />);
+  await waitFor(() => expect(pc.state.snapshot().here.state).toBe("on"));
+  await user.click(screen.getByRole("combobox", { name: "Runs on" }));
+  await user.click(await screen.findByRole("option", { name: /Mini/ }));
+  expect(screen.queryByRole("status")).toBeNull();
+  status = fresh({ on: true, claude: { installed: true } });
+  (status.signIn as Record<string, unknown>).signedIn = false;
+  await act(async () => void (await pc.state.read(mini.id)));
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Claude needs a sign-in there",
+  );
+  status = fresh();
+  await act(async () => void (await pc.state.read(mini.id)));
+  expect(screen.getByRole("status")).toHaveTextContent("Claude is off there");
+});
+
+it("creates nothing once its form is gone", async () => {
+  made.mockClear();
+  const off = computer({ program: false, answer: () => fresh() });
+  const { unmount } = render(<Form state={off.state} />);
+  const open = vi.spyOn(turnOnWindow, "open").mockImplementation(() => {});
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Turn on Claude and create" }),
+  );
+  const [, options] = open.mock.calls[0] ?? [];
+  open.mockRestore();
+  unmount();
+  await off.host.start();
+  expect(off.state.hereMachine()).toBeDefined();
+  options?.onReady?.();
+  expect(made).not.toHaveBeenCalled();
 });
