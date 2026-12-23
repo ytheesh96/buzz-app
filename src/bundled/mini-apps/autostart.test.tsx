@@ -35,12 +35,16 @@ vi.stubGlobal(
 vi.stubGlobal("buzzFrameCopy", () => true);
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 HTMLCanvasElement.prototype.toBlob = () => {};
-// jsdom has no layout: a message is where its `data-top` says, 300 px high, in
-// a window of 768.
+// jsdom has no layout: a message is where its `data-top` says, `tall` px high,
+// in a window of 768. Its block is higher by Buzz's line below the app.
+let tall = 300;
+let foot = 0;
 HTMLElement.prototype.checkVisibility = () => true;
 HTMLElement.prototype.getBoundingClientRect = function () {
   const top = Number(this.closest<HTMLElement>("[data-top]")?.dataset.top);
-  return new DOMRect(0, Number.isNaN(top) ? 0 : top, 600, 300);
+  const block = this.parentElement?.dataset.top !== undefined;
+  const high = block ? tall + foot : tall;
+  return new DOMRect(0, Number.isNaN(top) ? 0 : top, 600, high);
 };
 
 const key = (byte: number) => new Uint8Array(32).fill(byte);
@@ -201,6 +205,8 @@ beforeEach(() => {
   ready = true;
   held = true;
   spare = 8000;
+  tall = 300;
+  foot = 0;
   events = [...written(Array(6).fill(AGENT)), profile(AGENT, READER) as Event];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "mini_app_available") return null;
@@ -291,12 +297,165 @@ it("offers Run until the owner is verified, then starts", async () => {
 
 it("starts nothing that is scrolled past", async () => {
   const { move } = await chat([3000]);
-  for (let top = 2900; top > -400; top -= 150) {
+  for (let top = 2900; top > -500; top -= 150) {
     move([top]);
     await pass(200);
   }
   await pass(3000);
   expect(runs()).toHaveLength(0);
+});
+
+it.each([
+  ["below", 500],
+  ["above", -400],
+])(
+  "starts a tall app of which less than half is in view, cut off %s",
+  async (_, top) => {
+    // The list opens at its end, so a page as tall as it can be often stands so.
+    tall = 680;
+    const { button } = await chat([top]);
+    await pass(1500);
+    expect(runs()).toHaveLength(1);
+    await draw();
+    expect(button(0, "Stop")).toBeVisible();
+  },
+);
+
+it("doesn't start again and again with only Buzz's line below it in view", async () => {
+  foot = 38;
+  const { move } = await chat([100]);
+  await settle(1);
+  move([-310]);
+  for (let time = 0; time < 5; time++) await later(2);
+  expect(runs()).toHaveLength(1);
+  expect(await running()).toEqual([]);
+  // A little of the app itself is enough.
+  move([-290]);
+  await pass(1500);
+  expect(runs()).toHaveLength(2);
+});
+
+/** Closes Buzz without a word, and what it saved is there at the next opening. */
+const quit = () => {
+  const left = localStorage.getItem("buzz.mini-apps.v1") ?? "";
+  cleanup();
+  vi.clearAllTimers();
+  boxes.clear();
+  vi.resetModules();
+  localStorage.setItem("buzz.mini-apps.v1", left);
+  vi.mocked(invoke).mockClear();
+};
+/** From now on `command` does this instead, until the returned undo. */
+const instead = (command: string, act: () => Promise<unknown>) => {
+  const answer = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (name, args) =>
+    name === command ? act() : answer?.(name, args),
+  );
+  return () => void (answer && vi.mocked(invoke).mockImplementation(answer));
+};
+const failLate = () =>
+  new Promise((_, fail) => setTimeout(() => fail("too late"), 15_000));
+
+it.each([
+  ["failed", failLate],
+  ["never answered", () => new Promise(() => {})],
+])("waits for Run only until Buzz closes when a start %s", async (_, start) => {
+  const undo = instead("mini_app_run", start);
+  for (let opening = 0; opening < 2; opening++) {
+    const { button } = await chat([100]);
+    await pass(60_000);
+    expect(runs()).toHaveLength(1);
+    expect(button(0, "Run")).toBeVisible();
+    quit();
+  }
+  undo();
+  const { button } = await chat([100]);
+  await pass(1500);
+  await draw();
+  expect(runs()).toHaveLength(1);
+  expect(button(0, "Stop")).toBeVisible();
+});
+
+it("still counts an app that Buzz went down with when a start fails between", async () => {
+  for (const fails of [false, true, false]) {
+    const undo = fails ? instead("mini_app_run", failLate) : () => {};
+    await chat([100]);
+    await pass(fails ? 20_000 : 1500);
+    expect(runs()).toHaveLength(1);
+    quit();
+    undo();
+  }
+  const { button } = await chat([100]);
+  await pass(3000);
+  expect(runs()).toHaveLength(0);
+  expect(button(0, "Run")).toBeVisible();
+});
+
+it.each([
+  ["runs apps after all", null, 1],
+  ["gives up", "sealing", 0],
+])(
+  "asks once more when the first box didn't start, and %s",
+  async (_, second, started) => {
+    let times = 0;
+    instead("mini_app_available", async () =>
+      ++times > 1 ? second : "sealing",
+    );
+    const { button } = await chat([100]);
+    await pass(20_000);
+    expect(times).toBe(1);
+    expect(button(0, "Run")).toBeNull();
+    await pass(120_000);
+    expect(times).toBe(2);
+    expect(runs()).toHaveLength(started);
+  },
+);
+
+it("starts the one mostly in view before one that is cut off", async () => {
+  await chat([100, 700]);
+  await settle(2);
+  expect(await running()).toEqual(["m0", "m1"]);
+});
+
+it.each(["mini_app_available", "mini_app_room", "mini_app_run"])(
+  "offers Run with a reason when %s never answers",
+  async (silent) => {
+    const answer = vi.mocked(invoke).getMockImplementation();
+    let made: ((event: object) => void) | undefined;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command !== silent) return answer?.(command, args);
+      const { onEvent } = (args ?? {}) as {
+        onEvent?: { onmessage(event: object): void };
+      };
+      made = (event) => onEvent?.onmessage(event);
+      return new Promise(() => {});
+    });
+    const { button, at } = await chat([100]);
+    await pass(3000);
+    expect(button(0, "Run")).toBeNull();
+    await pass(22_000);
+    expect(button(0, "Run")).toBeVisible();
+    expect(at(0)).toHaveTextContent(/didn't start in time/i);
+    if (silent !== "mini_app_run") return;
+    // Its box comes after all, and nobody waits for it.
+    await act(async () => made?.({ kind: "made", id: 77 }));
+    expect(invoke).toHaveBeenCalledWith("mini_app_stop", { id: 77 });
+  },
+);
+
+it("offers Run with a reason when Buzz is wrongly told it is hidden", async () => {
+  const hidden = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("hidden");
+  const { button, at } = await chat([100]);
+  await pass(25_000);
+  hidden.mockRestore();
+  expect(runs()).toHaveLength(0);
+  expect(button(0, "Run")).toBeVisible();
+  expect(at(0)).toHaveTextContent(/didn't start in time/i);
+  // And it still starts by itself once it can.
+  await pass(1500);
+  expect(runs()).toHaveLength(1);
 });
 
 it("starts an app whose top is scrolled out, without moving what follows", async () => {
@@ -516,6 +675,48 @@ it("stays off after Stop when its message is edited", async () => {
   expect(edited.button(0, "Run")).toBeVisible();
   // The other message is another matter.
   expect(await running()).toEqual(["m1"]);
+});
+
+it("remembers Stop at once, though the box hasn't ended yet", async () => {
+  const { button } = await chat([100]);
+  await pass(1500);
+  await draw();
+  const answer = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) =>
+    command === "mini_app_stop"
+      ? new Promise(() => {})
+      : answer?.(command, args),
+  );
+  fireEvent.click(button(0, "Stop") as HTMLElement);
+  // Buzz ends here.
+  const left = localStorage.getItem("buzz.mini-apps.v1") ?? "";
+  cleanup();
+  vi.resetModules();
+  localStorage.setItem("buzz.mini-apps.v1", left);
+  const after = await chat([100]);
+  await pass(3000);
+  expect(runs()).toHaveLength(1);
+  expect(after.button(0, "Run")).toBeVisible();
+});
+
+it("starts by itself again after Run, though it was edited since Stop", async () => {
+  const { button } = await chat([100]);
+  await pass(1500);
+  await draw();
+  fireEvent.click(button(0, "Stop") as HTMLElement);
+  cleanup();
+  const edited = await chat([100], undefined, "<p>More</p>");
+  await pass(1500);
+  fireEvent.click(edited.button(0, "Run") as HTMLElement);
+  await pass(100);
+  expect(runs()).toHaveLength(2);
+  await draw();
+  cleanup();
+  boxes.clear();
+  vi.resetModules();
+  await chat([100], undefined, "<p>More</p>");
+  await pass(1500);
+  expect(runs()).toHaveLength(3);
 });
 
 it("doesn't start for ever when the list still shows what has gone", async () => {

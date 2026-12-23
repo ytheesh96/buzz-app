@@ -4,7 +4,7 @@ Runs small interactive pages that agents and teammates post in messages, such as
 
 ## Getting started
 
-1. A code block marked `mini-app` is a mini app. When one of your own agents posted it, it starts by itself a moment after it comes into view. Anyone else's appears as a cover with the page's title and a **Run** button, and nothing runs until you choose it.
+1. A code block marked `mini-app` is a mini app. When one of your own agents posted it, it starts by itself a moment after any of it comes into view. Anyone else's appears as a cover with the page's title and a **Run** button, and nothing runs until you choose it.
 2. The mini app runs in the message. It has no internet and can't reach Buzz, your files, clipboard, camera or microphone. Below it are **View code**, **Stop** and **Open in a window**.
 3. **Open in a window** moves the running app to a floating window, and **Put back** or **Bring back** returns it. The bar at the top of that window is Buzz's and says who the app is from. Whatever is below the bar comes from the app, even if it looks like Buzz.
 4. **Stop**, or closing the window, ends it, even when it has stopped responding.
@@ -13,9 +13,9 @@ A mini app also ends when its message is deleted or edited, you leave the channe
 
 Buzz also ends an app that you never used after two minutes out of view, and when another app needs room, the one that has been out of view longest. It keeps its last picture, and one from your own agent starts again from the beginning when you come back. An app that you clicked, typed in or started with **Run** goes last, and only after ten minutes out of view. An app that you can see, or that is in a window, never makes room. If none can, the next app shows **Run**, which works once you stop one.
 
-When two or more apps are in view, each draws at most about 15 times a second and gets at most half a processor core. The one you point at or type in runs at full speed.
+When two or more apps are in view, each draws at most about 15 times a second and gets at most half a processor core. So does one out of view. The one you point at or type in runs at full speed.
 
-Fewer apps run when the computer has little memory to spare: 1 GB for the first one and up to 768 MB for each one more. After **Stop**, closing its window or a crash, an app starts again only with **Run**, also when its message was edited meanwhile.
+Fewer apps run when the computer has little memory to spare: 768 MB for the first one and up to 256 MB for each one more, so about 1.3 GB for three. An app that hasn't started after 20 seconds shows **Run**. After **Stop**, closing its window or a crash, an app starts again only with **Run**, also when its message was edited meanwhile.
 
 Press Shift+Escape to move the keyboard out of an app.
 

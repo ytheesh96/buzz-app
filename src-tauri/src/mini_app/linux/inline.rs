@@ -189,11 +189,11 @@ impl Inline {
         lock(&self.state).seen
     }
 
-    /// Tells the box whether it shares the processor. Not the app the reader is
-    /// using, nor one out of view, which draws nothing.
+    /// Tells the box whether it shares the processor, as every app out of view
+    /// does. Not the one the reader is using.
     pub fn share(&self, crowded: bool) {
         let mut state = lock(&self.state);
-        let slow = crowded && state.seen && !state.pointer && !state.keys;
+        let slow = !state.seen || (crowded && !state.pointer && !state.keys);
         if std::mem::replace(&mut state.slow, slow) != slow {
             state
                 .waiting

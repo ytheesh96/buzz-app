@@ -30,8 +30,8 @@ function say(next: Turn) {
   for (const listener of listeners) listener();
 }
 
-/** Starts an app once the reader rests on it and there is room, until the
- * returned release. `start` is called at most once. */
+/** Starts an app once the reader rests where any of it is in view and there is
+ * room, until the returned release. `start` is called at most once. */
 export function whenSeen(node: HTMLElement, start: () => void) {
   const own: Waiting = {
     node,
@@ -53,21 +53,29 @@ function look() {
   const now = performance.now();
   // The list draws rows out of sight and then moves them in, which neither a
   // scroll event nor WebKit's observer reports dependably.
-  let next: Waiting | undefined;
+  let next: { app: Waiting; top: number; mostly: boolean } | undefined;
   for (const app of waiting) {
-    const { mostly, top } = sight(app.node);
-    const rests = mostly && Math.abs(top - app.top) < FAST;
+    // The app alone, not Buzz's line below it: with only that in view it would
+    // end as unused, and start again.
+    const { seen, mostly, top } = sight(
+      (app.node.firstElementChild as HTMLElement | null) ?? app.node,
+    );
+    const rests = seen && Math.abs(top - app.top) < FAST;
     app.top = top;
     if (!rests) app.since = Number.POSITIVE_INFINITY;
     else if (app.since > now) app.since = now;
-    // Of several, the newest: the lowest one.
-    if (now - app.since >= MOMENT && !(next && next.top > top)) next = app;
+    if (now - app.since < MOMENT) continue;
+    // Of several, one that is mostly in view, and then the newest: the lowest.
+    // The others get their turn too. A tall one may stay cut off for good.
+    if (!next || (mostly === next.mostly ? top >= next.top : mostly))
+      next = { app, top, mostly };
   }
   // Only once one is kept waiting: others may still leave the view.
   const full = !!next && crowded();
   say(full ? "full" : now < until ? "memory" : "soon");
   // One at a time: each start keeps a core busy for a moment.
-  if (next && !full && now >= until && !asking && !starting()) void begin(next);
+  if (next && !full && now >= until && !asking && !starting())
+    void begin(next.app);
 }
 
 async function begin(app: Waiting) {

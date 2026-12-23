@@ -10,7 +10,7 @@ import {
   type AppEvent,
   type WindowView,
 } from "./native";
-import { halt, heightOf, keepHeight, tryOut } from "./remembered";
+import { halt, heightOf, keepHeight, tryOut, waitForRun } from "./remembered";
 import type { AppView } from "./view";
 
 /** In CSS pixels, whatever the page asks for. */
@@ -34,8 +34,13 @@ export const MOMENT = 600;
 const USED_KEEPS = 10 * 60 * 1000;
 /** So long an app that the reader hasn't used goes on out of view. */
 const UNUSED_KEEPS = 2 * 60 * 1000;
+/** Longer than the native side waits for a box (`START_WITHIN` in `linux.rs`). */
+export const LATE = 20_000;
+export const TOO_LATE = "It didn't start in time.";
 /** An app that takes Buzz down does so within this. */
 const TRIED_WITHIN = 5000;
+/** A box that can't be sealed may only have been slow, so it is tried again. */
+const ASK_AGAIN = 30_000;
 const LOOK_EVERY = 200;
 const MOST_NOTES = 20;
 
@@ -132,10 +137,17 @@ let asked = false;
 export const snapshot = () => state;
 export function subscribe(listener: () => void) {
   listeners.add(listener);
-  // It starts a box to see, so once is enough.
+  // It starts a box to see, so it is asked once, and once more if that failed.
   if (!asked) {
     asked = true;
-    void refusal().then((why) => update({ ...state, refusal: why }));
+    const ask = async () => {
+      const why = await refusal();
+      update({ ...state, refusal: why });
+      return why;
+    };
+    void ask().then((why) => {
+      if (why === "sealing") setTimeout(ask, ASK_AGAIN);
+    });
   }
   return () => void listeners.delete(listener);
 }
@@ -259,8 +271,13 @@ function finish(own: Run, text?: string, refusal = state.refusal) {
   }
   clearTimeout(own.grow);
   own.release();
-  if (!own.excused) halt(own.home, own.code, true);
-  tryOut(own.home, own.code, false);
+  const ran = !!own.send;
+  if (!own.excused) {
+    if (ran || own.cancelled) halt(own.home, own.code, true);
+    // The page goes in once the box is there, so this is hardly its fault.
+    else waitForRun(own.home);
+  }
+  tryOut(own.home, own.code, false, ran);
   const canvas = own.front?.canvas;
   if (!own.kept && canvas?.width) keepPicture(nameOf(own), canvas);
   if (own.id !== undefined) globalThis.buzzFrameFree?.(own.id);
@@ -333,7 +350,10 @@ export async function run(
   const over = () => !runs.has(own.key);
   const hear = (event: AppEvent) => {
     // Late words of an app that has ended concern nobody.
-    if (over()) return;
+    if (over()) {
+      if (event.kind === "made") void stopApp(event.id);
+      return;
+    }
     if (event.kind === "made") {
       own.id = event.id;
       if (own.cancelled) void stopApp(event.id);
@@ -354,6 +374,11 @@ export async function run(
     }
   };
   const context = hostContext(node);
+  setTimeout(() => {
+    if (over() || own.send) return;
+    if (own.id !== undefined) void stopApp(own.id);
+    finish(own, own.cancelled ? undefined : TOO_LATE);
+  }, LATE);
   try {
     own.release = follow((changed) => leave(own, changed));
     const end = await room(own);
@@ -500,7 +525,10 @@ function end(own: Run) {
 /** The reader's Stop. Also ends one that is still starting. */
 export function stopRunning(key: number) {
   const own = runs.get(key);
-  if (own) end(own);
+  if (!own) return;
+  // At once: Buzz may end before the box does.
+  halt(own.home, own.code, true);
+  end(own);
 }
 
 /** Apps that ended because their message changed. */

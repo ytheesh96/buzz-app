@@ -59,9 +59,11 @@ const LIMITS: [(&str, &str, &str); 4] = [
 /// At once. It bounds what they use together.
 const MOST: usize = 3;
 /// Megabytes that no app may count on, so that the computer stays usable.
-const SPARE: u64 = 256;
-/// Megabytes that one box may take, as in `LIMITS`.
-const BOX_AT_MOST: u64 = 768;
+const SPARE: u64 = 512;
+/// Megabytes that an ordinary app takes. The few that take more, up to `LIMITS`,
+/// live off `SPARE`. When that is used up, the kernel ends them before Buzz
+/// (`first_to_go`), but systemd-oomd, where it runs, may end Buzz first.
+const BOX_TAKES: u64 = 256;
 
 struct Running {
     id: u32,
@@ -160,11 +162,11 @@ pub fn room(without: &[u32]) -> bool {
     enough((free >> 10) + go, &stay)
 }
 
-/// Every app may still grow to its limit, so that much has to be free: for the
-/// new one, and for each that stays what it doesn't hold yet. In megabytes.
+/// What the new one takes has to be free, and for each that stays only what it
+/// hasn't taken yet: `free` is already without the rest. In megabytes.
 fn enough(free: u64, stay: &[u64]) -> bool {
-    let grow = |holds: &u64| BOX_AT_MOST.saturating_sub(*holds);
-    free >= SPARE + BOX_AT_MOST + stay.iter().map(grow).sum::<u64>()
+    let grow = |holds: &u64| BOX_TAKES.saturating_sub(*holds);
+    free >= SPARE + BOX_TAKES + stay.iter().map(grow).sum::<u64>()
 }
 
 /// Why a sealed page can't run here, found by starting a box with nothing in
@@ -230,7 +232,8 @@ fn order(id: u32, lines: &[String]) {
 }
 
 /// With several apps in view, each gets about 15 pictures a second and at most
-/// half a processor core, but for the one the reader is using.
+/// half a processor core, but for the one the reader is using. So does one out
+/// of view, which may still be busy.
 fn share(running: &[Running]) {
     let seen = running.iter().filter(|running| running.inline.seen());
     let crowded = seen.count() > 1;
@@ -349,8 +352,10 @@ type Launched = (
     BufReader<std::process::ChildStdout>,
 );
 
-/// When the computer runs out of memory, Linux ends this process and what it
-/// starts before Buzz. Only system calls: it runs between fork and exec.
+/// When the computer runs out of memory, the kernel ends this process and what
+/// it starts before Buzz. systemd-oomd ignores this mark: it chooses by how much
+/// memory is being reclaimed, or by swap used. Only system calls: it runs between
+/// fork and exec.
 fn first_to_go() -> std::io::Result<()> {
     let most = b"1000";
     unsafe {
@@ -548,7 +553,14 @@ mod tests {
         }
         assert!(add(&apps[3]).is_err());
         order(apps[0].id, &["key 30 1 0".into()]);
-        let waiting = || apps.each_ref().map(|app| app.inline.waiting().len());
+        let keys = |app: &App| {
+            let waiting = app.inline.waiting();
+            waiting
+                .iter()
+                .filter(|line| line.starts_with("key"))
+                .count()
+        };
+        let waiting = || apps.each_ref().map(keys);
         assert_eq!(waiting(), [1, 0, 0, 0]);
         stop(apps[0].id);
         assert!(take(apps[0].id).is_none());
@@ -587,9 +599,10 @@ mod tests {
             running.iter().map(told).collect::<Vec<_>>()
         };
         running[0].inline.order("show");
-        assert_eq!(slow(&running), [false; 3]);
+        // Those out of view may be busy too.
+        assert_eq!(slow(&running), [false, true, true]);
         running[1].inline.order("show");
-        assert_eq!(slow(&running), [true, true, false]);
+        assert_eq!(slow(&running), [true; 3]);
         running[2].inline.order("show");
         assert_eq!(slow(&running), [true; 3]);
         for (on, off) in [
@@ -605,13 +618,13 @@ mod tests {
         // Scrolled away with the pointer on it, and back.
         running[1].inline.order("move 1 1");
         running[1].inline.order("hide");
-        assert_eq!(slow(&running), [true, false, true]);
+        assert_eq!(slow(&running), [true; 3]);
         running[1].inline.order("show");
         assert_eq!(slow(&running), [true; 3]);
         // One left in view, by scrolling and by an end.
         running[1].inline.order("hide");
         running.remove(0);
-        assert_eq!(slow(&running), [false; 2]);
+        assert_eq!(slow(&running), [true, false]);
         // Said once, not with every line.
         let said = running[0].inline.waiting().len();
         share(&running);
@@ -628,10 +641,17 @@ mod tests {
 
     #[test]
     fn another_app_needs_what_those_beside_it_may_still_take() {
-        // On its own as before: 1 GB. Then more, since small apps may grow.
-        assert!(enough(1024, &[]) && !enough(1023, &[]));
-        assert!(enough(1692, &[100]) && !enough(1691, &[100]));
-        assert!(enough(2360, &[100, 100]) && !enough(2359, &[100, 100]));
-        assert!(enough(1024, &[800]));
+        assert!(enough(768, &[]) && !enough(767, &[]));
+        assert!(enough(924, &[100]) && !enough(923, &[100]));
+        assert!(enough(1080, &[100, 100]) && !enough(1079, &[100, 100]));
+        assert!(enough(768, &[800]));
+        // Three start one after another with 1.5 GB free at first, whether each
+        // has taken little or as much as any that was measured.
+        for holds in [60, 120, 230] {
+            for running in 0..3 {
+                let free = 1500 - holds * running as u64;
+                assert!(enough(free, &vec![holds; running]), "{holds} {running}");
+            }
+        }
     }
 }
