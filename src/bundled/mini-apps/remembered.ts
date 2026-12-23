@@ -85,7 +85,19 @@ const app = (home: string, code: string) => `${home}:${short(code)}`;
 /** Messages whose app didn't get as far as running: only Run starts one there
  * until Buzz closes. */
 const failed = new Set<string>();
-export const waitForRun = (home: string) => void failed.add(home);
+const listeners = new Set<() => void>();
+/** Reports that `isHalted` may have changed. */
+export function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+const tell = () => {
+  for (const listener of listeners) listener();
+};
+export function waitForRun(home: string) {
+  failed.add(home);
+  tell();
+}
 /** The reader stopped an app in message `home`, or it broke: only Run starts
  * one there again, also after an edit. */
 export const isHalted = (home: string) =>
@@ -100,12 +112,16 @@ const mark =
   };
 const markHalted = mark(halted);
 export function halt(home: string, code: string, on: boolean) {
-  if (on) return markHalted(home, code, true);
+  if (on) {
+    markHalted(home, code, true);
+    return tell();
+  }
   // Run also undoes a Stop from before an edit.
   if (!isHalted(home)) return;
   failed.delete(home);
   for (const key of halted) if (key.startsWith(`${home}:`)) halted.delete(key);
   write();
+  tell();
 }
 /** An app is about to start by itself. If Buzz ends before the mark is taken
  * off, twice in a row, the app doesn't start by itself again. One that never

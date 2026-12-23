@@ -27,7 +27,7 @@ import { author, followMessage } from "./message";
 import styles from "./MiniApp.module.css";
 import { SEALED, STUCK } from "./native";
 import { useOwn } from "./own";
-import { heightOf, isHalted } from "./remembered";
+import { heightOf, isHalted, subscribe as onHalt } from "./remembered";
 import {
   attach,
   bringBack,
@@ -96,7 +96,9 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   useLayoutEffect(() => setQuoted(!!block.current?.closest("blockquote")), []);
   const height = useRef(heightOf(code));
   const large = tooLarge(code);
-  const alone = ours && !quoted && !large && !refusal && !isHalted(home);
+  // Effects depend on it, so it is read through a hook (`own.ts`).
+  const halted = useSyncExternalStore(onHalt, () => isHalted(home));
+  const alone = ours && !quoted && !large && !refusal && !halted;
   const waits = alone && refusal === null && !active;
   const begin = useRef<(alone: boolean) => void>(undefined);
   useEffect(() => {

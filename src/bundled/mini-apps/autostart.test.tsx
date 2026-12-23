@@ -21,6 +21,21 @@ vi.mock("@tauri-apps/api/core", () => ({
     constructor(public onmessage: (event: unknown) => void) {}
   },
 }));
+/** What each check of an owner's signature waits for, in turn. */
+const checks = vi.hoisted(() => ({
+  wait: [] as (Promise<void> | undefined)[],
+}));
+vi.mock("../../features/agents/owner-attestation", async (load) => {
+  const real =
+    await load<typeof import("../../features/agents/owner-attestation")>();
+  const attestedOwner: typeof real.attestedOwner = async (event) => {
+    const wait = checks.wait.shift();
+    const owner = await real.attestedOwner(event);
+    if (wait) await wait;
+    return owner;
+  };
+  return { ...real, attestedOwner };
+});
 class Watcher {
   observe() {}
   disconnect() {}
@@ -83,6 +98,8 @@ const tellAll = () =>
     for (const hear of heard) hear();
   });
 let ready = true;
+/** Profiles are there while the relay is still being asked. */
+let early = false;
 /** The session has the messages without asking the relay. */
 let held = true;
 function relayOf() {
@@ -101,7 +118,7 @@ function relayOf() {
           (filter) =>
             ((held || asked) && filter.ids?.includes(event.id)) ||
             (filter["#e"] && filter.kinds?.includes(event.kind)) ||
-            (ready && event.kind === 0 && filter.kinds?.includes(0)),
+            ((ready || early) && event.kind === 0 && filter.kinds?.includes(0)),
         ),
       );
       if (last?.status !== status || last.events.length !== found.length)
@@ -203,6 +220,8 @@ beforeEach(() => {
   boxes.clear();
   heard = new Set();
   ready = true;
+  early = false;
+  checks.wait = [];
   held = true;
   spare = 8000;
   tall = 300;
@@ -293,6 +312,29 @@ it("offers Run until the owner is verified, then starts", async () => {
   await tellAll();
   await pass(1500);
   expect(runs()).toHaveLength(1);
+});
+
+it("starts both apps of an agent when the second one's owner check is late", async () => {
+  ready = false;
+  early = true;
+  let answer = () => {};
+  const late = new Promise<void>((done) => {
+    answer = done;
+  });
+  // `chat` checks once itself, then each message does.
+  checks.wait = [undefined, undefined, late];
+  const { button } = await chat([100, 400]);
+  await pass(10);
+  ready = true;
+  await tellAll();
+  await pass(10);
+  answer();
+  await pass(3000);
+  await draw(1);
+  await pass(3000);
+  await draw(2);
+  expect(runs()).toHaveLength(2);
+  for (const n of [0, 1]) expect(button(n, "Stop")).toBeVisible();
 });
 
 it("starts nothing that is scrolled past", async () => {
