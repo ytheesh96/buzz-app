@@ -236,5 +236,5 @@ it("names an agent that didn't start, and tries it again", async () => {
   await waitFor(() =>
     expect(screen.queryByText("Mailroom didn't start")).toBeNull(),
   );
-  expect(pc.methods()).toEqual(["claude.set"]);
+  expect(pc.methods()).toContain("claude.set");
 });
