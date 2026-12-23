@@ -34,6 +34,9 @@ export const MOMENT = 600;
 const USED_KEEPS = 10 * 60 * 1000;
 /** So long an app that the reader hasn't used goes on out of view. */
 const UNUSED_KEEPS = 2 * 60 * 1000;
+/** Longer than the native side waits for a box (`START_WITHIN` in `linux.rs`). */
+export const LATE = 20_000;
+export const TOO_LATE = "It didn't start in time.";
 /** An app that takes Buzz down does so within this. */
 const TRIED_WITHIN = 5000;
 const LOOK_EVERY = 200;
@@ -333,7 +336,10 @@ export async function run(
   const over = () => !runs.has(own.key);
   const hear = (event: AppEvent) => {
     // Late words of an app that has ended concern nobody.
-    if (over()) return;
+    if (over()) {
+      if (event.kind === "made") void stopApp(event.id);
+      return;
+    }
     if (event.kind === "made") {
       own.id = event.id;
       if (own.cancelled) void stopApp(event.id);
@@ -354,6 +360,11 @@ export async function run(
     }
   };
   const context = hostContext(node);
+  setTimeout(() => {
+    if (over() || own.send) return;
+    if (own.id !== undefined) void stopApp(own.id);
+    finish(own, own.cancelled ? undefined : TOO_LATE);
+  }, LATE);
   try {
     own.release = follow((changed) => leave(own, changed));
     const end = await room(own);
@@ -500,7 +511,10 @@ function end(own: Run) {
 /** The reader's Stop. Also ends one that is still starting. */
 export function stopRunning(key: number) {
   const own = runs.get(key);
-  if (own) end(own);
+  if (!own) return;
+  // At once: Buzz may end before the box does.
+  halt(own.home, own.code, true);
+  end(own);
 }
 
 /** Apps that ended because their message changed. */

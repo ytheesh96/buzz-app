@@ -34,6 +34,7 @@ import {
   changeLook,
   type Follow,
   HEIGHT,
+  LATE,
   lastPicture,
   openWindow,
   painted,
@@ -41,6 +42,7 @@ import {
   snapshot,
   stopRunning,
   subscribe,
+  TOO_LATE,
 } from "./runner";
 import { Source } from "./Source";
 
@@ -101,6 +103,23 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
     if (waits && block.current)
       return autostart.whenSeen(block.current, () => begin.current?.(true));
   }, [waits]);
+  // Whatever keeps it from starting, the reader isn't left with "Starting…". So
+  // this doesn't ask `sight`, which may be what keeps it.
+  const [late, setLate] = useState(false);
+  const expected = alone && !active && turn === "soon";
+  useEffect(() => {
+    if (!expected) return;
+    let left = LATE / 1000;
+    const clock = setInterval(() => {
+      const box = block.current?.getBoundingClientRect();
+      if (box && box.bottom > 0 && box.top < innerHeight && --left <= 0)
+        setLate(true);
+    }, 1000);
+    return () => {
+      clearInterval(clock);
+      setLate(false);
+    };
+  }, [expected]);
   useEffect(() => {
     if (key !== undefined && active?.started && block.current)
       changeLook(key, block.current, look);
@@ -144,7 +163,8 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   };
   const stop = () => key !== undefined && stopRunning(key);
   const ready = active?.ready;
-  const starting = active ? active.alone && !ready : alone && turn === "soon";
+  const starting = active ? active.alone && !ready : expected && !late;
+  const canRun = !active && !starting && (refusal === null || late);
   const picture = lastPicture(home, code);
   // The room it will take, so nothing moves when it starts. The same code may
   // run in another message meanwhile, and that shouldn't move this one.
@@ -155,6 +175,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
   const ended = notes.find(mine)?.text;
   const waiting =
     ended ??
+    (late ? TOO_LATE : undefined) ??
     (waits || starting
       ? WAITS[active ? "soon" : turn]
       : "Runs sealed off: no internet, no access to Buzz");
@@ -209,7 +230,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                   {ready ? (active.stuck ? STUCK : SEALED) : waiting}
                 </span>
                 <div className={styles.actions}>
-                  {!active && !starting && refusal === null && (
+                  {canRun && (
                     <Button
                       size="sm"
                       variant="primary"
@@ -250,7 +271,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                 {title}
                 <div className={styles.note} role="status">
                   {ended ??
-                    (waits
+                    (waits || late
                       ? waiting
                       : "Interactive. Runs sealed off: no internet, no access to Buzz.")}
                 </div>
@@ -261,7 +282,7 @@ export function MiniApp({ code, relay }: { code: string; relay: RelayData }) {
                     <StopIcon size={14} aria-hidden="true" /> Stop
                   </Button>
                 ) : (
-                  refusal === null && (
+                  canRun && (
                     <Button
                       size="md"
                       variant="primary"

@@ -94,7 +94,14 @@ const mark =
     else all.delete(key);
     write();
   };
-export const halt = mark(halted);
+const markHalted = mark(halted);
+export function halt(home: string, code: string, on: boolean) {
+  if (on) return markHalted(home, code, true);
+  // Run also undoes a Stop from before an edit.
+  if (!isHalted(home)) return;
+  for (const key of halted) if (key.startsWith(`${home}:`)) halted.delete(key);
+  write();
+}
 /** An app is about to start by itself. If Buzz ends before the mark is taken
  * off, twice in a row, the app doesn't start by itself again. */
 export function tryOut(home: string, code: string, on: boolean) {
