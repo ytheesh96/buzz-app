@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createPresence } from "./presence";
 import type { PresenceActivity } from "./activity";
+import type { EventData } from "../relay/events";
 import type { ReadTransport } from "../relay/transport";
 import { createRelaySession } from "../relay/session";
 import { createApiAdmission } from "../relay/http-admission";
@@ -79,6 +80,44 @@ it("deduplicates, bounds mounted demand and prioritizes an explicit profile", as
   profile();
   await vi.advanceTimersByTimeAsync(180000);
   expect(h.read).toHaveBeenCalledOnce();
+  h.owner.dispose();
+});
+it("shows an agent stopped from here as offline at once, until it publishes again", async () => {
+  const h = setup();
+  let live!: (event: EventData) => void;
+  Object.assign(h.transport, {
+    observePresence: (_keys: string[], listener: typeof live) => {
+      live = listener;
+      return () => {};
+    },
+  });
+  const heard = vi.fn();
+  h.owner.subscribe(key(3), heard);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.owner.status(key(3))).toBe("online");
+  heard.mockClear();
+  h.owner.stopped(key(3));
+  expect(heard).toHaveBeenCalled();
+  expect(h.owner.status(key(3))).toBe("offline");
+  // The relay still has its last status, for a list opened now too.
+  h.owner.stopped(key(4));
+  h.owner.subscribe(key(4), () => {});
+  expect(h.owner.status(key(4))).toBe("offline");
+  await vi.advanceTimersByTimeAsync(80_000);
+  expect(h.read.mock.calls.length).toBeGreaterThan(1);
+  expect(h.owner.status(key(3))).toBe("offline");
+  const sent = (created_at: number) =>
+    live({
+      pubkey: key(3),
+      kind: 20001,
+      content: "online",
+      created_at,
+    } as EventData);
+  sent(Math.floor(Date.now() / 1000) - 100);
+  expect(h.owner.status(key(3))).toBe("offline");
+  // Started again.
+  sent(Math.floor(Date.now() / 1000));
+  expect(h.owner.status(key(3))).toBe("online");
   h.owner.dispose();
 });
 it("fences remove/re-add, hide and cache invalidation while a snapshot is held", async () => {

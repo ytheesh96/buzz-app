@@ -1721,6 +1721,13 @@ export function removeRemoteMachine(id: string): void {
   void irohTunnelDisconnect(id);
 }
 
+/** When this device put an agent on a machine: a list that machine made before
+ * then doesn't have it yet, and can arrive after. */
+const placedAt = new Map<string, number>();
+const PLACED_MS = 2 * 60_000;
+const justPlaced = (pubkey: string) =>
+  Date.now() - (placedAt.get(pubkey) ?? Number.NEGATIVE_INFINITY) < PLACED_MS;
+
 export function setAgentMachine(pubkey: string, machineId: string): void {
   const cleanPubkey = pubkey.trim().toLowerCase();
   const cleanId = machineId.trim();
@@ -1728,6 +1735,7 @@ export function setAgentMachine(pubkey: string, machineId: string): void {
   // Only a checked machine holds an agent (see `mergeAgentMachines`).
   if (readMachinesFromStorage().find((m) => m.id === cleanId)?.unverified)
     return;
+  placedAt.set(cleanPubkey, Date.now());
   const current = readAgentHostsFromStorage();
   if (current[cleanPubkey] === cleanId) return;
   writeAgentHostsToStorage({ ...current, [cleanPubkey]: cleanId });
@@ -1745,8 +1753,8 @@ function agentClaimRank(machine: RemoteMachine | undefined): number {
 
 /**
  * Record the agents a machine lists. A machine drops the agents it no longer
- * lists, but it can't take an agent from another saved machine that still
- * lists it, unless this one ranks higher (see `agentClaimRank`): an admin
+ * lists, except one put there moments ago, but it can't take an agent from
+ * another saved machine that still lists it, unless this one ranks higher (see `agentClaimRank`): an admin
  * machine takes it from a guest one. A found card's agents are signed for, so
  * only a card known to be that machine takes them, and a found card takes its
  * own back from a card that turned out to be another machine. Otherwise any
@@ -1772,7 +1780,12 @@ export function mergeAgentMachines(
       : pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
   );
   for (const [pubkey, existingId] of Object.entries(current)) {
-    if (existingId === cleanId && !owned.has(pubkey)) continue;
+    if (
+      existingId === cleanId &&
+      !owned.has(pubkey) &&
+      (claimant?.unverified || !justPlaced(pubkey))
+    )
+      continue;
     next[pubkey] = existingId;
   }
   for (const pubkey of owned) {
@@ -2522,6 +2535,7 @@ export function resetRemoteMachinesCache(): void {
   cachedMachines = EMPTY_MACHINES;
   cachedAgentHostsRaw = undefined;
   cachedAgentHosts = EMPTY_AGENT_HOSTS;
+  placedAt.clear();
   statusOriginMap.clear();
   probeCheckedAtMap.clear();
   uncheckedStatuses.clear();

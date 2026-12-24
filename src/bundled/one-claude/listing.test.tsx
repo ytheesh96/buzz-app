@@ -11,7 +11,7 @@ import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useClaudeListing } from "./listing";
 import { provideAgentLists } from "./agent-lists";
 import { useTypesToSetUp } from "./plugin-list";
-import { addMachine, computer, fresh } from "./testing";
+import { addMachine, computer, fresh, signedIn } from "./testing";
 import { turnOnWindow } from "./turn-on";
 
 beforeEach(() => {
@@ -40,7 +40,9 @@ const catalog = (enabled: boolean): Catalog => ({
 });
 
 it("makes Claude's row about this computer and leaves the others alone", async () => {
-  const pc = computer({ answer: () => fresh({ on: true }) });
+  const pc = computer({
+    answer: () => fresh({ on: true, signIn: signedIn() }),
+  });
   const own = catalog(false);
   const { result } = renderHook(() => useClaudeListing(own, pc.state));
   await waitFor(() =>
@@ -77,6 +79,35 @@ it("opens the window instead of switching, and says Turn on while it needs Buzz"
   expect(turnOnWindow.snapshot()?.flow.machineId).toBeUndefined();
   expect(turnOnWindow.snapshot()).toBeDefined();
 });
+
+it.each([
+  ["a sign-in", 1, "Sign in", /^Not signed in\./],
+  ["an update", 0, "Update", /^Update this machine/],
+])(
+  "offers %s when that is what's missing",
+  async (_what, claude, label, line) => {
+    const pc = computer({
+      claude,
+      plugin: true,
+      answer: () => fresh({ on: true, signIn: { signedIn: false } }),
+    });
+    const own = catalog(true);
+    const { result } = renderHook(() => useClaudeListing(own, pc.state));
+    const claudeRow = own.plugins[0] as PluginInfo;
+    await waitFor(() => expect(result.current.label(claudeRow)).toBe(label));
+    expect(result.current.catalog?.plugins[0]?.manifest.description).toMatch(
+      line,
+    );
+    stops.push(turnOnWindow.subscribe(() => {}));
+    act(() => {
+      expect(result.current.toggle(claudeRow)).toBe(true);
+    });
+    expect(turnOnWindow.snapshot()?.update).toBe(claude ? undefined : true);
+    expect(turnOnWindow.snapshot()?.flow.goal()).toBe(
+      claude ? "sign-in" : "turn-on",
+    );
+  },
+);
 
 it("keeps the plain switch where nothing can run in the background", async () => {
   const pc = computer({

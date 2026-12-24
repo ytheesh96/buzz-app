@@ -619,6 +619,8 @@ export type TurnOnWindow = Readonly<{
   flow: TurnOn;
   /** After Claude is on, in place of the last step. */
   onReady?: () => void;
+  /** Its update was asked for: it starts by itself. */
+  update?: boolean;
 }>;
 
 const flows = new Map<string, TurnOn>();
@@ -647,13 +649,23 @@ export const turnOnWindow = {
       goal,
       named,
       onReady,
-    }: { goal?: TurnOnGoal; named?: boolean; onReady?: () => void } = {},
+      update,
+    }: {
+      goal?: TurnOnGoal;
+      named?: boolean;
+      onReady?: () => void;
+      update?: boolean;
+    } = {},
   ) {
     const key = machineId ?? "";
     const flow = flows.get(key) ?? createTurnOn(machineId);
     flows.set(key, flow);
     flow.open(goal, named);
-    show({ flow, ...(onReady ? { onReady } : {}) });
+    show({
+      flow,
+      ...(onReady ? { onReady } : {}),
+      ...(update ? { update } : {}),
+    });
   },
   close: () => show(undefined),
 };

@@ -134,6 +134,7 @@ export function machineUpdateSnapshot(
 /** For tests: forget every machine's update state. */
 export function resetMachineUpdates() {
   updates.clear();
+  looks.clear();
   emit();
 }
 
@@ -150,14 +151,21 @@ async function readStatus(
   machineId: string,
   signal?: AbortSignal,
 ) {
-  return parseUpdateInfo(
-    await client.call(
-      "host.update.status",
-      {},
-      { machineId, timeoutMs: 15000, ...(signal ? { signal } : {}) },
-    ),
-  );
+  return parseUpdateInfo(await askStatus(client, machineId, {}, signal));
 }
+
+const askStatus = (
+  client: MachineClient,
+  machineId: string,
+  params: { refresh?: true },
+  signal?: AbortSignal,
+) =>
+  client.call("host.update.status", params, {
+    machineId,
+    // A forced check waits for the release server.
+    timeoutMs: params.refresh ? 45_000 : 15_000,
+    ...(signal ? { signal } : {}),
+  });
 
 type Deps = Readonly<{
   refresh?: (machineId: string) => unknown;
@@ -260,6 +268,60 @@ export async function loadMachineUpdate(
     return;
   }
   set(machineId, { info, phase: "idle" });
+}
+
+/** A machine looks at most once a minute, and answers with what it last saw. */
+const LOOK_EVERY_MS = 60_000;
+const looks = new Map<string, { at: number; ok: boolean }>();
+
+/**
+ * Has the machine look for a new version now, instead of once a day, and reads
+ * the result into the store. False when it couldn't look: it doesn't say so
+ * itself, but then its last look is an old one.
+ */
+export async function lookForMachineUpdate(
+  client: MachineClient,
+  machineId: string,
+  signal?: AbortSignal,
+  deps: Deps = { refresh: refreshRemoteMachine },
+): Promise<boolean> {
+  const now = deps.now ?? Date.now;
+  const last = looks.get(machineId);
+  if (last && !last.ok) {
+    const wait = last.at + LOOK_EVERY_MS - now();
+    if (wait > 0) await (deps.sleep ?? defaultSleep)(wait);
+    if (signal?.aborted) return false;
+  }
+  const at = now();
+  let ok = false;
+  try {
+    const raw = (await askStatus(client, machineId, { refresh: true })) as {
+      managed?: unknown;
+      latest?: unknown;
+      checkedAt?: unknown;
+    } | null;
+    const seen = Date.parse(str(raw?.checkedAt) ?? "");
+    ok =
+      raw?.managed === false ||
+      (Boolean(str(raw?.latest)) &&
+        (Number.isNaN(seen) || at - seen < 2 * LOOK_EVERY_MS));
+  } catch {
+    // Offline, or too old to be asked.
+  }
+  looks.set(machineId, { at, ok });
+  if (!signal?.aborted)
+    await loadMachineUpdate(client, machineId, signal, deps);
+  return ok;
+}
+
+/** Looks unless it did in the last ten minutes: for a page that was opened. */
+export async function lookSometimes(
+  client: MachineClient,
+  machineId: string,
+  signal?: AbortSignal,
+) {
+  if (Date.now() - (looks.get(machineId)?.at ?? 0) > 10 * LOOK_EVERY_MS)
+    await lookForMachineUpdate(client, machineId, signal);
 }
 
 /** The Update button: start the update and follow it. A second call while one runs is ignored. */

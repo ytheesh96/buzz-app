@@ -148,9 +148,17 @@ function ThisComputer({
   if (here.state === "old" && here.machine)
     return (
       <>
+        {state.plugin.enabled() && (
+          <SwitchPreferenceRow
+            label="Claude"
+            description="On · Answers only while Buzz is open."
+            checked
+            onCheckedChange={openTurnOff}
+          />
+        )}
         <PreferenceRow
           title="Update this machine"
-          subtitle="Buzz's background program here is too old to set Claude up."
+          subtitle="Then your agents can answer when Buzz is closed too."
         />
         <UpdateMachineRow machine={here.machine} />
       </>
@@ -304,7 +312,7 @@ function OtherMachine({
   if (state === "old")
     return row(
       "Update this machine to set up Claude there.",
-      action("Update…", () => turnOnWindow.open(machine.id)),
+      action("Update", () => turnOnWindow.open(machine.id, { update: true })),
     );
   if (state === "offline") return row("Offline");
   if (!status) return row("Checking…");

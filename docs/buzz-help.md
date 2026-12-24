@@ -565,6 +565,10 @@ if that desktop app is up and running.
     subscription is signed in on that computer itself, in Buzz there or with
     `claude auth login` in its terminal; an API key can be saved from here.
   - **Update this machine** means its background program is too old for this.
+    **Update**, here or on Claude's row in **Manage plugins**, looks for the new
+    version now, installs it, and goes on with Claude.
+  - Claude's row says **Not signed in**, with **Sign in**, while agents here
+    can't answer for that reason.
 - **Self-hosted agents.** **Settings → Agent setup → Self-hosted** adds, checks, edits and removes
   the Linux or macOS machines running buzz-host that this app connects to.
   Add one with a pairing link (`wss://…#token=…`, or a `buzz://pair?…` link

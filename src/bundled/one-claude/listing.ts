@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useRemoteMachines } from "../../features/agents/remote-machines";
 import { type ClaudeState, claudeState, useClaude } from "./claude-state";
+import { needsSignIn } from "./claude-status";
 import { isAlwaysOn, isWhileOpen, useOffered } from "./plugin-list";
 import { CLAUDE_PLUGIN } from "./plugin-switch";
 import { turnOnWindow } from "./turn-on";
@@ -14,6 +15,7 @@ const isClaude = (plugin: PluginInfo) =>
 
 const LINES = {
   on: "On for this computer. Agents answer even when Buzz is closed.",
+  signIn: "Not signed in. Agents here can't answer until you sign in.",
   app: "Answers only while Buzz is open.",
   old: "Update this machine to keep agents answering when Buzz is closed.",
   off: "Agents that use Claude.",
@@ -48,7 +50,11 @@ export function useClaudeListing(
   state: ClaudeState = claudeState(),
 ) {
   const { here } = useClaude(state);
-  const line = LINES[here.state as keyof typeof LINES];
+  const signIn =
+    here.state === "on" &&
+    here.status !== undefined &&
+    needsSignIn(here.status);
+  const line = LINES[signIn ? "signIn" : (here.state as keyof typeof LINES)];
   const on = here.state === "on";
   const offered = useOffered();
   const machines = useRemoteMachines();
@@ -98,7 +104,15 @@ export function useClaudeListing(
     catalog: listed,
     /** The row's button, when it isn't the plugin's own Enable or Disable. */
     label: (plugin: PluginInfo) =>
-      isClaude(plugin) && here.state === "app" ? "Turn on" : undefined,
+      !isClaude(plugin)
+        ? undefined
+        : signIn
+          ? "Sign in"
+          : here.state === "app"
+            ? "Turn on"
+            : here.state === "old"
+              ? "Update"
+              : undefined,
     /** True when Claude's own window takes the press. */
     toggle(plugin: PluginInfo): boolean {
       if (
@@ -107,8 +121,12 @@ export function useClaudeListing(
         !turnOnWindow.mounted()
       )
         return false;
-      // Too old, or no answer: only what Buzz runs itself can be turned off.
-      if (plugin.enabled && here.state !== "app") openTurnOff();
+      // The row's one button is the next step; Settings → Claude has the switch.
+      if (signIn) turnOnWindow.open(undefined, { goal: "sign-in" });
+      else if (here.state === "old")
+        turnOnWindow.open(undefined, { update: true });
+      // No answer: only what Buzz runs itself can be turned off.
+      else if (plugin.enabled && here.state !== "app") openTurnOff();
       else turnOnWindow.open();
       return true;
     },

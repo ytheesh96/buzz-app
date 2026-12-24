@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
 import {
@@ -16,46 +17,77 @@ beforeEach(() => {
   resetRemoteMachinesCache();
   resetMachineUpdates();
 });
-afterEach(cleanup);
+const stops: (() => void)[] = [];
+afterEach(() => {
+  cleanup();
+  for (const stop of stops.splice(0)) stop();
+});
 
-/** A machine that last looked for a new version before `latest` came out. */
-function oldMachine(latest: string | null) {
+/** A machine that last looked for a new version a day ago. `latest` is what it
+ * finds now; `null` when it can't look. */
+function oldMachine(latest: () => string | null) {
   const machine = addMachine("This computer", { claude: 0 });
-  let seen: string | null = latest && "0.1.42";
+  let seen = "0.1.42";
+  let checkedAt = new Date(Date.now() - 86_400_000).toISOString();
+  let finished: string | undefined;
+  const calls: string[] = [];
   const client = {
-    async call(_method: string, params: { refresh?: boolean }) {
-      if (params.refresh) seen = latest;
+    async call(method: string, params: { refresh?: boolean }) {
+      calls.push(params.refresh ? "look" : method);
+      const found = latest();
+      if (params.refresh && found) {
+        seen = found;
+        checkedAt = new Date().toISOString();
+      }
+      if (method === "host.update.start") {
+        finished = "now";
+        return { started: true, latest: seen };
+      }
       return {
         managed: true,
-        installed: "0.1.42",
+        installed: finished ? seen : "0.1.42",
         latest: seen,
-        available: seen !== null && seen !== "0.1.42",
+        checkedAt,
+        available: !finished && seen !== "0.1.42",
         inProgress: false,
-        state: "idle",
+        state: finished ? "done" : "idle",
+        ...(finished ? { lastFinishedAt: finished } : {}),
       };
     },
   } as unknown as MachineClient;
-  return { machine, stop: provideMachineService("client", client) };
+  stops.push(provideMachineService("client", client));
+  return { machine, calls };
 }
 
-it.each([
-  ["0.1.43", "Update"],
-  ["0.1.42", undefined],
-  [null, undefined],
-])("asks for the newest version now, which is %s", async (latest, button) => {
-  const { machine, stop } = oldMachine(latest);
+it("looks for the newest version now, and offers it", async () => {
+  const { machine, calls } = oldMachine(() => "0.1.43");
   render(<UpdateMachineRows machine={machine} />);
-  if (button)
-    expect(await screen.findByRole("button", { name: /Update/ })).toBeEnabled();
-  else {
-    expect(
-      await screen.findByText(
-        latest
-          ? "The newest version is installed, and it can't set Claude up yet."
-          : /^Couldn't check for an update/,
-      ),
-    ).toBeVisible();
-    expect(screen.queryByRole("button")).toBeNull();
-  }
-  stop();
+  expect(await screen.findByRole("button", { name: /Update/ })).toBeEnabled();
+  expect(calls).not.toContain("host.update.start");
+});
+
+it("updates by itself when that was asked for", async () => {
+  const { machine, calls } = oldMachine(() => "0.1.43");
+  render(<UpdateMachineRows machine={machine} start />);
+  expect(await screen.findByText(/^Updating to v0\.1\.43/)).toBeVisible();
+  expect(calls.filter((call) => call === "host.update.start")).toHaveLength(1);
+});
+
+it("says there is none, and looks again on request", async () => {
+  let latest = "0.1.42";
+  const { machine } = oldMachine(() => latest);
+  render(<UpdateMachineRows machine={machine} start />);
+  expect(await screen.findByText(/^This is the newest version/)).toBeVisible();
+  latest = "0.1.43";
+  await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText(/^Updating to v0\.1\.43/)).toBeVisible();
+});
+
+it("says when it couldn't look, though it knows an older answer", async () => {
+  const { machine } = oldMachine(() => null);
+  render(<UpdateMachineRows machine={machine} start />);
+  expect(
+    await screen.findByText(/^Couldn't look for a new version/),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });

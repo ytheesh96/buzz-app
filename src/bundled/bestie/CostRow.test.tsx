@@ -74,10 +74,12 @@ const cards = (on: boolean) => {
 };
 const usageOn = cards(true);
 /** Agents whose type reads `usage`, or none when it is left out. */
-const agentsWith = (usage?: unknown) =>
+const agentsWith = (usage?: unknown, more?: object) =>
   ({
     types: () => [{ key: "test/echo", ...(usage ? { usage } : {}) }],
-  }) as unknown as Pick<Agents, "types">;
+    find: () => ({ ...agent, place: "hosted" }),
+    ...more,
+  }) as unknown as Agents;
 
 it("adds the last seven days up and ignores older requests", async () => {
   const usage = vi.fn(async () => [
@@ -274,6 +276,25 @@ it("says so, without reading, for an agent that runs elsewhere", () => {
   );
   expect(screen.getByText(/this agent runs elsewhere/)).toBeVisible();
   expect(usage).not.toHaveBeenCalled();
+});
+
+it("doesn't call an agent on the viewer's own machine elsewhere", () => {
+  render(
+    <CostRow
+      agents={agentsWith(vi.fn(), {
+        hostedInstructions: () => ({}),
+        editHostedAttention: () => ({}),
+      })}
+      agent={{ ...agent, place: "hosted" } as Agent}
+      open={vi.fn()}
+      settingsCards={usageOn}
+    />,
+  );
+  expect(
+    screen.getByText(
+      "Not counted yet for agents that answer when Buzz is closed.",
+    ),
+  ).toBeVisible();
 });
 
 it("shows a quiet error when the read rejects, and reads again on Retry", async () => {

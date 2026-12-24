@@ -1253,20 +1253,15 @@ function DefaultAgentInventory({
   // Bestie star marks only the explicit account-saved choice.
   useDefaultAgent(session, scope);
   // A remote agent is asked about before it is made Bestie.
-  const bestie = useBestieChoice(
-    session,
-    scope,
-    (pubkey) => props.agents.find((agent) => agent.pubkey === pubkey)?.place,
-    (pubkey) => {
-      // Celebrate only this successful choice, never account restoration or sync.
-      if (
-        document.visibilityState === "visible" &&
-        !document.documentElement.hasAttribute("data-keyboard-navigation") &&
-        !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      )
-        setCelebration({ scope, pubkey });
-    },
-  );
+  const bestie = useBestieChoice(session, scope, props.service, (pubkey) => {
+    // Celebrate only this successful choice, never account restoration or sync.
+    if (
+      document.visibilityState === "visible" &&
+      !document.documentElement.hasAttribute("data-keyboard-navigation") &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      setCelebration({ scope, pubkey });
+  });
   return (
     <>
       <Inventory
