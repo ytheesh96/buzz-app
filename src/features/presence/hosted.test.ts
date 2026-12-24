@@ -90,6 +90,7 @@ function setup(
     ({
       status: () => "offline" as const,
       stopped: () => {},
+      reported: () => {},
       isStopped: () => false,
       limited: () => false,
       subscribeSelection: () => () => {},
@@ -171,6 +172,27 @@ it("shows an agent stopped from here offline, though its record says remote", as
   expect(listener).toHaveBeenCalled();
   expect(t.presence.status(AGENT)).toBe("offline");
   await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(t.presence.status(AGENT)).toBe("offline");
+});
+
+it("shows a hosted agent as its machine says it runs, also one that was never shown online", async () => {
+  const t = setup([record(OWNER, AGENT, REMOTE)], undefined, observing());
+  // Buzz was just opened, and the machine answers first.
+  t.presence.reported(AGENT, false, Date.now());
+  const listener = vi.fn();
+  t.presence.subscribe(AGENT, listener);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(t.presence.status(AGENT)).toBe("offline");
+  // Started again.
+  listener.mockClear();
+  t.presence.reported(AGENT, true, Date.now());
+  expect(listener).toHaveBeenCalled();
+  expect(t.presence.status(AGENT)).toBe("online");
+  // Stopped, and an answer from before that arrives late.
+  const before = Date.now();
+  await vi.advanceTimersByTimeAsync(1000);
+  t.presence.stopped(AGENT);
+  t.presence.reported(AGENT, true, before);
   expect(t.presence.status(AGENT)).toBe("offline");
 });
 
