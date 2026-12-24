@@ -289,9 +289,6 @@ export function MachineEditorForm({
       ? findDiscoveredMachineMatch({
           ...(probe?.machineId ? { machineId: probe.machineId } : {}),
           url: cleanUrl,
-          ...(probe?.publicGuestUrl !== undefined
-            ? { publicGuestUrl: probe.publicGuestUrl }
-            : {}),
         })
       : undefined;
     // Promote the discovered card in place unless that would move its (guest)
@@ -329,6 +326,7 @@ export function MachineEditorForm({
         ? [...links, { type: "wss" as const, url: cleanUrl }]
         : links,
       reported: undefined,
+      checkedId: undefined,
     };
     // An open connection still expects the machine the card had before. Closed
     // before saving, so that its readers move to the new one.

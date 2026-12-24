@@ -32,6 +32,7 @@ import {
   addRemoteMachine,
   agentHostMapSnapshot,
   dropForeignIrohRoutes,
+  findDiscoveredMachineMatch,
   mergeAgentMachines,
   mergeDiscoveredMachine,
   refreshAllRemoteMachines,
@@ -39,6 +40,7 @@ import {
   type RemoteMachineRoute,
   remoteMachinesSnapshot,
   remoteMachineStatusesSnapshot,
+  removeRemoteMachine,
   resetRemoteMachinesCache,
   updateRemoteMachine,
 } from "./remote-machines";
@@ -52,6 +54,8 @@ type Host = {
   agents: string[];
   tokens: string[];
   down?: boolean;
+  /** Tokens it doesn't take. */
+  refuses?: string[];
 };
 
 const key = (digit: string) => digit.repeat(64);
@@ -95,9 +99,11 @@ class Socket {
         : method === "list"
           ? { agents: at.agents.map((pubkey) => ({ pubkey })) }
           : {};
-    queueMicrotask(() =>
-      this.onmessage?.({ data: JSON.stringify({ id, result }) }),
-    );
+    const answer =
+      method === "auth" && at.refuses?.includes(params.token)
+        ? { id, error: "Invalid or revoked access token" }
+        : { id, result };
+    queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(answer) }));
   }
   close() {
     this.onclose?.();
@@ -549,5 +555,213 @@ describe("normal life", () => {
     expect(remoteMachinesSnapshot()).toHaveLength(1);
     expect(card(machine?.id ?? "")?.name).toBe("Desk");
     expect(agentHostMapSnapshot()[key("e")]).toBe(machine?.id);
+  });
+});
+
+describe("a found card", () => {
+  const agent = key("e");
+  /** Buzz finds the machine by itself, with one agent. */
+  const find = (h: Host, routes = [iroh(h.iroh), wss(h.url)]) => {
+    h.agents = [agent];
+    const id = String(h.hello.machineId);
+    return status(id, h.hello.machinePubkey, routes, [agent])?.id ?? "";
+  };
+  const add = (h: Host, token: string, url = h.url) =>
+    addRemoteMachine({ name: "By hand", url, token }).id;
+  const holder = () => agentHostMapSnapshot()[agent];
+
+  it.each(["its id", "its id and key", "its id, key and addresses"])(
+    "keeps its place and its agents when another machine reports %s",
+    async (claim) => {
+      const theirs = add(other, "bha_other");
+      const found = find(studio);
+      other.agents = [agent];
+      other.hello = {
+        machineId: "studio",
+        role: "admin",
+        ...(claim === "its id"
+          ? {}
+          : { machinePubkey: studio.hello.machinePubkey }),
+        ...(claim.endsWith("addresses")
+          ? { irohNodeId: studio.iroh, publicGuestUrl: studio.url }
+          : {}),
+      };
+      studio.refuses = ["bha_other"];
+      await refreshAllRemoteMachines();
+      find(studio);
+      await refreshAllRemoteMachines();
+      expect(card(found)).toMatchObject({
+        url: studio.url,
+        machineId: "studio",
+      });
+      expect(holder()).toBe(found);
+      expect(card(theirs)?.url).toBe(other.url);
+      expect(irohOf(theirs)).toEqual([]);
+    },
+  );
+
+  it("keeps its agents when another machine lists them under its own id", async () => {
+    const theirs = add(other, "bha_other");
+    const found = find(studio);
+    other.agents = [agent];
+    await refreshRemoteMachine(theirs);
+    expect(holder()).toBe(found);
+    // The machine that has them says so once they are gone from it.
+    status("studio", studio.hello.machinePubkey, [wss(studio.url)]);
+    await refreshRemoteMachine(theirs);
+    expect(holder()).toBe(theirs);
+  });
+
+  it("isn't replaced by adding a machine that only reports its id", () => {
+    find(studio);
+    expect(
+      findDiscoveredMachineMatch({ machineId: "studio", url: other.url }),
+    ).toBeUndefined();
+    expect(
+      findDiscoveredMachineMatch({ machineId: "studio", url: studio.url })?.id,
+    ).toBe("studio");
+  });
+
+  it("is made when a machine added first turns out to be another one", async () => {
+    other.hello = { ...studio.hello, irohNodeId: other.iroh };
+    studio.refuses = ["bha_other"];
+    other.agents = [agent];
+    const theirs = add(other, "bha_other");
+    await refreshRemoteMachine(theirs);
+    expect(holder()).toBe(theirs);
+    find(studio);
+    await vi.waitFor(() => expect(holder()).toBe("studio"));
+    await refreshAllRemoteMachines();
+    find(studio);
+    expect(holder()).toBe("studio");
+    expect(card("studio")?.url).toBe(studio.url);
+    expect(irohOf(theirs)).toEqual([]);
+  });
+
+  it("isn't changed by a status of a machine that turned out to be another", async () => {
+    const theirs = add(other, "bha_other");
+    const found = find(studio);
+    other.hello.machineId = "studio";
+    await refreshRemoteMachine(theirs);
+    expect(card(theirs)?.checkedId?.same).toBe(false);
+    const before = card(found);
+    status("studio", other.hello.machinePubkey, [wss(other.url)], [agent]);
+    expect(card(found)).toEqual(before);
+    expect(holder()).toBe(found);
+    expect(remoteMachinesSnapshot()).toHaveLength(2);
+  });
+
+  it("another found machine can't report its id", async () => {
+    status("other", other.hello.machinePubkey, [wss(other.url)]);
+    const found = find(studio);
+    other.hello.machineId = "studio";
+    other.agents = [agent];
+    await refreshRemoteMachine("other");
+    find(studio);
+    expect(card("other")?.machineId).toBe("other");
+    expect(holder()).toBe(found);
+  });
+
+  it.each([
+    ["its own address", () => studio.url],
+    ["its tailnet address", () => "wss://studio.example:8447"],
+    ["a tunnel", () => "ws://127.0.0.1:9000"],
+  ])("becomes one card with one added by hand at %s", async (_at, at) => {
+    for (const first of ["found", "by hand"]) {
+      localStorage.clear();
+      resetRemoteMachinesCache();
+      closeMachineConnections();
+      const front = { ...studio, url: at(), agents: [agent] };
+      hosts = [studio, front];
+      if (first === "found") find(studio);
+      const id = add(front, "bha_studio");
+      await refreshRemoteMachine(id);
+      find(studio);
+      await vi.waitFor(() => expect(remoteMachinesSnapshot()).toHaveLength(1));
+      expect(holder()).toBe(id);
+      expect(card(id)).toMatchObject({ name: "By hand", url: at() });
+    }
+  });
+
+  it("stays beside a tunnel that can't be checked until it is removed", async () => {
+    const found = find(studio);
+    // buzz-host from before it named its Iroh key.
+    const front = { ...studio, url: "ws://127.0.0.1:9000", agents: [agent] };
+    front.hello = { ...studio.hello, irohNodeId: undefined };
+    hosts = [studio, front];
+    const id = add(front, "bha_studio");
+    await refreshRemoteMachine(id);
+    expect(holder()).toBe(found);
+    removeRemoteMachine(found);
+    find(studio);
+    await refreshRemoteMachine(id);
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(holder()).toBe(id);
+  });
+
+  it("of this computer becomes this computer's card", async () => {
+    here.agents = [agent];
+    status(
+      "here",
+      here.hello.machinePubkey,
+      [wss("wss://desk.example")],
+      [agent],
+    );
+    const { machine } = await adopt();
+    await refreshRemoteMachine(machine?.id ?? "");
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(holder()).toBe(machine?.id);
+  });
+
+  it("joins a shared machine's card at the address it was shared with", async () => {
+    find(studio);
+    studio.hello = { machineId: "studio", role: "guest" };
+    const shared = addRemoteMachine({
+      name: "Shared",
+      url: studio.url,
+      token: "bhg_studio",
+      role: "guest",
+      machineId: "studio",
+    }).id;
+    await refreshRemoteMachine(shared);
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(holder()).toBe(shared);
+  });
+
+  it("isn't split off a card saved by an older version", async () => {
+    studio.agents = [agent];
+    studio.hello.irohNodeId = undefined;
+    const front = { ...studio, url: "ws://127.0.0.1:9000" };
+    hosts = [studio, front];
+    const id = save(front, "Studio", "bha_studio");
+    updateRemoteMachine(id, { routes: [wss(front.url)] });
+    mergeAgentMachines(id, [agent]);
+    resetRemoteMachinesCache();
+    find(studio);
+    await refreshRemoteMachine(id);
+    find(studio);
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(holder()).toBe(id);
+  });
+
+  it("isn't made from an old status when the machine has a new private link", async () => {
+    studio.agents = [agent];
+    const front = { ...studio, url: "ws://127.0.0.1:9000" };
+    front.hello = { ...studio.hello, irohNodeId: key("4") };
+    hosts = [studio, front];
+    const id = add(front, "bha_studio");
+    await refreshRemoteMachine(id);
+    studio.refuses = ["bha_studio"];
+    mergeDiscoveredMachine({
+      machineId: "studio",
+      name: "Old",
+      routes: [iroh(studio.iroh)],
+      agents: [{ pubkey: agent }],
+      signer: studio.hello.machinePubkey as string,
+      lastSeen: Date.now() - 600_000,
+    });
+    await refreshRemoteMachine(id);
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(holder()).toBe(id);
   });
 });

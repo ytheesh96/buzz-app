@@ -320,6 +320,7 @@ function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
       url: primaryWssUrl({ url: "", routes }),
       routes,
       reported: undefined,
+      checkedId: undefined,
     });
     here = true;
   }
@@ -438,6 +439,11 @@ export async function adoptLocalBuzzHost(
     source: "manual" as const,
     ...((probe.machineId ?? up.machineId)
       ? { machineId: probe.machineId ?? up.machineId }
+      : {}),
+    // This computer's own program names its id, so a found card with it is this
+    // computer too.
+    ...(up.machineId
+      ? { checkedId: { machineId: up.machineId, same: true } }
       : {}),
     ...(probe.platform ? { platform: probe.platform } : {}),
     ...(probe.host ? { host: probe.host } : {}),
