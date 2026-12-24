@@ -4,9 +4,10 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import type { ClaudeState } from "./claude-state";
 import { type ClaudeStatus, names } from "./claude-status";
-import { SWITCH_TIMEOUT_MS } from "./turn-on";
+import { startAgents, SWITCH_TIMEOUT_MS } from "./turn-on";
 
-/** Agents that turning Claude on left behind, with another try. */
+/** Claude agents that don't run while Claude is on: ones that turning it on
+ * left behind, and ones that are stopped. */
 export function NotStarted({
   machine,
   status,
@@ -17,34 +18,45 @@ export function NotStarted({
   state: ClaudeState;
 }) {
   const [busy, setBusy] = useState(false);
-  const failed = status?.agents.filter((agent) => agent.startFailed) ?? [];
-  if (!machine || !failed.length) return null;
-  const who = names(failed.map(({ name }) => name));
-  const again = async () => {
+  const down = status?.on ? status.agents.filter((a) => !a.running) : [];
+  if (!machine || !down.length) return null;
+  const who = names(down.map(({ name }) => name));
+  const failed = down.some((agent) => agent.startFailed);
+  const button = failed ? "Try again" : "Start";
+  const start = async () => {
     setBusy(true);
+    if (failed)
+      await state.calls
+        .call(machine, "claude.set", { enabled: true }, SWITCH_TIMEOUT_MS)
+        .catch(() => undefined);
     // What still doesn't start stays named here.
-    await state.calls
-      .call(machine, "claude.set", { enabled: true }, SWITCH_TIMEOUT_MS)
-      .catch(() => undefined);
-    await state.read(machine.id);
+    await startAgents(
+      state,
+      machine.id,
+      down.map(({ pubkey }) => pubkey),
+    );
     setBusy(false);
   };
   return (
     <PreferenceRow
-      title={`${who} didn't start`}
+      title={
+        failed
+          ? `${who} didn't start`
+          : `${who} ${down.length === 1 ? "isn't" : "aren't"} running`
+      }
       subtitle={
-        failed.length === 1
+        down.length === 1
           ? "It can't answer until it starts."
           : "They can't answer until they start."
       }
       trailing={
         <Button
           size="sm"
-          aria-label={`Try again: ${who}`}
+          aria-label={`${button}: ${who}`}
           loading={busy}
-          onClick={() => void again()}
+          onClick={() => void start()}
         >
-          Try again
+          {button}
         </Button>
       }
     />

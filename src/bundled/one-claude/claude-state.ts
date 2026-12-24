@@ -257,11 +257,12 @@ export function createClaudeState({
       plugin.subscribe(publish),
       subscribeRemoteMachines(sync),
       watch({
-        machines: () => shown().filter(setsUpClaude),
+        // Ones that are too old as well: they come back updated, with nobody
+        // here having asked for it.
+        machines: shown,
         topics: ["claude"],
         refresh: () => {
-          for (const machine of shown())
-            if (setsUpClaude(machine)) void read(machine.id);
+          for (const machine of shown()) void read(machine.id);
         },
       }),
     ];

@@ -6,7 +6,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
 import { agentLists } from "./agent-lists";
-import { type ClaudeState, claudeState, saved } from "./claude-state";
+import {
+  type ClaudeState,
+  claudeState,
+  type MachineClaude,
+  saved,
+} from "./claude-state";
 import {
   type ClaudeInstall,
   type ClaudeStatus,
@@ -78,6 +83,30 @@ const MOST_MISSES = 10;
 const SIGN_IN_TIMEOUT_MS = 60_000;
 /** These wait for agents to start, or to take up another sign-in. */
 export const SWITCH_TIMEOUT_MS = 60_000;
+
+/** Starts the ones of `pubkeys` that don't run, then reads how it went. One
+ * that didn't start is still named by that reading (`NotStarted.tsx`). */
+export async function startAgents(
+  state: ClaudeState,
+  machineId: string,
+  pubkeys: Iterable<string>,
+): Promise<MachineClaude> {
+  const now = await state.read(machineId);
+  const wanted = new Set(pubkeys);
+  const down = now.status?.agents.filter(
+    (agent) => !agent.running && wanted.has(agent.pubkey),
+  );
+  const machine = saved(machineId);
+  if (!machine || !down?.length) return now;
+  await Promise.all(
+    down.map(({ pubkey }) =>
+      state.calls
+        .call(machine, "restart", { pubkey }, SWITCH_TIMEOUT_MS)
+        .catch(() => undefined),
+    ),
+  );
+  return state.read(machineId);
+}
 
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -153,6 +182,9 @@ export function createTurnOn(
   /** This run is turning Claude on where it was off, so Cancel turns it off
    * again, and the plugin too unless that was on before. */
   let turningOn: { plugin: boolean | undefined } | undefined;
+  /** Agents that stopped with the background program. Starting that starts
+   * none of them, and Claude itself may never have been off. */
+  const stopped = new Map<string, string>();
 
   const set = (change: Partial<TurnOnSnapshot>) => {
     snapshot = Object.freeze({ ...snapshot, ...change });
@@ -182,7 +214,11 @@ export function createTurnOn(
     if (!machineId) {
       const local = host.snapshot().status;
       if (local && !local.running)
-        for (const agent of local.agents) found.set(agent.pubkey, agent.name);
+        for (const agent of local.agents)
+          if (agent.runtime === "claude") stopped.set(agent.pubkey, agent.name);
+      for (const [pubkey, name] of stopped)
+        if (!status?.agents.some((a) => a.pubkey === pubkey && a.running))
+          found.set(pubkey, name);
       if (plugin.enabled() === false)
         for (const agent of agents()?.agents ?? [])
           if (agent.type === APP_CLAUDE_TYPE && agent.place === "here")
@@ -352,8 +388,14 @@ export function createTurnOn(
         // Agents that don't start are named by the status read below.
         await call("claude.set", { enabled: true }, SWITCH_TIMEOUT_MS);
         alive();
-        if (!machineId) await plugin.set(true);
-        const { status } = (await read(alive)) ?? {};
+        if (!machineId && !(await plugin.set(true)))
+          throw new Error("Couldn't turn on Claude in Buzz. Try again.");
+        const id = (await reach())?.id;
+        const { status } = id
+          ? await startAgents(state, id, stopped.keys())
+          : {};
+        alive();
+        stopped.clear();
         startedProgram = false;
         turningOn = undefined;
         if (status?.signedIn) signedIn(status, "already");
@@ -436,6 +478,10 @@ export function createTurnOn(
     open(next: TurnOnGoal = "turn-on", named = false) {
       if (RUNNING_STEPS.has(snapshot.step)) return;
       goal = next;
+      // An update in between starts none of them either.
+      const updated = snapshot.step === "old";
+      const agreed = updated ? (snapshot.starts ?? []) : [];
+      if (!updated) stopped.clear();
       startedProgram = false;
       turningOn = undefined;
       const now = state.snapshot();
@@ -447,7 +493,11 @@ export function createTurnOn(
       if (claude?.state === "old") return go("old");
       if (next === "sign-in" && status?.installed) return go("sign-in", known);
       const also = starts();
-      if (status?.installed && (named || !also.length)) return void turnOn();
+      if (
+        status?.installed &&
+        (named || also.every((name) => agreed.includes(name)))
+      )
+        return void turnOn();
       go("ask", { ...known, starts: also });
     },
     turnOn,

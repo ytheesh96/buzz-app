@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MachineRpcError } from "../../features/agents/machine-connection";
+import type { watchMachines } from "../../features/agents/machine-events";
 import {
   resetRemoteMachinesCache,
   updateRemoteMachine,
@@ -125,4 +126,21 @@ it("sends nothing to a machine whose Iroh address isn't this computer's", async 
     vi.useRealTimers();
   }
   expect(pc.state.snapshot().here).toEqual({ state: "off" });
+});
+
+it("sees that a background program updated itself", async () => {
+  let watched: Parameters<typeof watchMachines>[0] | undefined;
+  const pc = computer({
+    claude: 0,
+    watch: (watch) => {
+      watched = watch;
+      return () => {};
+    },
+    answer: () => fresh({ on: true }),
+  });
+  await hereIs(pc, "old");
+  const { id } = watched?.machines?.()[0] ?? {};
+  updateRemoteMachine(id ?? "", { capabilities: { claude: 1 } });
+  watched?.refresh();
+  await vi.waitFor(() => expect(pc.state.snapshot().here.state).toBe("on"));
 });
