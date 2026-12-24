@@ -306,11 +306,18 @@ function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
   const isHere = (machine: RemoteMachine) =>
     findLocalAdoptedMachine(local, [machine]) !== undefined;
   const machines = remoteMachinesSnapshot();
-  // A found card isn't one yet: it joins the card that has the token.
+  // A found card isn't one yet: it joins the card that has the token. One known
+  // to be another machine's never becomes this computer's.
   let here = machines.some((m) => m.source === "manual" && isHere(m));
+  const found = machines.find((m) => m.source === "discovered" && isHere(m));
+  const ownIds = [up.machineId, found?.machineId].filter(Boolean);
   for (const machine of machines) {
     if (machine.token !== up.token || isHere(machine)) continue;
-    if (here) {
+    const others =
+      machine.machineId &&
+      ownIds.length > 0 &&
+      !ownIds.includes(machine.machineId);
+    if (here || others) {
       // Without its role it no longer holds on to agents that run here.
       updateRemoteMachine(machine.id, { token: "", role: undefined });
       continue;
@@ -437,20 +444,24 @@ export async function adoptLocalBuzzHost(
         r.type === "wss",
     )?.url ?? preferredUrl;
 
+  // This computer's own program names its id. When Buzz can't read it, a found
+  // card with this computer's address has it.
+  const foundId = findLocalAdoptedMachine(
+    local,
+    remoteMachinesSnapshot().filter(({ source }) => source === "discovered"),
+  )?.machineId;
+  const machineId = probe.machineId ?? up.machineId ?? foundId;
+  const ownId = foundId === machineId ? foundId : up.machineId;
+
   const commonFields = {
     name: cleanName,
     url: effectiveUrl,
     token: up.token,
     routes,
     source: "manual" as const,
-    ...((probe.machineId ?? up.machineId)
-      ? { machineId: probe.machineId ?? up.machineId }
-      : {}),
-    // This computer's own program names its id, so a found card with it is this
-    // computer too.
-    ...(up.machineId
-      ? { checkedId: { machineId: up.machineId, same: true } }
-      : {}),
+    ...(machineId ? { machineId } : {}),
+    // A found card with this computer's id is this computer too.
+    ...(ownId ? { checkedId: { machineId: ownId, same: true } } : {}),
     ...(probe.platform ? { platform: probe.platform } : {}),
     ...(probe.host ? { host: probe.host } : {}),
     ...(probe.role ? { role: probe.role } : {}),

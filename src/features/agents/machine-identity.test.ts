@@ -308,6 +308,26 @@ describe("this computer's owner token", () => {
     await refreshAllRemoteMachines();
     expect(other.tokens).toEqual([]);
   });
+
+  it.each(["found by itself", "not found yet"])(
+    "leaves another machine's card its name and address, this computer %s",
+    async (found) => {
+      // An older version could save this computer's token there.
+      const theirs = save(other, "Other", "bha_owner");
+      if (found === "found by itself")
+        status("here", here.hello.machinePubkey, [iroh(here.iroh)]);
+      const { machine } = await adopt();
+      expect(machine).toMatchObject({ url: LOOPBACK, token: "bha_owner" });
+      expect(remoteMachinesSnapshot()).toHaveLength(2);
+      expect(card(theirs)).toMatchObject({
+        name: "Other",
+        url: other.url,
+        token: "",
+      });
+      await refreshAllRemoteMachines();
+      expect(other.tokens).toEqual([]);
+    },
+  );
 });
 
 describe("a card's private link", () => {
@@ -763,6 +783,31 @@ describe("a found card", () => {
         ]);
         expect(holder()).toBe(mine);
       }
+    },
+  );
+
+  it.each([undefined, "before"])(
+    "of this computer joins its card when Buzz reads the id %s here",
+    async (machineId) => {
+      here.agents = [agent];
+      const url = "ws://127.0.0.1:9000";
+      hosts = [here, { ...here, url, iroh: "tunnel" }];
+      here.iroh = "unreachable";
+      const say = () =>
+        status("here", here.hello.machinePubkey, [iroh(key("1"))], [agent]);
+      say();
+      const mine = add(here, "bha_owner", url);
+      await check(mine);
+      const { machine } = await adopt({
+        pubkey: key("1"),
+        machineId,
+      } as Partial<LocalHostUpResult>);
+      await check(machine?.id ?? "");
+      say();
+      expect(remoteMachinesSnapshot()).toMatchObject([
+        { id: mine, name: "By hand", url: LOOPBACK, token: "bha_owner" },
+      ]);
+      expect(holder()).toBe(mine);
     },
   );
 
