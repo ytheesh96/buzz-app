@@ -1,6 +1,7 @@
 // The composer's model list from buzz-host's catalog answer.
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import { REMOTE_AGENT_HOSTS_KEY } from "../../features/agents/remote-machines";
 import { pluginSource } from "./test-helpers.mjs";
 import {
   apply,
@@ -278,6 +279,7 @@ test("hostedModels caches per conversation and invalidates when session.state re
   const prevStorage = globalThis.localStorage;
   const store = new Map([
     ["local.buzz-host.url", "wss://buzz.example.test:8447"],
+    [REMOTE_AGENT_HOSTS_KEY, JSON.stringify({ [pubkey]: "default" })],
   ]);
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
