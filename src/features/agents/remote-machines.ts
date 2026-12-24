@@ -648,6 +648,9 @@ function writeAgentHostsToStorage(map: Readonly<Record<string, string>>) {
 type MachineSigners = Readonly<{
   /** The host's own discovery key, from an admin `hello`. */
   machinePubkey?: string;
+  /** The card whose connection reported that key. A `hello` can name any
+   * machine, so it says nothing about another card's. */
+  card?: string;
   /** Other keys allowed to publish its status: the first key seen for it,
    * and the agents an allowed status or the host itself listed. */
   keys: readonly string[];
@@ -683,7 +686,11 @@ function readMachineSigners(): Readonly<Record<string, MachineSigners>> {
           : [];
       const keys = cleanPubkeys(Array.isArray(entry.keys) ? entry.keys : []);
       if (!machinePubkey && keys.length === 0) continue;
-      out[machineId] = { ...(machinePubkey ? { machinePubkey } : {}), keys };
+      out[machineId] = {
+        ...(machinePubkey ? { machinePubkey } : {}),
+        ...(typeof entry.card === "string" ? { card: entry.card } : {}),
+        keys,
+      };
     }
     return out;
   } catch {
@@ -752,6 +759,7 @@ export function acceptMachineStatusSigner(
 /** Bind `machineId` to the discovery key its own admin `hello` reported, and
  * to the agents it listed. Replaces any binding learned from statuses. */
 function bindMachineKey(
+  card: string,
   machineId: string,
   machinePubkey: string,
   agents: readonly string[],
@@ -760,15 +768,35 @@ function bindMachineKey(
   if (!key) return;
   writeMachineSigners(machineId, {
     machinePubkey: key,
+    card,
     keys: cleanPubkeys(agents),
   });
 }
 
-/** True when `signer` is the discovery key `machineId`'s own `hello` reported. */
-function isMachineKey(machineId: string, signer: string | undefined): boolean {
+/** A card with another token can lead to another machine: what was reported
+ * over it before doesn't count for it any more. */
+function forgetReportedKeys(card: string): void {
+  for (const [machineId, entry] of Object.entries(readMachineSigners())) {
+    if (entry.card !== card) continue;
+    const { card: _card, ...rest } = entry;
+    writeMachineSigners(machineId, rest);
+  }
+}
+
+/** True when `signer` is the discovery key that `machineId`'s own `hello`
+ * reported over this very card. */
+function isMachineKey(
+  card: string,
+  machineId: string,
+  signer: string | undefined,
+): boolean {
   if (!signer) return false;
-  const key = readMachineSigners()[machineId]?.machinePubkey;
-  return Boolean(key) && key === signer.trim().toLowerCase();
+  const entry = readMachineSigners()[machineId];
+  return (
+    entry?.card === card &&
+    Boolean(entry.machinePubkey) &&
+    entry.machinePubkey === signer.trim().toLowerCase()
+  );
 }
 
 /** The Iroh endpoint id inside an advertised `endpointAddr` (base64url JSON). */
@@ -993,6 +1021,7 @@ export function updateRemoteMachine(
   });
   if (!updated) throw new Error("Invalid remote machine configuration.");
   existing[index] = updated;
+  if (updated.token !== current.token) forgetReportedKeys(id);
   writeMachinesToStorage(existing);
   return updated;
 }
@@ -1336,7 +1365,7 @@ export function mergeDiscoveredMachine(
 
   let nextRoutes = existing.routes;
   let nextUrl = existing.url;
-  if (existing.token && !isMachineKey(machineId, input.signer)) {
+  if (existing.token && !isMachineKey(existing.id, machineId, input.signer)) {
     // A status alone never points a card's token at another endpoint.
     nextRoutes = refreshIrohAddresses(existing.routes, incomingRoutes);
   } else if (incomingRoutes.length > 0) {
@@ -1975,6 +2004,7 @@ function recordProbe(
   if (!updated) return;
   if (claimed?.machineId && claimed.machinePubkey) {
     bindMachineKey(
+      id,
       claimed.machineId,
       claimed.machinePubkey,
       claimed.agents.map((a) => a.pubkey),

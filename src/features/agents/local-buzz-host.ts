@@ -372,7 +372,21 @@ export async function adoptLocalBuzzHost(
       loopbackUrl: up.loopbackUrl,
       publicGuestUrl: probe.publicGuestUrl,
       irohNodeId: up.pubkey,
-    }) ?? existing;
+    }) ??
+    existing ??
+    // Only this computer gives out its token. A card that holds it and leads
+    // elsewhere over Iroh gets this computer's own address back.
+    remoteMachinesSnapshot().find(
+      (machine) =>
+        machine.token === up.token &&
+        reachesThisComputer(
+          {
+            ...machine,
+            routes: machine.routes.filter(({ type }) => type === "wss"),
+          },
+          { url: up.url, loopbackUrl: up.loopbackUrl },
+        ),
+    );
 
   // On this computer, prefer loopback ws://127.0.0.1:<port> for local traffic
   // so local access never depends on Tailscale or external DNS and toggling

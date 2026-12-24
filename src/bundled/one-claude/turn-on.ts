@@ -405,6 +405,7 @@ export function createTurnOn(
         alive();
         if (!machineId && !(await plugin.set(true)))
           throw new Error("Couldn't turn on Claude in Buzz. Try again.");
+        alive();
         const id = (await reach())?.id;
         const { status } = id
           ? await startAgents(state, id, stopped.keys())
@@ -478,7 +479,9 @@ export function createTurnOn(
   };
   /** Stops what is under way and puts back what this run started. */
   const cancel = () => {
-    undoing = undo();
+    // A second Cancel leaves the first one's work to be waited for.
+    const earlier = undoing.catch(() => undefined);
+    undoing = Promise.all([undo(), earlier]).then(() => undefined);
     return undoing;
   };
 
