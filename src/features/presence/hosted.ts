@@ -320,7 +320,8 @@ export function createHostedAgents(deps: Deps) {
 }
 export type HostedAgents = ReturnType<typeof createHostedAgents>;
 
-/** Presence that shows hosted agents online whatever the relay reports. Every
+/** Presence that shows hosted agents online whatever the relay reports, except
+ * one stopped from here. Every
  * other subject, the viewer included, keeps its observed status. `limited`
  * passes through: an agent past the demand limit is neither read nor marked. */
 export function withHostedAgents(
@@ -330,7 +331,9 @@ export function withHostedAgents(
   return {
     ...presence,
     status(key: string): PresenceStatus {
-      return hosted.hosted(key) ? "online" : presence.status(key);
+      return hosted.hosted(key) && !presence.isStopped(key)
+        ? "online"
+        : presence.status(key);
     },
     subscribe(key: string, listener: () => void, profile = false) {
       const stopPresence = presence.subscribe(key, listener, profile);

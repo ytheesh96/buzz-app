@@ -90,6 +90,7 @@ function setup(
     ({
       status: () => "offline" as const,
       stopped: () => {},
+      isStopped: () => false,
       limited: () => false,
       subscribeSelection: () => () => {},
       subscribe: () => () => {},
@@ -157,6 +158,20 @@ it("shows an agent its attested owner records as remote online, whatever presenc
   );
   expect(t.presence.status(AGENT)).toBe("online");
   expect(listener).toHaveBeenCalled();
+});
+
+it("shows an agent stopped from here offline, though its record says remote", async () => {
+  const t = setup([record(OWNER, AGENT, REMOTE)], undefined, observing());
+  const listener = vi.fn();
+  t.presence.subscribe(AGENT, listener);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(t.presence.status(AGENT)).toBe("online");
+  listener.mockClear();
+  t.presence.stopped(AGENT);
+  expect(listener).toHaveBeenCalled();
+  expect(t.presence.status(AGENT)).toBe("offline");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(t.presence.status(AGENT)).toBe("offline");
 });
 
 it("ignores a remote record signed by anyone but the attested owner", async () => {
