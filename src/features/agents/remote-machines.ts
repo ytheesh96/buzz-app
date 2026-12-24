@@ -1566,6 +1566,7 @@ export function mergeDiscoveredMachine(
       mergeAgentMachines(
         created.id,
         input.agents.map((a) => a.pubkey),
+        lastSeen,
       );
     }
     return created;
@@ -1636,6 +1637,7 @@ export function mergeDiscoveredMachine(
     mergeAgentMachines(
       updated.id,
       input.agents.map((a) => a.pubkey),
+      lastSeen,
     );
   }
   return updated;
@@ -1715,21 +1717,39 @@ export function removeRemoteMachine(id: string): void {
   void irohTunnelDisconnect(id);
 }
 
-/** When this device put an agent on a machine: a list that machine made before
- * then doesn't have it yet, and can arrive after. */
+/** When this device put an agent on a machine. A list that machine made before
+ * then doesn't have it, and one that was on its way can still arrive after. */
 const placedAt = new Map<string, number>();
-const PLACED_MS = 2 * 60_000;
-const justPlaced = (pubkey: string) =>
-  Date.now() - (placedAt.get(pubkey) ?? Number.NEGATIVE_INFINITY) < PLACED_MS;
+const PLACED_SLACK_MS = 30_000;
+const listedBeforePlaced = (pubkey: string, listedAt: number) =>
+  listedAt - (placedAt.get(pubkey) ?? Number.NEGATIVE_INFINITY) <
+  PLACED_SLACK_MS;
+
+/** A machine signs its status with an agent's key once it has one. This device
+ * put that agent there, so its key counts before the machine lists it. */
+function learnAgentSigner(card: RemoteMachine, pubkey: string): void {
+  const { reported } = card;
+  if (!reported || reported.keys.includes(pubkey)) return;
+  updateRemoteMachine(card.id, {
+    reported: { ...reported, keys: cleanPubkeys([...reported.keys, pubkey]) },
+  });
+  const entry = readMachineSigners()[reported.machineId];
+  if (entry && entry.machinePubkey === reported.machinePubkey)
+    writeMachineSigners(reported.machineId, {
+      ...entry,
+      keys: cleanPubkeys([...entry.keys, pubkey]),
+    });
+}
 
 export function setAgentMachine(pubkey: string, machineId: string): void {
   const cleanPubkey = pubkey.trim().toLowerCase();
   const cleanId = machineId.trim();
   if (!cleanPubkey || !cleanId) return;
   // Only a checked machine holds an agent (see `mergeAgentMachines`).
-  if (readMachinesFromStorage().find((m) => m.id === cleanId)?.unverified)
-    return;
+  const card = readMachinesFromStorage().find((m) => m.id === cleanId);
+  if (card?.unverified) return;
   placedAt.set(cleanPubkey, Date.now());
+  if (card) learnAgentSigner(card, cleanPubkey);
   const current = readAgentHostsFromStorage();
   if (current[cleanPubkey] === cleanId) return;
   writeAgentHostsToStorage({ ...current, [cleanPubkey]: cleanId });
@@ -1747,18 +1767,21 @@ function agentClaimRank(machine: RemoteMachine | undefined): number {
 
 /**
  * Record the agents a machine lists. A machine drops the agents it no longer
- * lists, except one put there moments ago, but it can't take an agent from
- * another saved machine that still lists it, unless this one ranks higher (see `agentClaimRank`): an admin
- * machine takes it from a guest one. A found card's agents are signed for, so
- * only a card known to be that machine takes them, and a found card takes its
- * own back from a card that turned out to be another machine. Otherwise any
- * machine, a guest one included, could route another machine's agent to itself
- * by listing its pubkey. An unverified machine (only an unchecked iroh route
- * vouches for it) claims none, and drops any it held.
+ * lists, except one put there after the list was made, but it can't take an
+ * agent from another saved machine that still lists it, unless this one ranks
+ * higher (see `agentClaimRank`): an admin machine takes it from a guest one. A
+ * found card's agents are signed for, so only a card known to be that machine
+ * takes them, and a found card takes its own back from a card that turned out
+ * to be another machine. Otherwise any machine, a guest one included, could
+ * route another machine's agent to itself by listing its pubkey. An unverified
+ * machine (only an unchecked iroh route vouches for it) claims none, and drops
+ * any it held.
  */
 export function mergeAgentMachines(
   machineId: string,
   pubkeys: readonly string[],
+  /** When the machine made the list: a relay keeps an old one. */
+  listedAt = Date.now(),
 ): void {
   const cleanId = machineId.trim();
   if (!cleanId) return;
@@ -1777,7 +1800,7 @@ export function mergeAgentMachines(
     if (
       existingId === cleanId &&
       !owned.has(pubkey) &&
-      (claimant?.unverified || !justPlaced(pubkey))
+      (claimant?.unverified || !listedBeforePlaced(pubkey, listedAt))
     )
       continue;
     next[pubkey] = existingId;
