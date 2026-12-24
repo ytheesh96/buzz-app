@@ -309,7 +309,8 @@ export async function lookForMachineUpdate(
   } catch {
     // Offline, or too old to be asked.
   }
-  looks.set(machineId, { at, ok });
+  // The machine's minute starts once it is asked, so count from the answer.
+  looks.set(machineId, { at: now(), ok });
   if (!signal?.aborted)
     await loadMachineUpdate(client, machineId, signal, deps);
   return ok;

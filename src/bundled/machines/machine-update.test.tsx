@@ -7,6 +7,7 @@ import type { MachineClient } from "./machine-services";
 import {
   canOfferUpdate,
   loadMachineUpdate,
+  lookForMachineUpdate,
   machineUpdateSnapshot,
   parseUpdateInfo,
   resetMachineUpdates,
@@ -146,6 +147,36 @@ it("goes on saying it updates while the files are swapped", async () => {
     },
   });
   expect(offered).toEqual([true, true]);
+});
+
+it("looks again only once the machine's own minute is over", async () => {
+  let clock = 1_800_000_000_000;
+  let asked = Number.NEGATIVE_INFINITY;
+  const answers: boolean[] = [];
+  const client = {
+    async call(_method: string, params: { refresh?: true }) {
+      if (params.refresh) {
+        clock += 5; // on its way
+        answers.push(clock - asked >= 60_000);
+        if (clock - asked >= 60_000) asked = clock;
+        clock += 5;
+      }
+      // Offline: it only knows its answer of yesterday.
+      return {
+        ...available,
+        checkedAt: new Date(clock - 86_400_000).toISOString(),
+      };
+    },
+  } as unknown as MachineClient;
+  const deps = {
+    now: () => clock,
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+  };
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  expect(answers).toEqual([true, true]);
 });
 
 it("reports a rolled-back update with its reason", async () => {
