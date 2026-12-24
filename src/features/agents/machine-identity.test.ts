@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let localStatus:
   | { installKind: string; loopbackUrl: string; machineId?: string }
   | undefined;
-let statusAsked = 0;
+
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
   invoke: async (command: string, args?: { endpointAddr?: string }) => {
@@ -15,14 +15,16 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "iroh_tunnel_endpoint")
       return `ws://127.0.0.1:1/t/${JSON.parse(atob(args?.endpointAddr ?? "")).id}`;
     if (command === "local_buzz_host_status") {
-      statusAsked += 1;
       return localStatus ?? new Promise(() => {});
     }
     throw new Error(command);
   },
 }));
 
-import { resetIrohTunnelCache } from "./iroh-tunnel";
+import {
+  resetIrohTunnelCache,
+  resolveMachineWebSocketCandidates,
+} from "./iroh-tunnel";
 import { adoptLocalBuzzHost, type LocalHostUpResult } from "./local-buzz-host";
 import { closeMachineConnections } from "./machine-connection";
 import {
@@ -157,7 +159,6 @@ beforeEach(() => {
   closeMachineConnections();
   localStorage.clear();
   localStatus = undefined;
-  statusAsked = 0;
   resetRemoteMachinesCache();
   resetIrohTunnelCache();
   here = host("here", LOOPBACK, "1");
@@ -386,6 +387,39 @@ describe("normal life", () => {
       studio.url = "ws://closed";
       await refreshRemoteMachine(id);
       expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("online");
+      // An agent's desktop view gets the address that works, too.
+      const saved = card(id);
+      const [first] = saved
+        ? await resolveMachineWebSocketCandidates(saved, { path: "/desktop" })
+        : [];
+      expect(first?.routeType).toBe("iroh");
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a tunnelled machine's card when another machine answers there, own buzz-host known: %s",
+    async (known) => {
+      localStatus = { installKind: "none", loopbackUrl: LOOPBACK };
+      studio.url = "ws://127.0.0.1:9000";
+      const id = save(studio, "Studio", "bha_studio");
+      if (known) await refreshRemoteMachine(id);
+      closeMachineConnections();
+      const before = card(id);
+      other.url = studio.url;
+      studio.url = "ws://closed";
+      studio.down = true;
+      other.agents = [key("e")];
+      await dropForeignIrohRoutes();
+      await refreshRemoteMachine(id);
+      expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("offline");
+      expect(card(id)).toEqual(before);
+      expect(agentHostMapSnapshot()[key("e")]).toBeUndefined();
+      studio.down = false;
+      await refreshRemoteMachine(id);
+      expect(remoteMachineStatusesSnapshot()[id]).toMatchObject({
+        state: "online",
+        activeRoute: "iroh",
+      });
     },
   );
 
@@ -395,9 +429,80 @@ describe("normal life", () => {
     updateRemoteMachine(id, { routes: [iroh(other.iroh), wss(studio.url)] });
     await refreshRemoteMachine(id);
     expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("online");
-    expect(statusAsked).toBe(0);
     // The machine there also says which private link is its own.
     expect(irohOf(id)).toEqual([]);
+  });
+
+  it("prefers the private link to a tunnel's address once this computer is known", async () => {
+    localStatus = { installKind: "none", loopbackUrl: LOOPBACK };
+    studio.url = "ws://127.0.0.1:9000";
+    const id = save(studio, "Studio", "bha_studio");
+    await refreshRemoteMachine(id);
+    closeMachineConnections();
+    other.url = studio.url;
+    studio.url = "ws://closed";
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]).toMatchObject({
+      state: "online",
+      activeRoute: "iroh",
+    });
+    expect(other.tokens).toEqual([]);
+  });
+
+  it("keeps a tunnelled machine's card while the machine is off", async () => {
+    localStatus = { installKind: "none", loopbackUrl: LOOPBACK };
+    studio.url = "ws://127.0.0.1:9000";
+    const id = save(studio, "Studio", "bha_studio");
+    await refreshRemoteMachine(id);
+    // Its last status names no private link.
+    status("studio", studio.hello.machinePubkey, [wss("wss://studio.example")]);
+    expect(irohOf(id)).toEqual([]);
+    other.url = studio.url;
+    studio.url = "ws://closed";
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("offline");
+    expect(card(id)?.machineId).toBe("studio");
+    status("studio", studio.hello.machinePubkey, [iroh(studio.iroh)]);
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]).toMatchObject({
+      state: "online",
+      activeRoute: "iroh",
+    });
+  });
+
+  it("keeps a tunnelled machine's private link while this computer's status is late", async () => {
+    studio.url = "ws://127.0.0.1:9000";
+    const id = save(studio, "Studio", "bha_studio");
+    const before = card(id);
+    other.url = studio.url;
+    studio.url = "ws://closed";
+    vi.useFakeTimers();
+    try {
+      const start = dropForeignIrohRoutes().then(() =>
+        refreshRemoteMachine(id),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await start;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(card(id)).toEqual(before);
+  });
+
+  it("stays online on this computer when its buzz-host was reinstalled", async () => {
+    localStatus = {
+      installKind: "portable",
+      loopbackUrl: LOOPBACK,
+      machineId: "here",
+    };
+    const id = save(here, "Desk", "bha_owner");
+    updateRemoteMachine(id, { machineId: "before" });
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]).toMatchObject({
+      state: "online",
+      activeRoute: "wss",
+    });
+    expect(card(id)?.machineId).toBe("here");
   });
 
   it.each([LOOPBACK, "ws://127.0.0.1:8400"])(
