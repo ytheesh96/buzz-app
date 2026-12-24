@@ -48,7 +48,14 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
   const offered = canOfferUpdate(update);
 
   const started = useRef(false);
-  const go = start && look !== "looking" && offered && update?.phase === "idle";
+  // Newer than the version an earlier update here ended with.
+  const newer =
+    update?.phase === "done" && update.info?.latest !== update.target;
+  const go =
+    start &&
+    look !== "looking" &&
+    offered &&
+    (update?.phase === "idle" || newer);
   useEffect(() => {
     if (!go || !client || started.current) return;
     started.current = true;

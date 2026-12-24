@@ -273,7 +273,7 @@ export async function loadMachineUpdate(
 
 /** A machine looks at most once a minute, and answers with what it last saw. */
 const LOOK_EVERY_MS = 60_000;
-const looks = new Map<string, { at: number; ok: boolean }>();
+const looks = new Map<string, { at: number; ok: boolean; answered: boolean }>();
 
 /**
  * Has the machine look for a new version now, instead of once a day, and reads
@@ -288,30 +288,40 @@ export async function lookForMachineUpdate(
 ): Promise<boolean> {
   const now = deps.now ?? Date.now;
   const last = looks.get(machineId);
-  if (last && !last.ok) {
+  // One that didn't answer wasn't asked, so there is nothing to wait for.
+  if (last && !last.ok && last.answered) {
     const wait = last.at + LOOK_EVERY_MS - now();
     if (wait > 0) await (deps.sleep ?? defaultSleep)(wait);
     if (signal?.aborted) return false;
   }
   const at = now();
   let ok = false;
+  let answered = false;
+  type Answer = {
+    managed?: unknown;
+    latest?: unknown;
+    checkedAt?: unknown;
+  } | null;
   try {
-    const raw = (await askStatus(client, machineId, { refresh: true })) as {
-      managed?: unknown;
-      latest?: unknown;
-      checkedAt?: unknown;
-    } | null;
+    const before = (await askStatus(client, machineId, {}, signal)) as Answer;
+    answered = true;
+    const raw = (await askStatus(client, machineId, {
+      refresh: true,
+    })) as Answer;
     const seen = Date.parse(str(raw?.checkedAt) ?? "");
     ok =
       raw?.managed === false ||
       (Boolean(str(raw?.latest)) &&
-        (Number.isNaN(seen) || at - seen < 2 * LOOK_EVERY_MS));
+        (Number.isNaN(seen) ||
+          at - seen < 2 * LOOK_EVERY_MS ||
+          // Its clock can be slow: then a later time than before will do.
+          seen > Date.parse(str(before?.checkedAt) ?? "")));
   } catch {
     // Offline, or too old to be asked.
   }
   // The machine's minute starts once it is asked, so count from the answer.
-  looks.set(machineId, { at: now(), ok });
-  if (!signal?.aborted)
+  looks.set(machineId, { at: now(), ok, answered });
+  if (answered && !signal?.aborted)
     await loadMachineUpdate(client, machineId, signal, deps);
   return ok;
 }

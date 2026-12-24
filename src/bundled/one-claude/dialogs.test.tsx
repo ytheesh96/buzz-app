@@ -147,6 +147,55 @@ it("says which agent kept running", async () => {
   expect(onClose).not.toHaveBeenCalled();
 });
 
+it("tells of each agent that stopped, also when another needed a second try", async () => {
+  const user = userEvent.setup();
+  const [scout, quill] = [agent("a", "Scout"), agent("b", "Quill")];
+  let tries = 0;
+  const pc = computer({
+    answer: (method) => {
+      if (method === "claude.set")
+        return ++tries === 1
+          ? { on: false, stopped: [quill], failed: [scout] }
+          : { on: false, stopped: [scout], failed: [] };
+      return fresh({
+        on: tries === 0,
+        agents: [
+          { ...scout, running: tries < 2 },
+          { ...quill, running: tries < 1 },
+        ],
+      });
+    },
+  });
+  const stopped = vi.fn();
+  const session = {
+    presence: { stopped },
+    profiles: {
+      ensure: async () => {},
+      subscribe: () => () => {},
+      snapshot: () => new Map(),
+    },
+  } as unknown as RelaySession;
+  const onClose = vi.fn();
+  render(
+    <TurnOffDialog
+      state={pc.state}
+      agents={undefined}
+      session={session}
+      onClose={onClose}
+    />,
+  );
+  await screen.findByText("Scout");
+  await user.click(screen.getByRole("button", { name: "Turn off" }));
+  await screen.findByRole("alert");
+  expect(stopped.mock.calls).toEqual([[quill.pubkey]]);
+  await waitFor(() => expect(screen.queryByText("Quill")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Turn off" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(new Set(stopped.mock.calls.flat())).toEqual(
+    new Set([quill.pubkey, scout.pubkey]),
+  );
+});
+
 it("signs another machine in there or with a key, with nothing dead to press", async () => {
   const user = userEvent.setup();
   const mini = addMachine("Mac mini");

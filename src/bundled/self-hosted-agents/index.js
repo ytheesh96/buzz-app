@@ -20,6 +20,7 @@ import { createType } from "./type.js";
 import { createInviteFeature } from "./invite.js";
 import { CLIENT_SERVICE, createClientService } from "./service.js";
 import { createAgentRecordSync } from "./agent-records.js";
+import { followRunning } from "./running.js";
 import { createShareAccess } from "./share.js";
 import { createMachineSharing } from "./machine-share.js";
 import { provideMachineService } from "../machines/machine-services";
@@ -65,6 +66,8 @@ export function apply(ctx) {
     records.start();
     return () => records.stop();
   });
+
+  ctx.effect(() => followRunning({ client, relay }));
 
   const { invalidateCatalog, hostedModels, hostedSessions, savePick } =
     createComposer({ client, ctx });

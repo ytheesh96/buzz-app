@@ -321,9 +321,8 @@ export function createHostedAgents(deps: Deps) {
 export type HostedAgents = ReturnType<typeof createHostedAgents>;
 
 /** Presence that shows hosted agents online whatever the relay reports, except
- * one stopped from here. Every
- * other subject, the viewer included, keeps its observed status. `limited`
- * passes through: an agent past the demand limit is neither read nor marked. */
+ * one that was stopped, here or as its machine says. Every other subject, the
+ * viewer included, keeps its observed status. `limited` passes through: an agent past the demand limit is neither read nor marked. */
 export function withHostedAgents(
   presence: Presence,
   hosted: HostedAgents,

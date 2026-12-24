@@ -849,6 +849,23 @@ function bindMachineKey(
   });
 }
 
+/** Bind a machine that is found for the first time to what its own status
+ * says. Keys from before can come from a card that only claims its id. */
+function bindFoundMachine(
+  machineId: string,
+  signer: string,
+  agents: readonly string[],
+): void {
+  const [key] = cleanPubkeys([signer]);
+  if (!key) return;
+  writeMachineSigners(machineId, {
+    ...(readMachineSigners()[machineId]?.machinePubkey === key
+      ? { machinePubkey: key }
+      : {}),
+    keys: cleanPubkeys([key, ...agents]),
+  });
+}
+
 /** True when `signer` is the discovery key that `machineId`'s own `hello`
  * reported over this very card. */
 function isMachineKey(
@@ -1568,6 +1585,11 @@ export function mergeDiscoveredMachine(
         : {}),
       lastSeen,
     });
+    bindFoundMachine(
+      machineId,
+      signer,
+      (input.agents ?? []).map((a) => a.pubkey),
+    );
     if (input.agents !== undefined) {
       mergeAgentMachines(
         created.id,
@@ -1727,12 +1749,22 @@ export function removeRemoteMachine(id: string): void {
  * then doesn't have it, and one that was on its way can still arrive after. */
 const placedAt = new Map<string, number>();
 const PLACED_SLACK_MS = 30_000;
+/** `listedAt`: at the latest when that list was made. */
 const listedBeforePlaced = (pubkey: string, listedAt: number) =>
   listedAt - (placedAt.get(pubkey) ?? Number.NEGATIVE_INFINITY) <
   PLACED_SLACK_MS;
 
+/** Whether another card than this one has that machine id. */
+const idElsewhere = (
+  machines: readonly RemoteMachine[],
+  cardId: string,
+  machineId: string,
+) => machines.some((m) => m.id !== cardId && knownMachineId(m) === machineId);
+
 /** A machine signs its status with an agent's key once it has one. This device
- * put that agent there, so its key counts before the machine lists it. */
+ * put that agent there, so its key counts before the machine lists it. For the
+ * machine id itself it counts only while no other card has that id, as in
+ * `recordProbe`: a card's machine says for itself which id it has. */
 function learnAgentSigner(card: RemoteMachine, pubkey: string): void {
   const { reported } = card;
   if (!reported || reported.keys.includes(pubkey)) return;
@@ -1740,7 +1772,12 @@ function learnAgentSigner(card: RemoteMachine, pubkey: string): void {
     reported: { ...reported, keys: cleanPubkeys([...reported.keys, pubkey]) },
   });
   const entry = readMachineSigners()[reported.machineId];
-  if (entry && entry.machinePubkey === reported.machinePubkey)
+  if (
+    entry &&
+    entry.machinePubkey === reported.machinePubkey &&
+    checkedSame(card, reported.machineId) !== false &&
+    !idElsewhere(readMachinesFromStorage(), card.id, reported.machineId)
+  )
     writeMachineSigners(reported.machineId, {
       ...entry,
       keys: cleanPubkeys([...entry.keys, pubkey]),
@@ -2229,6 +2266,7 @@ export async function refreshRemoteMachine(
     state: "checking",
   });
   const connection = machineConnection(machine);
+  const startedAt = Date.now();
   try {
     await connection.openBestRoute();
     if (signal?.aborted) return undefined;
@@ -2236,9 +2274,9 @@ export async function refreshRemoteMachine(
       connection.call(method, {}, { signal, timeoutMs }),
     );
     const route = connection.snapshot().routeType ?? "wss";
-    recordProbe(id, result, route);
+    recordProbe(id, result, route, startedAt);
     // Nobody waits for this: an address that doesn't answer takes a while.
-    void checkFoundMachine(id, result, route, options?.repeats);
+    void checkFoundMachine(id, result, route, startedAt, options?.repeats);
     return result;
   } catch (error) {
     if (signal?.aborted) return undefined;
@@ -2267,6 +2305,8 @@ function recordProbe(
   id: string,
   result: RemoteMachineProbeResult,
   activeRoute: MachineRouteType,
+  /** The machine listed its agents at some time after this. */
+  startedAt: number,
 ) {
   const now = Date.now();
   // An unverified machine's identity is only its own claim: it never takes a
@@ -2280,7 +2320,15 @@ function recordProbe(
     result.machineId !== knownMachineId(card);
   const claimed = card?.unverified || otherId ? undefined : result;
   const { machineId, machinePubkey } = claimed ?? {};
-  const agentKeys = result.agents.map((a) => a.pubkey);
+  // An agent put there while this check ran signs too, though it isn't listed.
+  const hosted = readAgentHostsFromStorage();
+  const agentKeys = [
+    ...result.agents.map((a) => a.pubkey),
+    ...Object.keys(hosted).filter(
+      (pubkey) =>
+        hosted[pubkey] === id && listedBeforePlaced(pubkey, startedAt),
+    ),
+  ];
   // Answering at its own address, it says which private link is its own.
   const saved = machines.find((m) => m.id === id)?.routes ?? [];
   const routes =
@@ -2309,14 +2357,18 @@ function recordProbe(
     machineId &&
     machinePubkey &&
     checkedSame(updated, machineId) !== false &&
-    !machines.some((m) => m.id !== id && knownMachineId(m) === machineId)
+    !idElsewhere(machines, id, machineId)
   ) {
     bindMachineKey(machineId, machinePubkey, agentKeys);
   }
   if (machineId) {
     consolidateDiscoveredDuplicates(id, machineId, activeRoute);
   }
-  mergeAgentMachines(id, agentKeys);
+  mergeAgentMachines(
+    id,
+    result.agents.map((a) => a.pubkey),
+    startedAt,
+  );
   statusOriginMap.set(id, "probe");
   probeCheckedAtMap.set(id, now);
   setMachineStatus(id, {
@@ -2356,6 +2408,7 @@ async function checkFoundMachine(
   id: string,
   probe: RemoteMachineProbeResult,
   via: MachineRouteType,
+  startedAt: number,
   repeats = 0,
 ): Promise<void> {
   const { machineId } = probe;
@@ -2408,6 +2461,7 @@ async function checkFoundMachine(
     mergeAgentMachines(
       id,
       probe.agents.map((a) => a.pubkey),
+      startedAt,
     );
   } else if (!found && status) mergeDiscoveredMachine(status);
 }

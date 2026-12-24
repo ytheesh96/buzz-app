@@ -37,9 +37,9 @@ export function createPresence(
     const evidence = retained.get(key);
     return evidence && evidence.expires > Date.now() ? evidence : undefined;
   };
-  /** Agents stopped from here, by when, until they are heard again. They
-   * publish nothing as they stop, and the relay still calls them online for a
-   * while. */
+  /** Agents that were stopped, by when that was known, until they are heard
+   * again or their machine says they run. They publish nothing as they stop,
+   * and the relay still calls them online for a while. */
   const stopped = new Map<string, number>();
   const isStopped = (key: string) => stopped.has(key);
   let selected = new Map<string, Subject>();
@@ -384,6 +384,22 @@ export function createPresence(
       startPublishing(true);
     }
   });
+  /** Tells whoever shows it; one that layers its own status on this one
+   * asks again too. */
+  function tell(subject: Subject) {
+    for (const listener of subject.listeners.keys()) notify(listener);
+    schedule();
+  }
+  function markStopped(key: string, at: number) {
+    stopped.set(key, at);
+    retained.delete(key);
+    const subject = subjects.get(key);
+    if (!subject) return;
+    subject.revision++;
+    subject.expires = Date.now() + 75000;
+    subject.status = "offline";
+    tell(subject);
+  }
   return {
     status(key: string): PresenceStatus {
       return (
@@ -393,17 +409,23 @@ export function createPresence(
       );
     },
     /** `key` was stopped from here: offline now, until it publishes again. */
-    stopped(key: string) {
-      stopped.set(key, Date.now());
-      retained.delete(key);
+    stopped: (key: string) => markStopped(key, Date.now()),
+    /** The machine that has `key` said at `at` whether it runs there. */
+    reported(key: string, running: boolean, at: number) {
+      const since = stopped.get(key);
+      if (!running) {
+        if (since === undefined) markStopped(key, at);
+        return;
+      }
+      // An answer from before it was stopped.
+      if (since === undefined || since > at) return;
+      stopped.delete(key);
       const subject = subjects.get(key);
       if (!subject) return;
       subject.revision++;
-      subject.expires = Date.now() + 75000;
-      subject.status = "offline";
-      // Whoever layers its own status on this one asks again too.
-      for (const listener of subject.listeners.keys()) notify(listener);
-      schedule();
+      subject.status = "unknown";
+      tell(subject);
+      refresh();
     },
     isStopped,
     limited: (key: string) => subjects.has(key) && !selected.has(key),
