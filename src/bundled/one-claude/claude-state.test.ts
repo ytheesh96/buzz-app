@@ -144,3 +144,22 @@ it("sees that a background program updated itself", async () => {
   watched?.refresh();
   await vi.waitFor(() => expect(pc.state.snapshot().here.state).toBe("on"));
 });
+
+it("sees a sign-in made in a terminal once the window is back", async () => {
+  let there = false;
+  const pc = computer({
+    answer: () => fresh({ on: true, ...(there ? { signIn: signedIn() } : {}) }),
+  });
+  await hereIs(pc, "on");
+  expect(pc.state.snapshot().here.status?.signedIn).toBeNull();
+  there = true;
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() =>
+    expect(pc.state.snapshot().here.status?.signedIn).toBe(true),
+  );
+  // Nothing shows it any more, so nothing asks.
+  for (const stop of stops.splice(0)) stop();
+  const asked = pc.made.length;
+  window.dispatchEvent(new Event("focus"));
+  expect(pc.made).toHaveLength(asked);
+});

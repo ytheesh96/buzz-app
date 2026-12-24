@@ -51,7 +51,9 @@ export function TurnOffDialog({
               setStopping(stops);
               setPending(true);
               setError("");
-              turnOff(state).then(
+              turnOff(state, (pubkey) =>
+                session?.presence.stopped(pubkey),
+              ).then(
                 () => {
                   // Their dots would stay green until the relay notices.
                   for (const { pubkey } of stops)

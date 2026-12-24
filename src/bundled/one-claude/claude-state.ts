@@ -266,6 +266,14 @@ export function createClaudeState({
         },
       }),
     ];
+    // Signing in or out in a terminal is announced by nobody, so a machine that
+    // answered is read again when the person comes back from there.
+    const back = () => {
+      for (const { id } of shown())
+        if (known.get(id)?.state === "ready") void read(id);
+    };
+    globalThis.window?.addEventListener("focus", back);
+    stops.push(() => globalThis.window?.removeEventListener("focus", back));
     readAt.clear();
     sync();
     stop = () => {

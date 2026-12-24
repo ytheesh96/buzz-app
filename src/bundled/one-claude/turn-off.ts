@@ -54,8 +54,12 @@ export const claudeAgentsElsewhere = ({ here, others }: ClaudeSnapshot) => ({
   ],
 });
 
-/** Throws in plain words when something kept running. */
-export async function turnOff(state: ClaudeState): Promise<void> {
+/** Throws in plain words when something kept running. `stopped` hears each
+ * always-on agent that did stop, then too. */
+export async function turnOff(
+  state: ClaudeState,
+  stopped: (pubkey: string) => void = () => {},
+): Promise<void> {
   const machine = await state.reachHere();
   const { status } = state.snapshot().here;
   // Off is saved even when an agent didn't stop, so trying again asks again.
@@ -65,8 +69,12 @@ export async function turnOff(state: ClaudeState): Promise<void> {
       "claude.set",
       { enabled: false },
       60_000,
-    )) as { failed?: unknown };
+    )) as { stopped?: unknown; failed?: unknown };
     void state.read(machine.id);
+    for (const agent of Array.isArray(answer?.stopped) ? answer.stopped : []) {
+      const { pubkey } = (agent ?? {}) as { pubkey?: unknown };
+      if (typeof pubkey === "string") stopped(pubkey);
+    }
     const failed = (Array.isArray(answer?.failed) ? answer.failed : []).map(
       (agent) => String((agent as { name?: unknown })?.name ?? "an agent"),
     );
