@@ -3036,6 +3036,18 @@ it("says under an agent's options that the relay refused the viewer's pick", () 
   }
 });
 
+it("shows the draft as text where its card isn't shown", () => {
+  const offer = {
+    ...row,
+    content: "Here is the draft:",
+    options: [{ id: "send", label: "Send it" }],
+    draft: [{ name: "body", text: "Hi Sam" }],
+  };
+  const { container } = renderMessage({ row: offer });
+  expect(container.querySelector("[data-message-options]")).toBeNull();
+  expect(container.querySelector("blockquote")).toHaveTextContent("Hi Sam");
+});
+
 // These contracts belong to the rendered row, rather than a shallow ThreadPanel fixture.
 it("opens a selected message's thread before its action bar renders", () => {
   const onOpenThread = vi.fn();

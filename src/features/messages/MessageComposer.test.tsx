@@ -3192,6 +3192,38 @@ it.each([
   },
 );
 
+it("waits for the app's clipboard image before sending, and says when it can't be read", async () => {
+  const reads: {
+    resolve(image: ArrayBuffer): void;
+    reject(reason: string): void;
+  }[] = [];
+  const invoke = vi.fn((command: string) => {
+    if (command !== "clipboard_read_image") return Promise.resolve(undefined);
+    return new Promise<ArrayBuffer>((resolve, reject) =>
+      reads.push({ resolve, reject }),
+    );
+  });
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const h = await mountUploadComposer();
+  await act(async () => h.fill("look at this"));
+  const paste = () =>
+    fireEvent.paste(h.input(), {
+      clipboardData: { types: [], items: [], getData: () => "" },
+    });
+  paste();
+  expect(h.send()).toBeDisabled();
+  fireEvent.submit(h.form());
+  await act(async () => reads[0]?.resolve(new Uint8Array([137, 80]).buffer));
+  expect(await within(h.form()).findByText("image.png")).toBeInTheDocument();
+  expect(h.publish).not.toHaveBeenCalled();
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  paste();
+  await act(async () => reads[1]?.reject("Could not paste the image"));
+  expect(await screen.findByText("Could not paste the image")).toBeVisible();
+  expect(h.send()).toBeEnabled();
+});
+
 it("starts picker, paste and drop uploads eagerly and publishes only after Send", async () => {
   const h = await mountUploadComposer();
   const picker =

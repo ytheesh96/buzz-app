@@ -134,6 +134,7 @@ import {
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
 import { MessageOptions } from "./MessageOptions";
+import { withDraftText } from "../relay/message-choices";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -870,7 +871,13 @@ function MessageRowContent({
     // agent's opens whole.
     agentAuthor && (!stackPrevious || latestDetails) ? row.authorId : undefined,
   );
-  const shown = shownRow ?? row;
+  // Without its card, a message's draft reads as the text it was sent with.
+  const shown = useMemo(() => {
+    const base = shownRow ?? row;
+    return agentAuthor || !base.draft
+      ? base
+      : withDraftText({ ...base, choices: [] });
+  }, [shownRow, row, agentAuthor]);
   const timeReply =
     shown.diff || bodyContent != null
       ? undefined
@@ -1172,6 +1179,7 @@ function MessageRowContent({
         unmentioned: soloChat || (!!viewer && dmMembers.includes(viewer)),
         canWrite: !!listed && !readOnly && !archived,
       }}
+      scope={scope}
       choose={session?.messages.choose}
       outbox={session?.outbox}
       nameOf={(pubkey) => directory.profiles.get(pubkey)?.name}
@@ -1550,10 +1558,10 @@ function MessageRowContent({
       }
       link={messageCopyLink(row, scope)}
       copyText={() =>
-        messageCopyText(row, directory.profiles, directory.agents)
+        messageCopyText(row, directory.profiles, directory.agents, viewer)
       }
       copyHtml={() =>
-        messageCopyHtml(row, directory.profiles, directory.agents)
+        messageCopyHtml(row, directory.profiles, directory.agents, viewer)
       }
       toolbarItems={
         <RowActions

@@ -5774,12 +5774,30 @@ function Composer({
               attachFiles(files);
               return;
             }
+            const owner = event.currentTarget;
+            const scheduledEdit = replacingRef.current;
+            setPendingImagePastes((count) => count + 1);
+            const stillHere = () =>
+              live.current &&
+              form.current === owner &&
+              replacingRef.current === scheduledEdit;
             // Without the app's copy, an empty file still says why nothing attached.
             void readClipboardImage()
-              .catch(() => null)
               .then((image) => {
-                if (image) attachFiles([image]);
-                else if (files.length) attachFiles(files);
+                if (!stillHere()) return;
+                if (image) attachCurrentFiles.current([image]);
+                else if (files.length) attachCurrentFiles.current(files);
+              })
+              .catch((error: unknown) => {
+                if (stillHere())
+                  refuseAttachment(
+                    typeof error === "string"
+                      ? error
+                      : "Could not read the clipboard image.",
+                  );
+              })
+              .finally(() => {
+                if (live.current) setPendingImagePastes((count) => count - 1);
               });
           }}
           aria-label={

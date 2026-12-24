@@ -16,6 +16,8 @@
  * the picker left it, one tag per offered field:
  *   ["draft", "<field>", "<edited text>"] */
 
+import type { ChannelMessage } from "./contracts";
+
 /** At most this many options are offered; later ones are ignored. */
 export const MAX_MESSAGE_OPTIONS = 4;
 /** Longest label, in characters. */
@@ -172,6 +174,39 @@ export function withoutDraftFallback(
   return fallback && trimmed.endsWith(fallback)
     ? trimmed.slice(0, -fallback.length)
     : content;
+}
+
+/** `row` with the draft its card shows as text again, for places without the
+ * card. `viewer` takes the version they chose, or one the message asked. */
+export function withDraftText<
+  Row extends Pick<
+    ChannelMessage,
+    "authorId" | "content" | "sourceContent" | "mentions" | "draft" | "choices"
+  >,
+>(row: Row, viewer?: string): Row {
+  if (!row.draft?.length) return row;
+  const chosen = (own: boolean) =>
+    row.choices?.find(({ authorId }) =>
+      own
+        ? authorId === viewer
+        : authorId !== row.authorId && row.mentions.includes(authorId),
+    );
+  const pick = chosen(true) ?? chosen(false);
+  const text = draftFallback(
+    row.draft.map((field) => ({
+      ...field,
+      text: draftValue(pick?.draft, field.name) ?? field.text,
+    })),
+  );
+  const add = (content: string) =>
+    content ? content + text : text.trimStart();
+  return {
+    ...row,
+    content: add(row.content),
+    ...(row.sourceContent !== undefined
+      ? { sourceContent: add(row.sourceContent) }
+      : {}),
+  };
 }
 
 /** The text a pick's tags carry for the `fields` its message offers. */
