@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
+import { LOCAL_BUZZ_HOST_ENABLED_KEY } from "../../features/agents/local-buzz-host";
 import {
   addRemoteMachine,
   resetRemoteMachinesCache,
@@ -571,6 +572,83 @@ it("turns on again after a Close that was still putting things back", async () =
   expect(pc.host.snapshot().status?.running).toBe(true);
 });
 
+it("waits for the first Cancel also after a second one", async () => {
+  let downloads = false;
+  let letGo = () => {};
+  const held = new Promise<void>((resolve) => {
+    letGo = resolve;
+  });
+  const answer = scripted({ signIn: signedIn() });
+  const pc = computer({
+    program: false,
+    answer: async (method, params) => {
+      if (method === "claude.install.cancel") await held;
+      if (!downloads && method === "claude.progress")
+        return { install: { state: "downloading" } };
+      return answer(method, params);
+    },
+  });
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait: () => new Promise((resolve) => setTimeout(resolve, 1)),
+  });
+  void flow.turnOn();
+  await vi.waitFor(() =>
+    expect(flow.snapshot().install?.state).toBe("downloading"),
+  );
+  const first = flow.cancel();
+  void flow.turnOn();
+  const second = flow.cancel();
+  downloads = true;
+  const again = flow.turnOn();
+  setTimeout(letGo, 20);
+  await Promise.all([first, second, again]);
+  await pc.host.refresh();
+  expect(flow.snapshot().step).toBe("done");
+  expect(pc.host.snapshot().status?.running).toBe(true);
+});
+
+it("starts no agent once it is cancelled while the plugin turns on", async () => {
+  // On already, so Cancel leaves the program itself running.
+  localStorage.setItem(LOCAL_BUZZ_HOST_ENABLED_KEY, "true");
+  const pc = computer({
+    program: false,
+    agents: [
+      {
+        pubkey: "a".repeat(64),
+        name: "Harbor",
+        runtime: "claude",
+        state: "inactive",
+      },
+    ],
+    answer: () =>
+      fresh({
+        on: true,
+        claude: { installed: true },
+        signIn: signedIn(),
+        agents: [{ pubkey: "a".repeat(64), name: "Harbor", running: false }],
+      }),
+  });
+  let letGo = () => {};
+  const set = pc.state.plugin.set;
+  const plugin = vi.fn(async (on: boolean) => {
+    await new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    return set(on);
+  });
+  Object.assign(pc.state.plugin, { set: plugin });
+  await pc.host.refresh();
+  const flow = createTurnOn(undefined, { state: pc.state, wait });
+  flow.open();
+  const run = flow.turnOn();
+  await vi.waitFor(() => expect(plugin).toHaveBeenCalled());
+  const cancelled = flow.cancel();
+  letGo();
+  await Promise.all([run, cancelled]);
+  expect(pc.methods()).not.toContain("restart");
+});
+
 it("names the agents that start with Claude before it starts them", async () => {
   const pc = computer({
     answer: scripted({ installed: true }),
@@ -755,3 +833,36 @@ it("still stops what it started when it is opened again during Cancel", async ()
     status: { running: false },
   });
 });
+
+it.each([
+  ["starts them itself", true, 0],
+  ["doesn't", false, 1],
+])(
+  "starts an agent once when the background program %s",
+  async (_, itself, restarts) => {
+    const harbor = { pubkey: "a".repeat(64), name: "Harbor" };
+    let running = false;
+    const pc = computer({
+      program: false,
+      agents: [{ ...harbor, runtime: "claude", state: "inactive" }],
+      answer: (method) => {
+        if (method === "restart") running = true;
+        return fresh({
+          on: true,
+          claude: { installed: true },
+          signIn: signedIn(),
+          // Started before it answers anything.
+          agents: [{ ...harbor, running: itself || running }],
+        });
+      },
+    });
+    await pc.host.refresh();
+    const flow = createTurnOn(undefined, { state: pc.state, wait });
+    flow.open();
+    await flow.turnOn();
+    expect(flow.snapshot().step).toBe("done");
+    expect(pc.methods().filter((method) => method === "restart")).toHaveLength(
+      restarts,
+    );
+  },
+);
