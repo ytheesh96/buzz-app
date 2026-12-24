@@ -89,6 +89,7 @@ function setup(
     observed ??
     ({
       status: () => "offline" as const,
+      stopped: () => {},
       limited: () => false,
       subscribeSelection: () => () => {},
       subscribe: () => () => {},

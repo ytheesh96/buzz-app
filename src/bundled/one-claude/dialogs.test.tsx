@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
 import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
 import claudeManifest from "../claude-code/manifest.json";
@@ -79,11 +80,20 @@ it("names who stops and who goes on, then turns off both halves", async () => {
     },
   });
   const onClose = vi.fn();
+  const stopped = vi.fn();
+  const session = {
+    presence: { stopped },
+    profiles: {
+      ensure: async () => {},
+      subscribe: () => () => {},
+      snapshot: () => new Map(),
+    },
+  } as unknown as RelaySession;
   render(
     <TurnOffDialog
       state={pc.state}
       agents={appAgents("Quill")}
-      session={undefined}
+      session={session}
       onClose={onClose}
     />,
   );
@@ -108,6 +118,8 @@ it("names who stops and who goes on, then turns off both halves", async () => {
     "This computer",
   ]);
   expect(pc.state.plugin.enabled()).toBe(false);
+  // Their dots don't wait for the relay to notice.
+  expect(stopped).toHaveBeenCalledTimes(2);
 });
 
 it("says which agent kept running", async () => {

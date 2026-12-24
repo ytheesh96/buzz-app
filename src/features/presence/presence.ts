@@ -18,6 +18,8 @@ const TRANSIT = 15000;
 /** Unexpired evidence kept for subjects no longer shown, so a remount paints
  * it immediately instead of waiting for the next gated read. */
 const RETAINED = 1024;
+/** Longer than the relay keeps the last status of an author gone quiet. */
+const STOPPED_MS = 3 * 60_000;
 /** Volatile session-owned evidence. No event retention or outbox. */
 export function createPresence(
   transport: ReadTransport | null,
@@ -34,6 +36,15 @@ export function createPresence(
   const remembered = (key: string) => {
     const evidence = retained.get(key);
     return evidence && evidence.expires > Date.now() ? evidence : undefined;
+  };
+  /** Agents stopped from here, by when. They publish nothing as they stop, and
+   * the relay still calls them online for a while. */
+  const stopped = new Map<string, number>();
+  const isStopped = (key: string) => {
+    const at = stopped.get(key);
+    if (at !== undefined && Date.now() - at < STOPPED_MS) return true;
+    stopped.delete(key);
+    return false;
   };
   let selected = new Map<string, Subject>();
   /** Told when demand moves subjects within or past the limit. */
@@ -67,6 +78,10 @@ export function createPresence(
           if (!eligible() || event.kind !== 20001) return;
           const subject = selected.get(event.pubkey);
           if (!subject) return;
+          // Sent before it stopped, or after it was started again.
+          const at = isStopped(event.pubkey) && stopped.get(event.pubkey);
+          if (at && event.created_at * 1000 <= at) return;
+          stopped.delete(event.pubkey);
           let status: unknown = event.content;
           if (event.content.startsWith("{")) {
             try {
@@ -197,9 +212,11 @@ export function createPresence(
             subject.expires = now + 75000;
             change(
               subject,
-              Date.now() < subject.expires
-                ? (values.get(key) ?? "unknown")
-                : "unknown",
+              isStopped(key)
+                ? "offline"
+                : Date.now() < subject.expires
+                  ? (values.get(key) ?? "unknown")
+                  : "unknown",
             );
           }
         failedUntil = -Infinity;
@@ -366,7 +383,22 @@ export function createPresence(
   });
   return {
     status(key: string): PresenceStatus {
-      return subjects.get(key)?.status ?? remembered(key)?.status ?? "unknown";
+      return (
+        subjects.get(key)?.status ??
+        (isStopped(key) ? "offline" : remembered(key)?.status) ??
+        "unknown"
+      );
+    },
+    /** `key` was stopped from here: offline now, until it publishes again. */
+    stopped(key: string) {
+      stopped.set(key, Date.now());
+      retained.delete(key);
+      const subject = subjects.get(key);
+      if (!subject) return;
+      subject.revision++;
+      subject.expires = Date.now() + 75000;
+      change(subject, "offline");
+      schedule();
     },
     limited: (key: string) => subjects.has(key) && !selected.has(key),
     /** Notifies when demand moves subjects within or past the limit, so a
@@ -389,6 +421,9 @@ export function createPresence(
           expires: 0,
           revision: 0,
           ...remembered(key),
+          ...(isStopped(key)
+            ? { status: "offline", expires: Date.now() + 75000 }
+            : {}),
         };
         retained.delete(key);
         subjects.set(key, subject);

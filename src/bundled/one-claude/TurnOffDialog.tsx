@@ -51,13 +51,21 @@ export function TurnOffDialog({
               setStopping(stops);
               setPending(true);
               setError("");
-              turnOff(state).then(onClose, (reason: unknown) => {
-                setError(
-                  reason instanceof Error ? reason.message : String(reason),
-                );
-                setStopping(undefined);
-                setPending(false);
-              });
+              turnOff(state).then(
+                () => {
+                  // Their dots would stay green until the relay notices.
+                  for (const { pubkey } of stops)
+                    session?.presence.stopped(pubkey);
+                  onClose();
+                },
+                (reason: unknown) => {
+                  setError(
+                    reason instanceof Error ? reason.message : String(reason),
+                  );
+                  setStopping(undefined);
+                  setPending(false);
+                },
+              );
             }}
           >
             Turn off
