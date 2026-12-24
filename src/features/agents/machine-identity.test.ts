@@ -449,6 +449,25 @@ describe("normal life", () => {
     expect(other.tokens).toEqual([]);
   });
 
+  it("keeps a tunnelled machine's private link while this computer's status is late", async () => {
+    studio.url = "ws://127.0.0.1:9000";
+    const id = save(studio, "Studio", "bha_studio");
+    const before = card(id);
+    other.url = studio.url;
+    studio.url = "ws://closed";
+    vi.useFakeTimers();
+    try {
+      const start = dropForeignIrohRoutes().then(() =>
+        refreshRemoteMachine(id),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await start;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(card(id)).toEqual(before);
+  });
+
   it("stays online on this computer when its buzz-host was reinstalled", async () => {
     localStatus = {
       installKind: "portable",

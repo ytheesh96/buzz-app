@@ -106,8 +106,9 @@ let localStatus: Promise<LocalHost | undefined> | undefined;
 /** Asked once per app run for the order of routes, without waiting. */
 let localHostAsked = false;
 
-/** What this computer last said about its own buzz-host. It only decides which
- * route is tried first, so nothing waits for a new answer. */
+/** What this computer last said about its own buzz-host. It decides which route
+ * is tried first, so nothing waits for a new answer, and stands in for a late
+ * one. */
 const LOCAL_HOST_KEY = "buzz.local-host.v1";
 
 function rememberedLocalHost(): LocalHost | undefined {
@@ -155,12 +156,9 @@ function isLocalHost(
   );
 }
 
-/** Whether a card at `url` is this computer's own. When that can't be told in
- * time, it counts as this computer's. */
-async function isThisComputer(
-  url: string,
-  machineId: string | undefined,
-): Promise<boolean> {
+/** What this computer says about its own buzz-host, or last said if that takes
+ * too long. */
+async function localHost(): Promise<LocalHost | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const local = await Promise.race([
     askLocalHost(),
@@ -169,7 +167,7 @@ async function isThisComputer(
     }),
   ]);
   clearTimeout(timer);
-  return isLocalHost(local, url, machineId);
+  return local?.loopbackUrl ? local : rememberedLocalHost();
 }
 
 /** Whether the machine that answers for this card has to say which one it is:
@@ -186,17 +184,16 @@ export function checksWhoAnswers(machine: TunnelMachine): boolean {
 }
 
 /** Whether `answered`, the machine id given on a connection, is another
- * machine's than this card's. */
+ * machine's than this card's. This computer's own card may get a new id, but
+ * only once it is known to be this computer's. */
 export async function answeredByAnother(
   machine: TunnelMachine,
   answered: string | undefined,
 ): Promise<boolean> {
-  return (
-    checksWhoAnswers(machine) &&
-    Boolean(answered) &&
-    answered !== machine.machineId &&
-    !(await isThisComputer(cardUrl(machine), machine.machineId))
-  );
+  if (!checksWhoAnswers(machine)) return false;
+  if (!answered || answered === machine.machineId) return false;
+  const local = await localHost();
+  return !local || !isLocalHost(local, cardUrl(machine), machine.machineId);
 }
 
 /**
@@ -211,7 +208,7 @@ export async function closedTunnelCandidates(
   const routes = machine.routes.filter((route) => route.type === "iroh");
   if (!isLoopback(wss) || !machine.token || !routes.length) return [];
   if (!(await irohTunnelAvailable())) return [];
-  if (await isThisComputer(wss, machine.machineId)) return [];
+  if (isLocalHost(await localHost(), wss, machine.machineId)) return [];
   return resolveMachineWebSocketCandidates({ ...machine, url: "", routes });
 }
 
