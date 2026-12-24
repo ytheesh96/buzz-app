@@ -172,6 +172,10 @@ export function createClient() {
     if (method === "provision" && result?.pubkey) {
       setAgentMachine(result.pubkey, target.id);
     }
+    // Also when its setup is finished later, maybe after Buzz was reopened.
+    if (method === "activate" && typeof params.pubkey === "string") {
+      setAgentMachine(params.pubkey, target.id);
+    }
     if (method === "list" && Array.isArray(result?.agents)) {
       recordAgents(target, result.agents);
     }
