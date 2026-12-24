@@ -565,6 +565,63 @@ describe("remote-machines", () => {
     expect(fromMachine?.routes[0]).toEqual(forged[0]);
   });
 
+  it("lets no other machine move a card by reporting its id, or one it held before", async () => {
+    const theirs = "f".repeat(64);
+    const theirRoute = {
+      type: "iroh" as const,
+      nodeId: "theirnode",
+      endpointAddr: "their-address",
+    };
+    let reported = "friend-pc";
+    FakeWebSocket.handler = (ws, msg) => {
+      if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });
+      if (msg.method === "hello")
+        ws.reply(msg.id, { machineId: reported, machinePubkey: theirs });
+      if (msg.method === "list") ws.reply(msg.id, { agents: [] });
+    };
+    const status = (machineId: string) =>
+      mergeDiscoveredMachine({
+        machineId,
+        name: "Friend",
+        routes: [theirRoute],
+        signer: theirs,
+      });
+    const irohOf = (id: string) =>
+      remoteMachinesSnapshot()
+        .find((machine) => machine.id === id)
+        ?.routes.filter((route) => route.type === "iroh");
+
+    const friend = mergeDiscoveredMachine({
+      machineId: "friend-pc",
+      name: "Friend",
+      routes: [{ type: "wss", url: "wss://friend.example" }],
+    });
+    await refreshRemoteMachine("friend-pc");
+    // The card becomes another machine's, with that machine's token.
+    updateRemoteMachine(friend?.id ?? "", {
+      token: "bha_mine",
+      url: "wss://mine.example",
+    });
+    status("friend-pc");
+    expect(irohOf("friend-pc")).toEqual([]);
+
+    const mine = addRemoteMachine({
+      name: "Mine",
+      machineId: "my-pc",
+      url: "wss://my-pc.example",
+      token: "bha_mine",
+    });
+    const other = addRemoteMachine({
+      name: "Other",
+      url: "wss://other.example",
+      token: "bha_other",
+    });
+    reported = "my-pc";
+    await refreshRemoteMachine(other.id);
+    status("my-pc");
+    expect(irohOf(mine.id)).toEqual([]);
+  });
+
   it("probes a buzz-host endpoint with auth + hello + list and updates machine metadata", async () => {
     FakeWebSocket.handler = (ws, msg) => {
       if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });

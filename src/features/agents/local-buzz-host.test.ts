@@ -248,6 +248,38 @@ describe("adoptLocalBuzzHost", () => {
     ).toBe("");
   });
 
+  it("gives a card that holds this computer's token its own address back", async () => {
+    const card = addRemoteMachine({
+      name: "Mine",
+      token: "bha_local_admin_token",
+      url: "ws://127.0.0.1:8467",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: "irohnode1234567890",
+          endpointAddr: irohAddress("friendnode12345678"),
+        },
+        { type: "wss", url: "ws://127.0.0.1:8467" },
+      ],
+    });
+    await adoptLocalBuzzHost(makeUp(), {
+      probeMachine: vi.fn().mockResolvedValue({ role: "admin", agents: [] }),
+      refreshMachine: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(remoteMachinesSnapshot()).toMatchObject([
+      {
+        id: card.id,
+        routes: [
+          { type: "wss", url: "ws://127.0.0.1:8467" },
+          { type: "iroh", nodeId: "irohnode1234567890" },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(remoteMachinesSnapshot())).not.toContain(
+      "endpointAddr",
+    );
+  });
+
   it("knows this computer's own machine by any port of its tailnet name", () => {
     const machine = (url: string, routes: RemoteMachineRoute[] = []) =>
       ({ url, routes: [...routes, { type: "wss", url }] }) as const;
