@@ -532,6 +532,45 @@ it("leaves nothing on when it is closed after a failure", async () => {
   expect(pc.host.snapshot().status?.running).toBe(false);
 });
 
+it("leaves a background program on that ran before its state was known", async () => {
+  const answer = scripted();
+  const pc = computer({
+    answer: (method, params) =>
+      method === "claude.progress"
+        ? { install: { state: "failed", error: "No space" } }
+        : answer(method, params),
+  });
+  expect(pc.host.snapshot().status).toBeNull();
+  const flow = createTurnOn(undefined, { state: pc.state, wait });
+  await flow.turnOn();
+  expect(flow.snapshot().step).toBe("download-failed");
+  await flow.close();
+  await pc.host.refresh();
+  expect(pc.host.snapshot().status?.running).toBe(true);
+});
+
+it("turns on again after a Close that was still putting things back", async () => {
+  let full = true;
+  const answer = scripted({ signIn: signedIn() });
+  const pc = computer({
+    program: false,
+    answer: (method, params) =>
+      full && method === "claude.progress"
+        ? { install: { state: "failed", error: "No space" } }
+        : answer(method, params),
+  });
+  const flow = createTurnOn(undefined, { state: pc.state, wait });
+  await flow.turnOn();
+  full = false;
+  const closed = flow.close();
+  await flow.turnOn();
+  await closed;
+  await pc.host.refresh();
+  expect(flow.snapshot().step).toBe("done");
+  expect(pc.host.snapshot()).toMatchObject({ enabled: true });
+  expect(pc.host.snapshot().status?.running).toBe(true);
+});
+
 it("names the agents that start with Claude before it starts them", async () => {
   const pc = computer({
     answer: scripted({ installed: true }),

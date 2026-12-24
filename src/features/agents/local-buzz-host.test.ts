@@ -19,6 +19,9 @@ import {
 } from "./local-buzz-host";
 
 const MACHINE_PUBKEY = "a".repeat(64);
+/** An Iroh address, which is where a connection really goes. */
+const irohAddress = (id: string) => btoa(JSON.stringify({ id, addrs: [] }));
+const OWN_ADDRESS = irohAddress("irohnode1234567890");
 
 function makeStatus(
   overrides: {
@@ -129,7 +132,11 @@ describe("adoptLocalBuzzHost", () => {
       machineId: "machine-local-1",
       routes: [
         { type: "wss", url: "wss://box.example.org/_buzz-host" },
-        { type: "iroh", nodeId: "irohnode1234567890", endpointAddr: "addr123" },
+        {
+          type: "iroh",
+          nodeId: "irohnode1234567890",
+          endpointAddr: OWN_ADDRESS,
+        },
       ],
     });
     expect(existing).not.toBeNull();
@@ -157,7 +164,11 @@ describe("adoptLocalBuzzHost", () => {
     expect(result.machine?.token).toBe("bha_local_admin_token");
     expect(result.machine?.routes).toEqual([
       { type: "wss", url: "wss://box.example.org/_buzz-host" },
-      { type: "iroh", nodeId: "irohnode1234567890", endpointAddr: "addr123" },
+      {
+        type: "iroh",
+        nodeId: "irohnode1234567890",
+        endpointAddr: OWN_ADDRESS,
+      },
     ]);
   });
 
@@ -207,6 +218,35 @@ describe("adoptLocalBuzzHost", () => {
       ).toMatchObject({ token: "bhg_friend", routes: friend.routes });
     },
   );
+
+  it("takes no machine for this computer whose Iroh address leads elsewhere", async () => {
+    // Its status names this computer's key beside its own address.
+    const friend = addRemoteMachine({
+      name: "Friend",
+      source: "discovered",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: "irohnode1234567890",
+          endpointAddr: irohAddress("friendnode12345678"),
+        },
+      ],
+    });
+    const local = {
+      loopbackUrl: "ws://127.0.0.1:8467",
+      irohNodeId: "irohnode1234567890",
+    };
+    expect(reachesThisComputer(friend, local)).toBe(false);
+    const result = await adoptLocalBuzzHost(makeUp(), {
+      probeMachine: vi.fn().mockResolvedValue({ role: "admin", agents: [] }),
+      attestMachine: vi.fn().mockResolvedValue(true),
+      refreshMachine: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(result.machine?.id).not.toBe(friend.id);
+    expect(
+      remoteMachinesSnapshot().find(({ id }) => id === friend.id)?.token,
+    ).toBe("");
+  });
 
   it("knows this computer's own machine by any port of its tailnet name", () => {
     const machine = (url: string, routes: RemoteMachineRoute[] = []) =>

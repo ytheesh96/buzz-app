@@ -179,6 +179,8 @@ export function createTurnOn(
   let run = 0;
   /** This run started the background program, so Cancel stops it again. */
   let startedProgram = false;
+  /** Cancel or Close putting things back; the next run waits for it. */
+  let undoing: Promise<void> = Promise.resolve();
   /** This run is turning Claude on where it was off, so Cancel turns it off
    * again, and the plugin too unless that was on before. */
   let turningOn: { plugin: boolean | undefined } | undefined;
@@ -310,9 +312,11 @@ export function createTurnOn(
     const stop = host.subscribe(show);
     show();
     try {
+      if (!host.snapshot().status) await host.refresh();
+      alive();
       const { enabled, status } = host.snapshot();
-      // One that ran already keeps running, and its agents with it.
-      startedProgram ||= !enabled && !status?.running;
+      // One that ran already, or may have, keeps running, and its agents too.
+      startedProgram ||= !enabled && status?.running === false;
       await host.setEnabled(true);
     } finally {
       stop();
@@ -350,6 +354,8 @@ export function createTurnOn(
     attempt(
       async (alive) => {
         go("working", { program: { ready: Boolean(machineId) } });
+        await undoing.catch(() => undefined);
+        alive();
         if (!machineId && !(await program(alive))) return;
         const claude = await read(alive);
         if (claude?.state === "old") return go("old");
@@ -435,8 +441,7 @@ export function createTurnOn(
   const failedSignIn = (error: unknown) =>
     go("sign-in-failed", signInFailure(messageOf(error)));
 
-  /** Stops what is under way and puts back what this run started. */
-  const cancel = async () => {
+  const undo = async () => {
     const { step, install } = snapshot;
     run++;
     if (step === "waiting" || step === "opening") {
@@ -445,21 +450,26 @@ export function createTurnOn(
       return;
     }
     go("ask");
+    // Noted before anything is waited for: opening it again resets these.
+    const before = turningOn;
+    turningOn = undefined;
+    const stopProgram = startedProgram;
+    startedProgram = false;
     if (install && ["downloading", "installing"].includes(install.state))
       await call("claude.install.cancel").catch(() => undefined);
     // It is on its way there, so taking it back follows it.
-    const undo = turningOn;
-    turningOn = undefined;
-    if (undo) {
+    if (before) {
       await call("claude.set", { enabled: false }, SWITCH_TIMEOUT_MS).catch(
         () => undefined,
       );
-      if (!machineId && !undo.plugin) await plugin.set(false);
+      if (!machineId && !before.plugin) await plugin.set(false);
     }
-    if (startedProgram) {
-      startedProgram = false;
-      await host.setEnabled(false);
-    }
+    if (stopProgram) await host.setEnabled(false);
+  };
+  /** Stops what is under way and puts back what this run started. */
+  const cancel = () => {
+    undoing = undo();
+    return undoing;
   };
 
   return {
