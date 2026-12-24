@@ -102,6 +102,7 @@ export function computer({
   ): unknown | Promise<unknown>;
 }) {
   let running = program;
+  let irohNodeId: string | undefined;
   const status = async () => ({
     supported,
     ...(supported ? {} : { unsupportedReason: "Not on this computer." }),
@@ -112,6 +113,7 @@ export function computer({
     loopbackUrl: LOCAL,
     url: LOCAL,
     machineId: "id-This computer",
+    ...(irohNodeId ? { irohNodeId } : {}),
     tailscaleAvailable: false,
     tailscaleServeActive: false,
     hasUpToken: running,
@@ -163,6 +165,10 @@ export function computer({
     state,
     host,
     made,
+    /** Its Iroh key, known from now on. */
+    irohReady(key: string) {
+      irohNodeId = key;
+    },
     /** The methods called so far, without the readings. */
     methods: () =>
       made

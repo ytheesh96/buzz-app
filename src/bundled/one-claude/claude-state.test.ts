@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MachineRpcError } from "../../features/agents/machine-connection";
-import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
+import {
+  resetRemoteMachinesCache,
+  updateRemoteMachine,
+} from "../../features/agents/remote-machines";
 import { addMachine, computer, fresh, signedIn } from "./testing";
 
 const stops: (() => void)[] = [];
@@ -80,4 +83,46 @@ it("lists your other machines once each, and reads each once", async () => {
     "Studio desktop",
     "This computer",
   ]);
+});
+
+/** The machine learns its own Iroh address after this computer read its. */
+const irohArrives = ({ state }: Computer) =>
+  updateRemoteMachine(state.hereMachine()?.id ?? "", {
+    routes: [
+      { type: "iroh", nodeId: "key-here" },
+      { type: "wss", url: "ws://127.0.0.1:8467" },
+    ],
+  });
+
+it("still knows this computer once its Iroh address arrives", async () => {
+  const pc = computer({ answer: () => fresh({ on: true }) });
+  await hereIs(pc, "on");
+  const seen = new Set<string>();
+  stops.push(
+    pc.state.subscribe(() => seen.add(pc.state.snapshot().here.state)),
+  );
+  pc.irohReady("key-here");
+  irohArrives(pc);
+  expect(pc.state.hereMachine()).toBeUndefined();
+  // A call made right then waits for the proof instead of failing.
+  expect((await pc.state.reachHere())?.name).toBe("This computer");
+  await vi.waitFor(() => expect(pc.state.snapshot().here.state).toBe("on"));
+  expect(seen).not.toContain("app");
+  expect(seen).not.toContain("off");
+});
+
+it("sends nothing to a machine whose Iroh address isn't this computer's", async () => {
+  const pc = computer({ answer: () => fresh({ on: true }) });
+  await hereIs(pc, "on");
+  pc.irohReady("another-key");
+  irohArrives(pc);
+  vi.useFakeTimers();
+  try {
+    const reached = pc.state.reachHere();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await reached).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pc.state.snapshot().here).toEqual({ state: "off" });
 });

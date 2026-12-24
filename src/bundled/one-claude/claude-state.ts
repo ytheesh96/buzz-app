@@ -69,6 +69,9 @@ export type ClaudeStateDeps = Readonly<{
 
 const CHECKING: MachineClaude = Object.freeze({ state: "checking" });
 const CALL_TIMEOUT_MS = 30_000;
+/** How often, and how many times, this computer's addresses are read again. */
+const PROOF_MS = 1000;
+const MOST_PROOFS = 5;
 
 export const saved = (id: string | undefined | null) =>
   id
@@ -111,6 +114,29 @@ export function createClaudeState({
       : undefined;
   };
 
+  let proving: Promise<void> | undefined;
+  let provenAt: string | undefined;
+  /** Its Iroh key can be known only a moment after it started: the machine is
+   * then saved with an address this computer hasn't read as its own yet. */
+  const unproven = () => {
+    const { status, adoptedMachineId } = host.snapshot();
+    return status?.running && !hereMachine()
+      ? saved(adoptedMachineId)
+      : undefined;
+  };
+  const prove = () => {
+    proving ??= (async () => {
+      for (let tries = 0; unproven() && tries < MOST_PROOFS; tries++) {
+        if (tries) await new Promise((done) => setTimeout(done, PROOF_MS));
+        await host.refresh();
+      }
+    })().finally(() => {
+      proving = undefined;
+      sync();
+    });
+    return proving;
+  };
+
   const here = (): ClaudeHere => {
     const local = host.snapshot();
     const { status } = local;
@@ -127,7 +153,7 @@ export function createClaudeState({
     // turned on: the agents Buzz runs itself still answer while it is open.
     const without = plugin.enabled() ? "app" : "off";
     const machine = hereMachine();
-    if (!machine) return { state: without };
+    if (!machine) return { state: proving ? "checking" : without };
     const claude = known.get(machine.id) ?? CHECKING;
     if (claude.state !== "ready" || !claude.status)
       return {
@@ -210,6 +236,11 @@ export function createClaudeState({
 
   /** Reads machines that are new here, or that changed since they were read. */
   const sync = () => {
+    const late = unproven();
+    if (late && provenAt !== print(late)) {
+      provenAt = print(late);
+      void prove();
+    }
     for (const machine of shown()) {
       const now = print(machine);
       if (readAt.get(machine.id) === now) continue;
@@ -258,6 +289,12 @@ export function createClaudeState({
     },
     read,
     hereMachine,
+    /** The same, for a call: reads this computer's addresses again first when
+     * they don't tell. */
+    async reachHere() {
+      if (unproven()) await prove();
+      return hereMachine();
+    },
     /** Reads it all again. */
     async refresh() {
       await host.refresh();

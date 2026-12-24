@@ -56,7 +56,7 @@ export const claudeAgentsElsewhere = ({ here, others }: ClaudeSnapshot) => ({
 
 /** Throws in plain words when something kept running. */
 export async function turnOff(state: ClaudeState): Promise<void> {
-  const machine = state.hereMachine();
+  const machine = await state.reachHere();
   const { status } = state.snapshot().here;
   // Off is saved even when an agent didn't stop, so trying again asks again.
   if (machine && (status?.on || status?.agents.some((a) => a.running))) {

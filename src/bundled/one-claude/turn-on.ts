@@ -5,7 +5,6 @@
 // snapshot, an error or a log.
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
-import type { RemoteMachine } from "../../features/agents/remote-machines";
 import { agentLists } from "./agent-lists";
 import { type ClaudeState, claudeState, saved } from "./claude-state";
 import {
@@ -192,15 +191,14 @@ export function createTurnOn(
     return [...found.values()];
   };
 
-  const machine = (): RemoteMachine | undefined =>
-    machineId ? saved(machineId) : state.hereMachine();
-  const call = (
+  const reach = async () => (machineId ? saved(machineId) : state.reachHere());
+  const call = async (
     method: string,
     params?: Record<string, unknown>,
     timeoutMs?: number,
   ) => {
-    const to = machine();
-    if (!to) return Promise.reject(new Error("This machine isn't connected"));
+    const to = await reach();
+    if (!to) throw new Error("This machine isn't connected");
     return calls.call(to, method, params, timeoutMs);
   };
 
@@ -248,7 +246,7 @@ export function createTurnOn(
   };
 
   const read = async (alive: () => void) => {
-    const id = machine()?.id;
+    const id = (await reach())?.id;
     const claude = id ? await state.read(id) : undefined;
     alive();
     return claude;
@@ -256,10 +254,12 @@ export function createTurnOn(
 
   /** The background program, on this computer. False when it can't run. */
   const program = async (alive: () => void): Promise<boolean> => {
-    if (machine()) {
+    if (await reach()) {
+      alive();
       set({ program: { ready: true } });
       return true;
     }
+    alive();
     const show = () => {
       const now = host.snapshot();
       const percent = programPercent(now);
@@ -282,7 +282,9 @@ export function createTurnOn(
       stop();
     }
     alive();
-    if (machine()) {
+    const reached = await reach();
+    alive();
+    if (reached) {
       set({ program: { ready: true } });
       return true;
     }
