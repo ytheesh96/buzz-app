@@ -305,9 +305,9 @@ export function MachineEditorForm({
         ))
         ? discoveredMatch
         : undefined;
-    // A status put the card's private link there, and any machine can send
-    // one. The token follows it only if it had already, or if the machine at
-    // this address says the link is its own.
+    // The card keeps the private link that the machine at this address calls
+    // its own. If the machine doesn't say, the token goes only where the
+    // card's token went before.
     const card = machine ?? existingDiscovered;
     const linkKnown =
       !cleanUrl ||
@@ -317,9 +317,9 @@ export function MachineEditorForm({
     const links = (card?.routes ?? []).filter(
       (route) =>
         route.type === "iroh" &&
-        (linkKnown ||
-          (probe?.irohNodeId !== undefined &&
-            irohEndpointId(route.endpointAddr) === probe.irohNodeId)),
+        (cleanUrl && probe?.irohNodeId
+          ? irohEndpointId(route.endpointAddr) === probe.irohNodeId
+          : linkKnown),
     );
     const moved = {
       ...fields,

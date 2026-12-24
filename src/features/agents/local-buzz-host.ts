@@ -248,8 +248,8 @@ const tailnetHost = (url: string) => {
 };
 
 /** Whether whatever goes to `machine` reaches this computer: its address is one
- * of this computer's own. A machine also reports an id, a role and a public
- * address, but any machine can report this computer's, so those never count. */
+ * of this computer's own. The id, role and public address that a machine
+ * reports about itself don't count. */
 export function reachesThisComputer(
   machine: Pick<RemoteMachine, "url" | "routes" | "unverified">,
   local: LocalAddresses,
@@ -294,9 +294,9 @@ export function findLocalAdoptedMachine(
   return mine.find(({ role }) => role !== "guest") ?? mine[0];
 }
 
-/** Only this computer gives out its owner token, so a saved machine that holds
- * it and leads elsewhere was taken for this one, or moved. It gets this
- * computer's own address back, or loses the token when another card is here. */
+/** This computer's owner token belongs on a card with this computer's address.
+ * Another card that holds it gets that address, or loses the token when there
+ * already is a card for this computer. */
 function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
   const isHere = (machine: RemoteMachine) =>
     findLocalAdoptedMachine(local, [machine]) !== undefined;
@@ -305,7 +305,8 @@ function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
   for (const machine of machines) {
     if (machine.token !== up.token || isHere(machine)) continue;
     if (here) {
-      updateRemoteMachine(machine.id, { token: "" });
+      // Without its role it no longer holds on to agents that run here.
+      updateRemoteMachine(machine.id, { token: "", role: undefined });
       continue;
     }
     const routes = mergeRoutes(

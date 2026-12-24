@@ -8,7 +8,13 @@ export type MachineWebSocketCandidate = Readonly<{
   url: string;
 }>;
 
-type TunnelMachine = Pick<RemoteMachine, "id" | "url" | "routes" | "token">;
+type TunnelMachine = Pick<
+  RemoteMachine,
+  "id" | "url" | "routes" | "token" | "machineId"
+>;
+
+/** How long to wait for what this computer says about its own buzz-host. */
+const LOCAL_STATUS_TIMEOUT_MS = 5_000;
 
 let available: Promise<boolean> | undefined;
 
@@ -88,6 +94,63 @@ function withPath(wssUrl: string, path: string | undefined): string {
   }
 }
 
+const isLoopback = (url: string) => url.startsWith("ws://127.0.0.1:");
+
+let localStatus:
+  | Promise<
+      | Readonly<{
+          installKind?: string;
+          loopbackUrl?: string;
+          machineId?: string | null;
+        }>
+      | undefined
+    >
+  | undefined;
+
+/** Whether a card at `url` is this computer's own. When that can't be told in
+ * time, it counts as this computer's. */
+async function isThisComputer(
+  url: string,
+  machineId: string | undefined,
+): Promise<boolean> {
+  localStatus ??= invoke<Awaited<typeof localStatus>>("local_buzz_host_status")
+    .catch(() => undefined)
+    .finally(() => {
+      localStatus = undefined;
+    });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const local = await Promise.race([
+    localStatus,
+    new Promise<undefined>((resolve) => {
+      timer = setTimeout(resolve, LOCAL_STATUS_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!local?.loopbackUrl) return true;
+  if (machineId && machineId === local.machineId) return true;
+  return (
+    local.installKind !== "none" &&
+    (url === local.loopbackUrl || url.startsWith(`${local.loopbackUrl}/`))
+  );
+}
+
+/**
+ * What to try once a machine's 127.0.0.1 address didn't answer: its private
+ * link, when that address is a tunnel to another computer. This computer's own
+ * card never uses one. Asked only then, so connecting never waits for it.
+ */
+export async function closedTunnelCandidates(
+  machine: TunnelMachine,
+): Promise<readonly MachineWebSocketCandidate[]> {
+  const wss =
+    machine.routes.find((route) => route.type === "wss")?.url ?? machine.url;
+  const routes = machine.routes.filter((route) => route.type === "iroh");
+  if (!isLoopback(wss) || !machine.token || !routes.length) return [];
+  if (!(await irohTunnelAvailable())) return [];
+  if (await isThisComputer(wss, machine.machineId)) return [];
+  return resolveMachineWebSocketCandidates({ ...machine, url: "", routes });
+}
+
 /**
  * WebSocket URLs to try for a machine, best first: the Iroh tunnel when it is
  * available and the machine advertises an endpoint, then its `wss` route. The
@@ -109,8 +172,8 @@ export async function resolveMachineWebSocketCandidates(
     iroh?.type === "iroh" &&
     iroh.endpointAddr &&
     (machine.token || !wss) &&
-    // This computer is reached here, whatever Iroh address its card has.
-    !wss.startsWith("ws://127.0.0.1:") &&
+    // Tried after its own address: see `closedTunnelCandidates`.
+    !isLoopback(wss) &&
     (await irohTunnelAvailable())
   ) {
     try {
@@ -131,4 +194,5 @@ export async function resolveMachineWebSocketCandidates(
 /** Forget the cached availability (for tests). */
 export function resetIrohTunnelCache(): void {
   available = undefined;
+  localStatus = undefined;
 }

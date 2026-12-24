@@ -4,12 +4,20 @@
 // network, and look at which machine is sent which token.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+let localStatus:
+  | { installKind: string; loopbackUrl: string; machineId?: string }
+  | undefined;
+let statusAsked = 0;
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
   invoke: async (command: string, args?: { endpointAddr?: string }) => {
     if (command === "iroh_tunnel_available") return true;
     if (command === "iroh_tunnel_endpoint")
       return `ws://127.0.0.1:1/t/${JSON.parse(atob(args?.endpointAddr ?? "")).id}`;
+    if (command === "local_buzz_host_status") {
+      statusAsked += 1;
+      return localStatus ?? new Promise(() => {});
+    }
     throw new Error(command);
   },
 }));
@@ -22,11 +30,13 @@ import {
   addRemoteMachine,
   agentHostMapSnapshot,
   dropForeignIrohRoutes,
+  mergeAgentMachines,
   mergeDiscoveredMachine,
   refreshAllRemoteMachines,
   refreshRemoteMachine,
   type RemoteMachineRoute,
   remoteMachinesSnapshot,
+  remoteMachineStatusesSnapshot,
   resetRemoteMachinesCache,
   updateRemoteMachine,
 } from "./remote-machines";
@@ -146,6 +156,8 @@ const adopt = (up: Partial<LocalHostUpResult> = {}) =>
 beforeEach(() => {
   closeMachineConnections();
   localStorage.clear();
+  localStatus = undefined;
+  statusAsked = 0;
   resetRemoteMachinesCache();
   resetIrohTunnelCache();
   here = host("here", LOOPBACK, "1");
@@ -161,7 +173,7 @@ afterEach(() => {
 
 describe("a machine speaks only for itself", () => {
   it.each(["before", "after"])(
-    "can't move another card by reporting its id, %s that one was checked",
+    "keeps each card at its own address when two report one id, %s a check",
     async (when) => {
       const mine = save(studio, "Studio", "bha_studio");
       const theirs = save(other, "Other", "bha_other");
@@ -175,7 +187,7 @@ describe("a machine speaks only for itself", () => {
     },
   );
 
-  it("doesn't rename, rehome or fill another card either", async () => {
+  it("keeps each card's name and agents when two report one id", async () => {
     const mine = save(studio, "Studio", "bha_studio");
     await refreshRemoteMachine(mine);
     const before = card(mine);
@@ -191,7 +203,7 @@ describe("a machine speaks only for itself", () => {
     expect(irohOf(mine)).toEqual([key("4")]);
   });
 
-  it("adds no address to a card without a token, for a later token to follow", async () => {
+  it("gives a card without a token only its own machine's address", async () => {
     const mine = addRemoteMachine({
       name: "Studio",
       url: studio.url,
@@ -205,7 +217,7 @@ describe("a machine speaks only for itself", () => {
     expect(irohOf(mine)).toEqual([]);
   });
 
-  it("can't move a card that has become another machine's", async () => {
+  it("follows the machine a card was last pointed at", async () => {
     const id = save(other, "Other", "bha_other");
     await refreshRemoteMachine(id);
     updateRemoteMachine(id, {
@@ -219,7 +231,7 @@ describe("a machine speaks only for itself", () => {
 
 describe("this computer's owner token", () => {
   it.each(["its id", "its public address"])(
-    "isn't saved on a machine that only claims %s",
+    "is saved on this computer's card when another reports %s",
     async (claim) => {
       const theirs = save(other, "Other", "bha_other");
       other.hello = {
@@ -238,7 +250,7 @@ describe("this computer's owner token", () => {
     },
   );
 
-  it("stays here when a card taken for this computer moves back", async () => {
+  it("goes only to this computer's address when a found card changes its own", async () => {
     // A discovered card without a token, whose status names this computer.
     status("other", other.hello.machinePubkey, [iroh(other.iroh)]);
     await refreshRemoteMachine("other");
@@ -249,7 +261,7 @@ describe("this computer's owner token", () => {
     expect(other.tokens).not.toContain("bha_owner");
   });
 
-  it("is taken back from a card an older version moved", async () => {
+  it("keeps this computer's card on this computer's address", async () => {
     const id = addRemoteMachine({
       name: "My computer",
       token: "bha_owner",
@@ -266,7 +278,7 @@ describe("this computer's owner token", () => {
     expect(other.tokens).toEqual([]);
   });
 
-  it("is taken back from another machine's card it was saved on", async () => {
+  it("is kept only on a card with this computer's address", async () => {
     const theirs = addRemoteMachine({
       name: "Other",
       token: "bha_owner",
@@ -286,8 +298,8 @@ describe("this computer's owner token", () => {
   });
 });
 
-describe("a card an older version moved to another machine", () => {
-  it("gets its own machine back", async () => {
+describe("a card's private link", () => {
+  it("belongs to the machine at the card's address", async () => {
     const id = save(studio, "Studio", "bha_studio");
     updateRemoteMachine(id, { routes: [iroh(other.iroh), wss(studio.url)] });
     await dropForeignIrohRoutes();
@@ -299,7 +311,7 @@ describe("a card an older version moved to another machine", () => {
     expect(irohOf(id)).toEqual([studio.iroh]);
   });
 
-  it("changes nothing on a good card, or one it can't ask", async () => {
+  it("stays when it is the machine's own, or the machine doesn't say", async () => {
     const good = save(studio, "Studio", "bha_studio");
     const away = save(other, "Other", "bha_other");
     other.down = true;
@@ -363,6 +375,64 @@ describe("normal life", () => {
     status("studio", studio.hello.machinePubkey, [fresh]);
     expect(card(shared)?.routes[0]).toEqual(fresh);
     expect(card(shared)).toMatchObject({ name: "Shared", token: "bhg_studio" });
+  });
+
+  it.each(["none", "portable"])(
+    "keeps using the private link when a tunnel to a machine is closed, own buzz-host: %s",
+    async (installKind) => {
+      localStatus = { installKind, loopbackUrl: LOOPBACK };
+      studio.url = "ws://127.0.0.1:9000";
+      const id = save(studio, "Studio", "bha_studio");
+      studio.url = "ws://closed";
+      await refreshRemoteMachine(id);
+      expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("online");
+    },
+  );
+
+  it("connects through an open tunnel without waiting for this computer's status", async () => {
+    studio.url = "ws://127.0.0.1:9000";
+    const id = save(studio, "Studio", "bha_studio");
+    updateRemoteMachine(id, { routes: [iroh(other.iroh), wss(studio.url)] });
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("online");
+    expect(statusAsked).toBe(0);
+    // The machine there also says which private link is its own.
+    expect(irohOf(id)).toEqual([]);
+  });
+
+  it.each([LOOPBACK, "ws://127.0.0.1:8400"])(
+    "reaches this computer only at its own address, card at %s",
+    async (url) => {
+      localStatus = {
+        installKind: "portable",
+        loopbackUrl: LOOPBACK,
+        machineId: "here",
+      };
+      here.down = true;
+      const id = addRemoteMachine({
+        token: "bha_owner",
+        machineId: "here",
+        routes: [iroh(other.iroh), wss(url)],
+      }).id;
+      await refreshRemoteMachine(id);
+      expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("offline");
+      expect(other.tokens).toEqual([]);
+    },
+  );
+
+  it("moves this computer's agents off a second card that loses its token", async () => {
+    here.agents = [key("e")];
+    const second = addRemoteMachine({
+      name: "By domain",
+      url: "wss://desk.example/_buzz-host",
+      token: "bha_owner",
+      role: "admin",
+    }).id;
+    mergeAgentMachines(second, here.agents);
+    const own = addRemoteMachine({ url: LOOPBACK, token: "bha_owner" }).id;
+    await adopt();
+    await refreshRemoteMachine(own);
+    expect(agentHostMapSnapshot()[key("e")]).toBe(own);
   });
 
   it("starts with this computer's card as it was, and keeps its agents", async () => {

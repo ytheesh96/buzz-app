@@ -64,7 +64,7 @@ export type RemoteMachine = Readonly<{
   source: RemoteMachineSource;
   platform?: string;
   host?: string;
-  role?: "admin" | "guest";
+  role?: "admin" | "guest" | undefined;
   runtimes?: readonly string[];
   capabilities?: RemoteMachineCapabilities;
   publicGuestUrl?: string | null;
@@ -76,8 +76,8 @@ export type RemoteMachine = Readonly<{
    * its `hello` says (name, machine id, role) is only its own claim. */
   unverified?: true | undefined;
   /** The keys the machine at this card's own address reported in an admin
-   * `hello`: its discovery key and its agents'. Any machine can report any
-   * `machineId`, so they speak for this card only. */
+   * `hello`: its discovery key and its agents'. They speak for this card
+   * only. */
   reported?: ReportedKeys | undefined;
 }>;
 
@@ -2041,7 +2041,14 @@ function recordProbe(
     : result;
   const { machineId, machinePubkey } = claimed ?? {};
   const agentKeys = result.agents.map((a) => a.pubkey);
+  // Answering at its own address, it says which private link is its own.
+  const saved = machines.find((m) => m.id === id)?.routes ?? [];
+  const routes =
+    activeRoute === "wss" && claimed?.irohNodeId
+      ? ownIrohRoutes(saved, claimed.irohNodeId)
+      : saved;
   const updated = updateRemoteMachine(id, {
+    ...(routes.length < saved.length ? { routes } : {}),
     ...(machineId ? { machineId } : {}),
     ...(machineId && machinePubkey
       ? { reported: { machineId, machinePubkey, keys: agentKeys } }
@@ -2057,7 +2064,7 @@ function recordProbe(
     lastSeen: now,
   });
   if (!updated) return;
-  // While another card has that id, this machine's word isn't enough for it.
+  // An id is bound to a key only while no other card has that id.
   if (
     machineId &&
     machinePubkey &&
@@ -2111,18 +2118,24 @@ export async function measureMachinePath(id: string): Promise<void> {
   });
 }
 
+/** `routes` without a private link to any other Iroh key than `own`. */
+function ownIrohRoutes(
+  routes: readonly RemoteMachineRoute[],
+  own: string,
+): readonly RemoteMachineRoute[] {
+  return routes.filter((route) => {
+    if (route.type !== "iroh") return true;
+    const id = irohEndpointId(route.endpointAddr)?.toLowerCase();
+    return id === undefined || id === own;
+  });
+}
+
 /**
- * Older versions could move a card's Iroh route to another machine. Asks each
- * machine at its own `wss` address which Iroh key is its own, and drops a
- * route to any other; its next status brings the right one. A machine that
- * can't be reached there, or doesn't say, keeps its routes.
+ * Checks that each card's private link belongs to the machine at its `wss`
+ * address, and drops it if not; the machine's next status brings its own. A
+ * machine that can't be reached there, or doesn't say, keeps its routes.
  */
 export async function dropForeignIrohRoutes(): Promise<void> {
-  const foreign = (route: RemoteMachineRoute, own: string) => {
-    if (route.type !== "iroh") return false;
-    const id = irohEndpointId(route.endpointAddr)?.toLowerCase();
-    return id !== undefined && id !== own;
-  };
   await Promise.all(
     readMachinesFromStorage().map(async ({ id, token, routes, unverified }) => {
       const url = routes.find((route) => route.type === "wss")?.url;
@@ -2135,7 +2148,7 @@ export async function dropForeignIrohRoutes(): Promise<void> {
       const saved = readMachinesFromStorage().find((m) => m.id === id);
       if (!own || saved?.token !== token || primaryWssUrl(saved) !== url)
         return;
-      const kept = saved.routes.filter((route) => !foreign(route, own));
+      const kept = ownIrohRoutes(saved.routes, own);
       if (kept.length === saved.routes.length) return;
       updateRemoteMachine(id, { routes: kept, reported: undefined });
       await refreshRemoteMachine(id);
