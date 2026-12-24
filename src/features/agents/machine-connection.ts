@@ -24,7 +24,7 @@ const CLOSED = "Connection to buzz-host closed";
 export const NOT_ANSWERING_MESSAGE =
   "Nothing answered at this address. Check that the machine is on and set up to run agents.";
 const ANOTHER_MACHINE_MESSAGE =
-  "Another machine answered at this address. Check that its tunnel is open.";
+  "Another machine answered at this address. Check its tunnel. If you reinstalled this machine, edit it and save.";
 /** A subscribed socket that sends nothing (not even its heartbeat) for this
  * many heartbeats is dead. */
 const MISSED_HEARTBEATS = 2.5;

@@ -11,6 +11,7 @@ import {
 import { flushSync } from "react-dom";
 import { resolveMachineWebSocketCandidates } from "../features/agents/iroh-tunnel";
 import { localBuzzHost } from "../features/agents/local-buzz-host";
+import { closeMachineConnections } from "../features/agents/machine-connection";
 import type { MachinePairing } from "../features/agents/machine-pairing";
 import {
   ProviderDialogActions,
@@ -288,9 +289,6 @@ export function MachineEditorForm({
       ? findDiscoveredMachineMatch({
           ...(probe?.machineId ? { machineId: probe.machineId } : {}),
           url: cleanUrl,
-          ...(probe?.publicGuestUrl !== undefined
-            ? { publicGuestUrl: probe.publicGuestUrl }
-            : {}),
         })
       : undefined;
     // Promote the discovered card in place unless that would move its (guest)
@@ -328,7 +326,11 @@ export function MachineEditorForm({
         ? [...links, { type: "wss" as const, url: cleanUrl }]
         : links,
       reported: undefined,
+      checkedId: undefined,
     };
+    // An open connection still expects the machine the card had before. Closed
+    // before saving, so that its readers move to the new one.
+    if (card) closeMachineConnections(card.id);
     const saved = machine
       ? updateRemoteMachine(machine.id, moved)
       : existingDiscovered

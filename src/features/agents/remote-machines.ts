@@ -3,11 +3,13 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   answeredByAnother,
   irohTunnelDisconnect,
+  irohTunnelEndpoint,
   irohTunnelPath,
   type MachinePathKind,
   type MachineRouteType,
 } from "./iroh-tunnel";
 import {
+  MachineRpcError,
   connectMachine,
   machineConnection,
   pruneMachineConnections,
@@ -83,7 +85,13 @@ export type RemoteMachine = Readonly<{
    * `hello`: its discovery key and its agents'. They speak for this card
    * only. */
   reported?: ReportedKeys | undefined;
+  /** Whether this card is the machine whose signed statuses name that id, once
+   * checked (see `checkFoundMachine`), or no answer when Buzz couldn't tell.
+   * An id alone is only this card's word. */
+  checkedId?: CheckedId | undefined;
 }>;
+
+type CheckedId = Readonly<{ machineId: string; same?: boolean }>;
 
 type ReportedKeys = Readonly<{
   machineId: string;
@@ -396,6 +404,17 @@ function normalizeReported(raw: unknown): ReportedKeys | undefined {
   return Object.freeze({ machineId, machinePubkey, keys });
 }
 
+function normalizeCheckedId(raw: unknown): CheckedId | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const { machineId, same } = raw as Record<string, unknown>;
+  return typeof machineId === "string" && machineId
+    ? Object.freeze({
+        machineId,
+        ...(typeof same === "boolean" ? { same } : {}),
+      })
+    : undefined;
+}
+
 function normalizeMachine(raw: unknown): RemoteMachine | null {
   if (!raw || typeof raw !== "object") return null;
   const item = raw as Record<string, unknown>;
@@ -452,6 +471,7 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
       : undefined;
   const unverified = item.unverified === true;
   const reported = normalizeReported(item.reported);
+  const checkedId = normalizeCheckedId(item.checkedId);
   return Object.freeze({
     id,
     ...(machineId ? { machineId } : {}),
@@ -470,6 +490,7 @@ function normalizeMachine(raw: unknown): RemoteMachine | null {
     ...(pinnedIrohNodeId ? { pinnedIrohNodeId } : {}),
     ...(unverified ? { unverified: true as const } : {}),
     ...(reported ? { reported } : {}),
+    ...(checkedId ? { checkedId } : {}),
   });
 }
 
@@ -768,6 +789,12 @@ export function machineStatusSignerAllowed(
   return entry.machinePubkey === clean || entry.keys.includes(clean);
 }
 
+/** Whether `signer` is a key already bound to `machineId` itself. */
+function signerBound(machineId: string, signer: string): boolean {
+  const entry = readMachineSigners()[machineId];
+  return entry?.machinePubkey === signer || !!entry?.keys.includes(signer);
+}
+
 /**
  * Accept a status of `machineId` signed by `signer`, binding the machine to
  * that key the first time one is seen. Returns false for a key that isn't
@@ -792,8 +819,9 @@ export function acceptMachineStatusSigner(
     if (keys.length !== reported.keys.length)
       updateRemoteMachine(id, { reported: { ...reported, keys } });
   }
-  if (cards.length) return true;
   const entry = readMachineSigners()[cleanId];
+  // A found card's own signer stays known beside a card that reports it.
+  if (cards.length && !signerBound(cleanId, cleanSigner)) return true;
   if (!entry) {
     writeMachineSigners(cleanId, {
       keys: cleanPubkeys([cleanSigner, ...listedAgents]),
@@ -993,6 +1021,7 @@ export function addRemoteMachine(input: {
   lastSeen?: number;
   pinnedIrohNodeId?: string;
   unverified?: true;
+  checkedId?: CheckedId | undefined;
 }): RemoteMachine {
   const existing = [...readMachinesFromStorage()];
   const cleanUrl = input.url?.trim() ?? "";
@@ -1018,6 +1047,7 @@ export function addRemoteMachine(input: {
     lastSeen: input.lastSeen,
     pinnedIrohNodeId: input.pinnedIrohNodeId,
     unverified: input.unverified,
+    checkedId: input.checkedId,
   });
   if (!machine?.routes.length)
     throw new Error("Invalid remote machine configuration.");
@@ -1052,7 +1082,7 @@ export function updateRemoteMachine(
     ...current,
     // With another token it can be another machine's card.
     ...(patch.token !== undefined && patch.token.trim() !== current.token
-      ? { reported: undefined }
+      ? { reported: undefined, checkedId: undefined }
       : {}),
     ...patch,
     routes: nextRoutes,
@@ -1099,6 +1129,103 @@ function knownMachineId(machine: RemoteMachine): string | undefined {
     machine.machineId ??
     (machine.source === "discovered" ? machine.id : undefined)
   );
+}
+
+/** What a found machine's own signed status says about where it is. */
+type SignedAddresses = Pick<RemoteMachine, "routes" | "publicGuestUrl">;
+
+function signedUrls(signed: SignedAddresses): string[] {
+  return [
+    ...signed.routes.flatMap((r) => (r.type === "wss" ? [r.url] : [])),
+    signed.publicGuestUrl ?? "",
+  ].filter((url) => /^wss:\/\//i.test(url));
+}
+
+function isTailnetUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname.endsWith(".ts.net");
+  } catch {
+    return false;
+  }
+}
+
+function sameNamedMachine(a: string, b: string): boolean {
+  if (canonicalWssUrl(a) === canonicalWssUrl(b)) return true;
+  try {
+    const [one, two] = [new URL(a), new URL(b)];
+    if (one.protocol !== "wss:" || two.protocol !== "wss:") return false;
+    if (one.hostname !== two.hostname) return false;
+    // A tailnet name is one computer. Elsewhere, buzz-host's admin address is
+    // the root of the name that its shared address has a path on.
+    return (
+      one.hostname.endsWith(".ts.net") ||
+      (one.pathname === "/") !== (two.pathname === "/")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the signed addresses include the one this card is reached at: its
+ * `wss` address, whose name TLS checks, or its private link when that's what
+ * it uses. What the card's machine says about itself doesn't count. */
+function namesCard(
+  signed: SignedAddresses,
+  card: Pick<RemoteMachine, "url" | "routes">,
+  via?: MachineRouteType,
+): boolean {
+  const url = primaryWssUrl(card);
+  if (via === "iroh" || !url) {
+    const ids = irohIds(signed.routes);
+    return irohIds(card.routes).some((id) => ids.includes(id));
+  }
+  return signedUrls(signed).some((own) => sameNamedMachine(own, url));
+}
+
+function irohIds(routes: readonly RemoteMachineRoute[]): string[] {
+  return routes.flatMap((route) => {
+    const id =
+      route.type === "iroh" ? irohEndpointId(route.endpointAddr) : undefined;
+    return id ? [id.toLowerCase()] : [];
+  });
+}
+
+/** What the check of this card's claim to `machineId` found, if it could tell. */
+function checkedSame(
+  card: RemoteMachine,
+  machineId: string | undefined,
+): boolean | undefined {
+  return machineId && card.checkedId?.machineId === machineId
+    ? card.checkedId.same
+    : undefined;
+}
+
+/** The card added by hand that may be the same machine as this found one:
+ * it reports the same id, and Buzz checked but couldn't tell. Only one that
+ * answers: joined, the agents could only be reached there. */
+export function possibleSameMachine(
+  found: RemoteMachine,
+  machines: readonly RemoteMachine[],
+  statuses: Readonly<Record<string, RemoteMachineStatus>> = statusMap,
+): RemoteMachine | undefined {
+  const machineId = knownMachineId(found);
+  if (found.source !== "discovered" || !machineId) return undefined;
+  return machines.find(
+    (m) =>
+      m.source === "manual" &&
+      m.role !== "guest" &&
+      m.machineId === machineId &&
+      m.checkedId?.machineId === machineId &&
+      m.checkedId.same === undefined &&
+      answered(statuses[m.id]),
+  );
+}
+
+/** Whether the last finished check reached the machine. A new check keeps the
+ * error of the one before until it ends. */
+function answered(status: RemoteMachineStatus | undefined): boolean {
+  if (status?.state === "checking") return !!status.checkedAt && !status.error;
+  return status?.state === "online";
 }
 
 function machineHasCanonicalUrl(
@@ -1150,17 +1277,31 @@ export function canAdoptToken(
   return !cardWss || cardWss === canonicalWssUrl(primaryWssUrl(donor));
 }
 
+/** Whether `card` is the machine that `found` was found for. */
+function isSameMachine(
+  card: RemoteMachine,
+  found: RemoteMachine,
+  via?: MachineRouteType,
+): boolean {
+  return (
+    checkedSame(card, knownMachineId(found)) === true ||
+    namesCard(found, card, via)
+  );
+}
+
 /**
  * Fold any `source: "discovered"` duplicate entries that share `machineId` into
  * the kept card (`keepId`), preserving the kept card's manual identity/URL while
  * absorbing routes, token (when missing), metadata, active selection, and agent
- * host mappings. A duplicate holding a token the kept card can't adopt (see
+ * host mappings. Only a card known to be that machine absorbs one (see
+ * `isSameMachine`). A duplicate holding a token the kept card can't adopt (see
  * `canAdoptToken`) is promoted to a separate manual card instead of being
  * dropped, so the token is neither lost nor moved onto another listener.
  */
 function consolidateDiscoveredDuplicates(
   keepId: string,
   machineId: string,
+  via?: MachineRouteType,
 ): RemoteMachine | undefined {
   const cleanMachineId = machineId.trim();
   const machines = readMachinesFromStorage();
@@ -1169,11 +1310,13 @@ function consolidateDiscoveredDuplicates(
   let kept = machines[keepIndex];
   if (!kept || !cleanMachineId) return kept;
 
+  const keeper = kept;
   const duplicates = machines.filter(
     (m) =>
       m.id !== keepId &&
       m.source === "discovered" &&
-      knownMachineId(m) === cleanMachineId,
+      knownMachineId(m) === cleanMachineId &&
+      isSameMachine(keeper, m, via),
   );
   if (duplicates.length === 0) return kept;
 
@@ -1290,37 +1433,25 @@ function consolidateDiscoveredDuplicates(
 
 /**
  * Find an existing `source: "discovered"` card that corresponds to a manually
- * added machine (by `machineId`, primary WSS URL, or `publicGuestUrl`) so the
- * editor can promote it in place instead of creating a duplicate card.
+ * added machine, by the address it was added at, so the editor can promote it
+ * in place instead of creating a duplicate card. A machine at another address
+ * that names the same `machineId` is checked once it is saved.
  */
 export function findDiscoveredMachineMatch(input: {
   machineId?: string;
   url?: string;
-  publicGuestUrl?: string | null;
 }): RemoteMachine | undefined {
+  const url = input.url?.trim() ?? "";
+  if (!url) return undefined;
   const machines = readMachinesFromStorage().filter(
-    (m) => m.source === "discovered",
+    (m) =>
+      m.source === "discovered" && namesCard(m, { url, routes: [] }, "wss"),
   );
-  const cleanId = input.machineId?.trim() ?? "";
-  if (cleanId) {
-    const byId = machines.find(
-      (m) => m.id === cleanId || knownMachineId(m) === cleanId,
-    );
-    if (byId) return byId;
-  }
-  const urlCanonical = canonicalWssUrl(input.url ?? "");
-  if (urlCanonical) {
-    const byUrl = machines.find((m) => machineHasCanonicalUrl(m, urlCanonical));
-    if (byUrl) return byUrl;
-  }
-  const guestCanonical = canonicalWssUrl(input.publicGuestUrl ?? "");
-  if (guestCanonical) {
-    const byGuest = machines.find((m) =>
-      machineHasCanonicalUrl(m, guestCanonical),
-    );
-    if (byGuest) return byGuest;
-  }
-  return undefined;
+  const cleanId = input.machineId?.trim();
+  return (
+    machines.find((m) => cleanId && knownMachineId(m) === cleanId) ??
+    machines.find((m) => machineHasCanonicalUrl(m, canonicalWssUrl(url)))
+  );
 }
 
 /**
@@ -1348,11 +1479,37 @@ export function mergeDiscoveredMachine(
   const incomingGuestCanonical = canonicalWssUrl(input.publicGuestUrl ?? "");
   const machines = readMachinesFromStorage();
   const signer = input.signer?.trim().toLowerCase() ?? "";
+  // Signed by the key bound to this id, its addresses tell which card it is.
+  const own = !signer || signerBound(machineId, signer);
+  const signed: SignedAddresses = {
+    routes: incomingRoutes,
+    publicGuestUrl: input.publicGuestUrl ?? null,
+  };
+  const found =
+    own &&
+    machines.some(
+      (m) => m.source === "discovered" && knownMachineId(m) === machineId,
+    );
+  const named = (m: RemoteMachine) => own && namesCard(signed, m);
+  const mayBe = (m: RemoteMachine) =>
+    m.source === "discovered"
+      ? own
+      : named(m) || (checkedSame(m, machineId) ?? !found);
   // A key reported over a card speaks for that card only.
-  const speakers = machines.filter((m) => reportedOver(m, machineId, signer));
-  const addressees = speakers.length
-    ? speakers
-    : machines.filter((m) => !signer || m.reported?.machineId !== machineId);
+  const speakers = machines.filter(
+    (m) => reportedOver(m, machineId, signer) && mayBe(m),
+  );
+  const addressees =
+    speakers.length && !found
+      ? speakers
+      : machines.filter(
+          (m) =>
+            mayBe(m) &&
+            (!signer ||
+              m.source === "discovered" ||
+              m.reported?.machineId !== machineId ||
+              speakers.includes(m)),
+        );
   const matchesBySource = (source: RemoteMachineSource) => {
     const subset = addressees.filter((m) => m.source === source);
     // An address match never moves a card that knows its machine onto
@@ -1391,7 +1548,8 @@ export function mergeDiscoveredMachine(
   }
 
   if (!existing) {
-    if (incomingRoutes.length === 0) return undefined;
+    // Only a card that turned out to be another machine reported its signer.
+    if (incomingRoutes.length === 0 || !own) return undefined;
     const created = addRemoteMachine({
       ...(machines.some((m) => m.id === machineId) ? {} : { id: machineId }),
       machineId,
@@ -1421,7 +1579,16 @@ export function mergeDiscoveredMachine(
 
   let nextRoutes = existing.routes;
   let nextUrl = existing.url;
-  if (existing.token && !isMachineKey(existing, machineId, signer)) {
+  // A card with only a private link keeps it until it is known to be this
+  // machine: with another link, the check would ask the wrong one.
+  const unproven =
+    !primaryWssUrl(existing) &&
+    !named(existing) &&
+    checkedSame(existing, machineId) !== true;
+  if (
+    existing.token &&
+    (unproven || !isMachineKey(existing, machineId, signer))
+  ) {
     // A status alone never points a card's token at another endpoint.
     nextRoutes = refreshIrohAddresses(existing.routes, incomingRoutes);
   } else if (incomingRoutes.length > 0) {
@@ -1462,8 +1629,12 @@ export function mergeDiscoveredMachine(
     ...(input.publicGuestUrl !== undefined
       ? { publicGuestUrl: input.publicGuestUrl }
       : {}),
+    ...(existing.source === "manual" && named(existing)
+      ? { checkedId: { machineId, same: true } }
+      : {}),
     lastSeen,
   });
+  if (updated?.source === "manual" && own) checkLater(updated, input);
   if (updated) {
     updated = consolidateDiscoveredDuplicates(updated.id, machineId) ?? updated;
   }
@@ -1576,10 +1747,12 @@ function agentClaimRank(machine: RemoteMachine | undefined): number {
  * Record the agents a machine lists. A machine drops the agents it no longer
  * lists, but it can't take an agent from another saved machine that still
  * lists it, unless this one ranks higher (see `agentClaimRank`): an admin
- * machine takes it from a guest one. Otherwise any machine, a guest one included, could route
- * another machine's agent to itself by listing its pubkey. An unverified
- * machine (only an unchecked iroh route vouches for it) claims none, and
- * drops any it held.
+ * machine takes it from a guest one. A found card's agents are signed for, so
+ * only a card known to be that machine takes them, and a found card takes its
+ * own back from a card that turned out to be another machine. Otherwise any
+ * machine, a guest one included, could route another machine's agent to itself
+ * by listing its pubkey. An unverified machine (only an unchecked iroh route
+ * vouches for it) claims none, and drops any it held.
  */
 export function mergeAgentMachines(
   machineId: string,
@@ -1605,12 +1778,20 @@ export function mergeAgentMachines(
   for (const pubkey of owned) {
     const holderId = next[pubkey];
     const holder = holderId ? byId.get(holderId) : undefined;
-    if (
-      holder &&
-      holderId !== cleanId &&
-      agentClaimRank(holder) >= claimantRank
-    )
-      continue;
+    if (holder && claimant && holder !== claimant) {
+      const claimedId = knownMachineId(claimant);
+      const takesBack =
+        checkedSame(holder, claimedId) === false &&
+        (claimant.source === "discovered" ||
+          checkedSame(claimant, claimedId) === true);
+      if (!takesBack && agentClaimRank(holder) >= claimantRank) continue;
+      if (
+        holder.source === "discovered" &&
+        !holder.unverified &&
+        !isSameMachine(claimant, holder)
+      )
+        continue;
+    }
     next[pubkey] = cleanId;
   }
   const prevKeys = Object.keys(current);
@@ -1994,10 +2175,13 @@ export async function probeRemoteMachine({
   }
 }
 
+/** How often a check is repeated because its card changed meanwhile. */
+const MAX_REPEATS = 3;
+
 /** Check a saved machine and record whether it is online. */
 export async function refreshRemoteMachine(
   id: string,
-  options?: { signal?: AbortSignal; timeoutMs?: number },
+  options?: { signal?: AbortSignal; timeoutMs?: number; repeats?: number },
 ): Promise<RemoteMachineProbeResult | undefined> {
   const machine = readMachinesFromStorage().find((m) => m.id === id);
   if (!machine) return undefined;
@@ -2015,7 +2199,10 @@ export async function refreshRemoteMachine(
     const result = await checkMachine((method) =>
       connection.call(method, {}, { signal, timeoutMs }),
     );
-    recordProbe(id, result, connection.snapshot().routeType ?? "wss");
+    const route = connection.snapshot().routeType ?? "wss";
+    recordProbe(id, result, route);
+    // Nobody waits for this: an address that doesn't answer takes a while.
+    void checkFoundMachine(id, result, route, options?.repeats);
     return result;
   } catch (error) {
     if (signal?.aborted) return undefined;
@@ -2049,9 +2236,13 @@ function recordProbe(
   // An unverified machine's identity is only its own claim: it never takes a
   // machine id (nor binds keys or folds cards by one), a name or a role.
   const machines = readMachinesFromStorage();
-  const claimed = machines.find((m) => m.id === id)?.unverified
-    ? undefined
-    : result;
+  const card = machines.find((m) => m.id === id);
+  // Nor does a found one take another id than its signed status names.
+  const otherId =
+    card?.source === "discovered" &&
+    result.machineId !== undefined &&
+    result.machineId !== knownMachineId(card);
+  const claimed = card?.unverified || otherId ? undefined : result;
   const { machineId, machinePubkey } = claimed ?? {};
   const agentKeys = result.agents.map((a) => a.pubkey);
   // Answering at its own address, it says which private link is its own.
@@ -2081,12 +2272,13 @@ function recordProbe(
   if (
     machineId &&
     machinePubkey &&
+    checkedSame(updated, machineId) !== false &&
     !machines.some((m) => m.id !== id && knownMachineId(m) === machineId)
   ) {
     bindMachineKey(machineId, machinePubkey, agentKeys);
   }
   if (machineId) {
-    consolidateDiscoveredDuplicates(id, machineId);
+    consolidateDiscoveredDuplicates(id, machineId, activeRoute);
   }
   mergeAgentMachines(id, agentKeys);
   statusOriginMap.set(id, "probe");
@@ -2100,6 +2292,144 @@ function recordProbe(
     ...(activeRoute === "iroh" ? {} : { activePath: "direct" as const }),
   });
   if (activeRoute === "iroh") void measureMachinePath(id);
+}
+
+/** The last signed status of each machine whose card is still to be checked. */
+const uncheckedStatuses = new Map<string, DiscoveredMachineInput>();
+const checksStarted = new Map<string, number>();
+const checksRunning = new Set<string>();
+const CHECK_AGAIN_MS = 10 * 60_000;
+
+/** Has a card at another address than its status names checked, now and then
+ * until that gives an answer. */
+function checkLater(card: RemoteMachine, status: DiscoveredMachineInput): void {
+  if (checkedSame(card, status.machineId) !== undefined || !card.token) return;
+  const now = Date.now();
+  uncheckedStatuses.set(status.machineId, { lastSeen: now, ...status });
+  if (now - (checksStarted.get(card.id) ?? -Infinity) < CHECK_AGAIN_MS) return;
+  checksStarted.set(card.id, now);
+  void refreshRemoteMachine(card.id);
+}
+
+/**
+ * Checks a card whose machine reports the id of a found machine but is reached
+ * at another address, such as a tunnel. It is the same machine when it names
+ * one of the signed addresses as its own and its token works there too.
+ */
+async function checkFoundMachine(
+  id: string,
+  probe: RemoteMachineProbeResult,
+  via: MachineRouteType,
+  repeats = 0,
+): Promise<void> {
+  const { machineId } = probe;
+  const before = readMachinesFromStorage();
+  const card = before.find((m) => m.id === id);
+  if (!machineId || card?.machineId !== machineId) return;
+  if (card.source !== "manual" || checkedSame(card, machineId)) return;
+  if (checksRunning.has(id)) return;
+  const found = before.find(
+    (m) => m.source === "discovered" && knownMachineId(m) === machineId,
+  );
+  const status = uncheckedStatuses.get(machineId);
+  const signed = found ?? status;
+  if (!signed) return;
+  let same: boolean | undefined = namesCard(signed, card, via);
+  if (!same) {
+    checksRunning.add(id);
+    same = await answersAtSigned(card, probe, signed).finally(() =>
+      checksRunning.delete(id),
+    );
+  }
+  const now = readMachinesFromStorage().find((m) => m.id === id);
+  if (!now) return;
+  if (now.token !== card.token || primaryWssUrl(now) !== primaryWssUrl(card)) {
+    // Checks of the changed card were skipped while this one ran. A card that
+    // keeps changing waits for its next usual check.
+    if (repeats < MAX_REPEATS)
+      void refreshRemoteMachine(id, { repeats: repeats + 1 });
+    return;
+  }
+  if (now.machineId !== machineId || checkedSame(now, machineId)) return;
+  if (same === undefined) {
+    if (now.checkedId?.machineId !== machineId)
+      updateRemoteMachine(id, { checkedId: { machineId } });
+    return;
+  }
+  const ids = irohIds(signed.routes);
+  updateRemoteMachine(id, {
+    checkedId: { machineId, same },
+    ...(same
+      ? {}
+      : {
+          routes: now.routes.filter(
+            (route) => !irohIds([route]).some((node) => ids.includes(node)),
+          ),
+        }),
+  });
+  if (same) {
+    consolidateDiscoveredDuplicates(id, machineId);
+    mergeAgentMachines(
+      id,
+      probe.agents.map((a) => a.pubkey),
+    );
+  } else if (!found && status) mergeDiscoveredMachine(status);
+}
+
+/** Undefined when it can't be told: nothing answered, or this machine doesn't
+ * say where else it is. Its token only goes to an address it calls its own. */
+async function answersAtSigned(
+  card: RemoteMachine,
+  probe: RemoteMachineProbeResult,
+  signed: SignedAddresses & { lastSeen?: number },
+): Promise<boolean | undefined> {
+  const { token } = card;
+  const node = probe.irohNodeId;
+  if (!token || probe.role !== "admin") return undefined;
+  const link = signed.routes.find(
+    (route) => node && irohIds([route]).includes(node),
+  );
+  const guestUrl = canonicalWssUrl(probe.publicGuestUrl ?? "");
+  const url = signedUrls(signed).find((u) => canonicalWssUrl(u) === guestUrl);
+  if (!link && !url) {
+    // An old status can name a private link the machine no longer has.
+    const age = Date.now() - (signed.lastSeen ?? 0);
+    return node &&
+      irohIds(signed.routes).length &&
+      age <= DISCOVERY_FRESHNESS_MS
+      ? false
+      : undefined;
+  }
+  // At a tailnet address buzz-host lets its owner in whatever the token is, so
+  // there a token that isn't the owner's elsewhere says nothing.
+  const notItsToken = isTailnetUrl(primaryWssUrl(card)) ? undefined : false;
+  const checkId = `check-${card.id}`;
+  for (const target of [link, url]) {
+    if (!target) continue;
+    try {
+      const at =
+        typeof target === "string"
+          ? target
+          : target.type === "iroh" && target.endpointAddr
+            ? await irohTunnelEndpoint(checkId, target.endpointAddr)
+            : null;
+      if (!at) continue;
+      const there = await probeRemoteMachine({
+        url: at,
+        token,
+        allowLoopbackTunnel: typeof target !== "string",
+      });
+      if (there.machineId !== probe.machineId) return false;
+      return there.role === "admin" || notItsToken;
+    } catch (error) {
+      // Only a refused token is an answer.
+      if (error instanceof MachineRpcError && /token/i.test(error.message))
+        return notItsToken;
+    } finally {
+      if (typeof target !== "string") void irohTunnelDisconnect(checkId);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -2194,6 +2524,9 @@ export function resetRemoteMachinesCache(): void {
   cachedAgentHosts = EMPTY_AGENT_HOSTS;
   statusOriginMap.clear();
   probeCheckedAtMap.clear();
+  uncheckedStatuses.clear();
+  checksStarted.clear();
+  checksRunning.clear();
   statusMap = EMPTY_STATUSES;
   emitStatuses();
 }
