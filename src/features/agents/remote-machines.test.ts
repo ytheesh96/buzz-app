@@ -22,6 +22,7 @@ import {
   REMOTE_AGENT_HOSTS_KEY,
   REMOTE_MACHINES_KEY,
   activeMachineIdSnapshot,
+  acceptMachineStatusSigner,
   addRemoteMachine,
   agentHostMapSnapshot,
   deriveMachineName,
@@ -367,17 +368,37 @@ describe("remote-machines", () => {
     expect(machineForAgent("aabb")?.id).toBe(box.id);
     expect(remoteMachineNameForAgent("aabb")).toBe("Linux Box");
 
-    // A list made before the agent was put there can arrive after.
-    mergeAgentMachines(box.id, ["ccdd"]);
-    expect(machineForAgent("aabb")?.id).toBe(box.id);
-    const later = Date.now() + 3 * 60_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
-    mergeAgentMachines(box.id, ["ccdd", "eeff"]);
-    clock.mockRestore();
+    mergeAgentMachines(box.id, ["ccdd", "eeff"], Date.now() + 60_000);
     expect(agentHostMapSnapshot()).toEqual({ ccdd: box.id, eeff: box.id });
 
     removeRemoteMachine(box.id);
     expect(agentHostMapSnapshot()).toEqual({});
+  });
+
+  it("keeps a new agent on its machine, and hears the status that agent signs", () => {
+    const [machineKey, agent] = ["1".repeat(64), "2".repeat(64)];
+    const box = addRemoteMachine({
+      name: "This computer",
+      url: "ws://127.0.0.1:8467",
+      token: "bha_admin",
+      machineId: "box",
+      role: "admin",
+    });
+    updateRemoteMachine(box.id, {
+      reported: { machineId: "box", machinePubkey: machineKey, keys: [] },
+    });
+    expect(acceptMachineStatusSigner("box", agent)).toBe(false);
+    const before = Date.now() - 5000;
+    setAgentMachine(agent, box.id);
+    // Its first agent signs for the machine from now on.
+    expect(acceptMachineStatusSigner("box", agent)).toBe(true);
+    // The relay still hands out the status from before, however much later.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(before + 600_000);
+    mergeAgentMachines(box.id, [], before);
+    expect(machineForAgent(agent)?.id).toBe(box.id);
+    mergeAgentMachines(box.id, []);
+    expect(machineForAgent(agent)).toBeUndefined();
+    clock.mockRestore();
   });
 
   it("keeps an agent on the machine that lists it unless an admin machine claims it from a guest one", () => {
