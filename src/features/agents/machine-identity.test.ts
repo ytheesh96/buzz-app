@@ -886,6 +886,8 @@ describe("a found card", () => {
     expect(holder()).toBe("studio");
     expect(hint()).toBe(id);
     resetRemoteMachinesCache();
+    expect(hint()).toBeUndefined();
+    await check(id);
     expect(hint()).toBe(id);
     removeRemoteMachine("studio");
     findByLink();
@@ -903,6 +905,26 @@ describe("a found card", () => {
     findByLink();
     expect(hint()).toBe(id);
     expect(holder()).toBe("studio");
+  });
+
+  it("doesn't ask to join a card that is offline", async () => {
+    const front = studioAt("wss://studio.tail.ts.net:8447");
+    findByLink();
+    const id = add(front, "");
+    await check(id);
+    expect(hint()).toBe(id);
+    const again = check(id);
+    expect(hint()).toBe(id);
+    await again;
+    front.down = true;
+    closeMachineConnections();
+    await check(id);
+    expect(hint()).toBeUndefined();
+    // Nor while it is checked again.
+    const later = check(id);
+    expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("checking");
+    expect(hint()).toBeUndefined();
+    await later;
   });
 
   it("doesn't ask about a machine that says it is only shared", async () => {
@@ -943,12 +965,31 @@ describe("a found card", () => {
     expect(card(id)?.checkedId?.same).toBe(false);
     updateRemoteMachine(id, { token: "bha_studio" });
     expect(card(id)?.checkedId).toBeUndefined();
-    // Not with an answer that was about the token it had before.
+    // Not with an answer that was about the token it had before, and at once
+    // when that answer comes.
     studio.refuses = ["bha_old", "bha_studio"];
     await refreshRemoteMachine(id);
     updateRemoteMachine(id, { token: "bha_new" });
+    await refreshRemoteMachine(id);
     await settled();
-    expect(card(id)?.checkedId).toBeUndefined();
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(holder()).toBe(id);
+  });
+
+  it("isn't compared without end when the card keeps changing", async () => {
+    const front = studioAt("ws://127.0.0.1:9000");
+    find(studio);
+    const id = add(front, "bha_0");
+    let asked = 0;
+    studio.tokens.push = () => {
+      updateRemoteMachine(id, { token: `bha_${++asked}` });
+      return asked;
+    };
+    await check(id);
+    await settled();
+    expect(asked).toBe(4);
+    // The next usual check compares it.
+    studio.tokens = [];
     await check(id);
     expect(remoteMachinesSnapshot()).toHaveLength(1);
     expect(holder()).toBe(id);

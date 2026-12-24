@@ -15,6 +15,7 @@ import {
   refreshRemoteMachine,
   type RemoteMachine,
   type RemoteMachineStatus,
+  useRemoteMachineStatuses,
   useRemoteMachines,
 } from "../../features/agents/remote-machines";
 import {
@@ -394,7 +395,11 @@ export function MachineInspector({
   const running = agents?.filter(isRunning).length ?? 0;
   const platform = formatPlatformLabel(machine.platform);
   const Icon = thisComputer ? LaptopIcon : MonitorIcon;
-  const twin = possibleSameMachine(machine, useRemoteMachines());
+  const twin = possibleSameMachine(
+    machine,
+    useRemoteMachines(),
+    useRemoteMachineStatuses(),
+  );
   return (
     <div className="grid grid-cols-1 gap-1 px-4 pt-3 pb-6">
       <div className="flex items-center gap-2">
@@ -423,7 +428,8 @@ export function MachineInspector({
       )}
       {twin && (
         <p className="m-0 break-words text-body-sm">
-          Same machine as {twin.name}? Remove this card to join them.
+          This may be the same machine as {twin.name}. Only if it is, remove
+          this card to join them.
         </p>
       )}
       {thisComputer && (

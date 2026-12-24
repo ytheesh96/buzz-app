@@ -153,8 +153,10 @@ it("asks on a found card whether it is a machine added by hand, only while Buzz 
     url: "wss://studio.example.net",
     checkedId: { machineId: "studio" },
   });
+  statuses.current = { [mine.id]: { state: "online" } };
   settle(989);
-  const hint = "Same machine as My Studio? Remove this card to join them.";
+  const hint =
+    "This may be the same machine as My Studio. Only if it is, remove this card to join them.";
   fireEvent.click(screen.getByRole("button", { name: /^studio/ }));
   expect(screen.getByText(hint)).toBeTruthy();
   act(() => {
@@ -163,6 +165,7 @@ it("asks on a found card whether it is a machine added by hand, only while Buzz 
     });
   });
   expect(screen.queryByText(hint)).toBeNull();
+  statuses.current = undefined;
   act(() => {
     removeRemoteMachine(found.id);
     removeRemoteMachine(mine.id);

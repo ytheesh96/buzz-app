@@ -1189,10 +1189,12 @@ function checkedSame(
 }
 
 /** The card added by hand that may be the same machine as this found one:
- * it reports the same id, and Buzz checked but couldn't tell. */
+ * it reports the same id, and Buzz checked but couldn't tell. Only one that
+ * answers: joined, the agents could only be reached there. */
 export function possibleSameMachine(
   found: RemoteMachine,
   machines: readonly RemoteMachine[],
+  statuses: Readonly<Record<string, RemoteMachineStatus>> = statusMap,
 ): RemoteMachine | undefined {
   const machineId = knownMachineId(found);
   if (found.source !== "discovered" || !machineId) return undefined;
@@ -1202,8 +1204,16 @@ export function possibleSameMachine(
       m.role !== "guest" &&
       m.machineId === machineId &&
       m.checkedId?.machineId === machineId &&
-      m.checkedId.same === undefined,
+      m.checkedId.same === undefined &&
+      answered(statuses[m.id]),
   );
+}
+
+/** Whether the last finished check reached the machine. A new check keeps the
+ * error of the one before until it ends. */
+function answered(status: RemoteMachineStatus | undefined): boolean {
+  if (status?.state === "checking") return !!status.checkedAt && !status.error;
+  return status?.state === "online";
 }
 
 function machineHasCanonicalUrl(
@@ -2153,10 +2163,13 @@ export async function probeRemoteMachine({
   }
 }
 
+/** How often a check is repeated because its card changed meanwhile. */
+const MAX_REPEATS = 3;
+
 /** Check a saved machine and record whether it is online. */
 export async function refreshRemoteMachine(
   id: string,
-  options?: { signal?: AbortSignal; timeoutMs?: number },
+  options?: { signal?: AbortSignal; timeoutMs?: number; repeats?: number },
 ): Promise<RemoteMachineProbeResult | undefined> {
   const machine = readMachinesFromStorage().find((m) => m.id === id);
   if (!machine) return undefined;
@@ -2177,7 +2190,7 @@ export async function refreshRemoteMachine(
     const route = connection.snapshot().routeType ?? "wss";
     recordProbe(id, result, route);
     // Nobody waits for this: an address that doesn't answer takes a while.
-    void checkFoundMachine(id, result, route);
+    void checkFoundMachine(id, result, route, options?.repeats);
     return result;
   } catch (error) {
     if (signal?.aborted) return undefined;
@@ -2295,6 +2308,7 @@ async function checkFoundMachine(
   id: string,
   probe: RemoteMachineProbeResult,
   via: MachineRouteType,
+  repeats = 0,
 ): Promise<void> {
   const { machineId } = probe;
   const before = readMachinesFromStorage();
@@ -2316,13 +2330,15 @@ async function checkFoundMachine(
     );
   }
   const now = readMachinesFromStorage().find((m) => m.id === id);
-  if (
-    now?.token !== card.token ||
-    now.machineId !== machineId ||
-    checkedSame(now, machineId) ||
-    primaryWssUrl(now) !== primaryWssUrl(card)
-  )
+  if (!now) return;
+  if (now.token !== card.token || primaryWssUrl(now) !== primaryWssUrl(card)) {
+    // Checks of the changed card were skipped while this one ran. A card that
+    // keeps changing waits for its next usual check.
+    if (repeats < MAX_REPEATS)
+      void refreshRemoteMachine(id, { repeats: repeats + 1 });
     return;
+  }
+  if (now.machineId !== machineId || checkedSame(now, machineId)) return;
   if (same === undefined) {
     if (now.checkedId?.machineId !== machineId)
       updateRemoteMachine(id, { checkedId: { machineId } });
