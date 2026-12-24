@@ -1,4 +1,5 @@
 import {
+  closedTunnelCandidates,
   type MachineRouteType,
   resolveMachineWebSocketCandidates,
 } from "./iroh-tunnel";
@@ -32,7 +33,7 @@ export const NO_ROUTE_MESSAGE =
 
 export type MachineTarget = Pick<
   RemoteMachine,
-  "id" | "url" | "routes" | "token"
+  "id" | "url" | "routes" | "token" | "machineId"
 >;
 
 /** Who this connection is on the machine, from `auth` and then `hello`. */
@@ -502,18 +503,23 @@ export function connectMachine(
   };
 
   const connect = async () => {
-    const routes = await resolveMachineWebSocketCandidates(machine);
     let failure = new Error(NO_ROUTE_MESSAGE);
-    for (const route of routes) {
+    for (const find of [
+      resolveMachineWebSocketCandidates,
+      closedTunnelCandidates,
+    ]) {
       if (ended.signal.aborted) break;
-      set({ ...route, status: "connecting", error: "" });
-      try {
-        return adopt(
-          await dial(route.url, token, ended.signal, connectTimeoutMs),
-          route,
-        );
-      } catch (error) {
-        failure = asError(error);
+      for (const route of await find(machine)) {
+        if (ended.signal.aborted) break;
+        set({ ...route, status: "connecting", error: "" });
+        try {
+          return adopt(
+            await dial(route.url, token, ended.signal, connectTimeoutMs),
+            route,
+          );
+        } catch (error) {
+          failure = asError(error);
+        }
       }
     }
     if (ended.signal.aborted) throw new Error(CLOSED);
@@ -575,7 +581,7 @@ export function connectMachine(
       const before = live();
       if ((await open()) !== before) return;
       const [best] = await resolveMachineWebSocketCandidates(machine);
-      if (!best || best.routeType === state.routeType) return;
+      if (best?.routeType !== "iroh" || state.routeType === "iroh") return;
       try {
         const better = await dial(
           best.url,

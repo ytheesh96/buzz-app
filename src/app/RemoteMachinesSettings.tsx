@@ -22,6 +22,7 @@ import {
   canAdoptToken,
   deriveMachineName,
   findDiscoveredMachineMatch,
+  irohEndpointId,
   isInsecureDowngrade,
   parseMachineInput,
   primaryWssUrl,
@@ -304,11 +305,35 @@ export function MachineEditorForm({
         ))
         ? discoveredMatch
         : undefined;
+    // The card keeps the private link that the machine at this address calls
+    // its own. If the machine doesn't say, a replaced token doesn't go there;
+    // if it couldn't be asked, the link stays.
+    const card = machine ?? existingDiscovered;
+    const linkKnown =
+      !cleanUrl ||
+      (card !== undefined &&
+        card.token !== "" &&
+        (card.token === cleanToken ||
+          (!probe && primaryWssUrl(card) === cleanUrl)));
+    const links = (card?.routes ?? []).filter(
+      (route) =>
+        route.type === "iroh" &&
+        (cleanUrl && probe?.irohNodeId
+          ? irohEndpointId(route.endpointAddr) === probe.irohNodeId
+          : linkKnown),
+    );
+    const moved = {
+      ...fields,
+      routes: cleanUrl
+        ? [...links, { type: "wss" as const, url: cleanUrl }]
+        : links,
+      reported: undefined,
+    };
     const saved = machine
-      ? updateRemoteMachine(machine.id, fields)
+      ? updateRemoteMachine(machine.id, moved)
       : existingDiscovered
         ? updateRemoteMachine(existingDiscovered.id, {
-            ...fields,
+            ...moved,
             token: cleanToken || existingDiscovered.token,
             source: "manual",
           })

@@ -178,7 +178,7 @@ describe("adoptLocalBuzzHost", () => {
     ["its id and public address", { publicGuestUrl: "ws://127.0.0.1:8467" }],
     ["its id, over its own Iroh key", { url: "", iroh: "friendnode12345678" }],
   ])(
-    "saves this computer's token on no machine that only claims %s",
+    "saves this computer's token on its own card when another machine reports %s",
     async (_what, claim: {
       url?: string;
       iroh?: string;
@@ -219,7 +219,7 @@ describe("adoptLocalBuzzHost", () => {
     },
   );
 
-  it("takes no machine for this computer whose Iroh address leads elsewhere", async () => {
+  it("knows this computer's card by where its Iroh address leads", async () => {
     // Its status names this computer's key beside its own address.
     const friend = addRemoteMachine({
       name: "Friend",

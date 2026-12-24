@@ -16,6 +16,7 @@ import {
   deriveMachineName,
   irohEndpointId,
   isInsecureDowngrade,
+  primaryWssUrl,
   probeRemoteMachine,
   type RemoteMachine,
   type RemoteMachineProbeResult,
@@ -250,8 +251,8 @@ const tailnetHost = (url: string) => {
 };
 
 /** Whether whatever goes to `machine` reaches this computer: its address is one
- * of this computer's own. A machine also reports an id, a role and a public
- * address, but any machine can report this computer's, so those never count. */
+ * of this computer's own. The id, role and public address that a machine
+ * reports about itself don't count. */
 export function reachesThisComputer(
   machine: Pick<RemoteMachine, "url" | "routes" | "unverified">,
   local: LocalAddresses,
@@ -296,6 +297,37 @@ export function findLocalAdoptedMachine(
   return mine.find(({ role }) => role !== "guest") ?? mine[0];
 }
 
+/** This computer's owner token belongs on a card with this computer's address.
+ * Another card that holds it gets that address, or loses the token when there
+ * already is a card for this computer. */
+function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
+  const isHere = (machine: RemoteMachine) =>
+    findLocalAdoptedMachine(local, [machine]) !== undefined;
+  const machines = remoteMachinesSnapshot();
+  let here = machines.some(isHere);
+  for (const machine of machines) {
+    if (machine.token !== up.token || isHere(machine)) continue;
+    if (here) {
+      // Without its role it no longer holds on to agents that run here.
+      updateRemoteMachine(machine.id, { token: "", role: undefined });
+      continue;
+    }
+    const routes = mergeRoutes(
+      machine.routes.filter((route) => isHere({ ...machine, routes: [route] })),
+      up.loopbackUrl || up.url,
+      up.pubkey,
+    );
+    // Not a downgrade: it lets go of the other address first.
+    updateRemoteMachine(machine.id, { url: "", routes: [] });
+    updateRemoteMachine(machine.id, {
+      url: primaryWssUrl({ url: "", routes }),
+      routes,
+      reported: undefined,
+    });
+    here = true;
+  }
+}
+
 export async function adoptLocalBuzzHost(
   up: LocalHostUpResult,
   deps: Pick<
@@ -320,11 +352,13 @@ export async function adoptLocalBuzzHost(
   const refreshFn = deps.refreshMachine ?? refreshRemoteMachine;
   const activeRelays = deps.activeRelays ?? activeDiscoveryRelayUrls;
 
-  const existing = findLocalAdoptedMachine({
+  const local = {
     url: up.url,
     loopbackUrl: up.loopbackUrl,
     irohNodeId: up.pubkey,
-  });
+  };
+  if (up.token) takeBackToken(up, local);
+  const existing = findLocalAdoptedMachine(local);
 
   if (!up.token) {
     if (existing) {
@@ -372,21 +406,7 @@ export async function adoptLocalBuzzHost(
       loopbackUrl: up.loopbackUrl,
       publicGuestUrl: probe.publicGuestUrl,
       irohNodeId: up.pubkey,
-    }) ??
-    existing ??
-    // Only this computer gives out its token. A card that holds it and leads
-    // elsewhere over Iroh gets this computer's own address back.
-    remoteMachinesSnapshot().find(
-      (machine) =>
-        machine.token === up.token &&
-        reachesThisComputer(
-          {
-            ...machine,
-            routes: machine.routes.filter(({ type }) => type === "wss"),
-          },
-          { url: up.url, loopbackUrl: up.loopbackUrl },
-        ),
-    );
+    }) ?? existing;
 
   // On this computer, prefer loopback ws://127.0.0.1:<port> for local traffic
   // so local access never depends on Tailscale or external DNS and toggling

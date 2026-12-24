@@ -565,7 +565,7 @@ describe("remote-machines", () => {
     expect(fromMachine?.routes[0]).toEqual(forged[0]);
   });
 
-  it("lets no other machine move a card by reporting its id, or one it held before", async () => {
+  it("keeps a card's address when the key was reported over another card, or before its token changed", async () => {
     const theirs = "f".repeat(64);
     const theirRoute = {
       type: "iroh" as const,
