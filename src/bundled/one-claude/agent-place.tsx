@@ -575,10 +575,10 @@ export function useAgentPlace({
             run: (then) =>
               turnOnWindow.open(undefined, {
                 goal: signIn ? "sign-in" : "turn-on",
-                onReady: () => {
-                  const id = state.hereMachine()?.id;
-                  if (id && shown.current) then(id);
-                },
+                onReady: () =>
+                  void state.reachHere().then((here) => {
+                    if (here && shown.current) then(here.id);
+                  }),
               }),
           },
         }

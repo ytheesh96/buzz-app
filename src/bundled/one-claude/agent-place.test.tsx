@@ -136,7 +136,7 @@ it("turns Claude on first, then goes on with this computer's machine", async () 
   act(() => options?.onReady?.());
   const id = pc.state.hereMachine()?.id;
   expect(id).toBeTruthy();
-  expect(made).toHaveBeenCalledWith(id);
+  await vi.waitFor(() => expect(made).toHaveBeenCalledWith(id));
   await waitFor(() => expect(config.machineId).toBe(id));
 });
 
