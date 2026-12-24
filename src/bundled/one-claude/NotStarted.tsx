@@ -6,22 +6,43 @@ import type { ClaudeState } from "./claude-state";
 import { type ClaudeStatus, names } from "./claude-status";
 import { startAgents, SWITCH_TIMEOUT_MS } from "./turn-on";
 
-/** Claude agents that don't run while Claude is on: ones that turning it on
- * left behind, and ones that are stopped. */
-export function NotStarted({
-  machine,
-  status,
-  state,
-}: {
+type Props = {
   machine: RemoteMachine | undefined;
   status: ClaudeStatus | undefined;
   state: ClaudeState;
+};
+
+/** Claude agents that don't run while Claude is on: ones that turning it on
+ * left behind, and apart from those the ones that are stopped. */
+export function NotStarted({ machine, status, state }: Props) {
+  const down = status?.on ? status.agents.filter((a) => !a.running) : [];
+  return (
+    <>
+      {[true, false].map((failed) => (
+        <Down
+          key={String(failed)}
+          machine={machine}
+          down={down.filter((agent) => Boolean(agent.startFailed) === failed)}
+          failed={failed}
+          state={state}
+        />
+      ))}
+    </>
+  );
+}
+
+function Down({
+  machine,
+  down,
+  failed,
+  state,
+}: Pick<Props, "machine" | "state"> & {
+  down: ClaudeStatus["agents"];
+  failed: boolean;
 }) {
   const [busy, setBusy] = useState(false);
-  const down = status?.on ? status.agents.filter((a) => !a.running) : [];
   if (!machine || !down.length) return null;
   const who = names(down.map(({ name }) => name));
-  const failed = down.some((agent) => agent.startFailed);
   const button = failed ? "Try again" : "Start";
   const start = async () => {
     setBusy(true);

@@ -22,7 +22,7 @@ export function claudeAgentsHere(
 ): readonly NamedAgent[] {
   const list = new Map<string, NamedAgent>();
   for (const agent of here.status?.agents ?? [])
-    if (agent.running || !running)
+    if (agent.running || (!running && !agent.leftStopped))
       list.set(agent.pubkey, { pubkey: agent.pubkey, name: agent.name });
   // The list also has the ones on the person's other devices.
   for (const agent of (running ? agents?.running : agents?.agents) ?? [])

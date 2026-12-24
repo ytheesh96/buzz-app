@@ -44,6 +44,9 @@ export type TurnOnSnapshot = Readonly<{
   install?: ClaudeInstall;
   /** Agents that were off and start with Claude, by name. */
   starts?: readonly string[];
+  /** Whether those can include one that was stopped by hand: the background
+   * program doesn't always know. Missing when nothing says. */
+  startsStopped?: boolean;
   /** What went wrong, in plain words, for the failed steps. */
   error?: string;
   /** Claude's sign-in at the last reading. */
@@ -187,6 +190,8 @@ export function createTurnOn(
   /** Agents that stopped with the background program. Starting that starts
    * none of them, and Claude itself may never have been off. */
   const stopped = new Map<string, string>();
+  /** One of those may have been stopped by hand before. */
+  let unsure = false;
 
   const set = (change: Partial<TurnOnSnapshot>) => {
     snapshot = Object.freeze({ ...snapshot, ...change });
@@ -212,12 +217,16 @@ export function createTurnOn(
     const found = new Map<string, string>();
     if (status && !status.on)
       for (const agent of status.agents)
-        if (!agent.running) found.set(agent.pubkey, agent.name);
+        if (!agent.running && !agent.leftStopped)
+          found.set(agent.pubkey, agent.name);
     if (!machineId) {
       const local = host.snapshot().status;
       if (local && !local.running)
         for (const agent of local.agents)
-          if (agent.runtime === "claude") stopped.set(agent.pubkey, agent.name);
+          if (agent.runtime === "claude" && !agent.leftStopped) {
+            stopped.set(agent.pubkey, agent.name);
+            unsure ||= agent.leftStopped === undefined;
+          }
       for (const [pubkey, name] of stopped)
         if (!status?.agents.some((a) => a.pubkey === pubkey && a.running))
           found.set(pubkey, name);
@@ -402,6 +411,7 @@ export function createTurnOn(
           : {};
         alive();
         stopped.clear();
+        unsure = false;
         startedProgram = false;
         turningOn = undefined;
         if (status?.signedIn) signedIn(status, "already");
@@ -491,7 +501,10 @@ export function createTurnOn(
       // An update in between starts none of them either.
       const updated = snapshot.step === "old";
       const agreed = updated ? (snapshot.starts ?? []) : [];
-      if (!updated) stopped.clear();
+      if (!updated) {
+        stopped.clear();
+        unsure = false;
+      }
       startedProgram = false;
       turningOn = undefined;
       const now = state.snapshot();
@@ -508,7 +521,11 @@ export function createTurnOn(
         (named || also.every((name) => agreed.includes(name)))
       )
         return void turnOn();
-      go("ask", { ...known, starts: also });
+      go("ask", {
+        ...known,
+        starts: also,
+        ...(status || stopped.size ? { startsStopped: unsure } : {}),
+      });
     },
     turnOn,
     /** Closing the window: goes on by itself, unless it had already failed.
