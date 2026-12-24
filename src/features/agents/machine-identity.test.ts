@@ -740,6 +740,32 @@ describe("a found card", () => {
     expect(holder()).toBe(machine?.id);
   });
 
+  it.each([LOOPBACK, "ws://127.0.0.1:9000"])(
+    "of this computer joins its card added by hand at %s once it is turned on",
+    async (url) => {
+      localStatus = { installKind: "portable", loopbackUrl: LOOPBACK };
+      here.agents = [agent];
+      hosts = [here, { ...here, url, iroh: "tunnel" }];
+      const say = () =>
+        status("here", here.hello.machinePubkey, [iroh(key("1"))], [agent]);
+      say();
+      // Its private link doesn't answer, so Buzz can't tell yet.
+      here.iroh = "unreachable";
+      const mine = add(here, "bha_owner", url);
+      await check(mine);
+      expect(remoteMachinesSnapshot()).toHaveLength(2);
+      for (let times = 0; times < 2; times++) {
+        const { machine } = await adopt({ pubkey: key("1") });
+        await check(machine?.id ?? "");
+        say();
+        expect(remoteMachinesSnapshot()).toMatchObject([
+          { id: mine, name: "By hand", url: LOOPBACK, token: "bha_owner" },
+        ]);
+        expect(holder()).toBe(mine);
+      }
+    },
+  );
+
   it("joins a shared machine's card at the address it was shared with", async () => {
     find(studio);
     studio.hello = { machineId: "studio", role: "guest" };

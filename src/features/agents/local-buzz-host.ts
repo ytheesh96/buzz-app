@@ -293,8 +293,10 @@ export function findLocalAdoptedMachine(
       local,
     ),
   );
-  // One shared with the person can't set anything up, even here.
-  return mine.find(({ role }) => role !== "guest") ?? mine[0];
+  // One shared with the person can't set anything up, even here. One added by
+  // hand comes before a found one, which then joins it.
+  const own = mine.filter(({ role }) => role !== "guest");
+  return own.find(({ source }) => source === "manual") ?? own[0] ?? mine[0];
 }
 
 /** This computer's owner token belongs on a card with this computer's address.
@@ -304,7 +306,8 @@ function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
   const isHere = (machine: RemoteMachine) =>
     findLocalAdoptedMachine(local, [machine]) !== undefined;
   const machines = remoteMachinesSnapshot();
-  let here = machines.some(isHere);
+  // A found card isn't one yet: it joins the card that has the token.
+  let here = machines.some((m) => m.source === "manual" && isHere(m));
   for (const machine of machines) {
     if (machine.token !== up.token || isHere(machine)) continue;
     if (here) {
