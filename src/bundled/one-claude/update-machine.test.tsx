@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
 import {
   type MachineClient,
@@ -29,6 +29,7 @@ function oldMachine(latest: () => string | null) {
   const machine = addMachine("This computer", { claude: 0 });
   let seen = "0.1.42";
   let checkedAt = new Date(Date.now() - 86_400_000).toISOString();
+  let installed = "0.1.42";
   let finished: string | undefined;
   const calls: string[] = [];
   const client = {
@@ -40,15 +41,16 @@ function oldMachine(latest: () => string | null) {
         checkedAt = new Date().toISOString();
       }
       if (method === "host.update.start") {
-        finished = "now";
+        installed = seen;
+        finished = `update to ${seen}`;
         return { started: true, latest: seen };
       }
       return {
         managed: true,
-        installed: finished ? seen : "0.1.42",
+        installed,
         latest: seen,
         checkedAt,
-        available: !finished && seen !== "0.1.42",
+        available: seen !== installed,
         inProgress: false,
         state: finished ? "done" : "idle",
         ...(finished ? { lastFinishedAt: finished } : {}),
@@ -102,4 +104,27 @@ it("says what to do where Buzz can't even ask", async () => {
   expect(
     await screen.findByText(/^Update Buzz's background program/),
   ).toBeVisible();
+});
+
+it("installs a second new version in one session just the same", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  stops.push(() => vi.useRealTimers());
+  let latest = "0.1.43";
+  const { machine, calls } = oldMachine(() => latest);
+  const updated = (version: string) =>
+    screen.findByText(`Updated to v${version}.`, {}, { timeout: 5000 });
+  const first = render(<UpdateMachineRows machine={machine} start />);
+  await screen.findByText(/^Updating to v0\.1\.43/);
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  expect(await updated("0.1.43")).toBeVisible();
+  first.unmount();
+  // Opened again without a newer one: nothing starts.
+  const again = render(<UpdateMachineRows machine={machine} start />);
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  expect(calls.filter((call) => call === "host.update.start")).toHaveLength(1);
+  again.unmount();
+  latest = "0.1.44";
+  render(<UpdateMachineRows machine={machine} start />);
+  expect(await screen.findByText(/^Updating to v0\.1\.44/)).toBeVisible();
+  expect(calls.filter((call) => call === "host.update.start")).toHaveLength(2);
 });

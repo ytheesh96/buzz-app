@@ -152,6 +152,7 @@ it("goes on saying it updates while the files are swapped", async () => {
 it("looks again only once the machine's own minute is over", async () => {
   let clock = 1_800_000_000_000;
   let asked = Number.NEGATIVE_INFINITY;
+  const yesterday = new Date(clock - 86_400_000).toISOString();
   const answers: boolean[] = [];
   const client = {
     async call(_method: string, params: { refresh?: true }) {
@@ -162,10 +163,7 @@ it("looks again only once the machine's own minute is over", async () => {
         clock += 5;
       }
       // Offline: it only knows its answer of yesterday.
-      return {
-        ...available,
-        checkedAt: new Date(clock - 86_400_000).toISOString(),
-      };
+      return { ...available, checkedAt: yesterday };
     },
   } as unknown as MachineClient;
   const deps = {
@@ -177,6 +175,35 @@ it("looks again only once the machine's own minute is over", async () => {
   expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
   expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
   expect(answers).toEqual([true, true]);
+});
+
+it("doesn't wait to look again at a machine that didn't answer", async () => {
+  const slept = vi.fn(async () => {});
+  const deps = { sleep: slept };
+  let there = false;
+  const client = {
+    async call() {
+      if (!there) throw new Error("The connection was closed");
+      return { ...available, checkedAt: new Date().toISOString() };
+    },
+  } as unknown as MachineClient;
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  there = true;
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(true);
+  expect(slept).not.toHaveBeenCalled();
+});
+
+it("knows that a machine with a slow clock looked", async () => {
+  const HOUR = 3_600_000;
+  const behind = () => new Date(Date.now() - HOUR).toISOString();
+  let checkedAt = new Date(Date.now() - 20 * HOUR).toISOString();
+  const client = {
+    async call(_method: string, params: { refresh?: true }) {
+      if (params.refresh) checkedAt = behind();
+      return { ...available, checkedAt };
+    },
+  } as unknown as MachineClient;
+  expect(await lookForMachineUpdate(client, "m1")).toBe(true);
 });
 
 it("reports a rolled-back update with its reason", async () => {
