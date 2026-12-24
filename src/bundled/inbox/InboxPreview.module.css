@@ -27,6 +27,7 @@
 
 .headerCopy {
   display: flex;
+  flex: 1;
   flex-direction: column;
   /* Takes the free space, so Mark all as read sits beside Unread only. */
   margin-inline-end: auto;
