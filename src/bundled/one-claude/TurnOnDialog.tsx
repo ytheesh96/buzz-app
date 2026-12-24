@@ -93,7 +93,7 @@ function claudeLine({
 }
 
 export function TurnOnDialog({
-  window: { flow, onReady },
+  window: { flow, onReady, update },
   onClose: hide,
   onCreateAgent,
   state = claudeState(),
@@ -292,7 +292,7 @@ export function TurnOnDialog({
       return frame(
         "Update this machine",
         `Buzz on ${place} is too old to set Claude up from here.`,
-        machine && <UpdateMachineRows machine={machine} />,
+        machine && <UpdateMachineRows machine={machine} start={update} />,
         <>
           {here && state.plugin.enabled() === false && (
             <Button
