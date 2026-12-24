@@ -37,15 +37,11 @@ export function createPresence(
     const evidence = retained.get(key);
     return evidence && evidence.expires > Date.now() ? evidence : undefined;
   };
-  /** Agents stopped from here, by when. They publish nothing as they stop, and
-   * the relay still calls them online for a while. */
+  /** Agents stopped from here, by when, until they are heard again. They
+   * publish nothing as they stop, and the relay still calls them online for a
+   * while. */
   const stopped = new Map<string, number>();
-  const isStopped = (key: string) => {
-    const at = stopped.get(key);
-    if (at !== undefined && Date.now() - at < STOPPED_MS) return true;
-    stopped.delete(key);
-    return false;
-  };
+  const isStopped = (key: string) => stopped.has(key);
   let selected = new Map<string, Subject>();
   /** Told when demand moves subjects within or past the limit. */
   const selectionListeners = new Set<() => void>();
@@ -79,8 +75,8 @@ export function createPresence(
           const subject = selected.get(event.pubkey);
           if (!subject) return;
           // Sent before it stopped, or after it was started again.
-          const at = isStopped(event.pubkey) && stopped.get(event.pubkey);
-          if (at && event.created_at * 1000 <= at) return;
+          const at = stopped.get(event.pubkey);
+          if (at !== undefined && event.created_at * 1000 <= at) return;
           stopped.delete(event.pubkey);
           let status: unknown = event.content;
           if (event.content.startsWith("{")) {
@@ -210,6 +206,13 @@ export function createPresence(
             revisions.get(key) === subject.revision
           ) {
             subject.expires = now + 75000;
+            const at = stopped.get(key);
+            if (
+              at !== undefined &&
+              Date.now() - at > STOPPED_MS &&
+              values.get(key) === "online"
+            )
+              stopped.delete(key);
             change(
               subject,
               isStopped(key)
@@ -397,9 +400,12 @@ export function createPresence(
       if (!subject) return;
       subject.revision++;
       subject.expires = Date.now() + 75000;
-      change(subject, "offline");
+      subject.status = "offline";
+      // Whoever layers its own status on this one asks again too.
+      for (const listener of subject.listeners.keys()) notify(listener);
       schedule();
     },
+    isStopped,
     limited: (key: string) => subjects.has(key) && !selected.has(key),
     /** Notifies when demand moves subjects within or past the limit, so a
      * presence layered on this one can keep to the same window. */

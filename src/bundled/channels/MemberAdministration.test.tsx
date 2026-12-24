@@ -2147,6 +2147,7 @@ it.each([false])(
     const presence = {
       status: () => status,
       stopped: () => {},
+      isStopped: () => false,
       limited: () => false,
       subscribeSelection: () => () => {},
       subscribe(key, listener) {
