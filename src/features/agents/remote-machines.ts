@@ -766,7 +766,9 @@ function isMachineKey(machineId: string, signer: string | undefined): boolean {
 }
 
 /** The Iroh endpoint id inside an advertised `endpointAddr` (base64url JSON). */
-function irohEndpointId(endpointAddr: string | undefined): string | undefined {
+export function irohEndpointId(
+  endpointAddr: string | undefined,
+): string | undefined {
   if (!endpointAddr) return undefined;
   try {
     const b64 = endpointAddr.trim().replace(/-/g, "+").replace(/_/g, "/");

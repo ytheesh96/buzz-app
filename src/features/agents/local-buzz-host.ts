@@ -14,6 +14,7 @@ import {
   addRemoteMachine,
   canonicalWssUrl,
   deriveMachineName,
+  irohEndpointId,
   isInsecureDowngrade,
   probeRemoteMachine,
   type RemoteMachine,
@@ -179,6 +180,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Whether an Iroh route ends at `nodeId`. The connection is made to the key
+ * inside its address, and a machine can name another key beside that. */
+const dialsOnly = (
+  route: Extract<RemoteMachineRoute, { type: "iroh" }>,
+  nodeId: string | undefined,
+) =>
+  route.nodeId === nodeId &&
+  (!route.endpointAddr || irohEndpointId(route.endpointAddr) === nodeId);
+
 function mergeRoutes(
   existing: readonly RemoteMachineRoute[],
   preferredUrl: string,
@@ -205,7 +215,7 @@ function mergeRoutes(
     routes.push({
       type: "iroh",
       nodeId: irohNodeId,
-      ...(existingIroh?.nodeId === irohNodeId && existingIroh.endpointAddr
+      ...(existingIroh?.endpointAddr && dialsOnly(existingIroh, irohNodeId)
         ? { endpointAddr: existingIroh.endpointAddr }
         : {}),
     });
@@ -253,7 +263,7 @@ export function reachesThisComputer(
     : [{ type: "wss" as const, url: machine.url }];
   return routes.every((route) =>
     route.type === "iroh"
-      ? route.nodeId === local.irohNodeId
+      ? dialsOnly(route, local.irohNodeId)
       : own.includes(canonicalWssUrl(route.url)) ||
         hosts.includes(tailnetHost(route.url)),
   );
