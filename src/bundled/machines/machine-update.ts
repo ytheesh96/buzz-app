@@ -207,7 +207,8 @@ async function follow(
       info.lastFinishedAt !== undefined &&
       info.lastFinishedAt !== baseline;
     if (!finished) {
-      set(machineId, { ...current, info });
+      // While its files are swapped it can't tell that it is a release install.
+      set(machineId, { ...current, info: { ...info, managed: true } });
       continue;
     }
     if (info.state === "done") {
