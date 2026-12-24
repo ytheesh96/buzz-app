@@ -3,7 +3,10 @@ import {
   activityTranscript,
   type TranscriptItem,
 } from "../../features/agents/activity-transcript";
-import { stepDescription } from "../../features/agents/current-activity";
+import {
+  stepDescription,
+  toolLabel,
+} from "../../features/agents/current-activity";
 import { activityPresentation } from "./activity-presentation";
 
 /** Compact preview of an agent's current turn from its activity records. */
@@ -40,6 +43,12 @@ export function currentActivity(
   if (described)
     return {
       title: `${described}${latest.type === "tool" && latest.status === "failed" ? " · Failed" : ""}`,
+      detail: "",
+    };
+  // Opened mid-step: the host's repeat of the step carries no title.
+  if (latest.type === "tool" && !latest.title)
+    return {
+      title: `${toolLabel(latest)}${latest.status === "failed" ? " · Failed" : latest.status === "completed" ? " · Completed" : ""}`,
       detail: "",
     };
   const presentation =
