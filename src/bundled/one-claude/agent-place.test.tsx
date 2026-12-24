@@ -199,6 +199,8 @@ it("keeps the agents Buzz runs itself where nothing runs in the background", () 
 });
 
 it("offers a machine to add where nothing can run", async () => {
+  // Loaded on first use, which takes a test a while.
+  await import("../../app/RemoteMachinesSettings");
   const pc = computer({
     program: false,
     supported: false,
@@ -208,11 +210,14 @@ it("offers a machine to add where nothing can run", async () => {
   // Claude's own plugin is off, so there are no agents for Buzz to run either.
   const app = types.shift();
   render(<Form state={pc.state} />);
-  if (app) types.unshift(app);
   expect(screen.queryByText(/even with Buzz closed/)).toBeNull();
   expect(screen.queryByText("Model")).toBeNull();
-  expect(screen.getByRole("button", { name: "Add machine" })).toBeEnabled();
-});
+  await userEvent.click(screen.getByRole("button", { name: "Add machine" }));
+  expect(
+    await screen.findByRole("dialog", { name: "Add machine" }),
+  ).toBeVisible();
+  if (app) types.unshift(app);
+}, 30_000);
 
 it("says why a chosen machine can't take the agent any more", async () => {
   let status = fresh({ on: true, signIn: signedIn() });
