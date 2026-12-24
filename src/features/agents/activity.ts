@@ -612,7 +612,8 @@ export function createAgentActivity(
           : typeof legacyRoot === "string"
             ? { threadRootId: legacyRoot }
             : !ends.has(item.kind) &&
-                (legacyRoot === null || previous?.topLevel)
+                // A null root is the host naming the top level itself.
+                (root === null || legacyRoot === null || previous?.topLevel)
               ? { topLevel: true }
               : {}),
       ...(text(sessionId)

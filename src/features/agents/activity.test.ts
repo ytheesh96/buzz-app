@@ -1088,6 +1088,13 @@ it("learns a running turn's place from a prompt that arrives late, and forgets i
   f.send(f.item("acp_write", "two", prompt("Scope: dm")));
   expect(f.snapshot().turns[1]).toMatchObject({ state: "ended" });
   expect(f.snapshot().turns[1]).not.toHaveProperty("topLevel");
+  // Opened mid-turn, with no prompt to read: a heartbeat can say it itself.
+  f.send(f.item("turn_liveness", "three", { payload: {} }));
+  expect(f.snapshot().turns[2]).not.toHaveProperty("topLevel");
+  f.send(
+    f.item("turn_liveness", "three", { payload: { threadRootEventId: null } }),
+  );
+  expect(f.snapshot().turns[2]).toMatchObject({ topLevel: true });
   f.activity.dispose();
 });
 
