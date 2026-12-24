@@ -43,6 +43,9 @@ export type LocalAgentSummary = Readonly<{
   name: string;
   runtime: string;
   state: string;
+  /** A Claude agent that is down: stopped by hand, or along with buzz-host.
+   * Missing when buzz-host can't tell. */
+  leftStopped?: boolean;
 }>;
 
 export type LocalHostStatus = Readonly<{

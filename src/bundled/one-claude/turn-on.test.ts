@@ -7,7 +7,7 @@ import {
 } from "../../features/agents/remote-machines";
 import { addMachine, computer, fresh, KEY, PAGE, signedIn } from "./testing";
 import { APP_CLAUDE_TYPE } from "./plugin-switch";
-import { turnOff } from "./turn-off";
+import { claudeAgentsHere, turnOff } from "./turn-off";
 import { createTurnOn } from "./turn-on";
 
 beforeEach(() => {
@@ -636,7 +636,12 @@ it("starts the agents that stopped with the background program, also after its u
   await pc.host.refresh();
   const flow = createTurnOn(undefined, { state: pc.state, wait });
   flow.open();
-  expect(flow.snapshot()).toMatchObject({ step: "ask", starts: ["Harbor"] });
+  // Too old to tell whether somebody had stopped it before.
+  expect(flow.snapshot()).toMatchObject({
+    step: "ask",
+    starts: ["Harbor"],
+    startsStopped: true,
+  });
   await flow.turnOn();
   expect(flow.snapshot().step).toBe("old");
   updateRemoteMachine(pc.state.hereMachine()?.id ?? "", {
@@ -656,4 +661,97 @@ it("starts the agents that stopped with the background program, also after its u
     ["restart", { pubkey: harbor.pubkey }, "This computer"],
   ]);
   stop();
+});
+
+it.each([
+  ["the background program was stopped", false],
+  ["Claude was turned off", true],
+])(
+  "leaves an agent off that was stopped by hand before %s",
+  async (_, program) => {
+    const agents = [
+      { pubkey: "a".repeat(64), name: "Harbor", leftStopped: true },
+      { pubkey: "b".repeat(64), name: "Scout" },
+    ];
+    let on = !program;
+    const pc = computer({
+      program,
+      agents: agents.map((agent) => ({
+        leftStopped: false,
+        ...agent,
+        runtime: "claude",
+        state: "inactive",
+      })),
+      answer: (method, params) => {
+        if (method === "claude.set") on = Boolean(params.enabled);
+        return fresh({
+          on,
+          claude: { installed: true },
+          signIn: signedIn(),
+          agents: agents.map(({ leftStopped, ...agent }) => ({
+            ...agent,
+            running: false,
+            ...(leftStopped && !on ? { leftStopped } : {}),
+          })),
+        });
+      },
+    });
+    const stop = pc.state.subscribe(() => {});
+    await pc.state.refresh();
+    expect(
+      claudeAgentsHere(pc.state.snapshot(), undefined).map(({ name }) => name),
+    ).toEqual(program ? ["Scout"] : []);
+    const flow = createTurnOn(undefined, { state: pc.state, wait });
+    flow.open();
+    expect(flow.snapshot()).toMatchObject({
+      step: "ask",
+      starts: ["Scout"],
+      startsStopped: false,
+    });
+    await flow.turnOn();
+    expect(flow.snapshot().step).toBe("done");
+    expect(
+      pc.made.flatMap(([method, params]) =>
+        method === "restart" ? [params.pubkey] : [],
+      ),
+    ).toEqual(program ? [] : ["b".repeat(64)]);
+    stop();
+  },
+);
+
+it("still stops what it started when it is opened again during Cancel", async () => {
+  let release = () => {};
+  const answer = scripted({
+    downloads: [{ state: "downloading", percent: 10 }],
+  });
+  const pc = computer({
+    program: false,
+    answer: async (method, params) => {
+      if (method === "claude.install.cancel")
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return answer(method, params);
+    },
+  });
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait: () => new Promise(() => {}),
+  });
+  flow.open();
+  void flow.turnOn();
+  await vi.waitFor(() =>
+    expect(flow.snapshot().install?.state).toBe("downloading"),
+  );
+  const cancelled = flow.cancel();
+  await vi.waitFor(() =>
+    expect(pc.methods()).toContain("claude.install.cancel"),
+  );
+  flow.open();
+  release();
+  await cancelled;
+  expect(pc.host.snapshot()).toMatchObject({
+    enabled: false,
+    status: { running: false },
+  });
 });

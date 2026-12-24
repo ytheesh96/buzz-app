@@ -202,8 +202,11 @@ export function TurnOnDialog({
               icon={<RobotIcon size={20} aria-hidden="true" />}
               title={`Also starts: ${names(now.starts)}`}
               subtitle={
-                // Not known of a background program that is stopped itself.
-                now.status && "One you stopped yourself stays off."
+                now.startsStopped === undefined
+                  ? undefined
+                  : now.startsStopped
+                    ? "This can include one you stopped yourself."
+                    : "One you stopped yourself stays off."
               }
             />
           ) : null}

@@ -15,6 +15,9 @@ export type ClaudeAgent = Readonly<{
   running: boolean;
   /** Turning Claude on couldn't start it; doing that again tries again. */
   startFailed?: boolean;
+  /** Claude is off, and turning it on leaves this one off: it was stopped by
+   * hand before. */
+  leftStopped?: boolean;
 }>;
 
 export type ClaudeInstall = Readonly<{
@@ -144,7 +147,8 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
     on: value.on,
     agents: (Array.isArray(value.agents) ? value.agents : []).flatMap(
       (agent) => {
-        const { pubkey, name, running, startFailed } = record(agent);
+        const { pubkey, name, running, startFailed, leftStopped } =
+          record(agent);
         return typeof pubkey === "string" && /^[0-9a-f]{64}$/.test(pubkey)
           ? [
               {
@@ -152,6 +156,7 @@ export function parseClaudeStatus(raw: unknown): ClaudeStatus | undefined {
                 name: words(name) ?? pubkey.slice(0, 8),
                 running: running === true,
                 ...(startFailed === true ? { startFailed } : {}),
+                ...(leftStopped === true ? { leftStopped } : {}),
               },
             ]
           : [];

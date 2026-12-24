@@ -281,6 +281,63 @@ it("names an agent that is stopped while Claude is on, and starts it", async () 
   );
 });
 
+it("keeps an agent that is stopped apart from one that didn't start", async () => {
+  const pc = computer({
+    answer: () =>
+      fresh({
+        on: true,
+        signIn: signedIn(),
+        agents: [
+          agent("a", "Harbor", false),
+          { ...agent("b", "Mailroom", false), startFailed: true },
+        ],
+      }),
+  });
+  render(
+    <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
+  );
+  expect(await screen.findByText("Mailroom didn't start")).toBeVisible();
+  expect(screen.getByText("Harbor isn't running")).toBeVisible();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Try again: Mailroom" }),
+  );
+  await waitFor(() =>
+    expect(pc.made.filter(([method]) => method === "restart")).toEqual([
+      ["restart", { pubkey: "b".repeat(64) }, "This computer"],
+    ]),
+  );
+});
+
+it.each([
+  [true, "This can include one you stopped yourself."],
+  [undefined, "One you stopped yourself stays off."],
+])(
+  "says whether an agent stopped by hand starts too (can't tell: %s)",
+  async (old, line) => {
+    const pc = computer({
+      program: false,
+      agents: [
+        {
+          pubkey: "a".repeat(64),
+          name: "Harbor",
+          runtime: "claude",
+          state: "inactive",
+          ...(old ? {} : { leftStopped: false }),
+        },
+      ],
+      answer: () => fresh(),
+    });
+    await pc.host.refresh();
+    const flow = createTurnOn(undefined, { state: pc.state });
+    flow.open();
+    render(
+      <TurnOnDialog window={{ flow }} onClose={() => {}} state={pc.state} />,
+    );
+    expect(screen.getByText("Also starts: Harbor")).toBeVisible();
+    expect(screen.getByText(line)).toBeVisible();
+  },
+);
+
 it("says what Claude really uses after a subscription sign-in", async () => {
   let done = false;
   const pc = computer({
