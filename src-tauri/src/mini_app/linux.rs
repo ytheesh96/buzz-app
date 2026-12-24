@@ -37,6 +37,7 @@ use inline::Inline;
 const BOX: &str = "--mini-app-box";
 /// Tells the box which folder an AppImage runs from.
 const BUNDLE: &str = "APPDIR";
+const BWRAP: &str = "/usr/bin/bwrap";
 const START_WITHIN: Duration = Duration::from_secs(15);
 
 /// What the box says, one line each.
@@ -44,6 +45,7 @@ const READY: &str = "ready";
 const STOPPED: &str = "stopped";
 const MEMORY: &str = "memory";
 const CRASHED: &str = "crashed";
+const NOT_INSIDE: &str = "This system allows no sandbox inside a sandbox";
 /// What Buzz reads of a line at most.
 const LONGEST_LINE: u64 = 200;
 
@@ -382,7 +384,7 @@ fn launch(frames: i32) -> Result<Launched, String> {
         .args(["--user", "--scope", "--quiet", "--collect", "--unit", &unit])
         .args(LIMITS.iter().flat_map(|(setting, ..)| ["-p", setting]))
         .arg("--")
-        .arg("/usr/bin/bwrap")
+        .arg(BWRAP)
         .args(walls(frames).map_err(failed)?)
         // An AppImage's settings would break the system's programs, and what
         // Buzz was started with is nobody's business. The box gets neither.

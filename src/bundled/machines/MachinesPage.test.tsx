@@ -13,6 +13,7 @@ import {
   type RemoteMachine,
   type RemoteMachineStatus,
   removeRemoteMachine,
+  updateRemoteMachine,
 } from "../../features/agents/remote-machines";
 import { provideMachineService } from "./machine-services";
 import { MachinesPage, StatusPill } from "./MachinesPage";
@@ -137,6 +138,38 @@ it("says in a card's spoken name that an update is ready", async () => {
   stop();
   statuses.current = undefined;
   act(() => removeRemoteMachine(machine.id));
+});
+
+it("asks on a found card whether it is a machine added by hand, only while Buzz can't tell", () => {
+  const found = addRemoteMachine({
+    name: "studio",
+    machineId: "studio",
+    url: "wss://studio.example.org",
+    source: "discovered",
+  });
+  const mine = addRemoteMachine({
+    name: "My Studio",
+    machineId: "studio",
+    url: "wss://studio.example.net",
+    checkedId: { machineId: "studio" },
+  });
+  statuses.current = { [mine.id]: { state: "online" } };
+  settle(989);
+  const hint =
+    "This may be the same machine as My Studio. Only if it is, remove this card to join them.";
+  fireEvent.click(screen.getByRole("button", { name: /^studio/ }));
+  expect(screen.getByText(hint)).toBeTruthy();
+  act(() => {
+    updateRemoteMachine(mine.id, {
+      checkedId: { machineId: "studio", same: false },
+    });
+  });
+  expect(screen.queryByText(hint)).toBeNull();
+  statuses.current = undefined;
+  act(() => {
+    removeRemoteMachine(found.id);
+    removeRemoteMachine(mine.id);
+  });
 });
 
 it("counts machines only once one has answered", () => {
