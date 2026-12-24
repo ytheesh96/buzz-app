@@ -1,0 +1,279 @@
+// @vitest-environment jsdom
+// A machine speaks only for itself, and its token goes only to it. These run
+// the real card list, status merge, start and connection code on a made-up
+// network, and look at which machine is sent which token.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => true,
+  invoke: async (command: string, args?: { endpointAddr?: string }) => {
+    if (command === "iroh_tunnel_available") return true;
+    if (command === "iroh_tunnel_endpoint")
+      return `ws://127.0.0.1:1/t/${JSON.parse(atob(args?.endpointAddr ?? "")).id}`;
+    throw new Error(command);
+  },
+}));
+
+import { resetIrohTunnelCache } from "./iroh-tunnel";
+import { adoptLocalBuzzHost, type LocalHostUpResult } from "./local-buzz-host";
+import { closeMachineConnections } from "./machine-connection";
+import {
+  acceptMachineStatusSigner,
+  addRemoteMachine,
+  agentHostMapSnapshot,
+  mergeDiscoveredMachine,
+  refreshAllRemoteMachines,
+  refreshRemoteMachine,
+  type RemoteMachineRoute,
+  remoteMachinesSnapshot,
+  resetRemoteMachinesCache,
+  updateRemoteMachine,
+} from "./remote-machines";
+
+type Host = {
+  /** Where it answers: its `wss` address and its Iroh key. */
+  url: string;
+  iroh: string;
+  /** What it says about itself. */
+  hello: Record<string, unknown>;
+  agents: string[];
+  tokens: string[];
+  down?: boolean;
+};
+
+const key = (digit: string) => digit.repeat(64);
+const LOOPBACK = "ws://127.0.0.1:8467";
+let here: Host;
+let studio: Host;
+let other: Host;
+let hosts: Host[];
+
+const host = (id: string, url: string, digit: string): Host => ({
+  url,
+  iroh: key(digit),
+  hello: {
+    machineId: id,
+    machinePubkey: key(digit === "1" ? "a" : digit === "2" ? "b" : "c"),
+    irohNodeId: key(digit),
+    role: "admin",
+  },
+  agents: [],
+  tokens: [],
+});
+
+class Socket {
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  readonly host: Host | undefined;
+  constructor(url: string) {
+    this.host = hosts.find(
+      (h) => !h.down && (h.url === url || url.endsWith(`/t/${h.iroh}`)),
+    );
+    queueMicrotask(() => (this.host ? this.onopen?.() : this.onclose?.()));
+  }
+  send(raw: string) {
+    const { id, method, params } = JSON.parse(raw);
+    const at = this.host as Host;
+    if (method === "auth") at.tokens.push(params.token);
+    const result =
+      method === "hello"
+        ? at.hello
+        : method === "list"
+          ? { agents: at.agents.map((pubkey) => ({ pubkey })) }
+          : {};
+    queueMicrotask(() =>
+      this.onmessage?.({ data: JSON.stringify({ id, result }) }),
+    );
+  }
+  close() {
+    this.onclose?.();
+  }
+}
+
+const iroh = (id: string): RemoteMachineRoute => ({
+  type: "iroh",
+  nodeId: id,
+  endpointAddr: btoa(JSON.stringify({ id, addrs: ["relay"] })),
+});
+const wss = (url: string): RemoteMachineRoute => ({ type: "wss", url });
+
+/** A status as discovery applies it: the signer is checked, then merged. */
+const status = (
+  machineId: string,
+  signer: unknown,
+  routes: RemoteMachineRoute[],
+  agents: string[] = [],
+) =>
+  acceptMachineStatusSigner(machineId, signer as string, agents)
+    ? mergeDiscoveredMachine({
+        machineId,
+        name: "From a status",
+        routes,
+        agents: agents.map((pubkey) => ({ pubkey })),
+        signer: signer as string,
+      })
+    : undefined;
+
+const card = (id: string) => remoteMachinesSnapshot().find((m) => m.id === id);
+const irohOf = (id: string) =>
+  card(id)?.routes.flatMap((r) => (r.type === "iroh" ? [r.nodeId] : []));
+const save = (h: Host, name: string, token: string) =>
+  addRemoteMachine({
+    name,
+    token,
+    routes: [iroh(h.iroh), wss(h.url)],
+    url: h.url,
+    machineId: String(h.hello.machineId),
+  }).id;
+const adopt = (up: Partial<LocalHostUpResult> = {}) =>
+  adoptLocalBuzzHost(
+    {
+      installKind: "portable",
+      installed: false,
+      version: "1",
+      url: LOOPBACK,
+      loopbackUrl: LOOPBACK,
+      token: "bha_owner",
+      pubkey: here.iroh,
+      machineId: "here",
+      ...up,
+    } as LocalHostUpResult,
+    { attestMachine: async () => false, activeRelays: () => [] },
+  );
+
+beforeEach(() => {
+  closeMachineConnections();
+  localStorage.clear();
+  resetRemoteMachinesCache();
+  resetIrohTunnelCache();
+  here = host("here", LOOPBACK, "1");
+  studio = host("studio", "wss://studio.example/_buzz-host", "2");
+  other = host("other", "wss://other.example/_buzz-host", "3");
+  hosts = [here, studio, other];
+  vi.stubGlobal("WebSocket", Socket);
+});
+afterEach(() => {
+  closeMachineConnections();
+  vi.unstubAllGlobals();
+});
+
+describe("a machine speaks only for itself", () => {
+  it.each(["before", "after"])(
+    "can't move another card by reporting its id, %s that one was checked",
+    async (when) => {
+      const mine = save(studio, "Studio", "bha_studio");
+      const theirs = save(other, "Other", "bha_other");
+      if (when === "after") await refreshRemoteMachine(mine);
+      other.hello.machineId = "studio";
+      await refreshRemoteMachine(theirs);
+      status("studio", other.hello.machinePubkey, [iroh(other.iroh)]);
+      expect(irohOf(mine)).toEqual([studio.iroh]);
+      await refreshAllRemoteMachines();
+      expect(other.tokens).not.toContain("bha_studio");
+    },
+  );
+
+  it("doesn't rename, rehome or fill another card either", async () => {
+    const mine = save(studio, "Studio", "bha_studio");
+    await refreshRemoteMachine(mine);
+    const before = card(mine);
+    const theirs = save(other, "Other", "bha_other");
+    other.hello.machineId = "studio";
+    await refreshRemoteMachine(theirs);
+    status("studio", other.hello.machinePubkey, [iroh(other.iroh)], [key("e")]);
+    expect(card(mine)).toEqual(before);
+    expect(agentHostMapSnapshot()[key("e")]).toBe(theirs);
+    // The real one is still heard.
+    studio.iroh = key("4");
+    status("studio", studio.hello.machinePubkey, [iroh(studio.iroh)]);
+    expect(irohOf(mine)).toEqual([key("4")]);
+  });
+
+  it("adds no address to a card without a token, for a later token to follow", async () => {
+    const mine = addRemoteMachine({
+      name: "Studio",
+      url: studio.url,
+      machineId: "studio",
+    }).id;
+    await refreshRemoteMachine(mine);
+    const theirs = save(other, "Other", "bha_other");
+    other.hello.machineId = "studio";
+    await refreshRemoteMachine(theirs);
+    status("studio", other.hello.machinePubkey, [iroh(other.iroh)]);
+    expect(irohOf(mine)).toEqual([]);
+  });
+
+  it("can't move a card that has become another machine's", async () => {
+    const id = save(other, "Other", "bha_other");
+    await refreshRemoteMachine(id);
+    updateRemoteMachine(id, {
+      token: "bha_studio",
+      routes: [iroh(studio.iroh), wss(studio.url)],
+    });
+    status("other", other.hello.machinePubkey, [iroh(other.iroh)]);
+    expect(irohOf(id)).toEqual([studio.iroh]);
+  });
+});
+
+describe("normal life", () => {
+  it("follows a machine to its new address, also a late one", async () => {
+    const id = addRemoteMachine({
+      name: "Studio",
+      url: studio.url,
+      token: "bha_studio",
+    }).id;
+    await refreshRemoteMachine(id);
+    expect(irohOf(id)).toEqual([]);
+    status("studio", studio.hello.machinePubkey, [iroh(studio.iroh)]);
+    expect(irohOf(id)).toEqual([studio.iroh]);
+    studio.iroh = key("4");
+    // Saved cards keep what they learned over a restart.
+    resetRemoteMachinesCache();
+    status("studio", studio.hello.machinePubkey, [iroh(studio.iroh)]);
+    await refreshRemoteMachine(id);
+    expect(irohOf(id)).toEqual([key("4")]);
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+  });
+
+  it("learns a reinstalled machine's new key once it connects", async () => {
+    const id = save(studio, "Studio", "bha_studio");
+    await refreshRemoteMachine(id);
+    studio.hello.machinePubkey = key("d");
+    studio.iroh = key("4");
+    expect(status("studio", key("d"), [iroh(key("4"))])).toBeUndefined();
+    await refreshRemoteMachine(id);
+    status("studio", key("d"), [iroh(key("4"))]);
+    expect(irohOf(id)).toEqual([key("4")]);
+  });
+
+  it("keeps a shared card's link fresh beside an own card of that machine", async () => {
+    const own = addRemoteMachine({ name: "Admin", url: studio.url }).id;
+    await refreshRemoteMachine(own);
+    const shared = addRemoteMachine({
+      name: "Shared",
+      token: "bhg_studio",
+      role: "guest",
+      machineId: "studio",
+      routes: [iroh(studio.iroh), wss(studio.url)],
+    }).id;
+    const fresh = {
+      ...iroh(studio.iroh),
+      endpointAddr: btoa(JSON.stringify({ id: studio.iroh, addrs: ["new"] })),
+    };
+    status("studio", studio.hello.machinePubkey, [fresh]);
+    expect(card(shared)?.routes[0]).toEqual(fresh);
+    expect(card(shared)).toMatchObject({ name: "Shared", token: "bhg_studio" });
+  });
+
+  it("starts with this computer's card as it was, and keeps its agents", async () => {
+    const { machine } = await adopt();
+    here.agents = [key("e")];
+    await refreshRemoteMachine(machine?.id ?? "");
+    updateRemoteMachine(machine?.id ?? "", { name: "Desk" });
+    await adopt();
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(card(machine?.id ?? "")?.name).toBe("Desk");
+    expect(agentHostMapSnapshot()[key("e")]).toBe(machine?.id);
+  });
+});
