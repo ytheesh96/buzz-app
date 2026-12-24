@@ -96,7 +96,7 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
     <PreferenceRow
       title={installed ? `Version ${installed.slice(1)}` : "Version"}
       subtitle={
-        !client || (look === "looked" && !update?.info)
+        !client || (look !== "looking" && !update?.info)
           ? "Update Buzz's background program on that computer, then come back here."
           : look === "looking"
             ? "Looking for a new version…"
