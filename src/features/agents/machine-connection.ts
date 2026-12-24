@@ -1,4 +1,7 @@
 import {
+  answeredByAnother,
+  checksWhoAnswers,
+  closedTunnelCandidates,
   type MachineRouteType,
   resolveMachineWebSocketCandidates,
 } from "./iroh-tunnel";
@@ -20,6 +23,8 @@ const CLOSED = "Connection to buzz-host closed";
 /** A refused or unanswered connection: nothing to sign in to. */
 export const NOT_ANSWERING_MESSAGE =
   "Nothing answered at this address. Check that the machine is on and set up to run agents.";
+const ANOTHER_MACHINE_MESSAGE =
+  "Another machine answered at this address. Check its tunnel. If you reinstalled this machine, edit it and save.";
 /** A subscribed socket that sends nothing (not even its heartbeat) for this
  * many heartbeats is dead. */
 const MISSED_HEARTBEATS = 2.5;
@@ -32,7 +37,7 @@ export const NO_ROUTE_MESSAGE =
 
 export type MachineTarget = Pick<
   RemoteMachine,
-  "id" | "url" | "routes" | "token"
+  "id" | "url" | "routes" | "token" | "machineId" | "reported"
 >;
 
 /** Who this connection is on the machine, from `auth` and then `hello`. */
@@ -501,19 +506,51 @@ export function connectMachine(
     return next;
   };
 
+  /** Signs in at `url`, and leaves again if another machine is there. */
+  const dialMachine = async (url: string) => {
+    const next = await dial(url, token, ended.signal, connectTimeoutMs);
+    if (!checksWhoAnswers(machine)) return next;
+    try {
+      const hello = (await next.call(
+        "hello",
+        {},
+        {
+          timeoutMs: AUTH_TIMEOUT_MS,
+        },
+      )) as { machineId?: unknown } | null;
+      const id = hello?.machineId;
+      if (
+        await answeredByAnother(
+          machine,
+          typeof id === "string" ? id.trim() : undefined,
+        )
+      )
+        throw new Error(ANOTHER_MACHINE_MESSAGE);
+      return next;
+    } catch (error) {
+      next.close();
+      throw error;
+    }
+  };
+
   const connect = async () => {
-    const routes = await resolveMachineWebSocketCandidates(machine);
     let failure = new Error(NO_ROUTE_MESSAGE);
-    for (const route of routes) {
+    const tried = new Set<string>();
+    for (const find of [
+      resolveMachineWebSocketCandidates,
+      closedTunnelCandidates,
+    ]) {
       if (ended.signal.aborted) break;
-      set({ ...route, status: "connecting", error: "" });
-      try {
-        return adopt(
-          await dial(route.url, token, ended.signal, connectTimeoutMs),
-          route,
-        );
-      } catch (error) {
-        failure = asError(error);
+      for (const route of await find(machine)) {
+        if (ended.signal.aborted) break;
+        if (tried.has(route.url)) continue;
+        tried.add(route.url);
+        set({ ...route, status: "connecting", error: "" });
+        try {
+          return adopt(await dialMachine(route.url), route);
+        } catch (error) {
+          failure = asError(error);
+        }
       }
     }
     if (ended.signal.aborted) throw new Error(CLOSED);
@@ -575,14 +612,9 @@ export function connectMachine(
       const before = live();
       if ((await open()) !== before) return;
       const [best] = await resolveMachineWebSocketCandidates(machine);
-      if (!best || best.routeType === state.routeType) return;
+      if (best?.routeType !== "iroh" || state.routeType === "iroh") return;
       try {
-        const better = await dial(
-          best.url,
-          token,
-          ended.signal,
-          connectTimeoutMs,
-        );
+        const better = await dialMachine(best.url);
         if (ended.signal.aborted) better.close();
         else adopt(better, best);
       } catch {

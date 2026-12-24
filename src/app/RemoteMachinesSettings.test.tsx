@@ -52,6 +52,7 @@ import type { RegisteredAgentType } from "../features/agents/service";
 import { CloudIcon } from "../shared/design-system/icons";
 import { createLocalBuzzHostController } from "../features/agents/local-buzz-host";
 import { createRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
+import { machineConnection } from "../features/agents/machine-connection";
 import { parseMachinePairingLink } from "../features/agents/machine-pairing";
 import {
   addRemoteMachine,
@@ -59,6 +60,7 @@ import {
   remoteMachineStatusesSnapshot,
   remoteMachinesSnapshot,
   resetRemoteMachinesCache,
+  subscribeRemoteMachines,
   SELF_HOSTED_TYPE_KEY,
 } from "../features/agents/remote-machines";
 
@@ -510,51 +512,58 @@ it("edits an iroh-only machine without a wss:// URL", async () => {
   });
 });
 
-it("promotes a matching discovered card in place instead of creating a duplicate when adding manually", async () => {
-  const hostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-  addRemoteMachine({
-    id: hostUuid,
-    name: "mac-mini",
-    source: "discovered",
-    platform: "darwin",
-    routes: [
-      {
-        type: "iroh",
-        nodeId: "node-mac-1234",
-        endpointAddr: "eyJpZCI6Im1hYyJ9",
-      },
+it.each([
+  ["with its private link", true],
+  ["without a link it doesn't call its own", false],
+])(
+  "promotes a matching discovered card in place instead of creating a duplicate when adding manually, %s",
+  async (_what, own) => {
+    const node = "ab".repeat(32);
+    const endpointAddr = btoa(JSON.stringify({ id: node }));
+    StubWebSocket.helloExtra = { irohNodeId: own ? node : "cd".repeat(32) };
+    const hostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    addRemoteMachine({
+      id: hostUuid,
+      name: "mac-mini",
+      source: "discovered",
+      platform: "darwin",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: node,
+          endpointAddr,
+        },
+        { type: "wss", url: "wss://mac-mini.example.org/_buzz-host" },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<MachineEditorDialog onClose={() => {}} />);
+
+    await user.click(screen.getByLabelText("Pairing link"));
+    await user.paste(
+      "wss://mac-mini.example.org/_buzz-host#token=bha_secret123",
+    );
+    await user.click(screen.getByRole("button", { name: "Add machine" }));
+
+    await waitFor(() =>
+      expect(remoteMachinesSnapshot()[0]?.name).toBe("Mac Mini"),
+    );
+    const machines = remoteMachinesSnapshot();
+    expect(machines).toHaveLength(1);
+    expect(machines[0]).toMatchObject({
+      id: hostUuid,
+      name: "Mac Mini",
+      source: "manual",
+      url: "wss://mac-mini.example.org/_buzz-host",
+      token: "bha_secret123",
+    });
+    expect(machines[0]?.routes).toEqual([
+      ...(own ? [{ type: "iroh", nodeId: node, endpointAddr }] : []),
       { type: "wss", url: "wss://mac-mini.example.org/_buzz-host" },
-    ],
-  });
-
-  const user = userEvent.setup();
-  render(<MachineEditorDialog onClose={() => {}} />);
-
-  await user.click(screen.getByLabelText("Pairing link"));
-  await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
-
-  await waitFor(() =>
-    expect(remoteMachinesSnapshot()[0]?.name).toBe("Mac Mini"),
-  );
-  const machines = remoteMachinesSnapshot();
-  expect(machines).toHaveLength(1);
-  expect(machines[0]).toMatchObject({
-    id: hostUuid,
-    name: "Mac Mini",
-    source: "manual",
-    url: "wss://mac-mini.example.org/_buzz-host",
-    token: "bha_secret123",
-  });
-  expect(machines[0]?.routes).toEqual([
-    {
-      type: "iroh",
-      nodeId: "node-mac-1234",
-      endpointAddr: "eyJpZCI6Im1hYyJ9",
-    },
-    { type: "wss", url: "wss://mac-mini.example.org/_buzz-host" },
-  ]);
-});
+    ]);
+  },
+);
 
 it("keeps a tokened discovered card separate when adding a tokenless admin URL for the same host", async () => {
   const hostUuid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
@@ -736,4 +745,94 @@ it("does not auto-attest guest machines or passive refreshes", async () => {
   expect(
     StubWebSocket.calls.some((call) => call.method === "machine.attest"),
   ).toBe(false);
+});
+
+it.each([
+  ["its own", "ab", 2],
+  ["another", "cd", 1],
+  ["none", undefined, 1],
+])(
+  "keeps only the machine's own private link when its token is replaced, it names %s",
+  async (_what, named, kept) => {
+    const url = "wss://mac-mini.example.org/_buzz-host";
+    const node = "ab".repeat(32);
+    StubWebSocket.helloExtra = named ? { irohNodeId: named.repeat(32) } : {};
+    const machine = addRemoteMachine({
+      name: "Mac Mini",
+      token: "bha_old",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: node,
+          endpointAddr: btoa(JSON.stringify({ id: node })),
+        },
+        { type: "wss", url },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
+    const field = screen.getByLabelText(/Pairing link/);
+    await user.clear(field);
+    await user.click(field);
+    await user.paste(`${url}#token=bha_new`);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(remoteMachinesSnapshot()[0]?.token).toBe("bha_new"),
+    );
+    expect(remoteMachinesSnapshot()[0]?.routes).toHaveLength(kept);
+  },
+);
+
+it("goes online again after a reinstalled machine on a tunnel is saved", async () => {
+  const url = "ws://127.0.0.1:9000";
+  StubWebSocket.helloExtra = { machineId: "new" };
+  const machine = addRemoteMachine({
+    name: "Studio",
+    token: "bha_studio",
+    machineId: "old",
+    routes: [
+      {
+        type: "iroh",
+        nodeId: "ab".repeat(32),
+        endpointAddr: btoa(JSON.stringify({ id: "ab".repeat(32) })),
+      },
+      { type: "wss", url },
+    ],
+  });
+  await refreshRemoteMachine(machine.id);
+  expect(remoteMachineStatusesSnapshot()[machine.id]?.state).toBe("offline");
+  const user = userEvent.setup();
+  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(remoteMachineStatusesSnapshot()[machine.id]?.state).toBe("online"),
+  );
+});
+
+it("moves readers to the new connection when a machine that is off is saved anyway", async () => {
+  StubWebSocket.mode = "fail";
+  const machine = addRemoteMachine({
+    name: "Box",
+    url: "wss://box.example.org",
+    token: "bha_box",
+  });
+  const connection = () => {
+    const [saved] = remoteMachinesSnapshot();
+    return saved && machineConnection(saved);
+  };
+  const before = connection();
+  let followed = before;
+  const stop = subscribeRemoteMachines(() => {
+    followed = connection();
+  });
+  const user = userEvent.setup();
+  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(await screen.findByRole("button", { name: "Save anyway" }));
+  await waitFor(() =>
+    expect(remoteMachineStatusesSnapshot()[machine.id]?.state).toBe("offline"),
+  );
+  stop();
+  expect(connection()).not.toBe(before);
+  expect(followed).toBe(connection());
 });

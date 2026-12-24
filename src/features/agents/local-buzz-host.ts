@@ -12,8 +12,9 @@ import {
 } from "./remote-machine-discovery";
 import {
   addRemoteMachine,
+  canonicalWssUrl,
   deriveMachineName,
-  findDiscoveredMachineMatch,
+  irohEndpointId,
   isInsecureDowngrade,
   primaryWssUrl,
   probeRemoteMachine,
@@ -180,6 +181,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Whether an Iroh route ends at `nodeId`. The connection is made to the key
+ * inside its address, and a machine can name another key beside that. */
+const dialsOnly = (
+  route: Extract<RemoteMachineRoute, { type: "iroh" }>,
+  nodeId: string | undefined,
+) =>
+  route.nodeId === nodeId &&
+  (!route.endpointAddr || irohEndpointId(route.endpointAddr) === nodeId);
+
 function mergeRoutes(
   existing: readonly RemoteMachineRoute[],
   preferredUrl: string,
@@ -206,52 +216,114 @@ function mergeRoutes(
     routes.push({
       type: "iroh",
       nodeId: irohNodeId,
-      ...(existingIroh?.nodeId === irohNodeId && existingIroh.endpointAddr
+      ...(existingIroh?.endpointAddr && dialsOnly(existingIroh, irohNodeId)
         ? { endpointAddr: existingIroh.endpointAddr }
         : {}),
     });
-  } else if (existingIroh) {
-    routes.push(existingIroh);
   }
+  // Without a key of its own here, one from before can't be told from another
+  // machine's.
   return routes;
 }
 
+/** This computer's own addresses, as its background program's files and the
+ * program itself, started here, give them. */
+export type LocalAddresses = Readonly<{
+  url?: string | undefined;
+  loopbackUrl?: string | undefined;
+  publicGuestUrl?: string | null | undefined;
+  irohNodeId?: string | undefined;
+}>;
+
+/** A tailnet name belongs to one computer, whichever port answers on it. */
+const tailnetHost = (url: string) => {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return protocol === "wss:" && hostname.endsWith(".ts.net")
+      ? hostname
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Whether whatever goes to `machine` reaches this computer: its address is one
+ * of this computer's own. The id, role and public address that a machine
+ * reports about itself don't count. */
+export function reachesThisComputer(
+  machine: Pick<RemoteMachine, "url" | "routes" | "unverified">,
+  local: LocalAddresses,
+): boolean {
+  if (machine.unverified) return false;
+  const own = [local.url, local.loopbackUrl, local.publicGuestUrl]
+    .map((url) => canonicalWssUrl(url ?? ""))
+    .filter(Boolean);
+  const hosts = own.map(tailnetHost).filter(Boolean);
+  const routes = machine.routes.length
+    ? machine.routes
+    : [{ type: "wss" as const, url: machine.url }];
+  return routes.every((route) =>
+    route.type === "iroh"
+      ? dialsOnly(route, local.irohNodeId)
+      : own.includes(canonicalWssUrl(route.url)) ||
+        hosts.includes(tailnetHost(route.url)),
+  );
+}
+
+/** The saved machine that is this computer, by its address alone. */
 export function findLocalAdoptedMachine(
-  info: Readonly<{
-    machineId?: string | undefined;
-    url?: string | undefined;
-    loopbackUrl?: string | undefined;
-    publicGuestUrl?: string | null | undefined;
-  }>,
+  local: LocalAddresses,
   machines: readonly RemoteMachine[] = remoteMachinesSnapshot(),
 ): RemoteMachine | undefined {
-  if (info.machineId) {
-    const byId = machines.find((m) => m.machineId === info.machineId);
-    if (byId) return byId;
-  }
-  const urls = new Set(
-    [info.url, info.loopbackUrl, info.publicGuestUrl]
-      .filter((u): u is string => typeof u === "string" && u.trim().length > 0)
-      .map((u) => u.trim()),
+  // Its Iroh key is unknown while the program is stopped; its other address
+  // still tells which one it is. Nothing is sent on that alone.
+  const mine = machines.filter((machine) =>
+    reachesThisComputer(
+      local.irohNodeId
+        ? machine
+        : {
+            ...machine,
+            routes: machine.routes.some(({ type }) => type === "wss")
+              ? machine.routes.filter(({ type }) => type === "wss")
+              : machine.routes,
+          },
+      local,
+    ),
   );
-  if (urls.size > 0) {
-    const byUrl = machines.find((m) => {
-      const primary = primaryWssUrl(m).trim();
-      const pub = m.publicGuestUrl?.trim();
-      return (primary && urls.has(primary)) || (pub && urls.has(pub));
+  // One shared with the person can't set anything up, even here.
+  return mine.find(({ role }) => role !== "guest") ?? mine[0];
+}
+
+/** This computer's owner token belongs on a card with this computer's address.
+ * Another card that holds it gets that address, or loses the token when there
+ * already is a card for this computer. */
+function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
+  const isHere = (machine: RemoteMachine) =>
+    findLocalAdoptedMachine(local, [machine]) !== undefined;
+  const machines = remoteMachinesSnapshot();
+  let here = machines.some(isHere);
+  for (const machine of machines) {
+    if (machine.token !== up.token || isHere(machine)) continue;
+    if (here) {
+      // Without its role it no longer holds on to agents that run here.
+      updateRemoteMachine(machine.id, { token: "", role: undefined });
+      continue;
+    }
+    const routes = mergeRoutes(
+      machine.routes.filter((route) => isHere({ ...machine, routes: [route] })),
+      up.loopbackUrl || up.url,
+      up.pubkey,
+    );
+    // Not a downgrade: it lets go of the other address first.
+    updateRemoteMachine(machine.id, { url: "", routes: [] });
+    updateRemoteMachine(machine.id, {
+      url: primaryWssUrl({ url: "", routes }),
+      routes,
+      reported: undefined,
+      checkedId: undefined,
     });
-    if (byUrl) return byUrl;
+    here = true;
   }
-  if (info.url) {
-    return findDiscoveredMachineMatch({
-      ...(info.machineId ? { machineId: info.machineId } : {}),
-      url: info.url,
-      ...(info.publicGuestUrl !== undefined
-        ? { publicGuestUrl: info.publicGuestUrl }
-        : {}),
-    });
-  }
-  return undefined;
 }
 
 export async function adoptLocalBuzzHost(
@@ -278,11 +350,13 @@ export async function adoptLocalBuzzHost(
   const refreshFn = deps.refreshMachine ?? refreshRemoteMachine;
   const activeRelays = deps.activeRelays ?? activeDiscoveryRelayUrls;
 
-  const existing = findLocalAdoptedMachine({
-    machineId: up.machineId,
+  const local = {
     url: up.url,
     loopbackUrl: up.loopbackUrl,
-  });
+    irohNodeId: up.pubkey,
+  };
+  if (up.token) takeBackToken(up, local);
+  const existing = findLocalAdoptedMachine(local);
 
   if (!up.token) {
     if (existing) {
@@ -326,10 +400,10 @@ export async function adoptLocalBuzzHost(
 
   const matched =
     findLocalAdoptedMachine({
-      machineId: probe.machineId ?? up.machineId,
       url: up.url,
       loopbackUrl: up.loopbackUrl,
       publicGuestUrl: probe.publicGuestUrl,
+      irohNodeId: up.pubkey,
     }) ?? existing;
 
   // On this computer, prefer loopback ws://127.0.0.1:<port> for local traffic
@@ -365,6 +439,11 @@ export async function adoptLocalBuzzHost(
     source: "manual" as const,
     ...((probe.machineId ?? up.machineId)
       ? { machineId: probe.machineId ?? up.machineId }
+      : {}),
+    // This computer's own program names its id, so a found card with it is this
+    // computer too.
+    ...(up.machineId
+      ? { checkedId: { machineId: up.machineId, same: true } }
       : {}),
     ...(probe.platform ? { platform: probe.platform } : {}),
     ...(probe.host ? { host: probe.host } : {}),
@@ -511,6 +590,8 @@ export function createLocalBuzzHostController(
   let attestation: AttestationContext | null = null;
   let attestedRelays = new Set<string>();
   let attesting = false;
+  /** This computer's Iroh key, which a status leaves out while Iroh starts. */
+  let irohNodeId: string | undefined;
   const listeners = new Set<() => void>();
 
   let state: LocalBuzzHostSnapshot = Object.freeze({
@@ -557,12 +638,14 @@ export function createLocalBuzzHostController(
     return Boolean(status?.discovery?.attested);
   };
 
-  const applyStatus = (status: LocalHostStatus) => {
+  const applyStatus = (read: LocalHostStatus) => {
+    irohNodeId = read.irohNodeId ?? irohNodeId;
+    const status = irohNodeId ? { ...read, irohNodeId } : read;
     const adopted = findLocalAdoptedMachine({
-      machineId: status.machineId,
       url: status.url,
       loopbackUrl: status.loopbackUrl,
       publicGuestUrl: status.publicGuestUrl,
+      irohNodeId: status.irohNodeId,
     });
     if (
       attestation &&
@@ -644,6 +727,7 @@ export function createLocalBuzzHostController(
           },
         });
         if (disposed) return;
+        irohNodeId = up.pubkey ?? irohNodeId;
         emit({ phase: "adopting", download: null });
         const adopted = await adoptLocalBuzzHost(
           up,
@@ -776,10 +860,10 @@ export function createLocalBuzzHostController(
       const status = await callSetTailscaleServe(enabled);
       if (disposed) return;
       const adopted = findLocalAdoptedMachine({
-        machineId: status.machineId,
         url: status.url,
         loopbackUrl: status.loopbackUrl,
         publicGuestUrl: status.publicGuestUrl,
+        irohNodeId: status.irohNodeId,
       });
       if (adopted) {
         updateRemoteMachine(adopted.id, {

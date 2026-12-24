@@ -10,6 +10,7 @@ import type {
   AgentProviderSnapshot,
 } from "../features/agents/service";
 import {
+  dropForeignIrohRoutes,
   refreshAllRemoteMachines,
   remoteMachinesSnapshot,
   remoteMachineStatusesSnapshot,
@@ -117,6 +118,7 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
         communityReader: ctx.reflect.get("communityReader"),
       };
       ctx.effect(() => startRemoteMachineDiscovery(sources));
+      void dropForeignIrohRoutes();
       // The communities a device pairing link can invite to (Add device).
       const { communityReader } = sources;
       if (communityReader)

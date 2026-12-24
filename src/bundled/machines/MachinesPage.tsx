@@ -621,10 +621,10 @@ export function MachinesPage({
     snapshot.status.installKind !== "none"
       ? findLocalAdoptedMachine(
           {
-            machineId: snapshot.status.machineId,
             url: snapshot.status.url,
             loopbackUrl: snapshot.status.loopbackUrl,
             publicGuestUrl: snapshot.status.publicGuestUrl,
+            irohNodeId: snapshot.status.irohNodeId,
           },
           machines,
         )
