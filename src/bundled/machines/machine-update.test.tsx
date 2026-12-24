@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MachineClient } from "./machine-services";
 import {
+  canOfferUpdate,
   loadMachineUpdate,
   machineUpdateSnapshot,
   parseUpdateInfo,
@@ -122,6 +123,29 @@ it("does not mistake an earlier run's outcome for this one", async () => {
   await loadMachineUpdate(client, "m1");
   await startMachineUpdate(client, "m1", instant);
   expect(machineUpdateSnapshot("m1")?.phase).toBe("done");
+});
+
+it("goes on saying it updates while the files are swapped", async () => {
+  const { client } = fakeClient([
+    available,
+    // Between two versions it doesn't look like a release install.
+    { ...available, managed: false, inProgress: true, state: "installing" },
+    {
+      ...available,
+      installed: "0.2.0",
+      available: false,
+      state: "done",
+      lastFinishedAt: "2026-12-06T05:00:00.000Z",
+    },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  const offered: boolean[] = [];
+  await startMachineUpdate(client, "m1", {
+    sleep: async () => {
+      offered.push(canOfferUpdate(machineUpdateSnapshot("m1")));
+    },
+  });
+  expect(offered).toEqual([true, true]);
 });
 
 it("reports a rolled-back update with its reason", async () => {
