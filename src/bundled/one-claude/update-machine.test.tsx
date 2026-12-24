@@ -91,3 +91,15 @@ it("says when it couldn't look, though it knows an older answer", async () => {
   ).toBeVisible();
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });
+
+it("says what to do where Buzz can't even ask", async () => {
+  const machine = addMachine("Attic", { claude: 0 });
+  const client = {
+    call: () => Promise.reject(new Error("Unknown method")),
+  } as unknown as MachineClient;
+  stops.push(provideMachineService("client", client));
+  render(<UpdateMachineRows machine={machine} start />);
+  expect(
+    await screen.findByText(/^Update Buzz's background program/),
+  ).toBeVisible();
+});
