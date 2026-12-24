@@ -1,6 +1,7 @@
 import { freezeArray } from "../../shared/freeze-array";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
+  answeredByAnother,
   irohTunnelDisconnect,
   irohTunnelPath,
   type MachinePathKind,
@@ -2044,7 +2045,7 @@ function recordProbe(
   // Answering at its own address, it says which private link is its own.
   const saved = machines.find((m) => m.id === id)?.routes ?? [];
   const routes =
-    activeRoute === "wss" && claimed?.irohNodeId
+    activeRoute === "wss" && machineId && claimed?.irohNodeId
       ? ownIrohRoutes(saved, claimed.irohNodeId)
       : saved;
   const updated = updateRemoteMachine(id, {
@@ -2137,12 +2138,17 @@ function ownIrohRoutes(
  */
 export async function dropForeignIrohRoutes(): Promise<void> {
   await Promise.all(
-    readMachinesFromStorage().map(async ({ id, token, routes, unverified }) => {
+    readMachinesFromStorage().map(async (machine) => {
+      const { id, token, routes, unverified } = machine;
       const url = routes.find((route) => route.type === "wss")?.url;
       if (!token || !url || unverified) return;
       if (!routes.some((route) => route.type === "iroh")) return;
       const own = await probeRemoteMachine({ url, token }).then(
-        (probe) => probe.irohNodeId,
+        async (probe) =>
+          probe.machineId &&
+          !(await answeredByAnother(machine, probe.machineId))
+            ? probe.irohNodeId
+            : undefined,
         () => undefined,
       );
       const saved = readMachinesFromStorage().find((m) => m.id === id);
