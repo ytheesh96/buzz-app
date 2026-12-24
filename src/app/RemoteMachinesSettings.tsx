@@ -306,14 +306,15 @@ export function MachineEditorForm({
         ? discoveredMatch
         : undefined;
     // The card keeps the private link that the machine at this address calls
-    // its own. If the machine doesn't say, the token goes only where the
-    // card's token went before.
+    // its own. If the machine doesn't say, a replaced token doesn't go there;
+    // if it couldn't be asked, the link stays.
     const card = machine ?? existingDiscovered;
     const linkKnown =
       !cleanUrl ||
       (card !== undefined &&
         card.token !== "" &&
-        (card.token === cleanToken || primaryWssUrl(card) === cleanUrl));
+        (card.token === cleanToken ||
+          (!probe && primaryWssUrl(card) === cleanUrl)));
     const links = (card?.routes ?? []).filter(
       (route) =>
         route.type === "iroh" &&

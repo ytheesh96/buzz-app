@@ -745,31 +745,38 @@ it("does not auto-attest guest machines or passive refreshes", async () => {
   ).toBe(false);
 });
 
-it("keeps only the machine's own private link when its token is replaced", async () => {
-  const url = "wss://mac-mini.example.org/_buzz-host";
-  const node = "ab".repeat(32);
-  StubWebSocket.helloExtra = { irohNodeId: "cd".repeat(32) };
-  const machine = addRemoteMachine({
-    name: "Mac Mini",
-    token: "bha_old",
-    routes: [
-      {
-        type: "iroh",
-        nodeId: node,
-        endpointAddr: btoa(JSON.stringify({ id: node })),
-      },
-      { type: "wss", url },
-    ],
-  });
-  const user = userEvent.setup();
-  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
-  const field = screen.getByLabelText(/Pairing link/);
-  await user.clear(field);
-  await user.click(field);
-  await user.paste(`${url}#token=bha_new`);
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(remoteMachinesSnapshot()[0]?.token).toBe("bha_new"),
-  );
-  expect(remoteMachinesSnapshot()[0]?.routes).toEqual([{ type: "wss", url }]);
-});
+it.each([
+  ["its own", "ab", 2],
+  ["another", "cd", 1],
+  ["none", undefined, 1],
+])(
+  "keeps only the machine's own private link when its token is replaced, it names %s",
+  async (_what, named, kept) => {
+    const url = "wss://mac-mini.example.org/_buzz-host";
+    const node = "ab".repeat(32);
+    StubWebSocket.helloExtra = named ? { irohNodeId: named.repeat(32) } : {};
+    const machine = addRemoteMachine({
+      name: "Mac Mini",
+      token: "bha_old",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: node,
+          endpointAddr: btoa(JSON.stringify({ id: node })),
+        },
+        { type: "wss", url },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
+    const field = screen.getByLabelText(/Pairing link/);
+    await user.clear(field);
+    await user.click(field);
+    await user.paste(`${url}#token=bha_new`);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(remoteMachinesSnapshot()[0]?.token).toBe("bha_new"),
+    );
+    expect(remoteMachinesSnapshot()[0]?.routes).toHaveLength(kept);
+  },
+);
