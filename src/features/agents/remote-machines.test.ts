@@ -367,7 +367,13 @@ describe("remote-machines", () => {
     expect(machineForAgent("aabb")?.id).toBe(box.id);
     expect(remoteMachineNameForAgent("aabb")).toBe("Linux Box");
 
+    // A list made before the agent was put there can arrive after.
+    mergeAgentMachines(box.id, ["ccdd"]);
+    expect(machineForAgent("aabb")?.id).toBe(box.id);
+    const later = Date.now() + 3 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
     mergeAgentMachines(box.id, ["ccdd", "eeff"]);
+    clock.mockRestore();
     expect(agentHostMapSnapshot()).toEqual({ ccdd: box.id, eeff: box.id });
 
     removeRemoteMachine(box.id);
