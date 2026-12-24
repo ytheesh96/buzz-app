@@ -1023,6 +1023,9 @@ html[data-keyboard-navigation]
         justify-content: safe end;
         gap: var(--space-3);
         pointer-events: auto;
+        /* One layer for the row: above the blur each button gets its own, which
+           WebKit sizes a pixel short of a button of fractional width. */
+        will-change: transform;
         /* Keep ring space, the opaque bottom band and overflow input in this row. */
         overflow-x: auto;
         margin-top: calc(-1 * var(--space-1));
