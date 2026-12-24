@@ -122,7 +122,7 @@ async function isThisComputer(
   const local = await Promise.race([
     localStatus,
     new Promise<undefined>((resolve) => {
-      timer = setTimeout(resolve, LOCAL_STATUS_TIMEOUT_MS);
+      timer = setTimeout(() => resolve(undefined), LOCAL_STATUS_TIMEOUT_MS);
     }),
   ]);
   clearTimeout(timer);
