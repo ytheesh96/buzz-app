@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::exit;
+use std::process::{exit, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -34,7 +34,7 @@ use webkit2gtk::{
 
 use super::calls;
 use super::screen::{self, Order};
-use super::{BUNDLE, CRASHED, MEMORY, READY};
+use super::{BUNDLE, BWRAP, CRASHED, MEMORY, NOT_INSIDE, READY};
 
 const SHELL_URL: &str = "mini-app://box/";
 const APP_URL: &str = "mini-app://box/app";
@@ -139,7 +139,8 @@ pub(super) fn say_bytes(word: &str, bytes: &[u8]) {
 
 /// `frames` is the memory to draw in, the one file of Buzz's in here.
 pub fn run(frames: i32) -> ! {
-    if let Err(why) = only(frames).and_then(|()| calls::refuse()) {
+    let ready = only(frames).and_then(|()| calls::refuse());
+    if let Err(why) = ready.and_then(|()| sandbox_inside(BWRAP)) {
         leave(&why)
     }
     let mut look = String::new();
@@ -178,6 +179,29 @@ fn only(frames: i32) -> Result<(), String> {
     } else {
         Err("The box holds files of Buzz's".into())
     }
+}
+
+/// WebKit aborts when it can't put its own sandbox in this one, which the
+/// desktop reports as a crash of Buzz. Some systems allow only one, so this
+/// tries first, with what WebKit asks for. `sealed` still looks at the real one.
+fn sandbox_inside(bwrap: &str) -> Result<(), String> {
+    trial(bwrap)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+        .then_some(())
+        .ok_or_else(|| NOT_INSIDE.into())
+}
+
+fn trial(bwrap: &str) -> Command {
+    let mut trial = Command::new(bwrap);
+    trial
+        .args(["--unshare-all", "--ro-bind", "/", "/"])
+        .args(["--proc", "/proc", "--dev", "/dev"])
+        .args(["--", bwrap, "--version"]);
+    trial
 }
 
 /// Loads the shell, whose frame then asks for the app. That starts a renderer
@@ -668,5 +692,26 @@ fn style(colors: &gtk::CssProvider, dark: bool) {
     let _ = colors.load_from_data(css.as_bytes());
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(dark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stand-ins for a `bwrap` that isn't there, is refused, and works.
+    #[test]
+    fn says_so_where_a_sandbox_inside_the_box_is_refused() {
+        let refused = Err(NOT_INSIDE.to_string());
+        assert_eq!(sandbox_inside("/nowhere/bwrap"), refused);
+        assert_eq!(sandbox_inside("/usr/bin/false"), refused);
+        assert_eq!(sandbox_inside("/usr/bin/true"), Ok(()));
+        // With less than this it could pass where WebKit's own is refused.
+        let trial = trial("bwrap");
+        let asks: Vec<_> = trial.get_args().filter_map(|arg| arg.to_str()).collect();
+        assert_eq!(
+            asks.join(" "),
+            "--unshare-all --ro-bind / / --proc /proc --dev /dev -- bwrap --version"
+        );
     }
 }
