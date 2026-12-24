@@ -52,6 +52,7 @@ import type { RegisteredAgentType } from "../features/agents/service";
 import { CloudIcon } from "../shared/design-system/icons";
 import { createLocalBuzzHostController } from "../features/agents/local-buzz-host";
 import { createRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
+import { machineConnection } from "../features/agents/machine-connection";
 import { parseMachinePairingLink } from "../features/agents/machine-pairing";
 import {
   addRemoteMachine,
@@ -59,6 +60,7 @@ import {
   remoteMachineStatusesSnapshot,
   remoteMachinesSnapshot,
   resetRemoteMachinesCache,
+  subscribeRemoteMachines,
   SELF_HOSTED_TYPE_KEY,
 } from "../features/agents/remote-machines";
 
@@ -780,3 +782,57 @@ it.each([
     expect(remoteMachinesSnapshot()[0]?.routes).toHaveLength(kept);
   },
 );
+
+it("goes online again after a reinstalled machine on a tunnel is saved", async () => {
+  const url = "ws://127.0.0.1:9000";
+  StubWebSocket.helloExtra = { machineId: "new" };
+  const machine = addRemoteMachine({
+    name: "Studio",
+    token: "bha_studio",
+    machineId: "old",
+    routes: [
+      {
+        type: "iroh",
+        nodeId: "ab".repeat(32),
+        endpointAddr: btoa(JSON.stringify({ id: "ab".repeat(32) })),
+      },
+      { type: "wss", url },
+    ],
+  });
+  await refreshRemoteMachine(machine.id);
+  expect(remoteMachineStatusesSnapshot()[machine.id]?.state).toBe("offline");
+  const user = userEvent.setup();
+  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(remoteMachineStatusesSnapshot()[machine.id]?.state).toBe("online"),
+  );
+});
+
+it("moves readers to the new connection when a machine that is off is saved anyway", async () => {
+  StubWebSocket.mode = "fail";
+  const machine = addRemoteMachine({
+    name: "Box",
+    url: "wss://box.example.org",
+    token: "bha_box",
+  });
+  const connection = () => {
+    const [saved] = remoteMachinesSnapshot();
+    return saved && machineConnection(saved);
+  };
+  const before = connection();
+  let followed = before;
+  const stop = subscribeRemoteMachines(() => {
+    followed = connection();
+  });
+  const user = userEvent.setup();
+  render(<MachineEditorDialog machine={machine} onClose={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(await screen.findByRole("button", { name: "Save anyway" }));
+  await waitFor(() =>
+    expect(remoteMachineStatusesSnapshot()[machine.id]?.state).toBe("offline"),
+  );
+  stop();
+  expect(connection()).not.toBe(before);
+  expect(followed).toBe(connection());
+});

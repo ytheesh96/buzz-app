@@ -11,6 +11,7 @@ import {
 import { flushSync } from "react-dom";
 import { resolveMachineWebSocketCandidates } from "../features/agents/iroh-tunnel";
 import { localBuzzHost } from "../features/agents/local-buzz-host";
+import { closeMachineConnections } from "../features/agents/machine-connection";
 import type { MachinePairing } from "../features/agents/machine-pairing";
 import {
   ProviderDialogActions,
@@ -329,6 +330,9 @@ export function MachineEditorForm({
         : links,
       reported: undefined,
     };
+    // An open connection still expects the machine the card had before. Closed
+    // before saving, so that its readers move to the new one.
+    if (card) closeMachineConnections(card.id);
     const saved = machine
       ? updateRemoteMachine(machine.id, moved)
       : existingDiscovered
