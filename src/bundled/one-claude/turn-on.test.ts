@@ -566,3 +566,55 @@ it("names the agents that start with Claude before it starts them", async () => 
   await vi.waitFor(() => expect(flow.snapshot().step).toBe("sign-in"));
   expect(pc.state.plugin.enabled()).toBe(true);
 });
+
+it("starts the agents that stopped with the background program, also after its update", async () => {
+  const harbor = { pubkey: "a".repeat(64), name: "Harbor" };
+  let running = false;
+  const pc = computer({
+    program: false,
+    claude: 0,
+    agents: [
+      { ...harbor, runtime: "claude", state: "inactive" },
+      {
+        pubkey: "b".repeat(64),
+        name: "Other AI",
+        runtime: "hermes",
+        state: "inactive",
+      },
+    ],
+    // It has a Claude agent, so Claude counts as on: `claude.set` starts none.
+    answer: (method) => {
+      if (method === "restart") running = true;
+      return fresh({
+        on: true,
+        claude: { installed: true },
+        signIn: signedIn(),
+        agents: [{ ...harbor, running }],
+      });
+    },
+  });
+  const stop = pc.state.subscribe(() => {});
+  await pc.host.refresh();
+  const flow = createTurnOn(undefined, { state: pc.state, wait });
+  flow.open();
+  expect(flow.snapshot()).toMatchObject({ step: "ask", starts: ["Harbor"] });
+  await flow.turnOn();
+  expect(flow.snapshot().step).toBe("old");
+  updateRemoteMachine(pc.state.hereMachine()?.id ?? "", {
+    capabilities: { claude: 1 },
+  });
+  await vi.waitFor(() => expect(pc.state.snapshot().here.state).toBe("on"));
+
+  // Agreed to already: goes on by itself.
+  flow.open();
+  await vi.waitFor(() =>
+    expect(flow.snapshot()).toMatchObject({
+      step: "done",
+      status: { agents: [{ name: "Harbor", running: true }] },
+    }),
+  );
+  expect(pc.made.filter(([method]) => method === "restart")).toEqual([
+    ["restart", { pubkey: harbor.pubkey }, "This computer"],
+  ]);
+  stop();
+});

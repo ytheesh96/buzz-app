@@ -201,7 +201,10 @@ export function TurnOnDialog({
             <PreferenceRow
               icon={<RobotIcon size={20} aria-hidden="true" />}
               title={`Also starts: ${names(now.starts)}`}
-              subtitle="One you stopped yourself stays off."
+              subtitle={
+                // Not known of a background program that is stopped itself.
+                now.status && "One you stopped yourself stays off."
+              }
             />
           ) : null}
         </SettingsGroup>,

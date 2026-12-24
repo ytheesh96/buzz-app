@@ -254,6 +254,33 @@ it("names an agent that didn't start, and tries it again", async () => {
   expect(pc.methods()).toContain("claude.set");
 });
 
+it("names an agent that is stopped while Claude is on, and starts it", async () => {
+  const harbor = agent("a", "Harbor", false);
+  let tries = 0;
+  const pc = computer({
+    answer: (method) => {
+      if (method === "restart" && ++tries === 1) throw new Error("No memory");
+      return fresh({
+        on: true,
+        signIn: signedIn(),
+        agents: [{ ...harbor, running: tries > 1 }],
+      });
+    },
+  });
+  render(
+    <ClaudePage state={pc.state} agents={undefined} session={undefined} />,
+  );
+  const start = await screen.findByRole("button", { name: "Start: Harbor" });
+  expect(screen.getByText("Harbor isn't running")).toBeVisible();
+  await userEvent.click(start);
+  await waitFor(() => expect(start).toBeEnabled());
+  expect(screen.getByText("Harbor isn't running")).toBeVisible();
+  await userEvent.click(start);
+  await waitFor(() =>
+    expect(screen.queryByText("Harbor isn't running")).toBeNull(),
+  );
+});
+
 it("says what Claude really uses after a subscription sign-in", async () => {
   let done = false;
   const pc = computer({

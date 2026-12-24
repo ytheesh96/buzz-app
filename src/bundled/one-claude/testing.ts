@@ -1,10 +1,17 @@
 // A computer with a scripted buzz-host, for Claude's tests.
-import { createLocalBuzzHostController } from "../../features/agents/local-buzz-host";
+import {
+  createLocalBuzzHostController,
+  type LocalHostStatus,
+} from "../../features/agents/local-buzz-host";
 import {
   addRemoteMachine,
   type RemoteMachine,
 } from "../../features/agents/remote-machines";
-import { type ClaudeCalls, createClaudeState } from "./claude-state";
+import {
+  type ClaudeCalls,
+  type ClaudeStateDeps,
+  createClaudeState,
+} from "./claude-state";
 import type { ClaudePluginSwitch } from "./plugin-switch";
 
 export const KEY = "sk-ant-test-0123456789";
@@ -88,6 +95,8 @@ export function computer({
   plugin = false,
   claude = 1,
   supported = true,
+  agents = [],
+  watch = () => () => {},
   answer,
 }: {
   program?: boolean;
@@ -95,6 +104,9 @@ export function computer({
   /** 0: a buzz-host from before `claude.*`. */
   claude?: number;
   supported?: boolean;
+  /** Its agents, as the background program lists them from outside. */
+  agents?: LocalHostStatus["agents"];
+  watch?: NonNullable<ClaudeStateDeps["watch"]>;
   answer(
     method: string,
     params: Raw,
@@ -117,7 +129,7 @@ export function computer({
     tailscaleAvailable: false,
     tailscaleServeActive: false,
     hasUpToken: running,
-    agents: [],
+    agents,
   });
   if (program) addMachine("This computer", { url: LOCAL, claude });
   const host = createLocalBuzzHostController({
@@ -159,7 +171,7 @@ export function computer({
     host,
     plugin: pluginSwitch(plugin),
     calls,
-    watch: () => () => {},
+    watch,
   });
   return {
     state,
