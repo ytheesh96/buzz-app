@@ -16,6 +16,7 @@ import {
   deriveMachineName,
   irohEndpointId,
   isInsecureDowngrade,
+  primaryWssUrl,
   probeRemoteMachine,
   type RemoteMachine,
   type RemoteMachineProbeResult,
@@ -293,6 +294,36 @@ export function findLocalAdoptedMachine(
   return mine.find(({ role }) => role !== "guest") ?? mine[0];
 }
 
+/** Only this computer gives out its owner token, so a saved machine that holds
+ * it and leads elsewhere was taken for this one, or moved. It gets this
+ * computer's own address back, or loses the token when another card is here. */
+function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
+  const isHere = (machine: RemoteMachine) =>
+    findLocalAdoptedMachine(local, [machine]) !== undefined;
+  const machines = remoteMachinesSnapshot();
+  let here = machines.some(isHere);
+  for (const machine of machines) {
+    if (machine.token !== up.token || isHere(machine)) continue;
+    if (here) {
+      updateRemoteMachine(machine.id, { token: "" });
+      continue;
+    }
+    const routes = mergeRoutes(
+      machine.routes.filter((route) => isHere({ ...machine, routes: [route] })),
+      up.loopbackUrl || up.url,
+      up.pubkey,
+    );
+    // Not a downgrade: it lets go of the other address first.
+    updateRemoteMachine(machine.id, { url: "", routes: [] });
+    updateRemoteMachine(machine.id, {
+      url: primaryWssUrl({ url: "", routes }),
+      routes,
+      reported: undefined,
+    });
+    here = true;
+  }
+}
+
 export async function adoptLocalBuzzHost(
   up: LocalHostUpResult,
   deps: Pick<
@@ -322,6 +353,7 @@ export async function adoptLocalBuzzHost(
     loopbackUrl: up.loopbackUrl,
     irohNodeId: up.pubkey,
   };
+  if (up.token) takeBackToken(up, local);
   const existing = findLocalAdoptedMachine(local);
 
   if (!up.token) {

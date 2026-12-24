@@ -21,6 +21,7 @@ import {
   acceptMachineStatusSigner,
   addRemoteMachine,
   agentHostMapSnapshot,
+  dropForeignIrohRoutes,
   mergeDiscoveredMachine,
   refreshAllRemoteMachines,
   refreshRemoteMachine,
@@ -246,6 +247,71 @@ describe("this computer's owner token", () => {
     status("other", other.hello.machinePubkey, [iroh(other.iroh)]);
     await refreshAllRemoteMachines();
     expect(other.tokens).not.toContain("bha_owner");
+  });
+
+  it("is taken back from a card an older version moved", async () => {
+    const id = addRemoteMachine({
+      name: "My computer",
+      token: "bha_owner",
+      machineId: "here",
+      routes: [iroh(other.iroh), wss(LOOPBACK)],
+    }).id;
+    await refreshAllRemoteMachines();
+    const { machine } = await adopt();
+    expect(machine).toMatchObject({ id, name: "My computer" });
+    status("here", other.hello.machinePubkey, [iroh(other.iroh)]);
+    await refreshAllRemoteMachines();
+    expect(remoteMachinesSnapshot()).toHaveLength(1);
+    expect(irohOf(id)).toEqual([here.iroh]);
+    expect(other.tokens).toEqual([]);
+  });
+
+  it("is taken back from another machine's card it was saved on", async () => {
+    const theirs = addRemoteMachine({
+      name: "Other",
+      token: "bha_owner",
+      machineId: "here",
+      routes: [wss(other.url), iroh(here.iroh)],
+    }).id;
+    await adopt();
+    expect(card(theirs)?.url).toBe(LOOPBACK);
+    // With a card of this computer's own, the other one only loses the token.
+    updateRemoteMachine(theirs, { url: "", routes: [] });
+    updateRemoteMachine(theirs, { url: other.url });
+    const own = addRemoteMachine({ url: LOOPBACK, token: "bha_owner" }).id;
+    expect((await adopt()).machine?.id).toBe(own);
+    expect(card(theirs)).toMatchObject({ name: "Other", token: "" });
+    await refreshAllRemoteMachines();
+    expect(other.tokens).toEqual([]);
+  });
+});
+
+describe("a card an older version moved to another machine", () => {
+  it("gets its own machine back", async () => {
+    const id = save(studio, "Studio", "bha_studio");
+    updateRemoteMachine(id, { routes: [iroh(other.iroh), wss(studio.url)] });
+    await dropForeignIrohRoutes();
+    expect(card(id)).toMatchObject({ name: "Studio", token: "bha_studio" });
+    expect(irohOf(id)).toEqual([]);
+    expect(other.tokens).toEqual([]);
+    // Its own next status brings the private link back.
+    status("studio", studio.hello.machinePubkey, [iroh(studio.iroh)]);
+    expect(irohOf(id)).toEqual([studio.iroh]);
+  });
+
+  it("changes nothing on a good card, or one it can't ask", async () => {
+    const good = save(studio, "Studio", "bha_studio");
+    const away = save(other, "Other", "bha_other");
+    other.down = true;
+    const before = remoteMachinesSnapshot();
+    await dropForeignIrohRoutes();
+    other.down = false;
+    // buzz-host from before it named its Iroh key.
+    delete other.hello.irohNodeId;
+    updateRemoteMachine(away, { routes: [iroh(key("5")), wss(other.url)] });
+    await dropForeignIrohRoutes();
+    expect(card(good)).toEqual(before[0]);
+    expect(irohOf(away)).toEqual([key("5")]);
   });
 });
 

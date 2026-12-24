@@ -2111,6 +2111,38 @@ export async function measureMachinePath(id: string): Promise<void> {
   });
 }
 
+/**
+ * Older versions could move a card's Iroh route to another machine. Asks each
+ * machine at its own `wss` address which Iroh key is its own, and drops a
+ * route to any other; its next status brings the right one. A machine that
+ * can't be reached there, or doesn't say, keeps its routes.
+ */
+export async function dropForeignIrohRoutes(): Promise<void> {
+  const foreign = (route: RemoteMachineRoute, own: string) => {
+    if (route.type !== "iroh") return false;
+    const id = irohEndpointId(route.endpointAddr)?.toLowerCase();
+    return id !== undefined && id !== own;
+  };
+  await Promise.all(
+    readMachinesFromStorage().map(async ({ id, token, routes, unverified }) => {
+      const url = routes.find((route) => route.type === "wss")?.url;
+      if (!token || !url || unverified) return;
+      if (!routes.some((route) => route.type === "iroh")) return;
+      const own = await probeRemoteMachine({ url, token }).then(
+        (probe) => probe.irohNodeId,
+        () => undefined,
+      );
+      const saved = readMachinesFromStorage().find((m) => m.id === id);
+      if (!own || saved?.token !== token || primaryWssUrl(saved) !== url)
+        return;
+      const kept = saved.routes.filter((route) => !foreign(route, own));
+      if (kept.length === saved.routes.length) return;
+      updateRemoteMachine(id, { routes: kept, reported: undefined });
+      await refreshRemoteMachine(id);
+    }),
+  );
+}
+
 export async function refreshAllRemoteMachines(options?: {
   signal?: AbortSignal;
   timeoutMs?: number;
