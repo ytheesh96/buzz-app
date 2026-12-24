@@ -40,10 +40,10 @@ export function agentRunsHere(
   return (
     findLocalAdoptedMachine(
       {
-        machineId: status.machineId,
         url: status.url,
         loopbackUrl: status.loopbackUrl,
         publicGuestUrl: status.publicGuestUrl,
+        irohNodeId: status.irohNodeId,
       },
       machines,
     )?.id === machine.id

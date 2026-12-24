@@ -109,6 +109,8 @@ export async function resolveMachineWebSocketCandidates(
     iroh?.type === "iroh" &&
     iroh.endpointAddr &&
     (machine.token || !wss) &&
+    // This computer is reached here, whatever Iroh address its card has.
+    !wss.startsWith("ws://127.0.0.1:") &&
     (await irohTunnelAvailable())
   ) {
     try {

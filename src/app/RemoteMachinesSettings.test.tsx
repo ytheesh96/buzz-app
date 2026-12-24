@@ -510,51 +510,58 @@ it("edits an iroh-only machine without a wss:// URL", async () => {
   });
 });
 
-it("promotes a matching discovered card in place instead of creating a duplicate when adding manually", async () => {
-  const hostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-  addRemoteMachine({
-    id: hostUuid,
-    name: "mac-mini",
-    source: "discovered",
-    platform: "darwin",
-    routes: [
-      {
-        type: "iroh",
-        nodeId: "node-mac-1234",
-        endpointAddr: "eyJpZCI6Im1hYyJ9",
-      },
+it.each([
+  ["with its private link", true],
+  ["without a link it doesn't call its own", false],
+])(
+  "promotes a matching discovered card in place instead of creating a duplicate when adding manually, %s",
+  async (_what, own) => {
+    const node = "ab".repeat(32);
+    const endpointAddr = btoa(JSON.stringify({ id: node }));
+    StubWebSocket.helloExtra = { irohNodeId: own ? node : "cd".repeat(32) };
+    const hostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    addRemoteMachine({
+      id: hostUuid,
+      name: "mac-mini",
+      source: "discovered",
+      platform: "darwin",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: node,
+          endpointAddr,
+        },
+        { type: "wss", url: "wss://mac-mini.example.org/_buzz-host" },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<MachineEditorDialog onClose={() => {}} />);
+
+    await user.click(screen.getByLabelText("Pairing link"));
+    await user.paste(
+      "wss://mac-mini.example.org/_buzz-host#token=bha_secret123",
+    );
+    await user.click(screen.getByRole("button", { name: "Add machine" }));
+
+    await waitFor(() =>
+      expect(remoteMachinesSnapshot()[0]?.name).toBe("Mac Mini"),
+    );
+    const machines = remoteMachinesSnapshot();
+    expect(machines).toHaveLength(1);
+    expect(machines[0]).toMatchObject({
+      id: hostUuid,
+      name: "Mac Mini",
+      source: "manual",
+      url: "wss://mac-mini.example.org/_buzz-host",
+      token: "bha_secret123",
+    });
+    expect(machines[0]?.routes).toEqual([
+      ...(own ? [{ type: "iroh", nodeId: node, endpointAddr }] : []),
       { type: "wss", url: "wss://mac-mini.example.org/_buzz-host" },
-    ],
-  });
-
-  const user = userEvent.setup();
-  render(<MachineEditorDialog onClose={() => {}} />);
-
-  await user.click(screen.getByLabelText("Pairing link"));
-  await user.paste("wss://mac-mini.example.org/_buzz-host#token=bha_secret123");
-  await user.click(screen.getByRole("button", { name: "Add machine" }));
-
-  await waitFor(() =>
-    expect(remoteMachinesSnapshot()[0]?.name).toBe("Mac Mini"),
-  );
-  const machines = remoteMachinesSnapshot();
-  expect(machines).toHaveLength(1);
-  expect(machines[0]).toMatchObject({
-    id: hostUuid,
-    name: "Mac Mini",
-    source: "manual",
-    url: "wss://mac-mini.example.org/_buzz-host",
-    token: "bha_secret123",
-  });
-  expect(machines[0]?.routes).toEqual([
-    {
-      type: "iroh",
-      nodeId: "node-mac-1234",
-      endpointAddr: "eyJpZCI6Im1hYyJ9",
-    },
-    { type: "wss", url: "wss://mac-mini.example.org/_buzz-host" },
-  ]);
-});
+    ]);
+  },
+);
 
 it("keeps a tokened discovered card separate when adding a tokenless admin URL for the same host", async () => {
   const hostUuid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";

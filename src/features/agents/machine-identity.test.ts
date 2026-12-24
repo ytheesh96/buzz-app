@@ -216,6 +216,39 @@ describe("a machine speaks only for itself", () => {
   });
 });
 
+describe("this computer's owner token", () => {
+  it.each(["its id", "its public address"])(
+    "isn't saved on a machine that only claims %s",
+    async (claim) => {
+      const theirs = save(other, "Other", "bha_other");
+      other.hello = {
+        ...other.hello,
+        ...(claim === "its id"
+          ? { machineId: "here" }
+          : { publicGuestUrl: LOOPBACK }),
+      };
+      await refreshRemoteMachine(theirs);
+      const { machine } = await adopt();
+      expect(machine?.id).not.toBe(theirs);
+      expect(card(theirs)?.token).toBe("bha_other");
+      await refreshAllRemoteMachines();
+      expect(new Set(other.tokens)).toEqual(new Set(["bha_other"]));
+      expect(here.tokens).toContain("bha_owner");
+    },
+  );
+
+  it("stays here when a card taken for this computer moves back", async () => {
+    // A discovered card without a token, whose status names this computer.
+    status("other", other.hello.machinePubkey, [iroh(other.iroh)]);
+    await refreshRemoteMachine("other");
+    status("other", other.hello.machinePubkey, [iroh(here.iroh)]);
+    await adopt();
+    status("other", other.hello.machinePubkey, [iroh(other.iroh)]);
+    await refreshAllRemoteMachines();
+    expect(other.tokens).not.toContain("bha_owner");
+  });
+});
+
 describe("normal life", () => {
   it("follows a machine to its new address, also a late one", async () => {
     const id = addRemoteMachine({
