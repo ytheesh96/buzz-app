@@ -449,6 +449,27 @@ describe("normal life", () => {
     expect(other.tokens).toEqual([]);
   });
 
+  it("keeps a tunnelled machine's card while the machine is off", async () => {
+    localStatus = { installKind: "none", loopbackUrl: LOOPBACK };
+    studio.url = "ws://127.0.0.1:9000";
+    const id = save(studio, "Studio", "bha_studio");
+    await refreshRemoteMachine(id);
+    // Its last status names no private link.
+    status("studio", studio.hello.machinePubkey, [wss("wss://studio.example")]);
+    expect(irohOf(id)).toEqual([]);
+    other.url = studio.url;
+    studio.url = "ws://closed";
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("offline");
+    expect(card(id)?.machineId).toBe("studio");
+    status("studio", studio.hello.machinePubkey, [iroh(studio.iroh)]);
+    await refreshRemoteMachine(id);
+    expect(remoteMachineStatusesSnapshot()[id]).toMatchObject({
+      state: "online",
+      activeRoute: "iroh",
+    });
+  });
+
   it("keeps a tunnelled machine's private link while this computer's status is late", async () => {
     studio.url = "ws://127.0.0.1:9000";
     const id = save(studio, "Studio", "bha_studio");

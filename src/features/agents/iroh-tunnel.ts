@@ -9,7 +9,7 @@ export type MachineWebSocketCandidate = Readonly<{
 }>;
 
 type TunnelMachine = Pick<RemoteMachine, "id" | "url" | "routes" | "token"> &
-  Partial<Pick<RemoteMachine, "machineId">>;
+  Partial<Pick<RemoteMachine, "machineId" | "reported">>;
 
 /** How long to wait for what this computer says about its own buzz-host. */
 const LOCAL_STATUS_TIMEOUT_MS = 5_000;
@@ -178,7 +178,9 @@ export function checksWhoAnswers(machine: TunnelMachine): boolean {
   return (
     Boolean(machine.machineId) &&
     isLoopback(url) &&
-    machine.routes.some((route) => route.type === "iroh") &&
+    // A machine that stops takes its private link back until it is on again.
+    (Boolean(machine.reported) ||
+      machine.routes.some((route) => route.type === "iroh")) &&
     !(local && isLocalHost(local, url, machine.machineId))
   );
 }

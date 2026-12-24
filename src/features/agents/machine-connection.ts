@@ -37,7 +37,7 @@ export const NO_ROUTE_MESSAGE =
 
 export type MachineTarget = Pick<
   RemoteMachine,
-  "id" | "url" | "routes" | "token" | "machineId"
+  "id" | "url" | "routes" | "token" | "machineId" | "reported"
 >;
 
 /** Who this connection is on the machine, from `auth` and then `hello`. */
