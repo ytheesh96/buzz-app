@@ -324,6 +324,42 @@ for (const feature of ["forced-colors", "prefers-reduced-transparency"]) {
   });
 }
 
+test("content never shows below a footer at a fractional position", async ({
+  browser,
+}) => {
+  const page = await browser.newPage({ deviceScaleFactor: 2 });
+  try {
+    await page.goto(`${fixture}?layout=flow&theme=light`);
+    const dialog = await settledDialog(page);
+    const end = await dialog.evaluate((popup) => {
+      popup.querySelector(".buzz-dialog-body").style.background =
+        "repeating-linear-gradient(90deg, black 0 8px, white 8px 16px)";
+      const box = popup.getBoundingClientRect();
+      return {
+        x: box.left + popup.clientLeft + 1,
+        y: box.top + popup.clientTop + popup.clientHeight - 2,
+        width: 200,
+        height: 2,
+      };
+    });
+    const footer = dialog.locator(".buzz-dialog-actions");
+    const shift = (px) =>
+      footer.evaluate((node, px) => {
+        node.style.translate = `0 -${px}px`;
+      }, px);
+    await shift(0);
+    const covered = await page.screenshot({ clip: end });
+    for (const px of [0.125, 0.25, 0.4]) {
+      await shift(px);
+      expect(await page.screenshot({ clip: end }), `${px}px up`).toEqual(
+        covered,
+      );
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test("a stable-height or expanded dialog keeps its actions whole at 200% in a short window", async ({
   page,
 }) => {

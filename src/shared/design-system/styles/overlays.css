@@ -1016,6 +1016,21 @@ html[data-keyboard-navigation]
         pointer-events: auto;
       }
 
+      /* At a fractional position WebKit draws the footer a device pixel high,
+         and the content shows below it. The outline reaches over that pixel
+         and, unlike a taller footer, adds no scroll range. */
+      &::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        z-index: -1;
+        height: 2px;
+        background: var(--surface-popover);
+        outline: 2px solid var(--surface-popover);
+        outline-offset: -1px;
+        pointer-events: none;
+      }
+
       > .buzz-dialog-action-row {
         display: flex;
         align-items: center;

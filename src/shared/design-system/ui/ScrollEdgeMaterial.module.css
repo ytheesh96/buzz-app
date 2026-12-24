@@ -2,6 +2,7 @@
   position: absolute;
   inset: 0;
   z-index: -1;
+  overflow: hidden;
   pointer-events: none;
   background: var(--scroll-edge-fill, transparent);
 }
@@ -10,11 +11,11 @@
 }
 .root > span {
   position: absolute;
-  inset: 0;
+  /* WebKit can draw a blur's last row past its mask, at full strength. That
+     row stays out of sight past the clear end. */
+  inset: 0 0 -2px;
   pointer-events: none;
   mask-image: linear-gradient(to bottom, black, transparent);
-  /* Repeated, a fractional height shows the opaque end again as a thin line. */
-  mask-repeat: no-repeat;
 }
 .root > span:nth-child(1) {
   backdrop-filter: blur(2px);
