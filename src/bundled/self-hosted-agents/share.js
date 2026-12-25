@@ -95,17 +95,20 @@ export function createShareAccess({ client }) {
       const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
       // A save writes the whole list, so it goes out only over the one shown.
       const now = await client.call("settings.get", { pubkey: agent.pubkey });
-      const before = shown.get(agent.pubkey);
-      if (before !== undefined && accessOf(now) !== before)
-        throw new Error(
-          "This was changed somewhere else. Close this window and open it again to see the change, then make yours.",
-        );
-      const previous = now?.respondTo ?? "";
       const params = shareParams(agent.pubkey, respondTo, next.people ?? [], {
         owner: agent.owner,
         agent: agent.pubkey,
-        previous,
+        previous: now?.respondTo ?? "",
       });
+      // Already what is being saved: a save that got halfway goes out again.
+      const before = shown.get(agent.pubkey);
+      if (
+        before !== undefined &&
+        ![before, accessOf(params)].includes(accessOf(now))
+      )
+        throw new Error(
+          "This was changed somewhere else. Close this window and open it again to see the change, then make yours.",
+        );
       await client.call("settings.set", params);
       shown.set(agent.pubkey, accessOf(params));
       for (const listener of listeners) listener(params);

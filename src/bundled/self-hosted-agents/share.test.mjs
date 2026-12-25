@@ -171,11 +171,13 @@ test("shareAccess reads and writes through buzz-host settings", async () => {
 async function openedShare(people) {
   const host = { respondTo: "allowlist", respondToAllowlist: people };
   const sent = [];
+  const answer = { lost: false };
   const client = {
     async call(method, params) {
       if (method === "settings.get") return structuredClone(host);
       sent.push(params);
       Object.assign(host, params);
+      if (answer.lost) throw new Error("connection closed");
       return {};
     },
   };
@@ -185,6 +187,7 @@ async function openedShare(people) {
   return {
     host,
     sent,
+    answer,
     save: (next) => shareAccess.write(agent, { access: "people", ...next }),
   };
 }
@@ -228,4 +231,14 @@ test("shareAccess: the same window saves again, but not over a later change", as
   );
   assert.equal(window.host.respondTo, "owner-only");
   assert.equal(window.sent.length, 2);
+});
+
+test("shareAccess: a save whose answer got lost can be sent again", async () => {
+  const window = await openedShare([ALEX, BEA]);
+  window.answer.lost = true;
+  await assert.rejects(window.save({ people: [ALEX] }), /connection closed/);
+  window.answer.lost = false;
+  await window.save({ people: [ALEX] });
+  assert.equal(window.sent.length, 2);
+  assert.deepEqual(window.host.respondToAllowlist, [ALEX]);
 });
