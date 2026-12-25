@@ -175,7 +175,7 @@ export function JoinableChannels({
     ) : complete ? (
       <Message
         title="No channels to join yet"
-        text="Create one with +, or ask someone to add you to theirs."
+        text="Create one, or ask someone to add you to theirs."
       />
     ) : (
       <LoadingRegion pending label="Looking for channels you can join…">
@@ -194,9 +194,7 @@ export function JoinableChannels({
         >
           Channels you can join
         </h2>
-        <p className="m-0 mt-1 text-body-sm text-subtle">
-          Search finds more, and + creates one.
-        </p>
+        <p className="m-0 mt-1 text-body-sm text-subtle">Search finds more.</p>
       </div>
       <div ref={rows}>
         <SettingsGroup>

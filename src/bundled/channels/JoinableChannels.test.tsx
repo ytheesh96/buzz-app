@@ -181,6 +181,8 @@ it("shows nothing about channels until the relay answers, then the list", async 
   ).toBeVisible();
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.getByText("News")).toBeVisible();
+  // A narrow window hides + with the sidebar, so the text never names it.
+  expect(f.view.container).not.toHaveTextContent("+");
   await f.land([open("general"), open("recipes")]);
   expect(f.names()).toEqual(["general", "recipes"]);
 });
@@ -208,6 +210,7 @@ it("says so when there is nothing to join", async () => {
     screen.getByRole("heading", { name: "No channels to join yet" }),
   ).toBeVisible();
   expect(screen.queryByRole("button")).toBeNull();
+  expect(f.view.container).not.toHaveTextContent("+");
 });
 
 it("offers to try again when the list can't be read", async () => {

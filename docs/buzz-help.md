@@ -239,7 +239,8 @@ if that desktop app is up and running.
 - **Your first channel.** If you aren’t in a channel yet, Messages lists
   **Channels you can join**. **Join** adds you and opens the channel. Channels
   you left are listed too. Archived and private ones aren’t: ask someone in a
-  private channel to add you.
+  private channel to add you. **Find channels** in the sidebar brings you back
+  to the list.
 - **Find an old identity on your Mac.** If Buzz has not found the old app, choose
   **Find my Buzz identity on this Mac**. Buzz checks only when you click and uses
   the identity it finds to sign you in. Your Mac may ask you to allow access.
