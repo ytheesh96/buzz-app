@@ -14,6 +14,7 @@ const OWNER = "a".repeat(64);
 const AGENT = "e".repeat(64);
 const ALEX = "1".repeat(64);
 const BEA = "2".repeat(64);
+const CLEO = "3".repeat(64);
 
 test("shareParams", () => {
   assert.deepEqual(shareParams(AGENT, "anyone", [ALEX]), {
@@ -164,4 +165,67 @@ test("shareAccess reads and writes through buzz-host settings", async () => {
   stop();
   await shareAccess.write(agent, { access: "people", people: [ALEX] });
   assert.equal(shared.length, 3);
+});
+
+/** Share access opened on an agent whose machine keeps what is saved. */
+async function openedShare(people) {
+  const host = { respondTo: "allowlist", respondToAllowlist: people };
+  const sent = [];
+  const client = {
+    async call(method, params) {
+      if (method === "settings.get") return structuredClone(host);
+      sent.push(params);
+      Object.assign(host, params);
+      return {};
+    },
+  };
+  const { shareAccess } = createShareAccess({ client });
+  const agent = { pubkey: AGENT, owner: OWNER };
+  await shareAccess.read(agent);
+  return {
+    host,
+    sent,
+    save: (next) => shareAccess.write(agent, { access: "people", ...next }),
+  };
+}
+
+test("shareAccess: a list changed elsewhere since it was shown is not replaced", async () => {
+  const window = await openedShare([ALEX, BEA]);
+  window.host.respondToAllowlist = [ALEX];
+  await assert.rejects(
+    window.save({ people: [ALEX, BEA, CLEO] }),
+    /changed somewhere else/,
+  );
+  // Trying again doesn't get past it.
+  await assert.rejects(
+    window.save({ access: "anyone" }),
+    /changed somewhere else/,
+  );
+  assert.deepEqual(window.sent, []);
+  assert.deepEqual(window.host.respondToAllowlist, [ALEX]);
+});
+
+test("shareAccess: a list that is still the one shown is saved", async () => {
+  const window = await openedShare([ALEX, BEA]);
+  // Not a change to who can talk to it.
+  window.host.respondToAllowlist = [BEA, ALEX];
+  window.host.runner = "docker";
+  await window.save({ people: [ALEX, CLEO] });
+  assert.equal(window.sent.length, 1);
+  assert.deepEqual(window.host.respondToAllowlist, [ALEX, CLEO]);
+});
+
+test("shareAccess: the same window saves again, but not over a later change", async () => {
+  const window = await openedShare([ALEX]);
+  await window.save({ people: [ALEX, BEA] });
+  await window.save({ people: [BEA] });
+  assert.deepEqual(window.host.respondToAllowlist, [BEA]);
+  window.host.respondToAllowlist = [];
+  window.host.respondTo = "owner-only";
+  await assert.rejects(
+    window.save({ people: [BEA, CLEO] }),
+    /changed somewhere else/,
+  );
+  assert.equal(window.host.respondTo, "owner-only");
+  assert.equal(window.sent.length, 2);
 });

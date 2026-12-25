@@ -823,6 +823,20 @@ test("Settings shows a change made elsewhere and keeps the edits made here", asy
   assert.equal(picked("If the usage limit is reached, use"), "hermes");
 });
 
+test("Settings shows what the machine has after a save", async () => {
+  const tab = await settingsTab({ settingsSection: "runtime" });
+  const picked = (label) =>
+    tab.r.container.querySelector(`select[aria-label="${label}"]`).value;
+  // Changed elsewhere, and this tab wasn't told.
+  tab.host.settings.quotaRecovery.backupRuntime = "hermes";
+  await tab.r.select("Parallel conversations", "2");
+  assert.equal(picked("If the usage limit is reached, use"), "");
+  await tab.save();
+  assert.equal(picked("Parallel conversations"), "2");
+  assert.equal(picked("If the usage limit is reached, use"), "hermes");
+  assert.match(tab.r.text(), /Saved\./);
+});
+
 test("an edit saved by half can be saved again", async () => {
   const tab = await settingsTab();
   await tab.r.click("Instructions: old");

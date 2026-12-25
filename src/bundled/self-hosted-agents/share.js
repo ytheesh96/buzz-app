@@ -70,9 +70,12 @@ export function accessFromSettings(s) {
  */
 export function createShareAccess({ client }) {
   const listeners = new Set();
-  // The access each agent's window was opened with.
-  const opened = new Map();
-  const accessOf = (s) => JSON.stringify(accessFromSettings(s));
+  // Who could talk to each agent when its window last read or saved that.
+  const shown = new Map();
+  const accessOf = (s) => {
+    const { access, people } = accessFromSettings(s);
+    return [access, ...people.sort()].join();
+  };
   const onShared = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
@@ -85,14 +88,14 @@ export function createShareAccess({ client }) {
         { pubkey: agent.pubkey },
         { signal },
       );
-      opened.set(agent.pubkey, accessOf(saved));
+      shown.set(agent.pubkey, accessOf(saved));
       return accessFromSettings(saved);
     },
     async write(agent, next) {
       const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
       // A save writes the whole list, so it goes out only over the one shown.
       const now = await client.call("settings.get", { pubkey: agent.pubkey });
-      const before = opened.get(agent.pubkey);
+      const before = shown.get(agent.pubkey);
       if (before !== undefined && accessOf(now) !== before)
         throw new Error(
           "This was changed somewhere else. Close this window and open it again to see the change, then make yours.",
@@ -104,7 +107,7 @@ export function createShareAccess({ client }) {
         previous,
       });
       await client.call("settings.set", params);
-      opened.delete(agent.pubkey);
+      shown.set(agent.pubkey, accessOf(params));
       for (const listener of listeners) listener(params);
     },
   };
