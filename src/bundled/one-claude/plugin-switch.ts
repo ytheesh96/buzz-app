@@ -51,8 +51,9 @@ export function pluginSwitch(plugins: Plugins, id: string): PluginSwitch {
     enabled,
     subscribe: plugins.subscribe,
     async set(next) {
-      if (enabled() === next) return true;
+      // First: a change still under way can be this plugin's own.
       await free();
+      if (enabled() === next) return true;
       await plugins.change(next ? "enable" : "disable", id);
       return enabled() === next;
     },

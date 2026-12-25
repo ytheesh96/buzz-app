@@ -151,6 +151,7 @@ export function TurnOnDialog({
   // was signed in already is simply on.
   const nothingToSay =
     now.alreadySignedIn &&
+    !(now.status && insteadOfSubscription(now.status)) &&
     !now.status?.agents.some(({ startFailed }) => startFailed);
   const finished = step === "done" && Boolean(onReady || nothingToSay);
   useEffect(() => {

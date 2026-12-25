@@ -386,6 +386,24 @@ it("is only on, with nothing left to press, where Claude was signed in", async (
   expect(pc.state.plugin.enabled()).toBe(true);
 });
 
+it("says so when Claude was signed in with a key that is billed instead of the subscription", async () => {
+  const pc = computer({
+    answer: () =>
+      fresh({
+        claude: { installed: true },
+        signIn: signedIn("api-key", { subscription: true }),
+      }),
+  });
+  const flow = createTurnOn(undefined, { state: pc.state });
+  const onClose = vi.fn();
+  void flow.open();
+  render(<TurnOnDialog state={pc.state} window={{ flow }} onClose={onClose} />);
+  expect(
+    await screen.findByText(/This key is used and billed/),
+  ).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 it("says how much it downloads, and what for only once it takes long", async () => {
   const pc = computer({
     answer: (method) =>
