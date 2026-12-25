@@ -194,6 +194,8 @@ it("leaves out archived channels, Solo chats and channels the viewer is in", asy
     open("gone", { archived: true }),
     open("chat", { channelType: "solo" }),
     open("old"),
+    // An open system or workflow channel: the directory leaves its type out.
+    { id: "id-app-data", name: "app-data" },
     open("ideas", { channelType: "forum" }),
   ]);
   expect(f.names()).toEqual(["general", "ideas"]);
@@ -308,6 +310,8 @@ it.each([
 it.each([
   ["deleted or made private", undefined],
   ["archived", open("general", { archived: true })],
+  ["turned into a Solo chat", open("general", { channelType: "solo" })],
+  ["turned into a system channel", open("general", { channelType: "system" })],
 ])("sends no join for a channel %s meanwhile", async (_name, now) => {
   const user = userEvent.setup();
   const f = setup();

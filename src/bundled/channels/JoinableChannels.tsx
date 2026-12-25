@@ -7,7 +7,10 @@ import {
 } from "react";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { ChannelLifecycleUnconfirmed } from "../../features/relay/channel-lifecycle";
-import type { ChannelList } from "../../features/relay/contracts";
+import type {
+  ChannelList,
+  ChannelSummary,
+} from "../../features/relay/contracts";
 import { useRecovery } from "../../features/relay/RecoveryNotice";
 import type { RelaySession } from "../../features/relay/session";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -30,6 +33,14 @@ const inNoChannel = (list: ChannelList) =>
     ({ channelType, huddle, archived }) =>
       channelType === "solo" || huddle || archived,
   );
+
+/** Only what a person reads and writes in. A type the directory can't name
+ * (NIP-CL system channels hold app data) never lists, so never offer it. */
+const joinable = ({
+  archived,
+  channelType,
+}: Pick<ChannelSummary, "archived" | "channelType">) =>
+  !archived && (channelType === "stream" || channelType === "forum");
 
 /** The empty Messages page. Someone in no channel gets the open channels they
  * can join, the ones they left included; the relay is asked only then. */
@@ -101,9 +112,8 @@ export function JoinableChannels({
   if (!offered) return "Select a channel to read it.";
   const joined = new Set(list.channels.map(({ id }) => id));
   const open = directory.filter(
-    ({ id, archived, channelType }) =>
-      id === joining ||
-      (!archived && channelType !== "solo" && !joined.has(id)),
+    (channel) =>
+      channel.id === joining || (joinable(channel) && !joined.has(channel.id)),
   );
   const join = async (id: string) => {
     setJoining(id);
@@ -117,7 +127,7 @@ export function JoinableChannels({
       // The directory's copy can be old: the channel may be gone by now.
       await channels.resolve?.([id]);
       const now = channels.get?.(id);
-      if (!now || now.archived) throw new ChannelGone();
+      if (!now || !joinable(now)) throw new ChannelGone();
       await channelLifecycle.run("join", id);
       if (mounted.current) onJoined(id);
     } catch (error) {
