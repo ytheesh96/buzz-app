@@ -181,6 +181,8 @@ export function TurnOnDialog({
     <Dialog
       open
       size="compact"
+      // It would go on unseen after a stray click; Cancel stops it.
+      dismissOnOutsideClick={step !== "working"}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

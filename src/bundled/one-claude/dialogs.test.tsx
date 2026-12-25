@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -402,6 +403,61 @@ it("says so when Claude was signed in with a key that is billed instead of the s
     await screen.findByText(/This key is used and billed/),
   ).toBeInTheDocument();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+/** A click beside the window, the `count`th in a row there. */
+function clickOutside(count: number) {
+  const backdrop = document.querySelector(".buzz-dialog-backdrop") as Element;
+  fireEvent.pointerDown(backdrop, { pointerType: "mouse" });
+  fireEvent.mouseDown(backdrop, { detail: count });
+  fireEvent.pointerUp(backdrop, { pointerType: "mouse" });
+  fireEvent.mouseUp(backdrop, { detail: count });
+  fireEvent.click(backdrop, { detail: count });
+}
+
+it("stays while Claude is got ready, however often is clicked beside it", async () => {
+  const pc = computer({
+    program: false,
+    answer: (method) =>
+      method === "claude.status"
+        ? fresh()
+        : { state: "downloading", percent: 12 },
+  });
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait: () => new Promise(() => {}),
+  });
+  const onClose = vi.fn();
+  void flow.open();
+  render(<TurnOnDialog state={pc.state} window={{ flow }} onClose={onClose} />);
+  await screen.findByText("Downloading 330 MB · 12%");
+  clickOutside(2);
+  clickOutside(1);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(flow.snapshot().step).toBe("working");
+
+  // Cancel still stops it, and Buzz has nothing left running.
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  await waitFor(() => expect(pc.host.snapshot().status?.running).toBe(false));
+  expect(pc.methods()).toContain("claude.install.cancel");
+  expect(pc.state.plugin.enabled()).toBe(false);
+});
+
+it("closes the sign-in on a click beside it, but not on a double click's second", async () => {
+  const pc = computer({
+    answer: () => fresh({ on: true, claude: { installed: true } }),
+  });
+  await pc.state.refresh();
+  const flow = createTurnOn(undefined, { state: pc.state });
+  const onClose = vi.fn();
+  void flow.open("sign-in");
+  render(<TurnOnDialog state={pc.state} window={{ flow }} onClose={onClose} />);
+  await screen.findByRole("dialog", { name: "Sign in to Claude" });
+  clickOutside(2);
+  expect(onClose).not.toHaveBeenCalled();
+  clickOutside(1);
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it("keeps the technical text of a failed download in the details", async () => {

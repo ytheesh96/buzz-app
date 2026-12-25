@@ -509,6 +509,10 @@ it.each([
     "Could not download buzz-host-linux-x64.tar.gz (HTTP 503).",
     "The download isn't available right now. Try again later.",
   ],
+  [
+    "Checksum mismatch for buzz-host-linux-arm64.tar.gz: expected 0a1b, got 2c3d.",
+    "The download was damaged, so nothing was installed. Try again. If it happens again, try later or on another network.",
+  ],
 ])("says plainly why its program didn't download: %j", async (text, said) => {
   let broken = true;
   const { state } = computer({
@@ -549,10 +553,10 @@ it("finds a full disk while unpacking, and shows what it doesn't know as it came
   expect(flow.snapshot().error).toMatch(/^There isn't enough free space/);
   expect(flow.snapshot().detail).toMatch(/No space left/);
   fail = () => {
-    throw new Error("Checksum mismatch for buzz-host.");
+    throw new Error("Unsafe path in buzz-host bundle: ../x");
   };
   await flow.turnOn();
-  expect(flow.snapshot().error).toBe("Checksum mismatch for buzz-host.");
+  expect(flow.snapshot().error).toBe("Unsafe path in buzz-host bundle: ../x");
   expect(flow.snapshot()).not.toHaveProperty("detail");
 });
 

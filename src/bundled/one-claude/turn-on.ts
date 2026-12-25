@@ -166,6 +166,10 @@ const PROGRAM_FAILURES: readonly [RegExp, string][] = [
     /could not download .*\(HTTP \d+\)/i,
     "The download isn't available right now. Try again later.",
   ],
+  [
+    /checksum mismatch/i,
+    "The download was damaged, so nothing was installed. Try again. If it happens again, try later or on another network.",
+  ],
 ];
 const programFailure = ({ error, logs }: LocalBuzzHostSnapshot) => {
   if (!error) return undefined;
