@@ -56,9 +56,9 @@ export function startPluginSwitches({
   /** What this window last saw. Another window can be ahead of it. */
   let seen: ReadonlyMap<string, boolean> | undefined;
   let viewer: string | undefined;
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  let running = false;
-  let again = false;
+  /** Machines being told now, and whether to tell them once more after that. */
+  const telling = new Map<string, { again: boolean }>();
+  const retries = new Map<string, ReturnType<typeof setTimeout>>();
   /** The last one signed, for all machines and until something changes. */
   let signed: { key: string; event: Promise<RelayEvent> } | undefined;
 
@@ -127,31 +127,48 @@ export function startPluginSwitches({
     await client.call("plugins.report", { event }, { machineId, signal });
   }
 
-  async function report() {
-    if (signal.aborted) return;
-    if (running) {
-      again = true;
+  /** Each machine on its own: one that is off or hangs doesn't hold up the others. */
+  async function keepTold(id: string) {
+    clearTimeout(retries.get(id));
+    retries.delete(id);
+    const busy = telling.get(id);
+    if (busy) {
+      busy.again = true;
       return;
     }
-    running = true;
-    clearTimeout(retry);
+    const turn = { again: true };
+    telling.set(id, turn);
+    let failed = false;
+    while (turn.again && !signal.aborted) {
+      turn.again = false;
+      failed = await tell(id).then(
+        () => false,
+        () => true,
+      );
+    }
+    telling.delete(id);
+    if (
+      failed &&
+      !signal.aborted &&
+      reachableMachines().some((machine) => machine.id === id)
+    )
+      retries.set(
+        id,
+        setTimeout(() => void keepTold(id), RETRY_MS),
+      );
+  }
+
+  function report() {
+    if (signal.aborted) return;
     look();
     // Not before the switches are known: what was saved may be old by now.
-    const told = seen
-      ? await Promise.allSettled(reachableMachines().map(({ id }) => tell(id)))
-      : [];
-    running = false;
-    if (signal.aborted) return;
-    if (again) {
-      again = false;
-      void report();
-    } else if (told.some(({ status }) => status === "rejected"))
-      retry = setTimeout(() => void report(), RETRY_MS);
+    if (!seen) return;
+    for (const { id } of reachableMachines()) void keepTold(id);
   }
 
   const stopSwitches = subscribe(() => {
     const first = !seen;
-    if (look() || (first && seen)) void report();
+    if (look() || (first && seen)) report();
   });
   const signedIn = () => {
     const { status, cached, viewer: now, session } = relay.snapshot();
@@ -161,20 +178,20 @@ export function startPluginSwitches({
         : undefined;
     if (next === viewer) return;
     viewer = next;
-    if (next) void report();
+    if (next) report();
   };
   const stopRelay = relay.subscribe(signedIn);
   // Also once for each machine that connects.
   const stopMachines = watchMachines({
     topics: [],
-    refresh: () => void report(),
+    refresh: report,
     fallbackMs: Number.POSITIVE_INFINITY,
   });
   look();
   signedIn();
   return () => {
     stopped.abort();
-    clearTimeout(retry);
+    for (const retry of retries.values()) clearTimeout(retry);
     stopSwitches();
     stopRelay();
     stopMachines();

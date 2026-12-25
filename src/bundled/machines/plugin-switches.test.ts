@@ -208,6 +208,24 @@ it("waits until the switches are known and the user is signed in", async () => {
   expect(one.told()).toEqual([["box", { "buzz.docs": { on: false, at: 0 } }]]);
 });
 
+it("doesn't let a machine that hangs or is off hold up the others, nor tell them again", async () => {
+  const one = app(true, { box: NEW, hung: NEW, off: NEW });
+  const answer = one.call.getMockImplementation();
+  one.call.mockImplementation(async (method, params, options) => {
+    if (options?.machineId === "hung") return new Promise(() => {});
+    if (options?.machineId === "off") throw new Error("offline");
+    return answer?.(method, params, options);
+  });
+  await one.connect();
+  const before = one.reports.length;
+  await one.flip(false);
+  expect(one.told().slice(before)).toEqual([
+    ["box", { "buzz.docs": { on: false, at: 1_000_000 } }],
+  ]);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(one.reports.length).toBe(before + 1);
+});
+
 it("tries again when a machine didn't take it", async () => {
   const one = app(true, { box: NEW });
   one.call.mockRejectedValueOnce(new Error("offline"));
