@@ -119,7 +119,8 @@ export function taskLine(task, now = Date.now()) {
     return [
       worker,
       task.status === "running" && roughTime(taskElapsed(task, now)),
-      clip(task.latestStep?.title, STEP_MAX_CHARS) || "Starting",
+      clip(task.latestStep?.title, STEP_MAX_CHARS) ||
+        (task.status === "running" ? "Working" : "Starting"),
     ]
       .filter(Boolean)
       .join(" · ");

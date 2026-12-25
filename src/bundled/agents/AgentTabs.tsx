@@ -163,6 +163,14 @@ export function AgentTabs(props: {
       ? "agent:management"
       : "agent:settings";
   const panelId = (value: string) => `${panelPrefix}-${value}`;
+  // In a narrow pane the tabs scroll: show all of the chosen one.
+  const selectedTab = selected && `${panelId(selected.value)}-tab`;
+  useEffect(() => {
+    if (selectedTab)
+      document
+        .getElementById(selectedTab)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [selectedTab]);
   // A new transcript request shows Activity, as choosing its tab would.
   const opening = props.initialTranscript?.opening;
   const [asked, setAsked] = useState(opening);

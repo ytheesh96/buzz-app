@@ -705,6 +705,168 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     assert.equal(key in saved, false, `Settings never sends ${key}`);
 });
 
+/** A settings tab over a pretend machine that keeps what is saved on it. */
+async function settingsTab(props = {}) {
+  const r = await renderer();
+  const h = r.React.createElement;
+  const pubkey = "d".repeat(64);
+  const host = {
+    settings: {
+      runtime: "claude",
+      concurrency: 4,
+      runner: "host",
+      quotaRecovery: { autoResume: true },
+      status: "active",
+    },
+    instructions: "old",
+    fail: "",
+  };
+  const watchers = [];
+  const client = {
+    panelRows: createPanelRows(),
+    async call(method, params = {}) {
+      if (host.fail === method)
+        throw new Error("Connection to buzz-host closed");
+      if (method === "settings.get") return structuredClone(host.settings);
+      if (method === "instructions.get")
+        return { instructions: host.instructions };
+      if (method === "settings.set") {
+        const { quotaRecovery, ...rest } = params;
+        Object.assign(host.settings, rest);
+        Object.assign(host.settings.quotaRecovery, quotaRecovery);
+        return { status: "active" };
+      }
+      if (method === "instructions.set") {
+        if (params.base !== host.instructions)
+          throw new Error("CHANGED: Its instructions were changed elsewhere.");
+        host.instructions = params.instructions;
+      }
+      return {};
+    },
+    watch: ({ topics, refresh }) => {
+      if (topics.includes("agents")) watchers.push(refresh);
+      return () => {};
+    },
+    pushes: () => true,
+    snapshot: () => snap,
+    subscribe: () => () => {},
+    sessionFor: () => null,
+    machineFor: () => undefined,
+  };
+  const snap = { status: "ready", session: { role: "admin" }, epoch: 0 };
+  const agentUi = {
+    version: 1,
+    ...fakeAgentUi(r.React),
+    AgentInstructions: ({ value, onChange }) =>
+      h(
+        "button",
+        { type: "button", onClick: () => onChange("mine") },
+        `Instructions: ${value}`,
+      ),
+    AgentSaveButton: () => null,
+  };
+  const { SettingsTab } = createType({
+    React: r.React,
+    client,
+    ctx: {
+      reflect: { get: (key) => (key === "agentUi" ? agentUi : undefined) },
+      agents: { register() {} },
+    },
+    uiKit: uiKitOf(r.React),
+    invalidateCatalog() {},
+    ActivityTab: () => null,
+    hostedModels: {},
+    hostedSessions: {},
+  });
+  await r.render(h(SettingsTab, { agent: { pubkey, name: "Po" }, ...props }));
+  return {
+    r,
+    host,
+    async changed() {
+      await r.act(async () => {
+        for (const refresh of watchers) refresh();
+      });
+      await r.flush();
+    },
+    async save() {
+      await r.act(async () =>
+        r.container
+          .querySelector("form")
+          .dispatchEvent(
+            new window.Event("submit", { bubbles: true, cancelable: true }),
+          ),
+      );
+      await r.flush();
+    },
+  };
+}
+
+test("Settings saves only what was changed here, over what was changed elsewhere", async () => {
+  const tab = await settingsTab({ settingsSection: "runtime" });
+  tab.host.settings.runner = "docker";
+  tab.host.settings.quotaRecovery.autoResume = false;
+  await tab.r.select("Parallel conversations", "2");
+  await tab.save();
+  assert.equal(tab.host.settings.concurrency, 2);
+  assert.equal(tab.host.settings.runner, "docker");
+  assert.equal(tab.host.settings.quotaRecovery.autoResume, false);
+});
+
+test("Settings shows a change made elsewhere and keeps the edits made here", async () => {
+  const tab = await settingsTab({ settingsSection: "runtime" });
+  const picked = (label) =>
+    tab.r.container.querySelector(`select[aria-label="${label}"]`).value;
+  await tab.r.select("Parallel conversations", "2");
+  tab.host.settings.quotaRecovery.backupRuntime = "hermes";
+  await tab.changed();
+  assert.equal(picked("Parallel conversations"), "2");
+  assert.equal(picked("If the usage limit is reached, use"), "hermes");
+});
+
+test("Settings shows what the machine has after a save", async () => {
+  const tab = await settingsTab({ settingsSection: "runtime" });
+  const picked = (label) =>
+    tab.r.container.querySelector(`select[aria-label="${label}"]`).value;
+  // Changed elsewhere, and this tab wasn't told.
+  tab.host.settings.quotaRecovery.backupRuntime = "hermes";
+  await tab.r.select("Parallel conversations", "2");
+  assert.equal(picked("If the usage limit is reached, use"), "");
+  await tab.save();
+  assert.equal(picked("Parallel conversations"), "2");
+  assert.equal(picked("If the usage limit is reached, use"), "hermes");
+  assert.match(tab.r.text(), /Saved\./);
+});
+
+test("an edit saved by half can be saved again", async () => {
+  const tab = await settingsTab();
+  await tab.r.click("Instructions: old");
+  await tab.r.select("Harness", "hermes");
+  tab.host.fail = "settings.set";
+  await tab.save();
+  assert.equal(tab.host.instructions, "mine");
+  assert.match(tab.r.text(), /didn’t answer/);
+  tab.host.fail = "";
+  await tab.save();
+  assert.equal(tab.host.settings.runtime, "hermes");
+  assert.match(tab.r.text(), /Saved\./);
+});
+
+test("instructions changed elsewhere aren't replaced, and can be loaded without losing other edits", async () => {
+  const tab = await settingsTab();
+  await tab.r.click("Instructions: old");
+  await tab.r.select("Harness", "hermes");
+  tab.host.instructions = "theirs";
+  await tab.changed();
+  await tab.save();
+  assert.equal(tab.host.instructions, "theirs");
+  assert.match(tab.r.text(), /changed somewhere else/);
+  await tab.r.click("Load the new version");
+  assert.match(tab.r.text(), /Instructions: theirs/);
+  await tab.save();
+  assert.equal(tab.host.instructions, "theirs");
+  assert.equal(tab.host.settings.runtime, "hermes");
+});
+
 test("rendered: Identity offers the harness's effort levels and saves the pick; a harness without levels shows no Effort row", async () => {
   const r = await renderer();
   const h = r.React.createElement;

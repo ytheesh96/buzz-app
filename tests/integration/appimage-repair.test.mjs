@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -113,6 +114,61 @@ for (const wayland of ["bundled", "excluded by linuxdeploy"]) {
     assert.doesNotMatch(result.stderr, /WARNING/);
   });
 }
+
+const APPLE =
+  "DRIVER=gpu\nOF_NAME=gpu\nOF_COMPATIBLE_0=apple,agx-t8103\nOF_COMPATIBLE_N=1\n";
+const APPLE_SCREEN =
+  "DRIVER=apple-drm\nOF_COMPATIBLE_0=apple,display-subsystem\nOF_COMPATIBLE_N=1\n";
+const PC = "DRIVER=i915\nPCI_CLASS=30000\nPCI_ID=8086:3E9B\n";
+for (const [name, cards, set, expected] of [
+  ["Apple graphics", { card0: APPLE_SCREEN, card1: APPLE }, undefined, "0"],
+  ["an Apple screen alone", { card0: APPLE_SCREEN }, undefined, "unset"],
+  ["other graphics", { card0: PC }, undefined, "unset"],
+  ["Apple graphics and a chosen value", { card0: APPLE }, "1", "1"],
+  ["Apple graphics and a chosen empty value", { card0: APPLE }, "", ""],
+  // A folder where the file should be passes for readable, even for root.
+  ["graphics that can't be read", { card0: null }, undefined, "unset"],
+  [
+    "graphics that can't be read before Apple's",
+    { card0: null, card1: APPLE },
+    undefined,
+    "0",
+  ],
+  ["no graphics listed", {}, undefined, "unset"],
+])
+  test(`the launch shim starts Buzz with the right Mesa threading on ${name}`, (t) => {
+    const f = fixture(t);
+    const app = join(f.extracted, "usr/bin/Buzz");
+    writeFileSync(
+      app,
+      '#!/bin/sh\nprintf "%s|%s" "$(printenv GALLIUM_THREAD || echo unset)" "$*"\n',
+    );
+    chmodSync(app, 0o755);
+    const result = f.run();
+    assert.equal(result.status, 0, result.stderr);
+    const drm = join(f.repacked, "drm");
+    for (const [card, uevent] of Object.entries(cards)) {
+      const file = join(drm, card, "device/uevent");
+      mkdirSync(uevent === null ? file : dirname(file), { recursive: true });
+      if (uevent !== null) writeFileSync(file, uevent);
+    }
+    const shim = join(f.repacked, "usr/bin/Buzz");
+    const text = readFileSync(shim, "utf8");
+    assert.ok(text.includes(" /sys/class/drm/*/"));
+    writeFileSync(
+      shim,
+      text.replace(" /sys/class/drm/*/", ` ${JSON.stringify(drm)}/*/`),
+    );
+    const { GALLIUM_THREAD: _, ...env } = process.env;
+    const started = spawnSync(shim, ["one", "two"], {
+      encoding: "utf8",
+      timeout: 10_000,
+      env: set === undefined ? env : { ...env, GALLIUM_THREAD: set },
+    });
+    assert.equal(started.status, 0, started.stderr);
+    assert.equal(started.stdout, `${expected}|one two`);
+    assert.equal(started.stderr, "");
+  });
 
 test("AppImage repair warns when WebKit no longer has the real-time method name", (t) => {
   const f = fixture(t);

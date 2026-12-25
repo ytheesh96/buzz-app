@@ -70,6 +70,12 @@ export function accessFromSettings(s) {
  */
 export function createShareAccess({ client }) {
   const listeners = new Set();
+  // Who could talk to each agent when its window last read or saved that.
+  const shown = new Map();
+  const accessOf = (s) => {
+    const { access, people } = accessFromSettings(s);
+    return [access, ...people.sort()].join();
+  };
   const onShared = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
@@ -77,26 +83,34 @@ export function createShareAccess({ client }) {
   const shareAccess = {
     saveNote: SAVE_NOTE,
     async read(agent, signal) {
-      return accessFromSettings(
-        await client.call("settings.get", { pubkey: agent.pubkey }, { signal }),
+      const saved = await client.call(
+        "settings.get",
+        { pubkey: agent.pubkey },
+        { signal },
       );
+      shown.set(agent.pubkey, accessOf(saved));
+      return accessFromSettings(saved);
     },
     async write(agent, next) {
       const respondTo = next.access === "anyone" ? "anyone" : "allowlist";
-      const previous =
-        respondTo === "allowlist" && !(next.people ?? []).length
-          ? ((
-              await client
-                .call("settings.get", { pubkey: agent.pubkey })
-                .catch(() => null)
-            )?.respondTo ?? "")
-          : "";
+      // A save writes the whole list, so it goes out only over the one shown.
+      const now = await client.call("settings.get", { pubkey: agent.pubkey });
       const params = shareParams(agent.pubkey, respondTo, next.people ?? [], {
         owner: agent.owner,
         agent: agent.pubkey,
-        previous,
+        previous: now?.respondTo ?? "",
       });
+      // Already what is being saved: a save that got halfway goes out again.
+      const before = shown.get(agent.pubkey);
+      if (
+        before !== undefined &&
+        ![before, accessOf(params)].includes(accessOf(now))
+      )
+        throw new Error(
+          "This was changed somewhere else. Close this window and open it again to see the change, then make yours.",
+        );
       await client.call("settings.set", params);
+      shown.set(agent.pubkey, accessOf(params));
       for (const listener of listeners) listener(params);
     },
   };

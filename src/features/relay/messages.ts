@@ -434,7 +434,13 @@ export function createMessages(
           )))
     )
       throw new Error("Reload the message attachments before forwarding it.");
-    const snapshot = snapshotMessage(row, authorName, profiles?.snapshot());
+    const snapshot = snapshotMessage(
+      row,
+      authorName,
+      profiles?.snapshot(),
+      [],
+      viewer,
+    );
     const sourceAttachments = snapshotAttachments(row);
     const sourceUrls = new Set(
       [...sourceAttachments, ...(snapshot.emoji ?? [])].map(({ url }) => {
@@ -736,7 +742,9 @@ export function createMessages(
         );
         event.content = [
           caption.content.trim(),
-          forwardQuote(snapshotMessage(row, authorName, profiles?.snapshot())),
+          forwardQuote(
+            snapshotMessage(row, authorName, profiles?.snapshot(), [], viewer),
+          ),
         ]
           .filter(Boolean)
           .join("\n\n");

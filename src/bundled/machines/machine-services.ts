@@ -44,6 +44,8 @@ export type MachineInviteResult = Readonly<{
   sent: boolean;
   inviteUrl?: string;
   dmError?: string;
+  /** Sends the same invite once more, after it failed to send. */
+  sendAgain?(): Promise<unknown>;
 }>;
 
 export type MachineSharing = Readonly<{

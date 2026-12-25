@@ -16,7 +16,9 @@ const LIST_TIMEOUT_MS = 30_000;
 
 /**
  * `load()` resolves `{ agents, errors }` for every saved machine (the client's
- * `list` with `allMachines`).
+ * `list` with `allMachines`). It may call `onPart({ agents, errors, pending })`
+ * with what has answered so far (`pending`: the ids of the machines still
+ * out), and `onLate()` when a machine it gave up on answers after all.
  */
 export function createAgentList({
   load,
@@ -38,15 +40,44 @@ export function createAgentList({
 
   const quiet = (promise) => void promise.catch(() => {});
 
+  const publish = (next) => {
+    result = next;
+    for (const listener of [...watchers.keys()]) listener(result);
+  };
+
+  /** Shows what has answered; a machine still out keeps what it had. */
+  function showPart({ agents, errors, pending }) {
+    const out = new Set(pending);
+    const shown = new Set(agents.map((a) => a.pubkey));
+    publish({
+      agents: [
+        ...agents,
+        ...(result?.agents ?? []).filter(
+          (a) => out.has(a.machineId) && !shown.has(a.pubkey),
+        ),
+      ],
+      errors: [
+        ...errors,
+        ...(result?.errors ?? []).filter((e) => out.has(e.machineId)),
+      ],
+    });
+  }
+
   function start() {
     const since = clock();
     const promise = Promise.resolve()
-      .then(() => load())
+      .then(() =>
+        load({
+          onPart: (part) => {
+            if (!closed && loading?.promise === promise) showPart(part);
+          },
+          onLate: retryNow,
+        }),
+      )
       .then((next) => {
         if (closed) return next ?? EMPTY;
-        result = next ?? EMPTY;
         loadedAt = since;
-        for (const listener of [...watchers.keys()]) listener(result);
+        publish(next ?? EMPTY);
         return result;
       })
       .catch((error) => {
@@ -179,11 +210,11 @@ export function agentListFromClient(client, options = {}) {
   return createAgentList({
     ...(typeof client.watch === "function" ? { watch: client.watch } : {}),
     ...options,
-    load: () =>
+    load: (parts) =>
       client.call(
         "list",
         {},
-        { allMachines: true, timeoutMs: LIST_TIMEOUT_MS },
+        { allMachines: true, timeoutMs: LIST_TIMEOUT_MS, ...parts },
       ),
   });
 }

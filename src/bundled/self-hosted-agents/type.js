@@ -18,6 +18,7 @@ import {
   applyRunnerChange,
   asConfig,
   parseAllowlistText,
+  rebaseDraft,
 } from "./config.js";
 import { machineById } from "./client.js";
 import {
@@ -43,10 +44,12 @@ import {
   normalizeRecoveryDraft,
   recoveryActions,
   recoveryChanged,
+  recoveryPatch,
   useRecoveryStatus,
 } from "./recovery.js";
 import { RuntimeSchedulerRows, formatDenials } from "./schedulers.js";
 import { createMcpSection } from "./mcp.js";
+import { watchOrPoll } from "./visible.js";
 import { plainProblem } from "./problems.js";
 
 /** Service states buzz-host reports, in words, with their badge tone. */
@@ -522,6 +525,7 @@ export function createType({
         ([s, i]) =>
           !signal.aborted &&
           setLoaded({
+            pubkey,
             runtime: s.runtime,
             model: s.model ?? "",
             effort: s.effort ?? "",
@@ -533,12 +537,25 @@ export function createType({
             quotaRecovery: normalizeRecoveryDraft(s.quotaRecovery, s.runtime),
             schedulerDenials: s.schedulerDenials ?? null,
             instructions: i.instructions,
+            // The version an edit starts from.
+            base: i.instructions,
             status: s.status,
           }),
         (e) => !signal.aborted && setError(String(e.message ?? e)),
       );
       return () => controller.abort();
     }, [pubkey, revision]);
+    // Changed elsewhere: read again (AgentSettings keeps what is edited here).
+    React.useEffect(
+      () =>
+        watchOrPoll(client, {
+          topics: ["agents"],
+          pubkey,
+          refresh: () => setRevision((r) => r + 1),
+          everyMs: Number.POSITIVE_INFINITY,
+        }),
+      [pubkey],
+    );
     return { loaded, setLoaded, error, retry: () => setRevision((r) => r + 1) };
   }
 
@@ -570,10 +587,15 @@ export function createType({
     const [recoveryBusy, setRecoveryBusy] = React.useState("");
     const [recoveryError, setRecoveryError] = React.useState("");
     const [advanced, setAdvanced] = React.useState([]);
-    const keepDraft = React.useRef(false);
+    const before = React.useRef();
     React.useEffect(() => {
-      if (keepDraft.current) keepDraft.current = false;
-      else setDraft(loaded);
+      const from = before.current;
+      before.current = loaded;
+      setDraft((value) =>
+        value && loaded && from?.pubkey === loaded.pubkey
+          ? rebaseDraft(value, from, loaded)
+          : loaded,
+      );
     }, [loaded]);
     // Share access saved over this tab: show the new access, keep other edits.
     React.useEffect(() => {
@@ -584,9 +606,8 @@ export function createType({
           respondTo: shared.respondTo,
           respondToAllowlist: shared.respondToAllowlist,
         };
-        keepDraft.current = true;
-        setLoaded((value) => ({ ...value, ...access }));
         setDraft((value) => value && { ...value, ...access });
+        setLoaded((value) => ({ ...value, ...access }));
       });
     }, [pubkey, loaded]);
     const runtimeSide = settingsSection === "runtime";
@@ -627,6 +648,25 @@ export function createType({
           { role: "alert", className: "buzz-field-error" },
           plainProblem(error || loadError),
         ),
+      error.startsWith("CHANGED:") &&
+        h(
+          "div",
+          null,
+          h(
+            ui.Button,
+            {
+              size: "sm",
+              disabled: !!busy,
+              onClick: () => {
+                setError("");
+                const { instructions, base } = loaded;
+                setDraft((value) => ({ ...value, instructions, base }));
+                retry();
+              },
+            },
+            "Load the new version",
+          ),
+        ),
       notice &&
         h(
           "p",
@@ -659,7 +699,11 @@ export function createType({
     // The machine restarts an agent that is mid-turn once the turn ends
     // ("when-idle"), so a save never cuts a reply short.
     const saved = (patch, status, restart) => {
-      setLoaded({ ...loaded, ...patch, status });
+      const next = { ...loaded, ...patch, status };
+      setDraft(next);
+      setLoaded(next);
+      // What was read while this was being saved, or changed elsewhere before.
+      retry();
       recovery.refresh();
       setNotice(
         restart === "when-idle"
@@ -673,36 +717,41 @@ export function createType({
       );
       // Sent only when changed here: the people are Share access's to change.
       const access = accessPatch(draft, loaded);
+      const concurrency = draft.concurrency ?? DEFAULT_CONCURRENCY;
+      const runner = draft.runner || "host";
       const dirty =
-        (draft.concurrency ?? DEFAULT_CONCURRENCY) !== loaded.concurrency ||
-        (draft.runner || "host") !== (loaded.runner || "host") ||
+        concurrency !== loaded.concurrency ||
+        runner !== (loaded.runner || "host") ||
         Boolean(access.respondTo) ||
         recoveryChanged(draft.quotaRecovery, loaded.quotaRecovery);
       const qr = normalizeRecoveryDraft(draft.quotaRecovery, loaded.runtime);
       const savedRecovery = {
         ...qr,
         backupModel: qr.backupModel.trim(),
-        backupProfile:
-          (draft.runner || "host") === "host" ? qr.backupProfile : "",
+        backupProfile: runner === "host" ? qr.backupProfile : "",
       };
+      const recoveryEdit = recoveryPatch(savedRecovery, loaded.quotaRecovery);
       const save = () =>
         act("save", async () => {
+          // Only what changed here: the rest may have changed elsewhere since.
           const { status, restart } = await client.call("settings.set", {
             pubkey,
-            concurrency: draft.concurrency ?? DEFAULT_CONCURRENCY,
-            runner: draft.runner || "host",
+            ...(concurrency !== loaded.concurrency ? { concurrency } : {}),
+            ...(runner !== (loaded.runner || "host") ? { runner } : {}),
             ...access,
-            quotaRecovery: savedRecovery,
+            ...(Object.keys(recoveryEdit).length
+              ? { quotaRecovery: recoveryEdit }
+              : {}),
           });
           invalidateCatalog(pubkey);
           // Sandboxing drops a host Hermes profile on the server too.
           saved(
             {
-              concurrency: draft.concurrency ?? DEFAULT_CONCURRENCY,
-              runner: draft.runner || "host",
+              concurrency,
+              runner,
               ...access,
               quotaRecovery: savedRecovery,
-              ...((draft.runner || "host") !== "host" ? { profile: "" } : {}),
+              ...(runner !== "host" ? { profile: "" } : {}),
             },
             status,
             restart,
@@ -752,9 +801,8 @@ export function createType({
                 onClick: () =>
                   act("restart", async () => {
                     const r = await client.call("restart", { pubkey });
-                    // Only the status changed: keep unsaved edits.
-                    keepDraft.current = true;
-                    setLoaded({ ...loaded, status: r.status });
+                    // Only the status changed: unsaved edits stay.
+                    setLoaded((value) => ({ ...value, status: r.status }));
                     setNotice("Restarted.");
                   }),
               },
@@ -923,8 +971,15 @@ export function createType({
             (await client.call("instructions.set", {
               pubkey,
               instructions: draft.instructions,
-              base: loaded.instructions,
+              base: draft.base,
             })) ?? {});
+        // Saved, whatever the next call does: a retry starts from here.
+        const { instructions } = draft;
+        const text = { instructions, base: instructions };
+        if (instructionsChanged) {
+          setDraft((value) => ({ ...value, base: instructions }));
+          setLoaded((value) => ({ ...value, ...text }));
+        }
         let status = loaded.status;
         let quotaRecovery = loaded.quotaRecovery;
         if (runtimeChanged) {
@@ -952,7 +1007,7 @@ export function createType({
             model: draft.model.trim(),
             effort: draft.effort || "",
             profile: hostRunner ? draft.profile : "",
-            instructions: draft.instructions,
+            ...(instructionsChanged ? text : {}),
             quotaRecovery,
           },
           status,

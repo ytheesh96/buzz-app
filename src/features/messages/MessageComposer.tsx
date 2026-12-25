@@ -868,13 +868,22 @@ function Composer({
   const onPending = submission?.onPending;
   useEffect(() => onPending?.(sending), [onPending, sending]);
   const sendAttempt = useRef<AbortController | null>(null);
+  /** The draft an early Send left waiting for its pasted picture. */
+  const sendAfterPaste = useRef<
+    { draft: MentionDraft; human: boolean } | undefined
+  >(undefined);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
-    if (disabled || !active || replyHeld) sendAttempt.current?.abort();
+    if (!disabled && active && !replyHeld) return;
+    sendAttempt.current?.abort();
+    sendAfterPaste.current = undefined;
   }, [disabled, active, replyHeld]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retargeting invalidates an in-flight send, not the root-keyed draft.
   useLayoutEffect(
-    () => () => sendAttempt.current?.abort(),
+    () => () => {
+      sendAttempt.current?.abort();
+      sendAfterPaste.current = undefined;
+    },
     [replyParentId, mediaTargetUrl],
   );
   const inputId = useId();
@@ -4227,12 +4236,15 @@ function Composer({
       submission?.disabled ||
       (!submission && (input.current?.readOnly || input.current?.disabled)) ||
       (replaced ? scheduledFiles : attachments).blocked ||
-      pendingImagePastes > 0 ||
       sendPending ||
       sendAttempt.current ||
       !outbox
     )
       return;
+    if (pendingImagePastes > 0) {
+      sendAfterPaste.current = { draft: valueRef.current, human };
+      return;
+    }
     if (valueRef.current.pending?.length) {
       // Enter straight after Space is the case a pending mention exists for.
       // Wait for its recipient rather than send prose; the composer shows
@@ -5386,6 +5398,14 @@ function Composer({
       }
     }
   }
+  const sendPasted = useEffectEvent(() => {
+    const early = sendAfterPaste.current;
+    sendAfterPaste.current = undefined;
+    if (early?.draft === valueRef.current) void send(early.human);
+  });
+  useEffect(() => {
+    if (!pendingImagePastes) sendPasted();
+  }, [pendingImagePastes]);
   const isEmptyForShortcuts = () =>
     !editingDisabled &&
     !editDisabled &&
@@ -5726,7 +5746,11 @@ function Composer({
               } else if (!editing.busy) editing.close();
             }
           }}
+          onKeyDownCapture={(event) => {
+            if (event.key === "Escape") sendAfterPaste.current = undefined;
+          }}
           onPasteCapture={(event) => {
+            sendAfterPaste.current = undefined;
             const files = pastedFiles(event.clipboardData);
             const lost = pasteLostImage(event.clipboardData, files);
             if (!files.length && !lost) {
@@ -5753,9 +5777,14 @@ function Composer({
                 !owner.hasAttribute("data-editing");
               void read
                 .then((file) => {
-                  if (file && stillHere()) attachCurrentFiles.current([file]);
+                  const added =
+                    file && stillHere()
+                      ? attachCurrentFiles.current([file])
+                      : undefined;
+                  if (!added?.length) sendAfterPaste.current = undefined;
                 })
                 .catch((error: unknown) => {
+                  sendAfterPaste.current = undefined;
                   if (stillHere())
                     refuseAttachment(
                       typeof error === "string"
@@ -5774,12 +5803,32 @@ function Composer({
               attachFiles(files);
               return;
             }
+            const owner = event.currentTarget;
+            const scheduledEdit = replacingRef.current;
+            setPendingImagePastes((count) => count + 1);
+            const stillHere = () =>
+              live.current &&
+              form.current === owner &&
+              replacingRef.current === scheduledEdit;
             // Without the app's copy, an empty file still says why nothing attached.
             void readClipboardImage()
-              .catch(() => null)
               .then((image) => {
-                if (image) attachFiles([image]);
-                else if (files.length) attachFiles(files);
+                const added = stillHere()
+                  ? attachCurrentFiles.current(image ? [image] : files)
+                  : undefined;
+                if (!added?.length) sendAfterPaste.current = undefined;
+              })
+              .catch((error: unknown) => {
+                sendAfterPaste.current = undefined;
+                if (stillHere())
+                  refuseAttachment(
+                    typeof error === "string"
+                      ? error
+                      : "Could not read the clipboard image.",
+                  );
+              })
+              .finally(() => {
+                if (live.current) setPendingImagePastes((count) => count - 1);
               });
           }}
           aria-label={
@@ -6255,6 +6304,7 @@ function Composer({
                 }}
                 onCompositionStart={() => {
                   completion.composing.current = true;
+                  sendAfterPaste.current = undefined;
                   completion.invalidate();
                 }}
                 onCompositionEnd={() => {

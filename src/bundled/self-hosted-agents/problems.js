@@ -7,8 +7,13 @@ const NO_ANSWER =
 /** A buzz-host from before the method existed. */
 const TOO_OLD = /\bUnknown method\b/;
 
-/** What buzz-host answers a friend whose access leaves something out. */
+/** What buzz-host answers a save made over an older version, and a friend
+ * whose access leaves something out. */
 const LIMITS = [
+  [
+    /^CHANGED: Its instructions/,
+    "Its instructions were changed somewhere else, so yours weren’t saved. Loading the new version replaces the text below; copy yours first if you need it.",
+  ],
   [
     /Desktops are not enabled for this guest token/,
     "The person who shared this machine with you hasn’t allowed desktops.",

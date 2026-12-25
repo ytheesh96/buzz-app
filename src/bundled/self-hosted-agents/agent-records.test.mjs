@@ -182,7 +182,7 @@ function fakes({
   const calls = [];
   const client = {
     listMachines: () => [{ id: "m" }],
-    async call(method, params, options) {
+    async call(method, params, { onPart, onLate, ...options } = {}) {
       calls.push({ method, params, options });
       if (method === "list") return { agents };
       return { ok: true };

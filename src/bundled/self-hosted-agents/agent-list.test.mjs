@@ -159,7 +159,7 @@ test("the client service shares one list, and closing it stops loads", async (t)
   const { settle } = setup(t);
   const calls = [];
   const owner = createClientService({
-    call: async (method, _params, options) => {
+    call: async (method, _params, { onPart, onLate, ...options }) => {
       calls.push({ method, options });
       return { agents: [] };
     },
@@ -308,4 +308,43 @@ test("the client service passes server push through to companion plugins, and en
   // After close, a watch does nothing.
   owner.service.watch({ topics: ["agents"], refresh() {} })();
   assert.equal(stops.length, 2);
+});
+
+test("shows each machine's agents as it answers, and one still out keeps what it had", async (t) => {
+  const { settle } = setup(t);
+  const ends = [];
+  const loads = [];
+  const list = createAgentList({
+    load: (parts) => {
+      loads.push(parts);
+      return new Promise((resolve) => ends.push(resolve));
+    },
+  });
+  const heard = [];
+  list.subscribe((r) =>
+    heard.push([
+      r.agents.map((a) => a.name).join(),
+      r.errors.map((e) => e.machineId).join(),
+    ]),
+  );
+  await settle();
+  const awake = (name) => [{ pubkey: "a", name, machineId: "m1" }];
+  loads[0].onPart({ agents: awake("A"), errors: [], pending: ["m2"] });
+  assert.deepEqual(heard, [["A", ""]]);
+  ends[0]({
+    agents: [...awake("A"), { pubkey: "b", name: "B", machineId: "m2" }],
+    errors: [],
+  });
+  await settle();
+  loads[0].onLate();
+  await settle();
+  loads[1].onPart({ agents: awake("A2"), errors: [], pending: ["m2"] });
+  ends[1]({ agents: awake("A2"), errors: [{ machineId: "m2" }] });
+  await settle();
+  assert.deepEqual(heard, [
+    ["A", ""],
+    ["A,B", ""],
+    ["A2,B", ""],
+    ["A2", "m2"],
+  ]);
 });

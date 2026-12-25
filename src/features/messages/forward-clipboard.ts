@@ -93,6 +93,7 @@ export async function copyAsForward(
     authorName,
     session.profiles.snapshot(),
     session.agentChoices.snapshot().identities,
+    session.viewer,
   );
   const payload = forwardClipboard(
     { version: 1, origin, channelId: row.channelId, id: row.id },

@@ -40,6 +40,11 @@ const browser = {
   apiVersion: 1 as const,
   description: "Open HTTP(S) links in Buzz's side panel.",
 };
+const miniApps = {
+  id: "local.mini-apps",
+  name: "Mini apps",
+  apiVersion: 1 as const,
+};
 const agentKey = keypair();
 const reason = "Open the staging site you linked";
 
@@ -68,6 +73,21 @@ async function mount() {
       {
         manifest: browser,
         module: { apply() {} },
+        enabledByDefault: false,
+      },
+      {
+        manifest: miniApps,
+        module: {
+          inject: ["conversation"],
+          apply(ctx: Context) {
+            ctx.conversation.registerCodeBlock({
+              id: "mini-app",
+              title: "Mini app",
+              matches: (language) => language === "mini-app",
+              component: () => <p>Running</p>,
+            });
+          },
+        },
         enabledByDefault: false,
       },
     ],
@@ -186,4 +206,32 @@ it("keeps the request card, which holds the plugin manager, out of what other pl
   expect(unwrapped.messages.snapshot().map((entry) => entry.id)).not.toContain(
     "plugin-request",
   );
+});
+
+it("offers to turn on Mini apps where a message holds one, in place of its code", async () => {
+  const { ctx } = await mount();
+  const [row] = foldMessages("chan", "relay", [
+    signed(agentKey, {
+      kind: 9,
+      content: "```mini-app\n<p>Hello</p>\n```",
+      tags: [["h", "chan"]],
+    }),
+  ]);
+  if (!row) throw new Error("No message");
+  render(
+    <MessageRow
+      row={row}
+      extensions={await conversationFor(ctx, true)}
+      day={false}
+      retry={undefined}
+      profile={undefined}
+      media={() => undefined}
+      onOpenLink={() => false}
+    />,
+  );
+  expect(await screen.findByText("This is a mini app")).toBeVisible();
+  expect(screen.queryByText("<p>Hello</p>")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Turn on Mini apps" }));
+  expect(await screen.findByText("Running")).toBeVisible();
+  expect(screen.queryByText("This is a mini app")).toBeNull();
 });

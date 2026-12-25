@@ -1,4 +1,5 @@
 import type { ChannelMessage } from "./contracts";
+import { type DraftText, draftValue } from "./message-choices";
 
 function sameArray<T>(
   left: readonly T[] | undefined,
@@ -11,6 +12,15 @@ function sameArray<T>(
       !!right &&
       left.length === right.length &&
       left.every((value, index) => same(value, right[index] as T)))
+  );
+}
+
+function sameDraftText(left?: DraftText, right?: DraftText) {
+  const names = Object.keys(left ?? {});
+  return (
+    !!left === !!right &&
+    names.length === Object.keys(right ?? {}).length &&
+    names.every((name) => draftValue(left, name) === draftValue(right, name))
   );
 }
 
@@ -92,6 +102,25 @@ function sameRow(left: ChannelMessage, right: ChannelMessage) {
           (left, right) =>
             left.id === right.id && left.authorId === right.authorId,
         ),
+    ) &&
+    sameArray(
+      left.options,
+      right.options,
+      (a, b) => a.id === b.id && a.label === b.label && a.style === b.style,
+    ) &&
+    sameArray(
+      left.draft,
+      right.draft,
+      (a, b) => a.name === b.name && a.text === b.text,
+    ) &&
+    sameArray(
+      left.choices,
+      right.choices,
+      (a, b) =>
+        a.authorId === b.authorId &&
+        a.optionId === b.optionId &&
+        a.createdAt === b.createdAt &&
+        sameDraftText(a.draft, b.draft),
     ) &&
     left.threadRootId === right.threadRootId &&
     left.replyParentId === right.replyParentId &&

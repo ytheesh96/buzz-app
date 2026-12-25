@@ -90,6 +90,32 @@ export function accessPatch(draft, loaded) {
             : [],
       };
 }
+const PICK = ["runtime", "model", "effort", "profile"];
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/**
+ * `now` (just read from the machine) with the edits `draft` makes to
+ * `before`. The harness and what is picked for it stay one choice, and edited
+ * instructions keep the `base` they started from.
+ */
+export function rebaseDraft(draft, before, now) {
+  const next = { ...now };
+  const picked = PICK.some((key) => !same(draft[key], before[key]));
+  for (const key of Object.keys(now))
+    if (PICK.includes(key) ? picked : !same(draft[key], before[key]))
+      next[key] = draft[key];
+  if (!same(draft.quotaRecovery, before.quotaRecovery)) {
+    const { autoResume, ...backup } = draft.quotaRecovery;
+    const { autoResume: savedAuto, ...savedBackup } = before.quotaRecovery;
+    next.quotaRecovery = {
+      ...now.quotaRecovery,
+      ...(autoResume !== savedAuto ? { autoResume } : {}),
+      ...(same(backup, savedBackup) ? {} : backup),
+    };
+  }
+  next.base =
+    draft.instructions === before.instructions ? now.base : draft.base;
+  return next;
+}
 /** True when people other than the owner can start this agent's turns. */
 export const sharedWithPeople = (respondTo) =>
   respondTo === "allowlist" || respondTo === "anyone";
