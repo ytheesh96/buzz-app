@@ -107,7 +107,14 @@ export function createType({
           (allowed.size === 0 || allowed.has(r.id)) &&
           !(sandboxed && isCustomRuntime(r.id)),
       )
-      .map((r) => ({ value: r.id, label: r.title }));
+      .map((r) => ({
+        value: r.id,
+        label: r.title,
+        // Moved there, the agent couldn't answer. A sandbox brings its own.
+        ...(r.available === false && r.id !== current && !sandboxed
+          ? { disabled: true, description: "Not available on this machine" }
+          : {}),
+      }));
     if (current === "codex")
       options.push({
         value: current,
