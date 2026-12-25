@@ -17,6 +17,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { FIRST_CHANNEL_NAME } from "./first-channel";
 
 const FIRST = 6;
 const MORE = 24;
@@ -41,6 +42,17 @@ const joinable = ({
   channelType,
 }: Pick<ChannelSummary, "archived" | "channelType">) =>
   !archived && (channelType === "stream" || channelType === "forum");
+
+/** The community's default channels first: those the relay joins new members
+ * to, or `general` while none is flagged. The rest keep their order. */
+function defaultFirst<T extends Pick<ChannelSummary, "autoJoin" | "name">>(
+  channels: readonly T[],
+) {
+  const flagged = channels.some(({ autoJoin }) => autoJoin);
+  const rank = ({ autoJoin, name }: T) =>
+    (flagged ? autoJoin : name === FIRST_CHANNEL_NAME) ? 0 : 1;
+  return [...channels].sort((a, b) => rank(a) - rank(b));
+}
 
 /** The empty Messages page. Someone in no channel gets the open channels they
  * can join, the ones they left included; the relay is asked only then. */
@@ -111,9 +123,12 @@ export function JoinableChannels({
   if (list.status === "idle" || list.status === "loading") return null;
   if (!offered) return "Select a channel to read it.";
   const joined = new Set(list.channels.map(({ id }) => id));
-  const open = directory.filter(
-    (channel) =>
-      channel.id === joining || (joinable(channel) && !joined.has(channel.id)),
+  const open = defaultFirst(
+    directory.filter(
+      (channel) =>
+        channel.id === joining ||
+        (joinable(channel) && !joined.has(channel.id)),
+    ),
   );
   const join = async (id: string) => {
     setJoining(id);
@@ -193,7 +208,7 @@ export function JoinableChannels({
               <PreferenceRow
                 key={id}
                 icon={<Icon size={16} />}
-                title={<span className="break-words">{name}</span>}
+                title={<span className="line-clamp-2 break-words">{name}</span>}
                 subtitle={
                   description && (
                     <span className="line-clamp-2 break-words">

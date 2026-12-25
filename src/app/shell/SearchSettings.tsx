@@ -140,6 +140,9 @@ export function useSearchSettings({
           const rank = Math.min(
             match?.rank ?? Infinity,
             (matchSection(group.label, needle)?.rank ?? Infinity) + 1,
+            ...(section.keywords ?? []).map(
+              (name) => (matchSection(name, needle)?.rank ?? Infinity) + 1,
+            ),
           );
           if (!Number.isFinite(rank)) return [];
           return [

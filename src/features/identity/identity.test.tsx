@@ -331,7 +331,9 @@ it("keeps native titlebar actions available throughout identity setup without dr
   await act(async () => restored.resolve(null));
   drag();
   expect(startDragging).toHaveBeenCalledTimes(2);
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   await user.type(screen.getByLabelText("Private key (nsec)"), key);
   expect(startDragging).toHaveBeenCalledTimes(2);
   drag();
@@ -383,13 +385,13 @@ it("offers alternatives, passes exactly the imported key, and keeps secrets out 
     </IdentitySetup>,
   );
   const useKey = await screen.findByRole("button", {
-    name: "Use an existing key",
+    name: "I’ve used Buzz before",
   });
   await user.click(useKey);
   expect(screen.getByLabelText("Private key (nsec)")).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    screen.getByRole("button", { name: "Use an existing key" }),
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
   ).toHaveFocus();
   await user.keyboard("{Enter}");
   await user.type(screen.getByLabelText("Private key (nsec)"), key);
@@ -655,7 +657,7 @@ it.each([
     expect(identity.snapshot().status).toBe("missing");
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(
-      await screen.findByRole("button", { name: "Use an existing key" }),
+      await screen.findByRole("button", { name: "I’ve used Buzz before" }),
     ).toBeEnabled();
     expect(
       vi
@@ -685,7 +687,7 @@ it.each([
     ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(
-      await screen.findByRole("button", { name: "Use an existing key" }),
+      await screen.findByRole("button", { name: "I’ve used Buzz before" }),
     ).toBeEnabled();
     identity.dispose();
   },
@@ -733,7 +735,7 @@ it("keeps a failed cancellation visible and blocks key changes until Back succee
   ).toBe(false);
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    await screen.findByRole("button", { name: "Use an existing key" }),
+    await screen.findByRole("button", { name: "I’ve used Buzz before" }),
   ).toBeEnabled();
   expect(cancellations).toBe(2);
   identity.dispose();

@@ -469,6 +469,9 @@ it.each([
   ["profile", "Profile", "Community", "profile"],
   ["agent setup", "Agent setup", "Buzz", "agents"],
   ["software updates", "Software updates", "Buzz", "updates"],
+  // Its earlier names, never shown.
+  ["manage plugins", "Plugins", "Settings", "plugins"],
+  ["explore plugins", "Plugins", "Settings", "plugins"],
 ])(
   "lists the %s section under Settings and opens it on Enter or click",
   (query, label, group, id) => {

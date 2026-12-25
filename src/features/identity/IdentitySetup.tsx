@@ -111,7 +111,7 @@ export function IdentitySetup({
               disabled={state.busy}
               onClick={() => setImporting(true)}
             >
-              Use an existing key
+              I’ve used Buzz before
             </Button>
             {available.backup && (
               <Button

@@ -35,7 +35,7 @@ afterEach(() => {
 
 type Open = Pick<
   ChannelSummary,
-  "id" | "name" | "description" | "channelType" | "archived"
+  "id" | "name" | "description" | "channelType" | "archived" | "autoJoin"
 >;
 const open = (name: string, more: Partial<Open> = {}): Open => ({
   id: `id-${name}`,
@@ -236,6 +236,16 @@ it("reads the list again when an access change empties it", async () => {
   );
   await f.land([open("recipes")]);
   expect(f.names()).toEqual(["recipes"]);
+});
+
+it("puts the default channel first, or general while none is flagged", async () => {
+  const f = setup();
+  const rest = Array.from({ length: 6 }, (_, i) => open(`room-${i}`));
+  await f.land([...rest, open("general")]);
+  expect(f.names()[0]).toBe("general");
+  expect(f.names().slice(1)).toEqual(rest.slice(0, 5).map(({ name }) => name));
+  await f.land([open("general"), ...rest, open("start", { autoJoin: true })]);
+  expect(f.names().slice(0, 2)).toEqual(["start", "general"]);
 });
 
 it("shows six at first, and Show more moves focus to the first new one", async () => {

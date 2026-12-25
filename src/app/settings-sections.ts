@@ -34,6 +34,8 @@ export type SettingsSection = {
   label: string;
   /** Contributed groups leave the icon to each presentation. */
   icon?: typeof UserIcon;
+  /** Names people may still search for, never shown. */
+  keywords?: readonly string[];
 };
 export type SettingsGroup = {
   id: string;
@@ -61,6 +63,7 @@ const plugins: SettingsSection = {
   id: "plugins",
   label: "Plugins",
   icon: SquaresFourIcon,
+  keywords: ["Manage plugins", "Explore plugins"],
 };
 const developer: SettingsSection = {
   id: "developer",

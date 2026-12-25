@@ -4197,6 +4197,9 @@ export function createChannelStore(
           : {}),
       ...(tag(event, "about") ? { description: tag(event, "about") } : {}),
       ...(hasTag(event, "archived", "true") ? { archived: true as const } : {}),
+      ...(event.tags.some(([key]) => key === "auto_join")
+        ? { autoJoin: true as const }
+        : {}),
     });
   }
   function openDirectoryChannels(events: readonly RelayEvent[]) {
