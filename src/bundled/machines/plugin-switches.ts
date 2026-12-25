@@ -99,7 +99,8 @@ export function startPluginSwitches({
       return;
     const saved = savedSwitches();
     const plugins = Object.fromEntries(
-      [...saved].filter(([id]) => wanted.includes(id)),
+      // Saved ones that aren't among the switches now are nobody's business.
+      [...saved].filter(([id]) => seen?.has(id) && wanted.includes(id)),
     );
     if (!Object.keys(plugins).length) return;
     const content = JSON.stringify({ plugins });

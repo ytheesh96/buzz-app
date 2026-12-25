@@ -239,3 +239,16 @@ it("tries again when a machine didn't take it", async () => {
     "buzz.docs": { on: false, at: 1_000_000 },
   });
 });
+
+it("doesn't tell of a plugin kept from before that isn't among the switches", async () => {
+  localStorage.setItem(
+    "buzz-plugin-switches.v1",
+    JSON.stringify({ "someone.old": { on: true, at: 0 } }),
+  );
+  const asks = { capabilities: { plugins: ["buzz.docs", "someone.old"] } };
+  const one = app(true, { friend: asks });
+  await settle();
+  expect(one.told()).toEqual([
+    ["friend", { "buzz.docs": { on: true, at: 0 } }],
+  ]);
+});
