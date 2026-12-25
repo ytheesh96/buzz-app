@@ -21,6 +21,10 @@ import { startLocalBuzzHost } from "../features/agents/local-buzz-host";
 import { MACHINES_PAGE_TARGET } from "../features/agents/machine-pairing";
 import { startRemoteMachineDiscovery } from "../features/agents/remote-machine-discovery";
 import type { PluginModule } from "../plugins/api";
+import {
+  pluginSwitches,
+  subscribePluginSwitches,
+} from "../plugins/installation-status";
 import { startAgentWorkspaces } from "./machines/agent-workspaces";
 import {
   appInvitePairingDeps,
@@ -33,6 +37,7 @@ import {
   provideMachineService,
 } from "./machines/machine-services";
 import { MachinesPage, SelfHostedSetUp } from "./machines/lazy";
+import { startPluginSwitches } from "./machines/plugin-switches";
 
 const MACHINES_PAGE_ID = "machines";
 
@@ -140,7 +145,18 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
         scope.effect(() => provideMachineService("client", client));
         // Its agents' requests to use your sidebar Workspaces.
         const { relay } = sources;
-        if (relay) scope.effect(() => startAgentWorkspaces({ relay, client }));
+        if (relay) {
+          scope.effect(() => startAgentWorkspaces({ relay, client }));
+          // Which plugins are on here, for the tools of agents over there.
+          scope.effect(() =>
+            startPluginSwitches({
+              relay,
+              client,
+              switches: () => pluginSwitches(ctx),
+              subscribe: (listener) => subscribePluginSwitches(ctx, listener),
+            }),
+          );
+        }
       });
       ctx.inject(["pages", "navigation"], (scope) => {
         const navigator = scope.navigation;
