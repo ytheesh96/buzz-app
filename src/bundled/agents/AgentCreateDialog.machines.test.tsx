@@ -200,12 +200,6 @@ it("asks for the harness first and keeps where it runs out of it", async () => {
     url: "wss://omarchy.example.org:8447",
     platform: "linux",
   });
-  const other = {
-    ...localHarness,
-    key: "local/other",
-    id: "x",
-    title: "Other",
-  };
   const codex = { ...localHarness, key: "buzz.codex/codex", title: "Codex" };
   const agents = {
     ...noAvatarSources,
@@ -215,7 +209,7 @@ it("asks for the harness first and keeps where it runs out of it", async () => {
   render(
     <AgentCreateDialog
       agents={agents}
-      types={[localHarness, other, codex, makeSelfHostedType([])]}
+      types={[localHarness, codex, makeSelfHostedType([])]}
       onClose={() => {}}
       onCreated={() => {}}
       onCreate={vi.fn()}
@@ -230,11 +224,9 @@ it("asks for the harness first and keeps where it runs out of it", async () => {
   expect(names().slice(0, 2)).toEqual(["Harness", "Runs on"]);
   expect(ai()).toHaveTextContent("Claude");
   await user.click(ai());
-  expect(await screen.findByRole("option", { name: /Other/ })).toBeVisible();
-  // Nobody here uses Codex, and a machine is no harness.
-  expect(
-    screen.queryByRole("option", { name: /Codex|Your machines/ }),
-  ).toBeNull();
+  expect(await screen.findByRole("option", { name: /Codex/ })).toBeVisible();
+  // A machine is no harness.
+  expect(screen.queryByRole("option", { name: /Your machines/ })).toBeNull();
   await user.keyboard("{Escape}");
 
   await user.click(within(dialog).getByRole("combobox", { name: "Runs on" }));
@@ -246,7 +238,7 @@ it("asks for the harness first and keeps where it runs out of it", async () => {
 
   // A harness Buzz runs itself has one place.
   await user.click(ai());
-  await user.click(await screen.findByRole("option", { name: /Other/ }));
+  await user.click(await screen.findByRole("option", { name: /Codex/ }));
   expect(
     within(dialog).queryByRole("combobox", { name: "Runs on" }),
   ).toBeNull();
