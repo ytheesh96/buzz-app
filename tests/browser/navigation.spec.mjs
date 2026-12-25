@@ -268,7 +268,7 @@ test.extend({ enabledPlugins: ["buzz.github"] })(
       }),
     ).toBeVisible({ timeout: 3000 });
     await expect(
-      card.getByRole("button", { name: "Plugins", exact: true }),
+      card.getByRole("button", { name: "Open Plugins" }),
     ).toBeVisible();
     await expect(
       card.getByRole("button", { name: "Go to Messages" }),
