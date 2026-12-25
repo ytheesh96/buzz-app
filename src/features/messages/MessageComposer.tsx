@@ -1866,6 +1866,10 @@ function Composer({
   const [failedSend, setFailedSend] = useState<string>();
   const [pasteTooLong, setPasteTooLong] = useState(false);
   const [pendingImagePastes, setPendingImagePastes] = useState(0);
+  /** The draft an early Send left waiting for its pasted picture. */
+  const sendAfterPaste = useRef<
+    { draft: MentionDraft; human: boolean } | undefined
+  >(undefined);
   const [attachmentError, setAttachmentError] =
     useState<Readonly<{ title: string; description: string }>>();
   /** Nothing was attached, for this one reason. */
@@ -4227,12 +4231,15 @@ function Composer({
       submission?.disabled ||
       (!submission && (input.current?.readOnly || input.current?.disabled)) ||
       (replaced ? scheduledFiles : attachments).blocked ||
-      pendingImagePastes > 0 ||
       sendPending ||
       sendAttempt.current ||
       !outbox
     )
       return;
+    if (pendingImagePastes > 0) {
+      sendAfterPaste.current = { draft: valueRef.current, human };
+      return;
+    }
     if (valueRef.current.pending?.length) {
       // Enter straight after Space is the case a pending mention exists for.
       // Wait for its recipient rather than send prose; the composer shows
@@ -5386,6 +5393,14 @@ function Composer({
       }
     }
   }
+  const sendPasted = useEffectEvent(() => {
+    const early = sendAfterPaste.current;
+    sendAfterPaste.current = undefined;
+    if (early?.draft === valueRef.current) void send(early.human);
+  });
+  useEffect(() => {
+    if (!pendingImagePastes) sendPasted();
+  }, [pendingImagePastes]);
   const isEmptyForShortcuts = () =>
     !editingDisabled &&
     !editDisabled &&
@@ -5726,7 +5741,11 @@ function Composer({
               } else if (!editing.busy) editing.close();
             }
           }}
+          onKeyDownCapture={(event) => {
+            if (event.key === "Escape") sendAfterPaste.current = undefined;
+          }}
           onPasteCapture={(event) => {
+            sendAfterPaste.current = undefined;
             const files = pastedFiles(event.clipboardData);
             const lost = pasteLostImage(event.clipboardData, files);
             if (!files.length && !lost) {
@@ -5753,9 +5772,14 @@ function Composer({
                 !owner.hasAttribute("data-editing");
               void read
                 .then((file) => {
-                  if (file && stillHere()) attachCurrentFiles.current([file]);
+                  const added =
+                    file && stillHere()
+                      ? attachCurrentFiles.current([file])
+                      : undefined;
+                  if (!added?.length) sendAfterPaste.current = undefined;
                 })
                 .catch((error: unknown) => {
+                  sendAfterPaste.current = undefined;
                   if (stillHere())
                     refuseAttachment(
                       typeof error === "string"
@@ -5784,11 +5808,13 @@ function Composer({
             // Without the app's copy, an empty file still says why nothing attached.
             void readClipboardImage()
               .then((image) => {
-                if (!stillHere()) return;
-                if (image) attachCurrentFiles.current([image]);
-                else if (files.length) attachCurrentFiles.current(files);
+                const added = stillHere()
+                  ? attachCurrentFiles.current(image ? [image] : files)
+                  : undefined;
+                if (!added?.length) sendAfterPaste.current = undefined;
               })
               .catch((error: unknown) => {
+                sendAfterPaste.current = undefined;
                 if (stillHere())
                   refuseAttachment(
                     typeof error === "string"

@@ -3192,37 +3192,74 @@ it.each([
   },
 );
 
-it("waits for the app's clipboard image before sending, and says when it can't be read", async () => {
-  const reads: {
-    resolve(image: ArrayBuffer): void;
-    reject(reason: string): void;
-  }[] = [];
-  const invoke = vi.fn((command: string) => {
-    if (command !== "clipboard_read_image") return Promise.resolve(undefined);
-    return new Promise<ArrayBuffer>((resolve, reject) =>
-      reads.push({ resolve, reject }),
-    );
-  });
-  vi.stubGlobal("isTauri", true);
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-  const h = await mountUploadComposer();
-  await act(async () => h.fill("look at this"));
-  const paste = () =>
-    fireEvent.paste(h.input(), {
-      clipboardData: { types: [], items: [], getData: () => "" },
+it.each([
+  "nothing",
+  "an edit",
+  "an edit taken back",
+  "Escape",
+  "a failed read",
+  "a refused picture",
+])(
+  "sends an early Enter once, when its pasted picture is attached, but not after an edit, Escape or a failed picture: %s",
+  async (between) => {
+    const reads: {
+      resolve(image: ArrayBuffer): void;
+      reject(reason: string): void;
+    }[] = [];
+    const invoke = vi.fn((command: string) => {
+      if (command !== "clipboard_read_image") return Promise.resolve(undefined);
+      return new Promise<ArrayBuffer>((resolve, reject) =>
+        reads.push({ resolve, reject }),
+      );
     });
-  paste();
-  expect(h.send()).toBeDisabled();
-  fireEvent.submit(h.form());
-  await act(async () => reads[0]?.resolve(new Uint8Array([137, 80]).buffer));
-  expect(await within(h.form()).findByText("image.png")).toBeInTheDocument();
-  expect(h.publish).not.toHaveBeenCalled();
-  await waitFor(() => expect(h.send()).toBeEnabled());
-  paste();
-  await act(async () => reads[1]?.reject("Could not paste the image"));
-  expect(await screen.findByText("Could not paste the image")).toBeVisible();
-  expect(h.send()).toBeEnabled();
-});
+    vi.stubGlobal("isTauri", true);
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    const h = await mountUploadComposer();
+    await act(async () => h.fill("look at this"));
+    const paste = () =>
+      fireEvent.paste(h.input(), {
+        clipboardData: { types: [], items: [], getData: () => "" },
+      });
+    paste();
+    expect(h.send()).toBeDisabled();
+    fireEvent.keyDown(h.input(), { key: "Enter" });
+    fireEvent.keyDown(h.input(), { key: "Enter" });
+    if (between.startsWith("an edit"))
+      await act(async () => h.fill("look at this one"));
+    if (between === "an edit taken back")
+      await act(async () => h.fill("look at this"));
+    if (between === "Escape") fireEvent.keyDown(h.input(), { key: "Escape" });
+    await act(async () => {
+      if (between === "a failed read")
+        reads[0]?.reject("Could not paste the image");
+      else
+        reads[0]?.resolve(
+          new Uint8Array(between === "a refused picture" ? [] : [137, 80])
+            .buffer,
+        );
+    });
+    if (between === "nothing") {
+      await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+      await act(async () =>
+        h.uploadCalls[0]?.result.resolve(uploadDescriptor("image.png")),
+      );
+      await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+      expect(h.publish.mock.calls[0]?.[0].content).toContain("look at this");
+      expect(h.publish.mock.calls[0]?.[0].tags).toContainEqual(
+        expect.arrayContaining(["imeta"]),
+      );
+      expect(h.input()).toHaveValue("");
+      return;
+    }
+    if (between === "a failed read")
+      expect(
+        await screen.findByText("Could not paste the image"),
+      ).toBeVisible();
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    expect(h.input()).not.toHaveValue("");
+    expect(h.publish).not.toHaveBeenCalled();
+  },
+);
 
 it("starts picker, paste and drop uploads eagerly and publishes only after Send", async () => {
   const h = await mountUploadComposer();
