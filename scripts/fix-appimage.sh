@@ -186,6 +186,18 @@ done
 if [[ -z "${WEBKIT_A11Y_BUS_ADDRESS+x}" ]]; then
   export WEBKIT_A11Y_BUS_ADDRESS=unix:path=/nonexistent
 fi
+# On Apple's graphics chips, Mesa's own threading makes WebKit's graphics memory
+# grow without end. Turn it off there, unless the caller chose. The chip's name in
+# the device tree says it: the kernel driver's name isn't the same everywhere.
+# Remove once Mesa fixes the growth.
+if [[ -z "${GALLIUM_THREAD+x}" ]]; then
+  for gpu in /sys/class/drm/*/device/uevent; do
+    if [[ -r "$gpu" && "$(<"$gpu")" == *=apple,agx-* ]]; then
+      export GALLIUM_THREAD=0
+      break
+    fi
+  done 2>/dev/null
+fi
 exec -a "Buzz" "$here/Buzz.bin" "$@"
 SHIM
 chmod +x "$APP_BIN"
