@@ -1,3 +1,7 @@
+import {
+  claudePluginSwitch,
+  provideClaudePlugin,
+} from "../bundled/one-claude/plugin-switch";
 import type { PluginModule } from "../plugins/api";
 import { hostOnlyComponent } from "../plugins/provenance";
 import { MiniAppsOffer, offersMiniApps } from "./MiniAppsOffer";
@@ -17,6 +21,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       : null;
   };
   const plugins = ctx.pluginManagement.manager();
+  // Turning Claude on or off for this computer covers its plugin too.
+  ctx.effect(() => provideClaudePlugin(claudePluginSwitch(plugins)));
   // Mini apps is off until someone turns it on; until then its blocks say so.
   ctx.conversation.registerCodeBlock({
     id: "mini-apps-offer",

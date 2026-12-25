@@ -15,6 +15,7 @@ import {
   classifyClaudeTurnError,
   formatClaudeTurnError,
 } from "./turn-errors";
+import { ClaudeSettingsPage } from "../one-claude";
 import type { PluginModule } from "../../plugins/api";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { claudeRun, TYPE_ID } from "./run";
@@ -121,6 +122,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       setup: ClaudeSetup;
       active(): boolean;
       connection?: ClaudeConnection | undefined;
+      embedded?: boolean;
     }>;
   };
   if (Settings)
@@ -153,7 +155,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
             },
           };
         }
-        return createElement(Settings, { setup, active, connection });
+        return createElement(ClaudeSettingsPage, {
+          asked: connection?.open === true,
+          credentials: (embedded) =>
+            createElement(Settings, { setup, active, connection, embedded }),
+        });
       },
     });
   ctx.agentProtection.registerModels({

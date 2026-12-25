@@ -168,6 +168,7 @@ import {
   pluginToggleDisabled,
   restrictedPlugin,
 } from "./plugin-rules";
+import { useClaudeListing } from "../bundled/one-claude/listing";
 import { bundledReadmes, bundledPluginLinks } from "../bundled/readmes";
 import { bundledIcons } from "../bundled/icons";
 import { bundledPluginScreenshots } from "../bundled/screenshots";
@@ -655,6 +656,7 @@ function PluginDetails({
   busy,
   plugins,
   onToggle,
+  actionLabel,
   close,
   onClose,
   access,
@@ -688,6 +690,7 @@ function PluginDetails({
   busy: boolean;
   plugins: PluginManager;
   onToggle(): void;
+  actionLabel?: string | undefined;
   close: RefObject<HTMLButtonElement | null>;
   onClose(): void;
   access: AdminAccessState;
@@ -901,7 +904,7 @@ function PluginDetails({
               >
                 <Button
                   variant={
-                    plugin.enabled || managedUpdate || offer
+                    (plugin.enabled && !actionLabel) || managedUpdate || offer
                       ? "subtle"
                       : accessReason
                         ? "outline"
@@ -919,7 +922,7 @@ function PluginDetails({
                   ref={toggle}
                   onClick={onToggle}
                 >
-                  {pluginActionLabel(plugin, access)}
+                  {actionLabel ?? pluginActionLabel(plugin, access)}
                 </Button>
               </Tooltip>
             )}
@@ -1472,7 +1475,8 @@ export function Settings({
   const { configuration, activation, busy, error, refreshError } =
     useSyncExternalStore(plugins.subscribe, plugins.snapshot);
   const ready = configuration.status === "ready" ? configuration : undefined;
-  const catalog = ready?.catalog;
+  const claude = useClaudeListing(ready?.catalog);
+  const { catalog } = claude;
   const externalPluginsPaused = ready?.externalPluginsPaused;
   const managed = ready?.managed;
   const pendingCount = pendingManaged(managed).length;
@@ -1519,7 +1523,8 @@ export function Settings({
       busy ||
       (!plugin.enabled &&
         restrictedPlugin(plugin) &&
-        adminAccess?.status(plugin.manifest.id) !== "allowed")
+        adminAccess?.status(plugin.manifest.id) !== "allowed") ||
+      claude.toggle(plugin)
     )
       return;
     if (
@@ -2536,14 +2541,14 @@ export function Settings({
                 >
                   <Button
                     variant={
-                      plugin.enabled
+                      plugin.enabled && !claude.label(plugin)
                         ? "subtle"
                         : accessReason
                           ? "outline"
                           : "prominent"
                     }
                     size="sm"
-                    aria-label={`${pluginActionLabel(plugin, access)} ${name}`}
+                    aria-label={`${claude.label(plugin) ?? pluginActionLabel(plugin, access)} ${name}`}
                     disabled={pluginToggleDisabled(plugin, access, busy)}
                     loading={
                       !plugin.enabled &&
@@ -2563,7 +2568,7 @@ export function Settings({
                       togglePlugin(plugin);
                     }}
                   >
-                    {pluginActionLabel(plugin, access)}
+                    {claude.label(plugin) ?? pluginActionLabel(plugin, access)}
                   </Button>
                 </Tooltip>
               )}
@@ -2781,6 +2786,7 @@ export function Settings({
         onCheckAccess={() => adminAccess?.retry(id)}
         plugins={plugins}
         onToggle={() => togglePlugin(plugin)}
+        actionLabel={claude.label(plugin)}
         close={detailsClose}
         onClose={close}
         sections={pluginSections(id)}

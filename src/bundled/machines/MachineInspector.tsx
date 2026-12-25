@@ -63,6 +63,7 @@ import { MachineCardUpdate } from "./MachineUpdate";
 import {
   type MachineUpdate,
   updateLine,
+  lookSometimes,
   useMachineUpdate,
   versionLabel,
 } from "./machine-update";
@@ -213,6 +214,13 @@ export function useMachineView(
     !guest && online,
     status?.checkedAt,
   );
+  // By itself a machine looks for a new version once a day.
+  useEffect(() => {
+    if (!client || guest || !online) return;
+    const controller = new AbortController();
+    void lookSometimes(client, machine.id, controller.signal);
+    return () => controller.abort();
+  }, [client, guest, online, machine.id]);
   const ids = [
     sharing?.sharedBy ?? "",
     ...(sharing?.people.flatMap((p) => (p.pubkey ? [p.pubkey] : [])) ?? []),

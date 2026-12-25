@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import type { AgentChoicesSnapshot } from "../../features/agents/choices";
-import type { AgentPlace } from "../../features/agents/service";
+import type { AgentPlace, Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import {
   agentChangingBestie,
@@ -33,16 +33,28 @@ export const REMOTE_BESTIE_WARNING =
 export const remoteAgent = (place: AgentPlace | undefined) =>
   place === "hosted" || place === "elsewhere";
 
+/** Whether an agent can't do everything a Bestie does. One that Buzz can still
+ * change where it runs, as it can on the viewer's own machines, misses nothing. */
+export const limitedBestie = (
+  agents: Pick<Agents, "find"> &
+    Partial<Pick<Agents, "hostedInstructions" | "editHostedAttention">>,
+  pubkey: string,
+) =>
+  remoteAgent(agents.find(pubkey)?.place) &&
+  !(
+    agents.hostedInstructions?.(pubkey) && agents.editHostedAttention?.(pubkey)
+  );
+
 /** Making an agent Bestie, wherever it is offered: `make` asks before
- * replacing an explicitly saved Bestie, and before choosing a remote agent
- * (`placeOf` says where each runs), in the dialog `view` renders. `remove`
+ * replacing an explicitly saved Bestie, and before choosing an agent that
+ * can't do it all (`limitedBestie`), in the dialog `view` renders. `remove`
  * asks before saving no Bestie, from any device, as it edits only the
  * account; it is absent without an account to save none to, as this device
  * would then pick another agent at once. */
 export function useBestieChoice(
   session: RelaySession,
   scope: string,
-  placeOf?: (pubkey: string) => AgentPlace | undefined,
+  agents?: Parameters<typeof limitedBestie>[0],
   onMade?: (pubkey: string) => void,
 ) {
   // Bestie names only the explicit account-saved choice.
@@ -132,7 +144,7 @@ export function useBestieChoice(
     setError("");
     const previous = choices.identities.find((agent) => agent.pubkey === saved);
     if (previous) setReplacement({ current: previous, replacing });
-    else if (remoteAgent(placeOf?.(pubkey))) setRemote(replacing);
+    else if (agents && limitedBestie(agents, pubkey)) setRemote(replacing);
     else save(pubkey);
   };
   const view = (
@@ -140,7 +152,10 @@ export function useBestieChoice(
       {replacement && (
         <BestieReplacement
           {...replacement}
-          remote={remoteAgent(placeOf?.(replacement.replacing.pubkey))}
+          remote={
+            agents !== undefined &&
+            limitedBestie(agents, replacement.replacing.pubkey)
+          }
           pending={savingBestie !== undefined}
           error={error}
           onClose={() => {
@@ -179,7 +194,7 @@ export function useBestieChoice(
           name={removing.name}
           // Its Former Bestie tab shows only where its instructions can be
           // edited.
-          remote={placeOf?.(removing.pubkey) === "elsewhere"}
+          remote={agents?.find(removing.pubkey)?.place === "elsewhere"}
           remove={() =>
             agentChangingBestie(session)
               ? Promise.reject(new Error(AGENT_CHANGING))

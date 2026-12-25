@@ -291,11 +291,7 @@ function BestieTab({
 }) {
   const { session, scope } = useRelayConnection(relay);
   // A remote agent is asked about before it is made Bestie.
-  const bestie = useBestieChoice(
-    session,
-    scope ?? "",
-    (pubkey) => agents.find(pubkey)?.place,
-  );
+  const bestie = useBestieChoice(session, scope ?? "", agents);
   // One save at a time: each switch saves from the instructions it shows.
   const [saving, setSaving] = useState(false);
   const { shown, hosted } = useHosted(agents, agent);

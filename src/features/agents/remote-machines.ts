@@ -53,6 +53,9 @@ export type RemoteMachineCapabilities = Readonly<{
    * (`gateway.pair.start` with `person`, confirmed by their signature) and
    * lists those offers (`gateway.pair.list`). Older hosts omit it. */
   gatewayPersonPairing?: boolean;
+  /** The version of buzz-host's `claude.*` methods, which set up the
+   * machine's Claude for its owner. Older hosts omit it and don't have them. */
+  claude?: number;
 }>;
 
 export type RemoteMachine = Readonly<{
@@ -340,6 +343,7 @@ function normalizeCapabilities(
     typeof item.gatewayPersonPairing === "boolean"
       ? item.gatewayPersonPairing
       : undefined;
+  const claude = typeof item.claude === "number" ? item.claude : undefined;
   if (
     desktop === undefined &&
     docker === undefined &&
@@ -347,7 +351,8 @@ function normalizeCapabilities(
     fsWrite === undefined &&
     gatewayDevices === undefined &&
     gatewayPairing === undefined &&
-    gatewayPersonPairing === undefined
+    gatewayPersonPairing === undefined &&
+    claude === undefined
   )
     return undefined;
   return Object.freeze({
@@ -358,6 +363,7 @@ function normalizeCapabilities(
     ...(gatewayDevices !== undefined ? { gatewayDevices } : {}),
     ...(gatewayPairing !== undefined ? { gatewayPairing } : {}),
     ...(gatewayPersonPairing !== undefined ? { gatewayPersonPairing } : {}),
+    ...(claude !== undefined ? { claude } : {}),
   });
 }
 
@@ -845,6 +851,23 @@ function bindMachineKey(
   writeMachineSigners(machineId, {
     machinePubkey: key,
     keys: cleanPubkeys(agents),
+  });
+}
+
+/** Bind a machine that is found for the first time to what its own status
+ * says. Keys from before can come from a card that only claims its id. */
+function bindFoundMachine(
+  machineId: string,
+  signer: string,
+  agents: readonly string[],
+): void {
+  const [key] = cleanPubkeys([signer]);
+  if (!key) return;
+  writeMachineSigners(machineId, {
+    ...(readMachineSigners()[machineId]?.machinePubkey === key
+      ? { machinePubkey: key }
+      : {}),
+    keys: cleanPubkeys([key, ...agents]),
   });
 }
 
@@ -1567,10 +1590,16 @@ export function mergeDiscoveredMachine(
         : {}),
       lastSeen,
     });
+    bindFoundMachine(
+      machineId,
+      signer,
+      (input.agents ?? []).map((a) => a.pubkey),
+    );
     if (input.agents !== undefined) {
       mergeAgentMachines(
         created.id,
         input.agents.map((a) => a.pubkey),
+        lastSeen,
       );
     }
     return created;
@@ -1641,6 +1670,7 @@ export function mergeDiscoveredMachine(
     mergeAgentMachines(
       updated.id,
       input.agents.map((a) => a.pubkey),
+      lastSeen,
     );
   }
   return updated;
@@ -1725,13 +1755,54 @@ export function removeRemoteMachine(id: string): void {
   void irohTunnelDisconnect(id);
 }
 
+/** When this device put an agent on a machine. A list that machine made before
+ * then doesn't have it, and one that was on its way can still arrive after. */
+const placedAt = new Map<string, number>();
+const PLACED_SLACK_MS = 30_000;
+/** `listedAt`: at the latest when that list was made. */
+const listedBeforePlaced = (pubkey: string, listedAt: number) =>
+  listedAt - (placedAt.get(pubkey) ?? Number.NEGATIVE_INFINITY) <
+  PLACED_SLACK_MS;
+
+/** Whether another card than this one has that machine id. */
+const idElsewhere = (
+  machines: readonly RemoteMachine[],
+  cardId: string,
+  machineId: string,
+) => machines.some((m) => m.id !== cardId && knownMachineId(m) === machineId);
+
+/** A machine signs its status with an agent's key once it has one. This device
+ * put that agent there, so its key counts before the machine lists it. For the
+ * machine id itself it counts only while no other card has that id, as in
+ * `recordProbe`: a card's machine says for itself which id it has. */
+function learnAgentSigner(card: RemoteMachine, pubkey: string): void {
+  const { reported } = card;
+  if (!reported || reported.keys.includes(pubkey)) return;
+  updateRemoteMachine(card.id, {
+    reported: { ...reported, keys: cleanPubkeys([...reported.keys, pubkey]) },
+  });
+  const entry = readMachineSigners()[reported.machineId];
+  if (
+    entry &&
+    entry.machinePubkey === reported.machinePubkey &&
+    checkedSame(card, reported.machineId) !== false &&
+    !idElsewhere(readMachinesFromStorage(), card.id, reported.machineId)
+  )
+    writeMachineSigners(reported.machineId, {
+      ...entry,
+      keys: cleanPubkeys([...entry.keys, pubkey]),
+    });
+}
+
 export function setAgentMachine(pubkey: string, machineId: string): void {
   const cleanPubkey = pubkey.trim().toLowerCase();
   const cleanId = machineId.trim();
   if (!cleanPubkey || !cleanId) return;
   // Only a checked machine holds an agent (see `mergeAgentMachines`).
-  if (readMachinesFromStorage().find((m) => m.id === cleanId)?.unverified)
-    return;
+  const card = readMachinesFromStorage().find((m) => m.id === cleanId);
+  if (card?.unverified) return;
+  placedAt.set(cleanPubkey, Date.now());
+  if (card) learnAgentSigner(card, cleanPubkey);
   const current = readAgentHostsFromStorage();
   if (current[cleanPubkey] === cleanId) return;
   writeAgentHostsToStorage({ ...current, [cleanPubkey]: cleanId });
@@ -1749,18 +1820,21 @@ function agentClaimRank(machine: RemoteMachine | undefined): number {
 
 /**
  * Record the agents a machine lists. A machine drops the agents it no longer
- * lists, but it can't take an agent from another saved machine that still
- * lists it, unless this one ranks higher (see `agentClaimRank`): an admin
- * machine takes it from a guest one. A found card's agents are signed for, so
- * only a card known to be that machine takes them, and a found card takes its
- * own back from a card that turned out to be another machine. Otherwise any
- * machine, a guest one included, could route another machine's agent to itself
- * by listing its pubkey. An unverified machine (only an unchecked iroh route
- * vouches for it) claims none, and drops any it held.
+ * lists, except one put there after the list was made, but it can't take an
+ * agent from another saved machine that still lists it, unless this one ranks
+ * higher (see `agentClaimRank`): an admin machine takes it from a guest one. A
+ * found card's agents are signed for, so only a card known to be that machine
+ * takes them, and a found card takes its own back from a card that turned out
+ * to be another machine. Otherwise any machine, a guest one included, could
+ * route another machine's agent to itself by listing its pubkey. An unverified
+ * machine (only an unchecked iroh route vouches for it) claims none, and drops
+ * any it held.
  */
 export function mergeAgentMachines(
   machineId: string,
   pubkeys: readonly string[],
+  /** When the machine made the list: a relay keeps an old one. */
+  listedAt = Date.now(),
 ): void {
   const cleanId = machineId.trim();
   if (!cleanId) return;
@@ -1776,7 +1850,12 @@ export function mergeAgentMachines(
       : pubkeys.map((p) => p.trim().toLowerCase()).filter(Boolean),
   );
   for (const [pubkey, existingId] of Object.entries(current)) {
-    if (existingId === cleanId && !owned.has(pubkey)) continue;
+    if (
+      existingId === cleanId &&
+      !owned.has(pubkey) &&
+      (claimant?.unverified || !listedBeforePlaced(pubkey, listedAt))
+    )
+      continue;
     next[pubkey] = existingId;
   }
   for (const pubkey of owned) {
@@ -2200,6 +2279,7 @@ export async function refreshRemoteMachine(
     state: "checking",
   });
   const connection = machineConnection(machine);
+  const startedAt = Date.now();
   try {
     await connection.openBestRoute();
     if (signal?.aborted) return undefined;
@@ -2207,9 +2287,9 @@ export async function refreshRemoteMachine(
       connection.call(method, {}, { signal, timeoutMs }),
     );
     const route = connection.snapshot().routeType ?? "wss";
-    recordProbe(id, result, route);
+    recordProbe(id, result, route, startedAt);
     // Nobody waits for this: an address that doesn't answer takes a while.
-    void checkFoundMachine(id, result, route, options?.repeats);
+    void checkFoundMachine(id, result, route, startedAt, options?.repeats);
     return result;
   } catch (error) {
     if (signal?.aborted) return undefined;
@@ -2238,6 +2318,8 @@ function recordProbe(
   id: string,
   result: RemoteMachineProbeResult,
   activeRoute: MachineRouteType,
+  /** The machine listed its agents at some time after this. */
+  startedAt: number,
 ) {
   const now = Date.now();
   // An unverified machine's identity is only its own claim: it never takes a
@@ -2251,7 +2333,15 @@ function recordProbe(
     result.machineId !== knownMachineId(card);
   const claimed = card?.unverified || otherId ? undefined : result;
   const { machineId, machinePubkey } = claimed ?? {};
-  const agentKeys = result.agents.map((a) => a.pubkey);
+  // An agent put there while this check ran signs too, though it isn't listed.
+  const hosted = readAgentHostsFromStorage();
+  const agentKeys = [
+    ...result.agents.map((a) => a.pubkey),
+    ...Object.keys(hosted).filter(
+      (pubkey) =>
+        hosted[pubkey] === id && listedBeforePlaced(pubkey, startedAt),
+    ),
+  ];
   // Answering at its own address, it says which private link is its own.
   const saved = machines.find((m) => m.id === id)?.routes ?? [];
   const routes =
@@ -2280,14 +2370,18 @@ function recordProbe(
     machineId &&
     machinePubkey &&
     checkedSame(updated, machineId) !== false &&
-    !machines.some((m) => m.id !== id && knownMachineId(m) === machineId)
+    !idElsewhere(machines, id, machineId)
   ) {
     bindMachineKey(machineId, machinePubkey, agentKeys);
   }
   if (machineId) {
     consolidateDiscoveredDuplicates(id, machineId, activeRoute);
   }
-  mergeAgentMachines(id, agentKeys);
+  mergeAgentMachines(
+    id,
+    result.agents.map((a) => a.pubkey),
+    startedAt,
+  );
   statusOriginMap.set(id, "probe");
   probeCheckedAtMap.set(id, now);
   setMachineStatus(id, {
@@ -2327,6 +2421,7 @@ async function checkFoundMachine(
   id: string,
   probe: RemoteMachineProbeResult,
   via: MachineRouteType,
+  startedAt: number,
   repeats = 0,
 ): Promise<void> {
   const { machineId } = probe;
@@ -2379,6 +2474,7 @@ async function checkFoundMachine(
     mergeAgentMachines(
       id,
       probe.agents.map((a) => a.pubkey),
+      startedAt,
     );
   } else if (!found && status) mergeDiscoveredMachine(status);
 }
@@ -2532,6 +2628,7 @@ export function resetRemoteMachinesCache(): void {
   cachedMachines = EMPTY_MACHINES;
   cachedAgentHostsRaw = undefined;
   cachedAgentHosts = EMPTY_AGENT_HOSTS;
+  placedAt.clear();
   statusOriginMap.clear();
   probeCheckedAtMap.clear();
   uncheckedStatuses.clear();

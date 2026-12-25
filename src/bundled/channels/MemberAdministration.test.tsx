@@ -2146,6 +2146,9 @@ it.each([false])(
     const listeners = new Map<string, Set<() => void>>();
     const presence = {
       status: () => status,
+      stopped: () => {},
+      reported: () => {},
+      isStopped: () => false,
       limited: () => false,
       subscribeSelection: () => () => {},
       subscribe(key, listener) {

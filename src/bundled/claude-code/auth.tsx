@@ -159,9 +159,10 @@ export class ClaudeAuth {
         setup: ClaudeSetup;
         active(): boolean;
         connection?: ClaudeConnection | undefined;
+        embedded?: boolean;
       }>
     | undefined {
-    return ({ setup, active, connection }) => (
+    return ({ setup, active, connection, embedded }) => (
       <ClaudeSettings
         setup={setup}
         active={active}
@@ -169,6 +170,7 @@ export class ClaudeAuth {
         connect={CONNECT}
         clearKey={() => this.clear()}
         connection={connection}
+        embedded={embedded}
       />
     );
   }

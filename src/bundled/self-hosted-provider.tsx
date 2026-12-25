@@ -33,6 +33,7 @@ import {
   provideMachineService,
 } from "./machines/machine-services";
 import { MachinesPage, SelfHostedSetUp } from "./machines/lazy";
+import { registerOneClaude } from "./one-claude";
 
 const MACHINES_PAGE_ID = "machines";
 
@@ -141,6 +142,10 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
         // Its agents' requests to use your sidebar Workspaces.
         const { relay } = sources;
         if (relay) scope.effect(() => startAgentWorkspaces({ relay, client }));
+      });
+      registerOneClaude(ctx, {
+        relay: sources.relay,
+        openMachines: () => openMachinesPage?.(),
       });
       ctx.inject(["pages", "navigation"], (scope) => {
         const navigator = scope.navigation;

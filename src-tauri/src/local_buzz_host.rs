@@ -75,6 +75,9 @@ pub struct LocalAgentSummary {
     #[serde(default)]
     pub runtime: String,
     pub state: String,
+    /// Stopped by hand, not along with buzz-host. Absent when it can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_stopped: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -236,6 +239,8 @@ struct CliAgentEntry {
     #[serde(default)]
     runtime: Option<String>,
     state: String,
+    #[serde(default)]
+    left_stopped: Option<bool>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -1169,6 +1174,7 @@ async fn collect_status() -> Result<LocalHostStatus, String> {
                                     name: a.name,
                                     runtime: a.runtime.unwrap_or_default(),
                                     state: a.state,
+                                    left_stopped: a.left_stopped,
                                 })
                                 .collect();
                         }
