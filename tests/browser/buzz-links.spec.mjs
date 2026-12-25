@@ -715,7 +715,7 @@ test("unavailable messages fail honestly and legacy links still open when Links 
     row.getByRole("link", { name: "Alpha", exact: true }).first(),
   ).toBeVisible();
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Links", false);
   await closeSettings(page);
   // Activate by keyboard: revealing one target can reposition the timeline

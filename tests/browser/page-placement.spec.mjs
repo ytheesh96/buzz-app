@@ -13,10 +13,7 @@ import {
 // sidebar. Contract matrices stay in RTL.
 test.use({ pluginFixtures: true, enabledPlugins: ["buzz.drafts-and-sent"] });
 
-test("dropping outside All plugins leaves pins alone", async ({
-  page,
-  app,
-}) => {
+test("dropping outside Plugins leaves pins alone", async ({ page, app }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
       'buzz-view.v1:["shell","plugin-pins"]',
@@ -30,11 +27,11 @@ test("dropping outside All plugins leaves pins alone", async ({
   await page.goto(app.origin);
   await openPage(page, "Messages");
   const launcher = page.getByRole("button", {
-    name: "All plugins",
+    name: "Plugins",
     exact: true,
   });
   await launcher.press("Enter");
-  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const popup = page.getByRole("dialog", { name: "Plugins" });
   const reminders = popup.getByRole("button", {
     name: "Saved",
     exact: true,
@@ -69,7 +66,7 @@ test("dropping outside All plugins leaves pins alone", async ({
   ).toBeVisible();
 });
 
-test("a hover-opened All plugins closes after a drop outside it", async ({
+test("a hover-opened Plugins closes after a drop outside it", async ({
   page,
   app,
 }) => {
@@ -86,11 +83,11 @@ test("a hover-opened All plugins closes after a drop outside it", async ({
   await page.goto(app.origin);
   await openPage(page, "Messages");
   const launcher = page.getByRole("button", {
-    name: "All plugins",
+    name: "Plugins",
     exact: true,
   });
   await launcher.hover();
-  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const popup = page.getByRole("dialog", { name: "Plugins" });
   const row = popup.getByRole("button", { name: "Saved", exact: true });
   const box = await row.boundingBox();
   const y = box.y + box.height / 2;

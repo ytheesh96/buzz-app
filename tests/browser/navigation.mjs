@@ -11,18 +11,18 @@ export async function clickSidebarHeadingAction(action) {
 export async function showAllPlugins(page) {
   await page
     .getByRole("navigation", { name: "Pages", exact: true })
-    .getByRole("button", { name: "All plugins", exact: true })
+    .getByRole("button", { name: "Plugins", exact: true })
     .press("Enter");
-  return page.getByRole("dialog", { name: "Your plugins", exact: true });
+  return page.getByRole("dialog", { name: "Plugins", exact: true });
 }
 
 export async function openExplorePlugins(page) {
   const picker = await showAllPlugins(page);
   await picker
-    .getByRole("button", { name: "Explore plugins", exact: true })
+    .getByRole("button", { name: "Get more plugins", exact: true })
     .click();
   await expect(
-    page.getByRole("region", { name: "Explore plugins", exact: true }),
+    page.getByRole("region", { name: "Get more plugins", exact: true }),
   ).toBeVisible();
 }
 
@@ -226,7 +226,7 @@ export async function closeSettings(page) {
 }
 
 export async function selectSettingsSection(page, name, regionName = name) {
-  const managePlugins = regionName === "Manage plugins";
+  const managePlugins = regionName === "Plugins";
   if (await pluginsPage(page).isVisible()) {
     if (managePlugins) return openPluginView(page, "Installed plugins");
     await openSettings(page);

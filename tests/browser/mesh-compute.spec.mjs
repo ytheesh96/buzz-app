@@ -15,7 +15,7 @@ test("Mesh compute is off by default and can be enabled and disabled", async ({
   const button = (name) => page.getByRole("button", { name, exact: true });
   await button("Your profile").click();
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await searchBrowsePlugins(page, "Shared compute");
   // Main's plugin manager exposes Enable/Disable action buttons rather than switches.
   await expect(button("Enable Shared compute")).toBeVisible();
@@ -60,7 +60,7 @@ test("Mesh compute is off by default and can be enabled and disabled", async ({
   await expect(page.getByText(/Compute connected in/)).toHaveCount(0);
   await expect(button("Connect to community compute")).toHaveCount(0);
   await expect(page.getByText("This destination couldn’t open")).toHaveCount(0);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Shared compute", false);
   await expect(button("Enable Shared compute")).toBeVisible();
   await closePluginsPage(page);

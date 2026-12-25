@@ -92,9 +92,9 @@ export function FirstAgentWelcome({
             <div className={messageStyles.text}>
               <h3>Welcome to Buzz!</h3>
               <p>
-                Since I’m your first agent, you can find me at the top of the
-                left sidebar. As you create more agents, you can change who
-                shows up there by making a different one your Bestie.
+                Since I’m your first agent, you can find me under Agents in the
+                left sidebar. The agent shown there is your Bestie. As you
+                create more agents, you can pick a different one.
               </p>
               <p>
                 In addition to any instructions you’ve given me during setup, I

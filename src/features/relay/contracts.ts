@@ -402,7 +402,7 @@ export interface ChannelQueries {
    * resolves through `refer`. Empty while the directory is cold or in flight. */
   openDirectory?(): readonly Pick<
     ChannelSummary,
-    "id" | "name" | "description" | "channelType" | "archived"
+    "id" | "name" | "description" | "channelType" | "archived" | "autoJoin"
   >[];
   /** The open channels to browse: a first read's pages so far as they land,
    * otherwise `openDirectory`'s. Display only, like `openDirectory`. */

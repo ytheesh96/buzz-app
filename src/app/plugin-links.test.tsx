@@ -266,7 +266,7 @@ it.each([
   });
 });
 
-it("says a link's plugin is turned off and offers Manage plugins", async () => {
+it("says a link's plugin is turned off and offers Plugins", async () => {
   localStorage.setItem(
     "buzzodz.plugins.v1",
     JSON.stringify({ version: 3, enabled: { "test.plain": false } }),
@@ -277,21 +277,21 @@ it("says a link's plugin is turned off and offers Manage plugins", async () => {
   ).closest<HTMLElement>('[role="alert"]');
   if (!card) throw new Error("Expected the failure alert");
   expect(
-    within(card).getByText("Turn it on in Manage plugins to open this page."),
+    within(card).getByText("Turn it on in Plugins to open this page."),
   ).toBeVisible();
   // This fixture has no Messages page to go to.
   expect(
     within(card)
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["Manage plugins"]);
+  ).toEqual(["Open Plugins"]);
   expect(current.navigation.snapshot()).toMatchObject({
     status: "failed",
     reason: "unavailable",
   });
 });
 
-it("says a Settings section's plugin is turned off and offers Manage plugins", async () => {
+it("says a Settings section's plugin is turned off and offers Plugins", async () => {
   localStorage.setItem(
     "buzzodz.plugins.v1",
     JSON.stringify({ version: 3, enabled: { "test.plain": false } }),
@@ -307,15 +307,13 @@ it("says a Settings section's plugin is turned off and offers Manage plugins", a
   ).closest<HTMLElement>('[role="alert"]');
   if (!card) throw new Error("Expected the failure alert");
   expect(
-    within(card).getByText(
-      "Turn it on in Manage plugins to open this section.",
-    ),
+    within(card).getByText("Turn it on in Plugins to open this section."),
   ).toBeVisible();
   expect(current.navigation.snapshot()).toMatchObject({
     status: "failed",
     reason: "unavailable",
   });
-  fireEvent.click(within(card).getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Open Plugins" }));
   const details = await screen.findByRole("complementary", {
     name: "Plain details",
   });

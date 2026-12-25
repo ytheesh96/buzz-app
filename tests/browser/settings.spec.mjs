@@ -168,7 +168,7 @@ test.describe("community administration permissions", () => {
     const sections = settingsSections(page);
     // The account menu finishes its focus handoff before testing section focus.
     await expect(settingsDialog(page).locator(":focus")).toHaveCount(1);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Membership", true);
     await closePluginsPage(page);
     await expect(sections).toContainText("Community admin");
@@ -417,7 +417,7 @@ confirmedPresence(
       exact: true,
     });
     const plugins = sections.getByRole("button", {
-      name: "Manage plugins",
+      name: "Plugins",
       exact: true,
     });
     const profileContent = page.getByRole("region", {
@@ -425,7 +425,7 @@ confirmedPresence(
       exact: true,
     });
     const pluginContent = page.getByRole("region", {
-      name: "Explore plugins",
+      name: "Get more plugins",
       exact: true,
     });
     await expect(profile).toHaveAttribute("aria-current", "page");
@@ -496,7 +496,9 @@ confirmedPresence(
       await expect(settingsDialog(page)).toHaveCount(0);
       await expect(profileContent).toHaveCount(0);
       await expect(
-        page.getByRole("main").getByRole("region", { name: "Explore plugins" }),
+        page
+          .getByRole("main")
+          .getByRole("region", { name: "Get more plugins" }),
       ).toBeVisible();
       await searchBrowsePlugins(page, "Workflows");
       await expect(
@@ -528,7 +530,7 @@ confirmedPresence(
         "Speech to text",
         "Channel templates",
         "Software updates",
-        "Manage plugins",
+        "Plugins",
         "Builderlab",
         "GitHub",
       ]) {
@@ -899,7 +901,7 @@ test("plugin details preserves the catalog scroll position on open and close", a
   await page.setViewportSize({ width: 1080, height: 560 });
   await page.goto(app.origin);
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await searchBrowsePlugins(page, "Usage");
   const trigger = button(page, "View Usage details");
   await trigger.evaluate((row) => row.scrollIntoView({ block: "center" }));

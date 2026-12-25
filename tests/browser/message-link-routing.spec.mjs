@@ -241,7 +241,7 @@ test("declined, failed, invalid and disabled providers leave the ordinary reveal
     beforeDisable.filter(({ messageId }) => messageId === reply.id),
   ).toHaveLength(2);
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Message link fixture", false);
   await closeSettings(page);
   await activate(1);
@@ -627,7 +627,7 @@ test.describe("Inline thread placement", () => {
 
     await dismiss(page);
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Message link fixture", false);
     await closeSettings(page);
     await activate(4);

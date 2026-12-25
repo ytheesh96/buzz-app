@@ -81,7 +81,7 @@ export function SpeechSettings({
         <p role="status" className="mt-4 text-body-sm text-secondary">
           No speech provider is available on this device. Turn one on in{" "}
           <SettingsSectionLink section="plugins" open={onSection}>
-            Manage plugins
+            Plugins
           </SettingsSectionLink>
           .
         </p>
@@ -127,7 +127,7 @@ export function SpeechSettings({
                     {shown.label} settings are unavailable. You can turn its
                     plugin off in{" "}
                     <SettingsSectionLink section="plugins" open={onSection}>
-                      Manage plugins
+                      Plugins
                     </SettingsSectionLink>
                     .
                   </p>

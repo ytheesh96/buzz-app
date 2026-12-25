@@ -89,7 +89,7 @@ test("phone confirmation, retry after expiry, and leaving Settings cancel the se
     page.getByAltText("Scan this QR code with Buzz on your phone"),
   ).toBeVisible();
   await settingsSections(page)
-    .getByRole("button", { name: "Manage plugins", exact: true })
+    .getByRole("button", { name: "Plugins", exact: true })
     .click();
   await expect
     .poll(() => page.evaluate(() => window.pairingFixture.calls.at(-1)?.action))

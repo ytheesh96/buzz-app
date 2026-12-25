@@ -51,17 +51,17 @@ function setup(plugins: AllPluginsEntry[]) {
 
 async function openPopover() {
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "All plugins" }));
+  await user.click(screen.getByRole("button", { name: "Plugins" }));
   return { user, popup: await screen.findByRole("dialog") };
 }
 
 it("can explore plugins by keyboard with no plugin pages", async () => {
   const { onExplore } = setup([]);
   const user = userEvent.setup();
-  screen.getByRole("button", { name: "All plugins" }).focus();
+  screen.getByRole("button", { name: "Plugins" }).focus();
   await user.keyboard("{Enter}");
   const explore = await screen.findByRole("button", {
-    name: "Explore plugins",
+    name: "Get more plugins",
   });
   await waitFor(() => expect(explore).toHaveFocus());
   await user.keyboard("{Enter}");
@@ -132,7 +132,7 @@ it("opens on the first destination and moves between plugins with the arrow keys
     entry("agents", { pinned: true }),
   ]);
   const user = userEvent.setup();
-  screen.getByRole("button", { name: "All plugins" }).focus();
+  screen.getByRole("button", { name: "Plugins" }).focus();
   await user.keyboard("{Enter}");
   const popup = await screen.findByRole("dialog");
   // The popup moves focus in after it mounts.

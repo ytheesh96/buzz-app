@@ -291,7 +291,7 @@ it("names what it added, and opens it from there", async () => {
   );
 });
 
-it("links Manage plugins from a card while no agent type plugin is on", async () => {
+it("links Plugins from a card while no agent type plugin is on", async () => {
   const user = userEvent.setup();
   await serve(ada());
   const none: RegisteredAgentType[] = [];
@@ -316,11 +316,9 @@ it("links Manage plugins from a card while no agent type plugin is on", async ()
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
-  await user.click(
-    within(dialog).getByRole("button", { name: "Manage plugins" }),
-  );
+  await user.click(within(dialog).getByRole("button", { name: "Plugins" }));
   expect(navigator.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
     kind: "settings",

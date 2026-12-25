@@ -5147,6 +5147,29 @@ it("moves a mounted session-backed sidebar on a CLI hint without clearing stars 
   expect(reads).toHaveLength(2);
 });
 
+it("leads from an empty sidebar to the channels the viewer can join", async () => {
+  const user = userEvent.setup();
+  const f = fixture(undefined, "ready", []);
+  render(f.view("elsewhere"));
+  expect(await screen.findByText("No channels yet.")).toBeVisible();
+  const find = screen.getByRole("button", { name: "Find channels" });
+  act(() => find.focus());
+  await user.keyboard("{Enter}");
+  expect(f.navigator.open).toHaveBeenCalledExactlyOnceWith({
+    version: 1,
+    kind: "page",
+    pluginId: "buzz.channels",
+    pageId: "channels",
+    route: { version: 1, params: "empty" },
+  });
+  f.roster({
+    channels: [{ id: "alpha", name: "alpha", channelType: "stream" }],
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Find channels" })).toBeNull(),
+  );
+});
+
 it("restores a cold saved scroll only after the new Team slots have connected rows", async () => {
   const f = fixture();
   const rows = f.list.channels;

@@ -627,7 +627,7 @@ export function PluginUpdates({
             automatic.length > 1
               ? automatic.map((change) => change.name).join(", ")
               : automatic[0]?.action === "installed"
-                ? "It’s on now. You can turn it off or remove it in Manage plugins."
+                ? "It’s on now. You can turn it off or remove it in Plugins."
                 : `It now runs the version ${managed.source} recommends.`
           }
           tone="info"
@@ -639,7 +639,7 @@ export function PluginUpdates({
           }
           closeLabel="Dismiss automatic plugin changes"
           navigation={{
-            label: "Manage plugins",
+            label: "Open Plugins",
             open: () => void navigation.open(installedPluginsTarget),
           }}
         />
@@ -803,7 +803,7 @@ export function PluginUpdatesMenu({
   returnFocus?: () => HTMLElement | null;
 }) {
   const context = useContext(Context);
-  // A failed check is reported on its plugin's row in Manage plugins.
+  // A failed check is reported on its plugin's row in Plugins.
   const updates = (context?.updates ?? empty).filter(
     (update) => update.candidate,
   );
@@ -839,7 +839,7 @@ export function PluginUpdatesMenu({
           </MenuItem>
         ))}
         <MenuSeparator />
-        <MenuItem onClick={onManage}>Manage plugins</MenuItem>
+        <MenuItem onClick={onManage}>Open Plugins</MenuItem>
       </MenuSubmenuPopup>
     </MenuSubmenu>
   );
@@ -954,7 +954,7 @@ export function PluginUpdateAction() {
             </MenuItem>
           ))}
           <MenuSeparator />
-          <MenuItem onClick={context.manage}>Manage plugins</MenuItem>
+          <MenuItem onClick={context.manage}>Open Plugins</MenuItem>
         </MenuPopup>
       </MenuRoot>
       {dismissButton("Dismiss plugin updates", !!pending)}

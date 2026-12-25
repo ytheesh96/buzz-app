@@ -209,9 +209,7 @@ test("Channels stays enabled despite saved disabled settings and has no disable 
   app,
 }) => {
   await page.goto(address(app.origin, settings));
-  await page
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await openPluginView(page, "Installed plugins");
   await expect(
     page
@@ -237,9 +235,7 @@ test("Channels stays enabled despite saved disabled settings and has no disable 
   await page.reload();
   await expect(messages(page)).toBeVisible();
   await page.goto(address(app.origin, settings));
-  await page
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await openPluginView(page, "Installed plugins");
   await expect(
     page

@@ -497,7 +497,7 @@ const enable = (
   id: string,
 ) => agent.request({ action: "enable", id, reason });
 
-it("moves keyboard focus to the Manage plugins section when the last request is declined", async () => {
+it("moves keyboard focus to the Plugins section when the last request is declined", async () => {
   const { agent, pluginsSection } = await harness([installed()]);
   await enable(agent, "example.tasks");
   const decline = await screen.findByRole("button", { name: "Decline Tasks" });

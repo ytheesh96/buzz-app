@@ -173,7 +173,7 @@ export function DecisionsSettings({
   ) =>
     provider.Settings && (
       // A provider's settings are plugin code: if they fail, only this part
-      // does, and Manage plugins can turn it off.
+      // does, and Plugins can turn it off.
       <OwnedContribution
         entry={provider}
         registry={{ snapshot: decisions.providers }}
@@ -182,7 +182,7 @@ export function DecisionsSettings({
             {provider.label} settings are unavailable. You can turn its plugin
             off in{" "}
             <SettingsSectionLink section="plugins" open={onSection}>
-              Manage plugins
+              Plugins
             </SettingsSectionLink>
             .
           </p>
@@ -256,7 +256,7 @@ export function DecisionsSettings({
         <p role="status" className="mt-4 text-body-sm text-secondary">
           No decision provider is turned on. Turn one on in{" "}
           <SettingsSectionLink section="plugins" open={onSection}>
-            Manage plugins
+            Plugins
           </SettingsSectionLink>
           .
         </p>

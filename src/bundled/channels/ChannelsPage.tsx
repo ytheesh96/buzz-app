@@ -99,6 +99,7 @@ import {
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import type { CommunityMembership } from "../moderation/membership";
 import { useFirstChannel } from "./first-channel";
+import { JoinableChannels } from "./JoinableChannels";
 import { SoloHeading, SoloToolbar, useSoloMoveRecovery } from "./SoloHeading";
 import { NewMessage } from "../../features/direct-messages/NewMessage";
 import { Panel } from "../../shared/design-system/ui/Panel";
@@ -3707,9 +3708,19 @@ function ChannelWorkspace({
               resolving && !navigation?.signal.aborted ? "required" : undefined
             }
           >
-            {resolving
-              ? "Checking conversation access…"
-              : "Select a channel to read it."}
+            {resolving ? (
+              "Checking conversation access…"
+            ) : (
+              <JoinableChannels
+                session={queries}
+                list={list}
+                onJoin={setJoiningChannel}
+                onJoined={(id) => {
+                  if (!navigation?.signal.aborted && !behindSettings())
+                    select(id);
+                }}
+              />
+            )}
             <ComposerRecoveryNotice recovery={queries.recovery} />
           </div>
         )}

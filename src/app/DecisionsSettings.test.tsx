@@ -98,7 +98,7 @@ const row = (name: string) =>
     .getByText(name, { selector: ".buzz-preference-row-label" })
     .closest(".buzz-preference-row") as HTMLElement;
 
-it("says to turn a provider on when none is, linking to Manage plugins", async () => {
+it("says to turn a provider on when none is, linking to Plugins", async () => {
   const user = userEvent.setup();
   const onSection = vi.fn();
   render(
@@ -111,11 +111,9 @@ it("says to turn a provider on when none is, linking to Manage plugins", async (
   expect(screen.getByRole("heading", { name: "Decisions API" })).toBeVisible();
   const status = screen.getByRole("status");
   expect(status).toHaveTextContent(
-    "No decision provider is turned on. Turn one on in Manage plugins.",
+    "No decision provider is turned on. Turn one on in Plugins.",
   );
-  await user.click(
-    within(status).getByRole("button", { name: "Manage plugins" }),
-  );
+  await user.click(within(status).getByRole("button", { name: "Plugins" }));
   expect(onSection).toHaveBeenCalledExactlyOnceWith("plugins");
 });
 
@@ -391,11 +389,9 @@ it("keeps a provider's failing settings inside its own part, even while hidden",
   expect(alerts).toHaveLength(2);
   const [alert] = alerts as [HTMLElement];
   expect(alert).toHaveTextContent(
-    "TypeSafe settings are unavailable. You can turn its plugin off in Manage plugins.",
+    "TypeSafe settings are unavailable. You can turn its plugin off in Plugins.",
   );
-  await user.click(
-    within(alert).getByRole("button", { name: "Manage plugins" }),
-  );
+  await user.click(within(alert).getByRole("button", { name: "Plugins" }));
   expect(onSection).toHaveBeenCalledExactlyOnceWith("plugins");
   // The rest of the section still works.
   await user.click(
@@ -464,7 +460,7 @@ it("hands focus to the section when the removed provider was the only one", asyn
   render(<DecisionsSettings decisions={decisions} active={() => true} />);
   screen.getByRole("button", { name: "Sign out" }).focus();
   await user.keyboard("{Enter}");
-  expect(screen.getByRole("status")).toHaveTextContent("Manage plugins");
+  expect(screen.getByRole("status")).toHaveTextContent("Plugins");
   expect(screen.getByRole("region", { name: "Decisions API" })).toHaveFocus();
 });
 

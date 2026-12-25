@@ -3406,7 +3406,15 @@ export function ChannelInventory({
           <ComposerRecoveryNotice recovery={queries.recovery} />
         )}
         {startup.ready && list.status === "ready" && !channels.length && (
-          <p className={styles.empty}>No channels yet.</p>
+          <div className={styles.empty}>
+            <p className="m-0 mb-2">No channels yet.</p>
+            <Button
+              size="sm"
+              onClick={() => openEmptyChannels(navigator, scope)}
+            >
+              Find channels
+            </Button>
+          </div>
         )}
       </>
     ),

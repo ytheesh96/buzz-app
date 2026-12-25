@@ -579,7 +579,7 @@ function PluginIntro({
   );
   return (
     <header className={styles.pluginIntro}>
-      <p className="m-0 text-label text-secondary">Buzz Plugins</p>
+      <p className="m-0 text-label text-secondary">Get more plugins</p>
       <h1 className={styles.pluginHeadline}>
         Make Buzz your own{shortcuts.length === 0 && "."}
         {shortcuts.length > 0 && (
@@ -622,7 +622,7 @@ const noProviders: readonly RegisteredProvider[] = [];
 const noDecisionProviders = () => noProviders;
 const noSpeechChoices: readonly RegisteredSpeechProvider[] = [];
 const noSpeechProviders = () => noSpeechChoices;
-/** The plugin whose details a Manage plugins visit shows, for Back/Forward. */
+/** The plugin whose details a Plugins visit shows, for Back/Forward. */
 const PLUGIN_DETAILS = "settings.pluginDetails";
 const PLUGIN_SCROLL = "settings.pluginScroll";
 
@@ -1487,7 +1487,7 @@ export function Settings({
   const pendingCount = pendingManaged(managed).length;
   // Opening Settings after a failed first policy fetch retries once on open,
   // even while the Plugins section is lazily unmounted, so the recommended
-  // count on Manage plugins updates without waiting for the native retry.
+  // count on Plugins updates without waiting for the native retry.
   const retriedManaged = useRef(false);
   const managedUnavailable =
     !!catalog && !!plugins.imports && managed?.status === "unavailable";
@@ -3056,7 +3056,7 @@ export function Settings({
               aria-label={
                 pluginsPage
                   ? exploringPlugins
-                    ? "Explore plugins"
+                    ? "Get more plugins"
                     : "Installed plugins"
                   : undefined
               }
@@ -3066,7 +3066,7 @@ export function Settings({
                 <motion.div {...layoutMotion} className={styles.pluginHeading}>
                   <Header
                     id="plugin-settings-title"
-                    title="Manage plugins"
+                    title="Plugins"
                     actions={
                       plugins.imports && catalog ? (
                         <>

@@ -4,7 +4,7 @@ When you send a message in a channel, Jev decides who answers it and where the a
 
 ## Getting started
 
-1. Turn on **Smart routing** in **Settings → Plugins → Manage plugins**. It routes only while decisions can be answered (Builderlab with decisions, or a TypeSafe key under **Settings → Decisions API**). Until then it does nothing, and its card under **Settings → Plugins → Smart routing** says it needs a decisions provider.
+1. Turn on **Smart routing** in **Settings → Plugins**. It routes only while decisions can be answered (Builderlab with decisions, or a TypeSafe key under **Settings → Decisions API**). Until then it does nothing, and its card under **Settings → Plugins → Smart routing** says it needs a decisions provider.
 2. Send a message without tagging anyone. Jev picks one of your agents in the channel that runs on this device, or none, and delivers your message to it as if you had tagged it: nothing is edited or published. When an agent is picked, a subtle arrow and its avatar appear beside the message's time (with a warning tint if delivery fails).
 3. Tag an agent yourself and Jev only decides where its answer goes, with no extra clutter in the timeline.
 

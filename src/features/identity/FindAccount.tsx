@@ -105,7 +105,7 @@ export function FindAccount({
             )}
             <Choice
               label="Use my private key"
-              description="Starts with nsec1. You can copy it from Settings → Identity on a device where you’re still signed in."
+              description="Your key is your password for Buzz, and starts with nsec1. You can copy it from Settings → Buzz → Identity on a device where you’re still signed in."
               disabled={busy}
               returnFocus="import"
               onClick={onImport}

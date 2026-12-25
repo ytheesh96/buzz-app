@@ -527,7 +527,7 @@ test("independent plugin consumes injected shortcuts; disable/re-enable and edit
   ).toHaveCount(0);
   await expect(button(page, "Search Buzz")).toBeFocused();
   await page.keyboard.press(`${modifier}+,`);
-  await button(page, "Manage plugins").click();
+  await button(page, "Plugins").click();
   await openPluginView(page, "Installed plugins");
   const toggle = pluginAction(page, "Shortcut counter");
   await toggle.click();
@@ -545,7 +545,7 @@ test("independent plugin consumes injected shortcuts; disable/re-enable and edit
   ).toHaveCount(0);
   await page.keyboard.press(`${modifier}+Shift+g`);
   await page.keyboard.press(`${modifier}+,`);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Shortcut counter", true);
   await closeSettings(page);
   await openPage(page, "Shortcut counter");
@@ -1032,7 +1032,7 @@ test.describe("surface reload", () => {
     await openPage(page, "Reload surface A");
     await expect(status).toHaveText("First reloads: 1; Second reloads: 6");
     await page.keyboard.press(`${modifier}+,`);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await openPluginView(page, "Installed plugins");
     await pluginAction(page, "Reload fixture").click();
     await closeSettings(page);

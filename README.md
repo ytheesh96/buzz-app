@@ -24,7 +24,7 @@ such as the macOS Keychain. On first launch, pick one:
 
 - **Join with an invite link** starts with a community's address or invite link. A
   community Builderlab hosts takes you to sign-in. Any other community needs no
-  account: **Create a key on this computer**, or **Use an existing key** to
+  account: **I’m new to Buzz** makes a key, and **I’ve used Buzz before** lets you
   paste a private key (`nsec1…`), for example from **Identity details** in
   Buzz 0.X.
 - **I've used Buzz before** brings back the identity you have: sign in to the

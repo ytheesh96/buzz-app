@@ -1189,7 +1189,7 @@ it("opens an agent's activity on its type's first tab when the type has no Activ
   }
 });
 
-it("links an owned agent whose type's plugin is off to Manage plugins", async () => {
+it("links an owned agent whose type's plugin is off to Plugins", async () => {
   const owner = createRelaySession(null);
   const snapshot = {
     status: "ready" as const,
@@ -1238,7 +1238,7 @@ it("links an owned agent whose type's plugin is off to Manage plugins", async ()
       />,
     );
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Manage plugins" }));
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
     expect(navigation.open).toHaveBeenCalledExactlyOnceWith({
       version: 1,
       kind: "settings",

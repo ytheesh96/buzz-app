@@ -2,7 +2,7 @@
 
 Invite people to your community and manage their roles and access.
 
-The plugin is on by default; **Settings → Plugins → Manage plugins** can turn it off.
+The plugin is on by default; **Settings → Plugins** can turn it off.
 
 Membership appears under **Community admin** in Settings when you select a
 community where you are an owner or admin.
