@@ -30,18 +30,25 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
   const { client } = useMachineServices();
   // It asks for the newest version once a day by itself, so ask now: this one
   // may have come out since.
-  const [look, setLook] = useState<"looking" | "looked" | "failed">("looking");
+  const [look, setLook] = useState<"looking" | "waiting" | "looked" | "failed">(
+    "looking",
+  );
+  const looking = look === "looking" || look === "waiting";
   const [attempt, setAttempt] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Try again looks again.
   useEffect(() => {
     if (!client) return;
     const controller = new AbortController();
     setLook("looking");
-    void lookForMachineUpdate(client, machine.id, controller.signal).then(
-      (looked) => {
-        if (!controller.signal.aborted) setLook(looked ? "looked" : "failed");
-      },
-    );
+    void lookForMachineUpdate(
+      client,
+      machine.id,
+      controller.signal,
+      undefined,
+      () => setLook("waiting"),
+    ).then((looked) => {
+      if (!controller.signal.aborted) setLook(looked ? "looked" : "failed");
+    });
     return () => controller.abort();
   }, [client, machine.id, attempt]);
   const update = useMachineUpdate(machine.id, client, true);
@@ -52,10 +59,7 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
   const newer =
     update?.phase === "done" && update.info?.latest !== update.target;
   const go =
-    start &&
-    look !== "looking" &&
-    offered &&
-    (update?.phase === "idle" || newer);
+    start && !looking && offered && (update?.phase === "idle" || newer);
   useEffect(() => {
     if (!go || !client || started.current) return;
     started.current = true;
@@ -103,10 +107,12 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
     <PreferenceRow
       title={installed ? `Version ${installed.slice(1)}` : "Version"}
       subtitle={
-        !client || (look !== "looking" && !update?.info)
+        !client || (!looking && !update?.info)
           ? "Update Buzz's background program on that computer, then come back here."
-          : look === "looking"
-            ? "Looking for a new version…"
+          : looking
+            ? look === "waiting"
+              ? "Looking again within a minute. This version can't do it sooner."
+              : "Looking for a new version…"
             : newest
               ? "This is the newest version, and it can't set Claude up yet. Buzz can update it here once a new one is out."
               : "Couldn't look for a new version. Check the internet connection, then try again."
@@ -115,7 +121,7 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
         client && (
           <Button
             size="sm"
-            loading={look === "looking"}
+            loading={looking}
             onClick={() => setAttempt((n) => n + 1)}
           >
             {newest ? "Check again" : "Try again"}

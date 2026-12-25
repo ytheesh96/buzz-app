@@ -271,56 +271,85 @@ export async function loadMachineUpdate(
   set(machineId, { info, phase: "idle" });
 }
 
-/** A machine looks at most once a minute, and answers with what it last saw. */
+/** An older buzz-host looks at most once a minute, also after a look that
+ * failed, and doesn't say that its answer is an earlier one. A newer one says
+ * `looked` and looks whenever it is asked. */
 const LOOK_EVERY_MS = 60_000;
-const looks = new Map<string, { at: number; ok: boolean; answered: boolean }>();
+type Look = Readonly<{ at: number; ok: boolean; wait: boolean }>;
+const looks = new Map<string, Look>();
+
+type LookAnswer = {
+  managed?: unknown;
+  latest?: unknown;
+  checkedAt?: unknown;
+  looked?: unknown;
+} | null;
+
+/** Whether `raw` is what the machine found just now. */
+function lookedNow(
+  before: LookAnswer,
+  raw: LookAnswer,
+  at: number,
+  last: Look | undefined,
+) {
+  if (raw?.managed === false) return true;
+  if (typeof raw?.looked === "boolean") return raw.looked;
+  if (!str(raw?.latest)) return false;
+  const seen = Date.parse(str(raw?.checkedAt) ?? "");
+  if (Number.isNaN(seen)) return false;
+  const earlier = Date.parse(str(before?.checkedAt) ?? "");
+  if (Number.isNaN(earlier) || seen > earlier) return true;
+  // The same answer: it failed, or found this within its minute. Its clock can
+  // be off, so what this app saw counts too.
+  return (
+    Math.abs(at - seen) < LOOK_EVERY_MS ||
+    (last?.ok === true && at - last.at < LOOK_EVERY_MS)
+  );
+}
 
 /**
  * Has the machine look for a new version now, instead of once a day, and reads
- * the result into the store. False when it couldn't look: it doesn't say so
- * itself, but then its last look is an old one.
+ * the result into the store. False when it couldn't look. `onWait` is called
+ * when an older buzz-host won't look again before its minute is over.
  */
 export async function lookForMachineUpdate(
   client: MachineClient,
   machineId: string,
   signal?: AbortSignal,
   deps: Deps = { refresh: refreshRemoteMachine },
+  onWait?: () => void,
 ): Promise<boolean> {
   const now = deps.now ?? Date.now;
   const last = looks.get(machineId);
-  // One that didn't answer wasn't asked, so there is nothing to wait for.
-  if (last && !last.ok && last.answered) {
+  if (last?.wait) {
     const wait = last.at + LOOK_EVERY_MS - now();
-    if (wait > 0) await (deps.sleep ?? defaultSleep)(wait);
+    if (wait > 0) {
+      onWait?.();
+      await (deps.sleep ?? defaultSleep)(wait);
+    }
     if (signal?.aborted) return false;
   }
-  const at = now();
   let ok = false;
   let answered = false;
-  type Answer = {
-    managed?: unknown;
-    latest?: unknown;
-    checkedAt?: unknown;
-  } | null;
+  let raw: LookAnswer = null;
   try {
-    const before = (await askStatus(client, machineId, {}, signal)) as Answer;
+    const before = (await askStatus(
+      client,
+      machineId,
+      {},
+      signal,
+    )) as LookAnswer;
     answered = true;
-    const raw = (await askStatus(client, machineId, {
-      refresh: true,
-    })) as Answer;
-    const seen = Date.parse(str(raw?.checkedAt) ?? "");
-    ok =
-      raw?.managed === false ||
-      (Boolean(str(raw?.latest)) &&
-        (Number.isNaN(seen) ||
-          at - seen < 2 * LOOK_EVERY_MS ||
-          // Its clock can be slow: then a later time than before will do.
-          seen > Date.parse(str(before?.checkedAt) ?? "")));
+    const at = now();
+    raw = (await askStatus(client, machineId, { refresh: true })) as LookAnswer;
+    ok = lookedNow(before, raw, at, last);
   } catch {
     // Offline, or too old to be asked.
   }
-  // The machine's minute starts once it is asked, so count from the answer.
-  looks.set(machineId, { at: now(), ok, answered });
+  // The machine's minute starts once it is asked, so count from the answer. One
+  // that didn't answer wasn't asked, so there is nothing to wait for.
+  const wait = answered && !ok && typeof raw?.looked !== "boolean";
+  looks.set(machineId, { at: now(), ok, wait });
   if (answered && !signal?.aborted)
     await loadMachineUpdate(client, machineId, signal, deps);
   return ok;

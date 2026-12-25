@@ -94,6 +94,17 @@ it("says when it couldn't look, though it knows an older answer", async () => {
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });
 
+it("says so where an older version makes the next look wait", async () => {
+  const { machine } = oldMachine(() => null);
+  render(<UpdateMachineRows machine={machine} />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Try again" }),
+  );
+  expect(
+    await screen.findByText(/^Looking again within a minute/),
+  ).toBeVisible();
+});
+
 it("says what to do where Buzz can't even ask", async () => {
   const machine = addMachine("Attic", { claude: 0 });
   const client = {
