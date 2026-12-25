@@ -31,25 +31,36 @@ export function hostedMcpBackend({ view, pubkey, call, where, onView }) {
     // says it can.
     carriesValues: view.carriesValues === true,
     save: async (list, values, carry = []) => {
-      // A save writes the whole list, so it goes out only over the one shown.
-      const now = await call("mcp.get", { pubkey });
-      if (JSON.stringify(now.list) !== JSON.stringify(view.list)) {
+      const changed = (now) => {
         onView(now);
         throw new Error(
           "Its MCP servers were changed somewhere else. The list now shows them; make your change again.",
         );
-      }
+      };
+      // A save writes the whole list, so it goes out only over the one shown.
+      // The host checks `base` itself as it writes; one up to 0.1.44 ignores
+      // it, so look here too.
+      const now = await call("mcp.get", { pubkey });
+      if (JSON.stringify(now.list) !== JSON.stringify(view.list)) changed(now);
       // One transaction on the host: stage values and carried ones, write the
       // list, then drop values no server in it uses (the old slots').
-      onView(
-        await call("mcp.set", {
+      let next;
+      try {
+        next = await call("mcp.set", {
           pubkey,
+          // The list shown, as it came: not the one just read.
+          base: view.list,
           list,
           values: [...values],
           carry: carry.map(({ from, to }) => ({ from, to })),
           removeUnused: true,
-        }),
-      );
+        });
+      } catch (error) {
+        if (!/changed somewhere else meanwhile/.test(String(error?.message)))
+          throw error;
+        changed(await call("mcp.get", { pubkey }));
+      }
+      onView(next);
     },
     where,
     appliesNextSession: view.appliesTo === "next-session",
