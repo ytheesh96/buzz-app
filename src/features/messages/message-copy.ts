@@ -1,4 +1,5 @@
 import type { ChannelMessage } from "../relay/contracts";
+import { withDraftText } from "../relay/message-choices";
 import { scanMarkdown, MAX_MARKDOWN_LENGTH } from "../relay/message-content";
 import { buzzOpenUrl } from "../navigation/buzz-links";
 import { parseOpenTarget } from "../navigation/targets";
@@ -137,10 +138,12 @@ const copyLabel = (row: ChannelMessage, link: NonNullable<CopyPart["link"]>) =>
     : link.label;
 
 export function messageCopyText(
-  row: ChannelMessage,
+  source: ChannelMessage,
   profiles: Parameters<typeof profileMentionParts>[1],
   agents: Parameters<typeof profileMentionParts>[2],
+  viewer?: string,
 ): string {
+  const row = withDraftText(source, viewer);
   return copyParts(row, profiles, agents)
     .map(({ text, link }) =>
       link
@@ -154,10 +157,12 @@ export function messageCopyText(
  * named without notifying, so a paste keeps that name quiet: its plain-text
  * link would paste as a recipient. Undefined when no name is quiet. */
 export function messageCopyHtml(
-  row: ChannelMessage,
+  source: ChannelMessage,
   profiles: Parameters<typeof profileMentionParts>[1],
   agents: Parameters<typeof profileMentionParts>[2],
+  viewer?: string,
 ): string | undefined {
+  const row = withDraftText(source, viewer);
   const parts = copyParts(row, profiles, agents);
   const quiet = (part: CopyPart) =>
     !!part.link && namedWithoutNotifying(row, profileKey(part.link.target));

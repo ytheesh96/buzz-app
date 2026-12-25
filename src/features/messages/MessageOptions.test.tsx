@@ -157,7 +157,7 @@ afterEach(() => {
   cleanup();
   for (const dispose of disposals.splice(0)) dispose();
   // Draft edits outlive a row's mount, so they outlive a test too.
-  for (const who of [viewer, other]) clearDraftEdits(`${who}:${offerId}`);
+  for (const who of [viewer, other]) clearDraftEdits(who, offerId);
 });
 const button = (name: string) => screen.getByRole("button", { name });
 const enabled = (name: string) => {
@@ -327,6 +327,22 @@ it("keeps edits when the timeline unmounts the row mid-edit, and marks them", ()
   });
 });
 
+it("keeps edits over a restart, until the pick that sends them is in", async () => {
+  const saved = async () => {
+    vi.resetModules();
+    const { draftEdits } = await import("./draft-edits");
+    return { ...draftEdits(viewer, offerId) };
+  };
+  const first = show(drafted);
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+    target: { value: "Rewritten" },
+  });
+  expect(await saved()).toEqual({ body: "Rewritten" });
+  first.unmount();
+  show(drafted, [{ ...pick(viewer, "send"), draft: { body: "Rewritten" } }]);
+  expect(await saved()).toEqual({});
+});
+
 it("a field over the limit can't be sent: the pills turn off and say why", () => {
   const { choose } = show(drafted);
   fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
@@ -410,7 +426,7 @@ it("after a restart, a pick that failed still has the edits it was sent with", a
   await waitFor(() => expect(before.saved()[0]?.delivery).toBe("failed"));
   first.unmount();
   // Only the saved outbox is left.
-  clearDraftEdits(`${viewer}:${offerId}`);
+  clearDraftEdits(viewer, offerId);
   const { choose } = show(drafted, [], {}, sender(before.saved()));
   await screen.findByText(/Couldn’t send your choice/);
   expect(subject().value).toBe("Re: Friday");

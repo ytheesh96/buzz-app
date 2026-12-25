@@ -504,7 +504,13 @@ function ForwardMessageDialog({
       )
     : "";
   const sourceSnapshot = row
-    ? snapshotMessage(row, authorName, profiles, directory.agents)
+    ? snapshotMessage(
+        row,
+        authorName,
+        profiles,
+        directory.agents,
+        session.viewer,
+      )
     : undefined;
   const channels = useSyncExternalStore(
     session.channels.subscribeList,
