@@ -544,27 +544,30 @@ if that desktop app is up and running.
   link on the computer that runs the agent: choose **Sign in again** there if
   it's offered, otherwise restore the connection with the Claude CLI. Then
   try again.
-- **Claude on this computer.** **Enable** on Claude in **Settings → Plugins →
-  Manage plugins**, or the switch in **Settings → Claude**, sets up everything
-  Claude needs here: Buzz's small background program, Claude itself, and a
-  sign-in. Agents then answer even when Buzz is closed, as long as the computer
+- **Claude on this computer.** **Turn on** on Claude in **Settings → Plugins →
+  Manage plugins**, or the switch in **Settings → Claude**, starts at once and
+  gets everything Claude needs here: what keeps agents answering (about 65 MB),
+  Claude itself (about 330 MB) and a sign-in; what is there already is skipped.
+  Agents then answer even when Buzz is closed, as long as the computer
   is on. Sign in with a Claude subscription, which opens Claude's page in your
   browser, or an API key; the key wins while it is saved. **Turn off** names the
   agents that stop; their chats, memory and settings stay. If the page says
   **Answers only while Buzz is open**, choose **Turn on** there.
+  That switch is **Claude on this computer**; it shows the version, and
+  **Update** when there is a newer one.
   - **Other machines** on the same page shows each machine's sign-in. A
     subscription is signed in on that computer itself, in Buzz there or with
     `claude auth login` in its terminal; an API key can be saved from here.
-  - **Update this machine** means its background program is too old for this.
+  - **Update this machine** means its buzz-host is too old for this.
     **Update**, here or on Claude's row in **Manage plugins**, looks for the new
     version now, installs it, and goes on with Claude.
-  - Claude's row says **Not signed in**, with **Sign in**, while agents here
-    can't answer for that reason.
+  - Claude's row offers **Sign in** while agents here can't answer for lack of
+    one.
 - **Self-hosted agents.** With the Self-hosted Agents plugin on,
   **Settings → Agent setup → Self-hosted** adds, checks, edits and removes
   the Linux or macOS machines running buzz-host that this app connects to.
   Add one with a pairing link (`wss://…#token=…`, or a `buzz://pair?…` link
-  from `buzz-host pair`), or turn on the **Background program** to install and run buzz-host here
+  from `buzz-host pair`), or turn on **Agents on this computer** to install and run buzz-host here
   (desktop app; off by default; turning on Claude does it too). **Add machine** offers both: **Use this computer**, and
   **How do I get a pairing link?** with the one install command for another computer. **Run on** in Create agent then picks the
   machine, and **Harness** picks from what runs there. Agents there use that

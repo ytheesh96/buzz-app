@@ -1,5 +1,5 @@
 // Claude's row in Settings → Plugins. Its switch is Claude on this computer,
-// not only the original plugin, so the row says and does that.
+// not only the original plugin, so the row's button does that.
 import { useMemo } from "react";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { type ClaudeState, claudeState, useClaude } from "./claude-state";
@@ -11,14 +11,6 @@ import { openTurnOff } from "./windows";
 const isClaude = (plugin: PluginInfo) =>
   plugin.source === "bundled" && plugin.manifest.id === CLAUDE_PLUGIN;
 
-const LINES = {
-  on: "On for this computer. Agents answer even when Buzz is closed.",
-  signIn: "Not signed in. Agents here can't answer until you sign in.",
-  app: "Answers only while Buzz is open.",
-  old: "Update this machine to keep agents answering when Buzz is closed.",
-  off: "Agents that use Claude.",
-} as const;
-
 export function useClaudeListing(
   catalog: Catalog | undefined,
   state: ClaudeState = claudeState(),
@@ -28,25 +20,18 @@ export function useClaudeListing(
     here.state === "on" &&
     here.status !== undefined &&
     needsSignIn(here.status);
-  const line = LINES[signIn ? "signIn" : (here.state as keyof typeof LINES)];
   const on = here.state === "on";
   const listed = useMemo(
     () =>
-      line && catalog
+      on && catalog
         ? {
             ...catalog,
             plugins: catalog.plugins.map((plugin) =>
-              isClaude(plugin)
-                ? {
-                    ...plugin,
-                    enabled: plugin.enabled || on,
-                    manifest: { ...plugin.manifest, description: line },
-                  }
-                : plugin,
+              isClaude(plugin) ? { ...plugin, enabled: true } : plugin,
             ),
           }
         : catalog,
-    [catalog, line, on],
+    [catalog, on],
   );
   return {
     catalog: listed,
@@ -56,7 +41,7 @@ export function useClaudeListing(
         ? undefined
         : signIn
           ? "Sign in"
-          : here.state === "app"
+          : here.state === "app" || here.state === "off"
             ? "Turn on"
             : here.state === "old"
               ? "Update"

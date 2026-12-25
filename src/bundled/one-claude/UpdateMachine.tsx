@@ -108,7 +108,7 @@ export function UpdateMachineRow({ machine, start = false }: Props) {
       title={installed ? `Version ${installed.slice(1)}` : "Version"}
       subtitle={
         !client || (!looking && !update?.info)
-          ? "Update Buzz's background program on that computer, then come back here."
+          ? "Update buzz-host on that computer, then come back here."
           : looking
             ? look === "waiting"
               ? "Looking again within a minute. This version can't do it sooner."

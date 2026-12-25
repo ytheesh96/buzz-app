@@ -112,9 +112,7 @@ it("says what to do where Buzz can't even ask", async () => {
   } as unknown as MachineClient;
   stops.push(provideMachineService("client", client));
   render(<UpdateMachineRows machine={machine} start />);
-  expect(
-    await screen.findByText(/^Update Buzz's background program/),
-  ).toBeVisible();
+  expect(await screen.findByText(/^Update buzz-host/)).toBeVisible();
 });
 
 it("installs a second new version in one session just the same", async () => {

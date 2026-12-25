@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -19,7 +20,7 @@ import { ClaudePage } from "./ClaudePage";
 import { TurnOffDialog } from "./TurnOffDialog";
 import { TurnOnDialog } from "./TurnOnDialog";
 import { addMachine, computer, fresh, KEY, signedIn } from "./testing";
-import { createTurnOn } from "./turn-on";
+import { createTurnOn, turnOnWindow } from "./turn-on";
 
 beforeEach(() => {
   localStorage.clear();
@@ -251,7 +252,9 @@ it("offers to turn Claude on for the computer while it answers only with Buzz op
   expect(
     await screen.findByText("Answers only while Buzz is open."),
   ).toBeVisible();
-  expect(screen.getByRole("switch", { name: "Claude" })).toBeChecked();
+  expect(
+    screen.getByRole("switch", { name: "Claude on this computer" }),
+  ).toBeChecked();
   expect(screen.getByText("On · 1 agent")).toBeVisible();
   expect(screen.getByRole("button", { name: "Turn on" })).toBeEnabled();
 });
@@ -369,35 +372,46 @@ it("keeps an agent that is stopped apart from one that didn't start", async () =
   );
 });
 
-it.each([
-  [true, "This can include one you stopped yourself."],
-  [undefined, "One you stopped yourself stays off."],
-])(
-  "says whether an agent stopped by hand starts too (can't tell: %s)",
-  async (old, line) => {
-    const pc = computer({
-      program: false,
-      agents: [
-        {
-          pubkey: "a".repeat(64),
-          name: "Harbor",
-          runtime: "claude",
-          state: "inactive",
-          ...(old ? {} : { leftStopped: false }),
-        },
-      ],
-      answer: () => fresh(),
-    });
-    await pc.host.refresh();
-    const flow = createTurnOn(undefined, { state: pc.state });
-    flow.open();
+it("is only on, with nothing left to press, where Claude was signed in", async () => {
+  const pc = computer({
+    answer: () => fresh({ claude: { installed: true }, signIn: signedIn() }),
+  });
+  const flow = createTurnOn(undefined, { state: pc.state });
+  const onClose = vi.fn();
+  void flow.open();
+  render(<TurnOnDialog state={pc.state} window={{ flow }} onClose={onClose} />);
+  expect(screen.getByText("Getting Claude ready")).toBeVisible();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(screen.queryByText("Signed in")).toBeNull();
+  expect(pc.state.plugin.enabled()).toBe(true);
+});
+
+it("says how much it downloads, and what for only once it takes long", async () => {
+  const pc = computer({
+    answer: (method) =>
+      method === "claude.status"
+        ? fresh()
+        : { state: "downloading", percent: 12 },
+  });
+  const flow = createTurnOn(undefined, {
+    state: pc.state,
+    wait: () => new Promise(() => {}),
+  });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    void flow.open();
     render(
-      <TurnOnDialog window={{ flow }} onClose={() => {}} state={pc.state} />,
+      <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
     );
-    expect(screen.getByText("Also starts: Harbor")).toBeVisible();
-    expect(screen.getByText(line)).toBeVisible();
-  },
-);
+    expect(await screen.findByText("Downloading 330 MB · 12%")).toBeVisible();
+    expect(screen.queryByText("From Anthropic")).toBeNull();
+    act(() => void vi.advanceTimersByTime(15_000));
+    expect(screen.getByText("From Anthropic")).toBeVisible();
+    expect(document.body.textContent).not.toMatch(/background program/i);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("says what Claude really uses after a subscription sign-in", async () => {
   let done = false;
@@ -501,7 +515,7 @@ it("shows the key of agents Buzz runs only where something uses it", async () =>
   expect(screen.getByText("Key while Buzz is open")).toBeVisible();
 });
 
-it("names who starts along with Claude, and who didn't stop", async () => {
+it("names who waits for Claude, and who didn't stop", async () => {
   const user = userEvent.setup();
   let on = false;
   const pc = computer({
@@ -520,20 +534,9 @@ it("names who starts along with Claude, and who didn't stop", async () => {
   );
   expect(await screen.findByText("Mailroom didn't stop")).toBeVisible();
   expect(screen.getByText("1 agent is waiting: Scout.")).toBeVisible();
-  cleanup();
-
-  const flow = createTurnOn(undefined, {
-    state: pc.state,
-    wait: () => Promise.resolve(),
-  });
-  flow.open();
-  render(
-    <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
+  await user.click(
+    screen.getByRole("switch", { name: "Claude on this computer" }),
   );
-  expect(screen.getByText("Also starts: Scout")).toBeVisible();
-  // It is installed: nothing to download.
-  expect(screen.queryByText(/330 MB/)).toBeNull();
-  expect(on).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(on).toBe(true));
+  await waitFor(() => expect(turnOnWindow.snapshot()).toBeDefined());
+  turnOnWindow.close();
 });

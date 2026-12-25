@@ -15,6 +15,14 @@ import { Header, InlineHeader } from "../../shared/design-system/ui/Header";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
+import { useMachineServices } from "../machines/machine-services";
+import {
+  canOfferUpdate,
+  updateLine,
+  useMachineUpdate,
+  versionLabel,
+} from "../machines/machine-update";
+import { MachineVersionRow } from "../machines/MachineUpdate";
 import { AgentRows } from "./AgentRows";
 import { useReviewsWith } from "./agent-lists";
 import {
@@ -51,6 +59,9 @@ const signInLine = (status: ClaudeStatus) => {
   return instead ? `${signInLabel(status)}. ${instead}` : signInLabel(status);
 };
 
+/** What runs Claude here, with its version. */
+const NAME = "Claude on this computer";
+
 const noSubscribe = () => () => {};
 const nothing = () => undefined;
 
@@ -75,13 +86,21 @@ function ThisComputer({
   state: ClaudeState;
 }) {
   const turning = useTurningOn();
+  const { client } = useMachineServices();
+  const id = here.machine?.id ?? "";
+  const update = useMachineUpdate(id, client, here.status !== undefined);
+  const version = versionLabel(
+    update?.info?.installed ?? state.host.snapshot().status?.version,
+  );
+  const withVersion = (line: string) =>
+    version ? `${line} · ${version}` : line;
   if (here.state === "checking")
-    return <PreferenceRow title="Claude" subtitle="Checking…" />;
+    return <PreferenceRow title={NAME} subtitle="Checking…" />;
   if (here.state === "offline")
     return (
       <PreferenceRow
-        title="Claude"
-        subtitle="Buzz's background program doesn't answer."
+        title={NAME}
+        subtitle="It doesn't answer."
         trailing={
           <Button size="sm" onClick={() => void state.refresh()}>
             Try again
@@ -94,7 +113,7 @@ function ThisComputer({
       <>
         {state.plugin.enabled() && (
           <SwitchPreferenceRow
-            label="Claude"
+            label={NAME}
             description="On · Answers only while Buzz is open."
             checked
             onCheckedChange={openTurnOff}
@@ -119,21 +138,33 @@ function ThisComputer({
   return (
     <>
       <SwitchPreferenceRow
-        label="Claude"
+        label={NAME}
         description={
           checked
-            ? `On · ${agentCount(on && status ? status.agents.length : list.length)}`
+            ? withVersion(
+                `On · ${agentCount(on && status ? status.agents.length : list.length)}`,
+              )
             : waiting.length
               ? `${agentCount(waiting.length)} ${waiting.length === 1 ? "is" : "are"} waiting: ${names(waiting)}.`
-              : "Off"
+              : withVersion("Off")
         }
         checked={checked}
         disabled={Boolean(turning) && !checked}
         onCheckedChange={(next) => {
-          if (next) turnOnWindow.open(undefined, { named: true });
+          if (next) turnOnWindow.open();
           else openTurnOff();
         }}
       />
+      {here.machine &&
+        client &&
+        (updateLine(update) || canOfferUpdate(update)) && (
+          <MachineVersionRow
+            machineId={here.machine.id}
+            machineName={NAME}
+            update={update}
+            client={client}
+          />
+        )}
       {left.length > 0 && (
         <PreferenceRow
           title={`${names(left.map(({ name }) => name))} didn't stop`}
@@ -166,7 +197,7 @@ function ThisComputer({
       )}
       {turning && (
         <PreferenceRow
-          title={turning === "working" ? "Turning on…" : "Signing in…"}
+          title={turning === "working" ? "Getting Claude ready" : "Signing in…"}
           subtitle={
             turning === "working"
               ? "You can keep using Buzz."

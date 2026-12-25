@@ -1,5 +1,5 @@
-// The window that turns Claude on: what Buzz adds, how far it is, the sign-in
-// and what went wrong. `turn-on.ts` does the work; this only shows it.
+// The window that turns Claude on: that it is getting ready, the sign-in and
+// what went wrong. `turn-on.ts` does the work; this only shows it.
 import {
   type ReactNode,
   useCallback,
@@ -14,9 +14,7 @@ import {
   CheckIcon,
   CircleNotchIcon,
   ClaudeLogoIcon,
-  CpuIcon,
   LockIcon,
-  RobotIcon,
   UserIcon,
   WarningCircleIcon,
 } from "../../shared/design-system/icons";
@@ -30,12 +28,7 @@ import {
   saved,
   useClaude,
 } from "./claude-state";
-import {
-  insteadOfSubscription,
-  names,
-  sentence,
-  signInLabel,
-} from "./claude-status";
+import { insteadOfSubscription, sentence, signInLabel } from "./claude-status";
 import { NotStarted } from "./NotStarted";
 import type { TurnOnSnapshot, TurnOnWindow } from "./turn-on";
 import { UpdateMachineRows } from "./UpdateMachine";
@@ -56,40 +49,51 @@ const Failed = () => (
   <WarningCircleIcon size={20} aria-hidden="true" className="text-danger" />
 );
 
-function programLine({ program }: TurnOnSnapshot): string | undefined {
-  if (program.ready) return undefined;
-  switch (program.phase) {
-    case "downloading":
-      return program.percent === undefined
-        ? "Downloading"
-        : `Downloading · ${program.percent}%`;
-    case "verifying":
-    case "installing":
-      return "Installing";
-    default:
-      return "Starting";
-  }
+/** Longer than this, the window says what it is waiting for. */
+const LONG_MS = 10_000;
+
+/** What is being downloaded now, if anything. */
+function downloadLine({ program, install }: TurnOnSnapshot) {
+  const line = (megabytes: number, percent = 0) =>
+    `Downloading ${megabytes} MB · ${percent}%`;
+  if (program.phase === "downloading")
+    return line(program.megabytes ?? 65, program.percent);
+  return program.ready && install?.state === "downloading"
+    ? line(330, install.percent)
+    : undefined;
 }
 
-function claudeLine({
-  install,
-  program,
-  starting,
-}: TurnOnSnapshot): string | undefined {
-  if (!program.ready) return "Next";
-  if (starting) return "Starting";
-  switch (install?.state) {
-    case "downloading":
-      return install.percent === undefined
-        ? "Downloading"
-        : `Downloading · ${install.percent}%`;
-    case "installing":
-      return "Installing";
-    case "done":
-      return undefined;
-    default:
-      return "Checking";
-  }
+/** What Claude needs here, and which of it is there. */
+function Needed({ now, here }: { now: TurnOnSnapshot; here: boolean }) {
+  const { step, program, install } = now;
+  const mark = (ready: boolean, next: boolean) =>
+    ready ? (
+      <Ready />
+    ) : next ? undefined : step === "working" ? (
+      <Working />
+    ) : (
+      <Failed />
+    );
+  return (
+    <>
+      {here && (
+        <PreferenceRow
+          title="From Buzz"
+          subtitle="Keeps your agents answering when Buzz is closed."
+          trailing={mark(program.ready, false)}
+        />
+      )}
+      <PreferenceRow
+        title="From Anthropic"
+        subtitle={
+          step === "download-failed" && install?.percent !== undefined
+            ? `Claude itself. Stopped at ${install.percent}%.`
+            : "Claude itself."
+        }
+        trailing={mark(install?.state === "done", !program.ready)}
+      />
+    </>
+  );
 }
 
 export function TurnOnDialog({
@@ -141,14 +145,26 @@ export function TurnOnDialog({
       seen &&
       !["old", "offline", "checking"].includes(seen)
     )
-      flow.open(flow.goal());
+      void flow.open(flow.goal());
   }, [step, seen, flow]);
-  // Whoever asked for Claude goes on by itself once it is ready.
+  // Whoever asked for Claude goes on by itself once it is ready, and one that
+  // was signed in already is simply on.
+  const nothingToSay =
+    now.alreadySignedIn &&
+    !now.status?.agents.some(({ startFailed }) => startFailed);
+  const finished = step === "done" && Boolean(onReady || nothingToSay);
   useEffect(() => {
-    if (step !== "done" || !onReady) return;
+    if (!finished) return;
     onClose();
-    onReady();
-  }, [step, onReady, onClose]);
+    onReady?.();
+  }, [finished, onReady, onClose]);
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    setLong(false);
+    if (step !== "working") return;
+    const timer = setTimeout(() => setLong(true), LONG_MS);
+    return () => clearTimeout(timer);
+  }, [step]);
 
   const cancel = () => {
     hide();
@@ -176,85 +192,40 @@ export function TurnOnDialog({
     </Dialog>
   );
 
+  if (finished) return null;
   switch (step) {
-    case "ask": {
-      const downloads = !now.status?.installed;
-      return frame(
-        `Turn on Claude on ${place}?`,
-        `Your agents keep answering after you close Buzz, as long as ${place} is on.`,
-        <SettingsGroup>
-          {here && downloads && (
-            <PreferenceRow
-              icon={<CpuIcon size={20} aria-hidden="true" />}
-              title="A small background program"
-              subtitle="Keeps your agents running. About 65 MB. Turn it off any time in Settings → Claude."
-            />
-          )}
-          {downloads && (
-            <PreferenceRow
-              icon={<ClaudeLogoIcon size={20} aria-hidden="true" />}
-              title="Claude, from Anthropic"
-              subtitle={`About 330 MB. Skipped if it's already ${here ? "here" : "there"}.`}
-            />
-          )}
-          {now.starts?.length ? (
-            <PreferenceRow
-              icon={<RobotIcon size={20} aria-hidden="true" />}
-              title={`Also starts: ${names(now.starts)}`}
-              subtitle={
-                now.startsStopped === undefined
-                  ? undefined
-                  : now.startsStopped
-                    ? "This can include one you stopped yourself."
-                    : "One you stopped yourself stays off."
-              }
-            />
-          ) : null}
-        </SettingsGroup>,
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={() => void flow.turnOn()}>
-            Turn on
-          </Button>
-        </>,
-      );
-    }
+    case "idle":
+      return null;
     case "working":
       return frame(
-        "Turning on Claude",
-        "You can keep using Buzz.",
+        here ? "Turning on Claude" : `Turning on Claude on ${place}`,
+        undefined,
         <div role="status">
           <SettingsGroup>
-            {here && (
-              <PreferenceRow
-                title="Background program"
-                subtitle={programLine(now)}
-                trailing={now.program.ready ? <Ready /> : <Working />}
-              />
-            )}
             <PreferenceRow
-              title="Claude"
-              subtitle={claudeLine(now)}
-              trailing={
-                now.install?.state === "done" && !now.starting ? (
-                  <Ready />
-                ) : now.program.ready ? (
-                  <Working />
-                ) : undefined
-              }
+              icon={<Working />}
+              title="Getting Claude ready"
+              subtitle={downloadLine(now)}
             />
-            <PreferenceRow title="Sign in" subtitle="Next" />
+            {long && <Needed now={now} here={here} />}
           </SettingsGroup>
         </div>,
         <Button onClick={cancel}>Cancel</Button>,
       );
     case "program-failed":
+    case "download-failed": {
+      const download = step === "download-failed";
       return frame(
-        here && !now.program.ready
-          ? "Couldn't start the background program"
-          : "Couldn't turn on Claude",
-        error ?? "Try again.",
-        undefined,
+        download ? "Couldn't download Claude" : "Couldn't get Claude ready",
+        error ??
+          (download
+            ? "Check your internet connection, then try again."
+            : "Try again."),
+        (download || (here && !now.program.ready)) && (
+          <SettingsGroup>
+            <Needed now={now} here={here} />
+          </SettingsGroup>
+        ),
         <>
           <Button onClick={onClose}>Close</Button>
           <Button variant="primary" onClick={() => void flow.turnOn()}>
@@ -262,31 +233,7 @@ export function TurnOnDialog({
           </Button>
         </>,
       );
-    case "download-failed":
-      return frame(
-        "Couldn't download Claude",
-        error ?? "Check your internet connection, then try again.",
-        <SettingsGroup>
-          {here && (
-            <PreferenceRow title="Background program" trailing={<Ready />} />
-          )}
-          <PreferenceRow
-            title="Claude"
-            subtitle={
-              now.install?.percent === undefined
-                ? "Not installed"
-                : `Stopped at ${now.install.percent}%`
-            }
-            trailing={<Failed />}
-          />
-        </SettingsGroup>,
-        <>
-          <Button onClick={onClose}>Close</Button>
-          <Button variant="primary" onClick={() => void flow.turnOn()}>
-            Try again
-          </Button>
-        </>,
-      );
+    }
     case "old": {
       const machine = here ? claude.here.machine : other;
       return frame(

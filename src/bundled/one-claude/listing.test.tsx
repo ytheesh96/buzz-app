@@ -32,7 +32,7 @@ const catalog = (enabled: boolean): Catalog => ({
   plugins: [plugin("buzz.claude-code", enabled), plugin("buzz.goose", false)],
 });
 
-it("makes Claude's row about this computer and leaves the others alone", async () => {
+it("says that Claude is on for this computer in its own words, and leaves the others alone", async () => {
   const pc = computer({
     answer: () => fresh({ on: true, signIn: signedIn() }),
   });
@@ -41,10 +41,7 @@ it("makes Claude's row about this computer and leaves the others alone", async (
   await waitFor(() =>
     expect(result.current.catalog?.plugins[0]).toMatchObject({
       enabled: true,
-      manifest: {
-        description:
-          "On for this computer. Agents answer even when Buzz is closed.",
-      },
+      manifest: { description: "Its own words." },
     }),
   );
   const goose = result.current.catalog?.plugins[1] as PluginInfo;
@@ -74,33 +71,30 @@ it("opens the window instead of switching, and says Turn on while it needs Buzz"
 });
 
 it.each([
-  ["a sign-in", 1, "Sign in", /^Not signed in\./],
-  ["an update", 0, "Update", /^Update this machine/],
-])(
-  "offers %s when that is what's missing",
-  async (_what, claude, label, line) => {
-    const pc = computer({
-      claude,
-      plugin: true,
-      answer: () => fresh({ on: true, signIn: { signedIn: false } }),
-    });
-    const own = catalog(true);
-    const { result } = renderHook(() => useClaudeListing(own, pc.state));
-    const claudeRow = own.plugins[0] as PluginInfo;
-    await waitFor(() => expect(result.current.label(claudeRow)).toBe(label));
-    expect(result.current.catalog?.plugins[0]?.manifest.description).toMatch(
-      line,
-    );
-    stops.push(turnOnWindow.subscribe(() => {}));
-    act(() => {
-      expect(result.current.toggle(claudeRow)).toBe(true);
-    });
-    expect(turnOnWindow.snapshot()?.update).toBe(claude ? undefined : true);
-    expect(turnOnWindow.snapshot()?.flow.goal()).toBe(
-      claude ? "sign-in" : "turn-on",
-    );
-  },
-);
+  ["a sign-in", 1, "Sign in"],
+  ["an update", 0, "Update"],
+])("offers %s when that is what's missing", async (_what, claude, label) => {
+  const pc = computer({
+    claude,
+    plugin: true,
+    answer: () => fresh({ on: true, signIn: { signedIn: false } }),
+  });
+  const own = catalog(true);
+  const { result } = renderHook(() => useClaudeListing(own, pc.state));
+  const claudeRow = own.plugins[0] as PluginInfo;
+  await waitFor(() => expect(result.current.label(claudeRow)).toBe(label));
+  expect(result.current.catalog?.plugins[0]?.manifest.description).toBe(
+    "Its own words.",
+  );
+  stops.push(turnOnWindow.subscribe(() => {}));
+  act(() => {
+    expect(result.current.toggle(claudeRow)).toBe(true);
+  });
+  expect(turnOnWindow.snapshot()?.update).toBe(claude ? undefined : true);
+  expect(turnOnWindow.snapshot()?.flow.goal()).toBe(
+    claude ? "sign-in" : "turn-on",
+  );
+});
 
 it("keeps the plain switch where nothing can run in the background", async () => {
   const pc = computer({

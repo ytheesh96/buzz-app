@@ -128,7 +128,7 @@ it("is off by default, shows download progress when turned on, then the running 
 
   render(<LocalBuzzHostSection controller={controller} />);
   const turnOn = screen.getByRole("button", {
-    name: "Turn on the background program",
+    name: "Turn on agents on this computer",
   });
   await waitFor(() => expect(status).toHaveBeenCalled());
   expect(up).not.toHaveBeenCalled();
@@ -143,7 +143,7 @@ it("is off by default, shows download progress when turned on, then the running 
   await user.click(
     within(
       screen.getByRole("alertdialog", {
-        name: "Turn on the background program?",
+        name: "Run agents on this computer?",
       }),
     ).getByRole("button", { name: "Turn on" }),
   );
@@ -151,7 +151,7 @@ it("is off by default, shows download progress when turned on, then the running 
     await screen.findByText("Downloading · 50% (25.0 MB of 50.0 MB)"),
   ).toBeInTheDocument();
   const turnOff = screen.getByRole("button", {
-    name: "Turn off the background program",
+    name: "Turn off agents on this computer",
   });
   expect(turnOff).toBeDisabled();
 
@@ -164,7 +164,7 @@ it("is off by default, shows download progress when turned on, then the running 
   await user.click(
     within(
       screen.getByRole("alertdialog", {
-        name: "Turn off the background program?",
+        name: "Stop running agents on this computer?",
       }),
     ).getByRole("button", { name: "Cancel" }),
   );
@@ -218,7 +218,7 @@ it("shows a deploy.sh install read-only, reachable, with its source commit", asy
   expect(screen.getByText("Ready")).toBeInTheDocument();
   // A running deploy.sh host shows its state, not this profile's switch.
   expect(
-    screen.queryByRole("button", { name: /the background program/ }),
+    screen.queryByRole("button", { name: /agents on this computer/ }),
   ).toBeNull();
   expect(screen.getByText("Running")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
