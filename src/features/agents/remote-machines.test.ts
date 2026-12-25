@@ -22,6 +22,7 @@ import {
   REMOTE_AGENT_HOSTS_KEY,
   REMOTE_MACHINES_KEY,
   activeMachineIdSnapshot,
+  acceptMachineStatusSigner,
   addRemoteMachine,
   agentHostMapSnapshot,
   deriveMachineName,
@@ -367,11 +368,37 @@ describe("remote-machines", () => {
     expect(machineForAgent("aabb")?.id).toBe(box.id);
     expect(remoteMachineNameForAgent("aabb")).toBe("Linux Box");
 
-    mergeAgentMachines(box.id, ["ccdd", "eeff"]);
+    mergeAgentMachines(box.id, ["ccdd", "eeff"], Date.now() + 60_000);
     expect(agentHostMapSnapshot()).toEqual({ ccdd: box.id, eeff: box.id });
 
     removeRemoteMachine(box.id);
     expect(agentHostMapSnapshot()).toEqual({});
+  });
+
+  it("keeps a new agent on its machine, and hears the status that agent signs", () => {
+    const [machineKey, agent] = ["1".repeat(64), "2".repeat(64)];
+    const box = addRemoteMachine({
+      name: "This computer",
+      url: "ws://127.0.0.1:8467",
+      token: "bha_admin",
+      machineId: "box",
+      role: "admin",
+    });
+    updateRemoteMachine(box.id, {
+      reported: { machineId: "box", machinePubkey: machineKey, keys: [] },
+    });
+    expect(acceptMachineStatusSigner("box", agent)).toBe(false);
+    const before = Date.now() - 5000;
+    setAgentMachine(agent, box.id);
+    // Its first agent signs for the machine from now on.
+    expect(acceptMachineStatusSigner("box", agent)).toBe(true);
+    // The relay still hands out the status from before, however much later.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(before + 600_000);
+    mergeAgentMachines(box.id, [], before);
+    expect(machineForAgent(agent)?.id).toBe(box.id);
+    mergeAgentMachines(box.id, []);
+    expect(machineForAgent(agent)).toBeUndefined();
+    clock.mockRestore();
   });
 
   it("keeps an agent on the machine that lists it unless an admin machine claims it from a guest one", () => {
@@ -563,6 +590,63 @@ describe("remote-machines", () => {
       signer: machineKey,
     });
     expect(fromMachine?.routes[0]).toEqual(forged[0]);
+  });
+
+  it("keeps a card's address when the key was reported over another card, or before its token changed", async () => {
+    const theirs = "f".repeat(64);
+    const theirRoute = {
+      type: "iroh" as const,
+      nodeId: "theirnode",
+      endpointAddr: "their-address",
+    };
+    let reported = "friend-pc";
+    FakeWebSocket.handler = (ws, msg) => {
+      if (msg.method === "auth") ws.reply(msg.id, { role: "admin" });
+      if (msg.method === "hello")
+        ws.reply(msg.id, { machineId: reported, machinePubkey: theirs });
+      if (msg.method === "list") ws.reply(msg.id, { agents: [] });
+    };
+    const status = (machineId: string) =>
+      mergeDiscoveredMachine({
+        machineId,
+        name: "Friend",
+        routes: [theirRoute],
+        signer: theirs,
+      });
+    const irohOf = (id: string) =>
+      remoteMachinesSnapshot()
+        .find((machine) => machine.id === id)
+        ?.routes.filter((route) => route.type === "iroh");
+
+    const friend = mergeDiscoveredMachine({
+      machineId: "friend-pc",
+      name: "Friend",
+      routes: [{ type: "wss", url: "wss://friend.example" }],
+    });
+    await refreshRemoteMachine("friend-pc");
+    // The card becomes another machine's, with that machine's token.
+    updateRemoteMachine(friend?.id ?? "", {
+      token: "bha_mine",
+      url: "wss://mine.example",
+    });
+    status("friend-pc");
+    expect(irohOf("friend-pc")).toEqual([]);
+
+    const mine = addRemoteMachine({
+      name: "Mine",
+      machineId: "my-pc",
+      url: "wss://my-pc.example",
+      token: "bha_mine",
+    });
+    const other = addRemoteMachine({
+      name: "Other",
+      url: "wss://other.example",
+      token: "bha_other",
+    });
+    reported = "my-pc";
+    await refreshRemoteMachine(other.id);
+    status("my-pc");
+    expect(irohOf(mine.id)).toEqual([]);
   });
 
   it("probes a buzz-host endpoint with auth + hello + list and updates machine metadata", async () => {

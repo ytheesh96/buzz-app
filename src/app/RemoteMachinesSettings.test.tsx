@@ -342,7 +342,7 @@ it("offers Use this computer in Add machine, turning hosting on only after it sa
   const confirm = screen.getByRole("alertdialog", {
     name: "Run agents on this computer?",
   });
-  expect(confirm).toHaveTextContent(/downloads a service/);
+  expect(confirm).toHaveTextContent(/keeps it running/);
   expect(up).not.toHaveBeenCalled();
   await user.click(within(confirm).getByRole("button", { name: "Turn on" }));
   await waitFor(() => expect(up).toHaveBeenCalled());

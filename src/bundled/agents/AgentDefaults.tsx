@@ -13,6 +13,7 @@ import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { ProviderDialog } from "./ProviderDialog";
+import { useTypesToSetUp } from "../one-claude/plugin-list";
 import type { PageNavigation } from "../../features/navigation/service";
 
 export function AgentDefaults({
@@ -39,9 +40,10 @@ export function AgentDefaults({
       }
     }
   }, [types]);
+  const shown = useTypesToSetUp(types);
   // Remote harnesses first, as in the Create agent Harness picker.
   const ordered = [true, false].flatMap((remote) =>
-    types.filter(
+    shown.filter(
       (type) =>
         Boolean(type.remote) === remote &&
         type.provider &&

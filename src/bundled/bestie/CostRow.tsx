@@ -12,6 +12,7 @@ import type { Navigation } from "../../features/navigation/controller";
 import type { SettingsCards } from "../../features/settings/service";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { limitedBestie } from "../agents/BestieChoice";
 import { costText } from "../usage/format";
 import { COST_DAYS, readsUsage, type WeekCost, weekCost } from "./cost";
 
@@ -58,7 +59,7 @@ function Sparkline({ week }: { week: WeekCost }) {
 }
 
 type Props = {
-  agents: Pick<Agents, "types">;
+  agents: Pick<Agents, "types"> & Parameters<typeof limitedBestie>[0];
   agent: Agent;
   open: Navigation["open"];
   settingsCards: Pick<SettingsCards, "subscribe" | "has">;
@@ -127,7 +128,9 @@ function WeekCostRow({ agents, agent, open }: Props) {
         subtitle={
           agent.place === "here"
             ? "Not available: this agent's type doesn't report its usage."
-            : "Not available: usage is read from sessions on this device, and this agent runs elsewhere."
+            : limitedBestie(agents, agent.pubkey)
+              ? "Not available: usage is read from sessions on this device, and this agent runs elsewhere."
+              : "Not counted yet for agents that answer when Buzz is closed."
         }
       />
     );

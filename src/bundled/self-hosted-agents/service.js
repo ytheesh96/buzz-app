@@ -72,6 +72,7 @@ export function createClientService(client) {
     agents: Object.freeze({
       read: (options) => list.read(options),
       snapshot: () => list.snapshot(),
+      loadedAt: () => list.loadedAt(),
       subscribe: (listener, options) => list.subscribe(listener, options),
     }),
     panelRows: createPanelRows(),

@@ -25,10 +25,12 @@ import {
   machineForAgent,
   primaryWssUrl,
 } from "../../features/agents/remote-machines";
+import { localBuzzHost } from "../../features/agents/local-buzz-host";
 import { CloudIcon } from "../../shared/design-system/icons";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
+import { claudeState } from "../one-claude/claude-state";
 import { selfHostedProvider } from "../self-hosted-provider";
 import {
   effortOptions,
@@ -105,7 +107,14 @@ export function createType({
           (allowed.size === 0 || allowed.has(r.id)) &&
           !(sandboxed && isCustomRuntime(r.id)),
       )
-      .map((r) => ({ value: r.id, label: r.title }));
+      .map((r) => ({
+        value: r.id,
+        label: r.title,
+        // Moved there, the agent couldn't answer. A sandbox brings its own.
+        ...(r.available === false && r.id !== current && !sandboxed
+          ? { disabled: true, description: "Not available on this machine" }
+          : {}),
+      }));
     if (current === "codex")
       options.push({
         value: current,
@@ -163,8 +172,8 @@ export function createType({
    * SettingsGroup. With `collapsible` (the Create popup), only Harness and
    * Model show; the rest sit behind a "More options" row whose subtitle names
    * their current values, so the defaults stay visible without crowding.
-   * An existing agent splits them: `part: "identity"` is Harness, Hermes
-   * profile and Model (the Identity tab); on the Settings tab,
+   * An existing agent splits them: `part: "identity"` is Harness, `runsOn`,
+   * Hermes profile and Model (the Identity tab); on the Settings tab,
    * `part: "operations"` is Concurrency and Access, and `part: "advanced"` is
    * Runner.
    *
@@ -179,6 +188,8 @@ export function createType({
     serverInfo,
     machineId = "",
     collapsible = false,
+    chooseRuntime = true,
+    runsOn,
     part = "all",
     people = [],
   }) {
@@ -244,6 +255,7 @@ export function createType({
       React.Fragment,
       null,
       showIdentity &&
+        chooseRuntime &&
         h(ui.Select, {
           label: "Harness",
           variant: "preference",
@@ -261,6 +273,7 @@ export function createType({
               profile: "",
             }),
         }),
+      runsOn && h(RunsOnRow, { ui, place: runsOn }),
       showIdentity && !collapsible && profileRow,
       showIdentity &&
         h(ui.ModelPicker, {
@@ -368,6 +381,12 @@ export function createType({
     return h(Badge, { tone }, label);
   }
 
+  const RunsOnRow = ({ ui, place }) =>
+    h(ui.PreferenceRow, {
+      title: "Runs on",
+      trailing: h("span", { className: "text-body-sm text-secondary" }, place),
+    });
+
   /** What an agent runs with, read from buzz-host. */
   function useRunsWith(pubkey) {
     const [state, setState] = React.useState({ text: "Reading…" });
@@ -379,7 +398,6 @@ export function createType({
           (s) => {
             if (controller.signal.aborted) return;
             const text = [
-              runtimeTitle(s.runtime),
               s.runner && s.runner !== "host" && s.runner,
               s.respondTo === "anyone"
                 ? "shared with everyone"
@@ -390,7 +408,7 @@ export function createType({
             ]
               .filter(Boolean)
               .join(" · ");
-            setState({ text });
+            setState({ text, harness: runtimeTitle(s.runtime) });
           },
           (e) =>
             !controller.signal.aborted &&
@@ -398,12 +416,11 @@ export function createType({
         );
       return () => controller.abort();
     }, [pubkey]);
-    return state.text;
+    return state;
   }
 
   // ----- creation fields -----
-  // New agent: Harness (this server's harness; Buzz's own Harness row is
-  // hidden once Run on picks a machine), Hermes profile and Model rows
+  // New agent: Buzz's own Harness and Runs on rows (or a Harness row here), Hermes profile and Model rows
   // (CreateConfiguration), then Instructions (Create), as Buzz's hosted types
   // lay them out. In Buzz's review of an agent's proposed edit, only the name and, when proposed, the instructions change,
   // so the rest shows as it is.
@@ -437,7 +454,7 @@ export function createType({
         onChange(constrained);
       }
     }, [agent, isGuest, serverInfo]);
-    if (agent) return h(RunsWith, { ui, agent, harnessControl });
+    if (agent) return h(RunsWith, { ui, agent });
     return h(
       ui.SettingsGroup,
       null,
@@ -450,18 +467,30 @@ export function createType({
         serverInfo,
         machineId,
         collapsible: true,
+        // Buzz's own Harness row, above the machine, chooses it.
+        chooseRuntime: !harnessControl,
       }),
     );
   }
 
-  function RunsWith({ ui, agent, harnessControl }) {
-    const text = useRunsWith(agent.pubkey);
+  function RunsWith({ ui, agent }) {
+    const { text, harness } = useRunsWith(agent.pubkey);
+    const place = usePlace(agent);
     const hint =
       "Unchanged by this review; change it in the agent's Settings tab.";
     return h(
       ui.SettingsGroup,
       null,
-      harnessControl,
+      harness &&
+        h(ui.PreferenceRow, {
+          title: "Harness",
+          trailing: h(
+            "span",
+            { className: "text-body-sm text-secondary" },
+            harness,
+          ),
+        }),
+      h(RunsOnRow, { ui, place }),
       h(ui.PreferenceRow, {
         title: "Runs with",
         subtitle: hint,
@@ -559,21 +588,16 @@ export function createType({
     return { loaded, setLoaded, error, retry: () => setRevision((r) => r + 1) };
   }
 
-  // Identity holds what makes the agent who it is (Harness, Hermes profile,
+  // Identity holds what makes the agent who it is (Harness, Runs on, Hermes profile,
   // Model, Instructions); Settings holds what it can do and use and how it
   // runs (its switches, MCP servers, Server, Restart, Logs, Access, Sessions,
   // Usage limits, Advanced). Each tab saves only its own fields, so a stale copy on one tab
   // never overwrites the other's.
-  function AgentSettings({
-    ui,
-    agent,
-    settingsSection,
-    settingsContent,
-    settingsHost,
-  }) {
+  function AgentSettings({ ui, agent, settingsSection, settingsContent }) {
     const pubkey = agent.pubkey;
     const form = React.useId();
     const machineId = agentMachineId(agent);
+    const place = usePlace(agent);
     const { info: serverInfo } = useServerInfo(React, client, machineId);
     const { loaded, setLoaded, error: loadError, retry } = useHosted(pubkey);
     const [draft, setDraft] = React.useState();
@@ -1026,11 +1050,11 @@ export function createType({
       h(
         ui.SettingsGroup,
         null,
-        settingsHost?.typeControl?.(dirty),
         h(RuntimeRows, {
           ui,
           draft,
           part: "identity",
+          runsOn: place,
           disabled: !!busy,
           onChange: setDraft,
           serverInfo,
@@ -1073,13 +1097,26 @@ export function createType({
       : machine?.name || "your machine";
   }
 
+  const machineOf = (agent) =>
+    machineById(agent?.config?.machineId) ?? machineForAgent(agent?.pubkey);
+  const isHere = (machine) =>
+    Boolean(machine) && claudeState().hereMachine()?.id === machine.id;
+
+  /** Where an agent runs, for its "Runs on" row. */
+  function usePlace(agent) {
+    return React.useSyncExternalStore(localBuzzHost().subscribe, () =>
+      isHere(machineOf(agent))
+        ? "This computer"
+        : machineLabel(agent) || "Your machine",
+    );
+  }
+
   // "Runs on <machine>" for the agent card: the machine the agent was created on
   // (config.machineId) or, failing that, the one whose list returned it. A
   // name that is still a bare host ("omarchy.tail…ts.net:8446") shows its first
   // label; an unnamed legacy machine keeps the generic wording.
   function machineLabel(agent) {
-    const machine =
-      machineById(agent?.config?.machineId) ?? machineForAgent(agent?.pubkey);
+    const machine = machineOf(agent);
     const name = typeof machine?.name === "string" ? machine.name.trim() : "";
     if (!name || name === "Remote machine") return "";
     if (/^[\w-]+(\.[\w-]+)+(:\d+)?$|^[\w-]+:\d+$/.test(name))
@@ -1089,7 +1126,7 @@ export function createType({
 
   const omarchyType = {
     id: "omarchy",
-    title: "Self-hosted",
+    title: "Your machines",
     description:
       "Runs on one of your machines, so it keeps answering while this computer is off.",
     defaults: () => ({ config: { ...EMPTY } }),
@@ -1099,6 +1136,7 @@ export function createType({
     }),
     carry: (config) => ({ instructions: asConfig(config).instructions }),
     summary: (agent) => {
+      if (isHere(machineOf(agent))) return "Runs on this computer";
       const name = machineLabel(agent);
       return name ? `Runs on ${name}` : "Runs on your machine";
     },

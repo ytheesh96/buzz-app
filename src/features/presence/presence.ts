@@ -18,6 +18,8 @@ const TRANSIT = 15000;
 /** Unexpired evidence kept for subjects no longer shown, so a remount paints
  * it immediately instead of waiting for the next gated read. */
 const RETAINED = 1024;
+/** Longer than the relay keeps the last status of an author gone quiet. */
+const STOPPED_MS = 3 * 60_000;
 /** Volatile session-owned evidence. No event retention or outbox. */
 export function createPresence(
   transport: ReadTransport | null,
@@ -35,6 +37,11 @@ export function createPresence(
     const evidence = retained.get(key);
     return evidence && evidence.expires > Date.now() ? evidence : undefined;
   };
+  /** Agents that were stopped, by when that was known, until they are heard
+   * again or their machine says they run. They publish nothing as they stop,
+   * and the relay still calls them online for a while. */
+  const stopped = new Map<string, number>();
+  const isStopped = (key: string) => stopped.has(key);
   let selected = new Map<string, Subject>();
   /** Told when demand moves subjects within or past the limit. */
   const selectionListeners = new Set<() => void>();
@@ -67,6 +74,10 @@ export function createPresence(
           if (!eligible() || event.kind !== 20001) return;
           const subject = selected.get(event.pubkey);
           if (!subject) return;
+          // Sent before it stopped, or after it was started again.
+          const at = stopped.get(event.pubkey);
+          if (at !== undefined && event.created_at * 1000 <= at) return;
+          stopped.delete(event.pubkey);
           let status: unknown = event.content;
           if (event.content.startsWith("{")) {
             try {
@@ -195,11 +206,20 @@ export function createPresence(
             revisions.get(key) === subject.revision
           ) {
             subject.expires = now + 75000;
+            const at = stopped.get(key);
+            if (
+              at !== undefined &&
+              Date.now() - at > STOPPED_MS &&
+              values.get(key) === "online"
+            )
+              stopped.delete(key);
             change(
               subject,
-              Date.now() < subject.expires
-                ? (values.get(key) ?? "unknown")
-                : "unknown",
+              isStopped(key)
+                ? "offline"
+                : Date.now() < subject.expires
+                  ? (values.get(key) ?? "unknown")
+                  : "unknown",
             );
           }
         failedUntil = -Infinity;
@@ -364,10 +384,50 @@ export function createPresence(
       startPublishing(true);
     }
   });
+  /** Tells whoever shows it; one that layers its own status on this one
+   * asks again too. */
+  function tell(subject: Subject) {
+    for (const listener of subject.listeners.keys()) notify(listener);
+    schedule();
+  }
+  function markStopped(key: string, at: number) {
+    stopped.set(key, at);
+    retained.delete(key);
+    const subject = subjects.get(key);
+    if (!subject) return;
+    subject.revision++;
+    subject.expires = Date.now() + 75000;
+    subject.status = "offline";
+    tell(subject);
+  }
   return {
     status(key: string): PresenceStatus {
-      return subjects.get(key)?.status ?? remembered(key)?.status ?? "unknown";
+      return (
+        subjects.get(key)?.status ??
+        (isStopped(key) ? "offline" : remembered(key)?.status) ??
+        "unknown"
+      );
     },
+    /** `key` was stopped from here: offline now, until it publishes again. */
+    stopped: (key: string) => markStopped(key, Date.now()),
+    /** The machine that has `key` said at `at` whether it runs there. */
+    reported(key: string, running: boolean, at: number) {
+      const since = stopped.get(key);
+      if (!running) {
+        if (since === undefined) markStopped(key, at);
+        return;
+      }
+      // An answer from before it was stopped.
+      if (since === undefined || since > at) return;
+      stopped.delete(key);
+      const subject = subjects.get(key);
+      if (!subject) return;
+      subject.revision++;
+      subject.status = "unknown";
+      tell(subject);
+      refresh();
+    },
+    isStopped,
     limited: (key: string) => subjects.has(key) && !selected.has(key),
     /** Notifies when demand moves subjects within or past the limit, so a
      * presence layered on this one can keep to the same window. */
@@ -389,6 +449,9 @@ export function createPresence(
           expires: 0,
           revision: 0,
           ...remembered(key),
+          ...(isStopped(key)
+            ? { status: "offline", expires: Date.now() + 75000 }
+            : {}),
         };
         retained.delete(key);
         subjects.set(key, subject);

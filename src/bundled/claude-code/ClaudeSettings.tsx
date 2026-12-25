@@ -3,7 +3,7 @@ import { isApplePlatform } from "../../features/shortcuts/format";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { Header } from "../../shared/design-system/ui/Header";
+import { Header, InlineHeader } from "../../shared/design-system/ui/Header";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
@@ -33,6 +33,7 @@ export function ClaudeSettings({
   connect,
   clearKey,
   connection,
+  embedded = false,
 }: {
   setup: ClaudeSetup;
   active(): boolean;
@@ -41,6 +42,8 @@ export function ClaudeSettings({
   connect: string;
   clearKey(): Promise<void>;
   connection?: ClaudeConnection | undefined;
+  /** A section of Settings → Claude, not the page itself. */
+  embedded?: boolean | undefined;
 }) {
   const [configured, setConfigured] = useState<boolean>();
   const [own, setOwn] = useState<Credentials["own"]>();
@@ -150,16 +153,26 @@ export function ClaudeSettings({
       tabIndex={-1}
       aria-labelledby="claude-settings-title"
     >
-      <Header
-        id="claude-settings-title"
-        title="Claude"
-        subtitle={
-          configured === false && !own && !checking && !readError
-            ? connect
-            : "Manage Claude’s credentials on this computer."
-        }
-      />
-      <div className="mt-section-gap grid gap-section-gap">
+      {embedded ? (
+        <InlineHeader
+          id="claude-settings-title"
+          title="While Buzz is open"
+          subtitle="For agents Buzz runs itself, and security reviews."
+        />
+      ) : (
+        <Header
+          id="claude-settings-title"
+          title="Claude"
+          subtitle={
+            configured === false && !own && !checking && !readError
+              ? connect
+              : "Manage Claude’s credentials on this computer."
+          }
+        />
+      )}
+      <div
+        className={embedded ? undefined : "mt-section-gap grid gap-section-gap"}
+      >
         <LoadingRegion
           pending={checking}
           label="Checking for a saved key…"

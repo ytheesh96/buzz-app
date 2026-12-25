@@ -164,6 +164,8 @@ export function createAgentList({
     read,
     /** The last list loaded, or null before the first. */
     snapshot: () => result,
+    /** When that list was asked for. */
+    loadedAt: () => loadedAt,
     /**
      * Calls `listener(list)` with the list it has (if any) and after each
      * load while subscribed, and loads now if the list is older than

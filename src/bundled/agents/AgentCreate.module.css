@@ -41,6 +41,8 @@
   position: absolute;
   inset: 0;
   z-index: -1;
+  /* WebKit blurs a partly repainted layer stronger; the artwork never repaints this one. */
+  will-change: transform;
   isolation: isolate;
   border-radius: inherit;
   pointer-events: none;

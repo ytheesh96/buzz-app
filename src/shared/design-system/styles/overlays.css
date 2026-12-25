@@ -1017,6 +1017,21 @@ html[data-keyboard-navigation]
         pointer-events: auto;
       }
 
+      /* At a fractional position WebKit draws the footer a device pixel high,
+         and the content shows below it. The outline reaches over that pixel
+         and, unlike a taller footer, adds no scroll range. */
+      &::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        z-index: -1;
+        height: 2px;
+        background: var(--surface-popover);
+        outline: 2px solid var(--surface-popover);
+        outline-offset: -1px;
+        pointer-events: none;
+      }
+
       > .buzz-dialog-action-row {
         display: flex;
         align-items: center;
@@ -1024,6 +1039,9 @@ html[data-keyboard-navigation]
         justify-content: safe end;
         gap: var(--space-3);
         pointer-events: auto;
+        /* One layer for the row: above the blur each button gets its own, which
+           WebKit sizes a pixel short of a button of fractional width. */
+        will-change: transform;
         /* Keep ring space, the opaque bottom band and overflow input in this row. */
         overflow-x: auto;
         margin-top: calc(-1 * var(--space-1));

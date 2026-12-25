@@ -12,12 +12,20 @@ export function isRequiredPlugin(plugin: PluginInfo) {
 
 /** Plugins people choose to turn on. Diagnostics are offered through agent
  * requests instead. */
-export function listedPlugin(plugin: PluginInfo) {
-  return !(
-    plugin.source === "bundled" &&
-    plugin.manifest.id === performanceDiagnosticsManifest.id
+export function listedPlugin(plugin: PluginInfo & { unlisted?: boolean }) {
+  return (
+    !plugin.unlisted &&
+    !(
+      plugin.source === "bundled" &&
+      plugin.manifest.id === performanceDiagnosticsManifest.id
+    )
   );
 }
+
+/** What an entry says where it has nothing to switch, such as the machines
+ * that have an AI Buzz can't install (one-claude/listing.ts). */
+export const pluginNote = (plugin: PluginInfo & { note?: string }) =>
+  plugin.note;
 
 /** Bundled plugins that need community or relay access to turn on. */
 const RESTRICTED_PLUGINS = ["buzz.moderation", "buzz.relay-staff"];

@@ -90,6 +90,7 @@ function fixture(
   } as unknown as Agents;
   return {
     session,
+    agents,
     update: (patch: Partial<typeof choices>) => {
       choices = { ...choices, ...patch };
       for (const listener of listeners) listener();
@@ -228,6 +229,20 @@ it.each(["hosted", "elsewhere"] as const)(
     );
   },
 );
+
+it("saves an agent on the viewer's own machine at once: it does all a Bestie does", async () => {
+  const f = fixture(async () => {}, undefined, "hosted");
+  Object.assign(f.agents, {
+    hostedInstructions: () => ({}),
+    editHostedAttention: () => ({}),
+  });
+  f.mount();
+  await selectPollen();
+  await waitFor(() =>
+    expect(f.session.mainAgent?.write).toHaveBeenCalledWith(pollen),
+  );
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
 
 it("rechecks a remote agent's eligibility when its confirmation is accepted", async () => {
   const f = fixture(async () => {}, undefined, "hosted");

@@ -15,7 +15,7 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { Combobox } from "../../shared/design-system/ui/Combobox";
 import { AgentCreateDialog } from "../agents/AgentCreateDialog";
-import { RemoteBestieConfirm, remoteAgent } from "../agents/BestieChoice";
+import { limitedBestie, RemoteBestieConfirm } from "../agents/BestieChoice";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { EmptyBestieAvatar } from "./EmptyBestieAvatar";
 
@@ -76,7 +76,7 @@ export function BestieChooser({
       setError("That agent is no longer available. Choose another.");
       return;
     }
-    if (!confirmedRemote && remoteAgent(agents.find(pubkey)?.place)) {
+    if (!confirmedRemote && limitedBestie(agents, pubkey)) {
       setError("");
       setRemote({ pubkey, keepsCreated });
       return;
