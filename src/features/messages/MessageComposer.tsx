@@ -868,13 +868,22 @@ function Composer({
   const onPending = submission?.onPending;
   useEffect(() => onPending?.(sending), [onPending, sending]);
   const sendAttempt = useRef<AbortController | null>(null);
+  /** The draft an early Send left waiting for its pasted picture. */
+  const sendAfterPaste = useRef<
+    { draft: MentionDraft; human: boolean } | undefined
+  >(undefined);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
-    if (disabled || !active || replyHeld) sendAttempt.current?.abort();
+    if (!disabled && active && !replyHeld) return;
+    sendAttempt.current?.abort();
+    sendAfterPaste.current = undefined;
   }, [disabled, active, replyHeld]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retargeting invalidates an in-flight send, not the root-keyed draft.
   useLayoutEffect(
-    () => () => sendAttempt.current?.abort(),
+    () => () => {
+      sendAttempt.current?.abort();
+      sendAfterPaste.current = undefined;
+    },
     [replyParentId, mediaTargetUrl],
   );
   const inputId = useId();
@@ -1866,10 +1875,6 @@ function Composer({
   const [failedSend, setFailedSend] = useState<string>();
   const [pasteTooLong, setPasteTooLong] = useState(false);
   const [pendingImagePastes, setPendingImagePastes] = useState(0);
-  /** The draft an early Send left waiting for its pasted picture. */
-  const sendAfterPaste = useRef<
-    { draft: MentionDraft; human: boolean } | undefined
-  >(undefined);
   const [attachmentError, setAttachmentError] =
     useState<Readonly<{ title: string; description: string }>>();
   /** Nothing was attached, for this one reason. */
@@ -6299,6 +6304,7 @@ function Composer({
                 }}
                 onCompositionStart={() => {
                   completion.composing.current = true;
+                  sendAfterPaste.current = undefined;
                   completion.invalidate();
                 }}
                 onCompositionEnd={() => {

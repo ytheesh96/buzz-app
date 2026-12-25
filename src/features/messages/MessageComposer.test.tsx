@@ -3261,6 +3261,44 @@ it.each([
   },
 );
 
+it.each(["another reply target", "no reply target", "a composition"])(
+  "keeps an early Enter's message when its pasted picture arrives after %s",
+  async (change) => {
+    const read = deferred<ArrayBuffer>();
+    vi.stubGlobal("isTauri", true);
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: (command: string) =>
+        command === "clipboard_read_image"
+          ? read.promise
+          : Promise.resolve(undefined),
+    });
+    const options: NonNullable<Parameters<typeof mountUploadComposer>[0]> = {
+      threadRootId: "a".repeat(64),
+      replyParentId: "b".repeat(64),
+    };
+    const h = await mountUploadComposer(options);
+    await act(async () => h.fill("look at this"));
+    fireEvent.paste(h.input(), {
+      clipboardData: { types: [], items: [], getData: () => "" },
+    });
+    fireEvent.keyDown(h.input(), { key: "Enter" });
+    if (change === "a composition") fireEvent.compositionStart(h.input());
+    else {
+      if (change === "no reply target") delete options.replyParentId;
+      else options.replyParentId = "c".repeat(64);
+      await act(async () => h.present(true));
+    }
+    await act(async () => read.resolve(new Uint8Array([137, 80]).buffer));
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    await act(async () =>
+      h.uploadCalls[0]?.result.resolve(uploadDescriptor("image.png")),
+    );
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.input()).toHaveValue("look at this");
+  },
+);
+
 it("starts picker, paste and drop uploads eagerly and publishes only after Send", async () => {
   const h = await mountUploadComposer();
   const picker =
