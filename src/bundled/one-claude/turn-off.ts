@@ -45,9 +45,7 @@ export const claudeAgentsElsewhere = ({ here, others }: ClaudeSnapshot) => ({
   ),
   unknown: [
     // A background program that is too old, or doesn't answer, goes on too.
-    ...(here.machine && !here.status
-      ? ["this computer's background program"]
-      : []),
+    ...(here.machine && !here.status ? ["this computer"] : []),
     ...others
       .filter(({ claude }) => !claude.status)
       .map(({ machine }) => machine.name),

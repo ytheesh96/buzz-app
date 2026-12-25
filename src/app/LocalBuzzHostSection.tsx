@@ -112,12 +112,12 @@ export function HostingConfirmDialog({
     <AlertDialog
       title={
         on
-          ? "Turn on the background program?"
-          : "Turn off the background program?"
+          ? "Run agents on this computer?"
+          : "Stop running agents on this computer?"
       }
       description={
         on
-          ? "Buzz downloads it (about 65 MB) and keeps it running, so agents here keep answering after Buzz closes."
+          ? "Buzz downloads what they need (about 65 MB) and keeps it running, so agents here keep answering after Buzz closes."
           : "Agents on this computer stop, including any reply in progress, until you turn it on again. Chats, memory and settings are kept."
       }
       onClose={onCancel}
@@ -349,7 +349,7 @@ export function LocalBuzzHostSection({
             icon={
               compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
             }
-            title="Background program"
+            title="Agents on this computer"
             subtitle={hostSubtitle(snapshot)}
             trailing={
               running ? (
@@ -364,14 +364,14 @@ export function LocalBuzzHostSection({
             icon={
               compact ? undefined : <MonitorIcon size={20} aria-hidden="true" />
             }
-            title="Background program"
+            title="Agents on this computer"
             subtitle={hostSubtitle(snapshot)}
             trailing={
               unsupported ? undefined : (
                 <Button
                   size="sm"
                   disabled={busy}
-                  aria-label={`Turn ${enabled ? "off" : "on"} the background program`}
+                  aria-label={`Turn ${enabled ? "off" : "on"} agents on this computer`}
                   onClick={() => {
                     if (
                       enabled

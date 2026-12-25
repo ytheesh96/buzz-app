@@ -5,7 +5,6 @@
 // snapshot, an error or a log.
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
-import { agentLists } from "./agent-lists";
 import {
   type ClaudeState,
   claudeState,
@@ -19,10 +18,10 @@ import {
   parseInstall,
   signInAddress,
 } from "./claude-status";
-import { APP_CLAUDE_TYPE } from "./plugin-switch";
 
 export type TurnOnStep =
-  | "ask"
+  /** Nothing asked for yet, or cancelled. */
+  | "idle"
   | "working"
   | "program-failed"
   | "download-failed"
@@ -40,13 +39,14 @@ export type TurnOnStep =
 export type TurnOnSnapshot = Readonly<{
   step: TurnOnStep;
   /** The background program: this computer's only. */
-  program: Readonly<{ ready: boolean; percent?: number; phase?: string }>;
+  program: Readonly<{
+    ready: boolean;
+    percent?: number;
+    /** The size of its download. */
+    megabytes?: number;
+    phase?: string;
+  }>;
   install?: ClaudeInstall;
-  /** Agents that were off and start with Claude, by name. */
-  starts?: readonly string[];
-  /** Whether those can include one that was stopped by hand: the background
-   * program doesn't always know. Missing when nothing says. */
-  startsStopped?: boolean;
   /** What went wrong, in plain words, for the failed steps. */
   error?: string;
   /** Claude's sign-in at the last reading. */
@@ -66,7 +66,6 @@ export type TurnOnGoal = "turn-on" | "sign-in";
 
 export type TurnOnDeps = Readonly<{
   state?: ClaudeState;
-  agents?: typeof agentLists;
   openUrl?: (url: string) => Promise<unknown>;
   wait?: (ms: number) => Promise<void>;
 }>;
@@ -115,7 +114,7 @@ const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /** The background program forgets an install or sign-in when it restarts. */
-const FORGOTTEN = "The background program restarted meanwhile. Try again.";
+const FORGOTTEN = "Claude restarted meanwhile. Try again.";
 
 /** Why a sign-in failed, in Buzz's words. Claude's own can quote an address or
  * be cut short, so what isn't known here gets the window's plain sentence. */
@@ -140,7 +139,7 @@ const SIGN_IN_FAILURES: readonly [RegExp, string][] = [
   ],
   [
     /isn't connected|nothing answered|connection.*closed/i,
-    "The background program doesn't answer. Try again.",
+    "Claude doesn't answer. Try again.",
   ],
 ];
 const signInFailure = (text = ""): { error: string } => ({
@@ -165,7 +164,6 @@ export function createTurnOn(
   machineId: string | undefined,
   {
     state = claudeState(),
-    agents = agentLists,
     openUrl = (url) => invoke("plugin:opener|open_url", { url }),
     wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   }: TurnOnDeps = {},
@@ -173,7 +171,7 @@ export function createTurnOn(
   const { host, plugin, calls } = state;
   const listeners = new Set<() => void>();
   let snapshot: TurnOnSnapshot = {
-    step: "ask",
+    step: "idle",
     program: { ready: false },
     busy: false,
   };
@@ -189,9 +187,7 @@ export function createTurnOn(
   let turningOn: { plugin: boolean | undefined } | undefined;
   /** Agents that stopped with the background program. Starting that starts
    * none of them, and Claude itself may never have been off. */
-  const stopped = new Map<string, string>();
-  /** One of those may have been stopped by hand before. */
-  let unsure = false;
+  const stopped = new Set<string>();
 
   const set = (change: Partial<TurnOnSnapshot>) => {
     snapshot = Object.freeze({ ...snapshot, ...change });
@@ -206,36 +202,14 @@ export function createTurnOn(
     for (const listener of [...listeners]) listener();
   };
 
-  /** Who starts along with Claude: its agents on that machine, and here the
-   * ones Buzz runs itself or a stopped background program has. */
-  const starts = (): readonly string[] => {
-    const { here, others } = state.snapshot();
-    const claude = machineId
-      ? others.find((other) => other.machine.id === machineId)?.claude
-      : here;
-    const status = claude?.status;
-    const found = new Map<string, string>();
-    if (status && !status.on)
-      for (const agent of status.agents)
-        if (!agent.running && !agent.leftStopped)
-          found.set(agent.pubkey, agent.name);
-    if (!machineId) {
-      const local = host.snapshot().status;
-      if (local && !local.running)
-        for (const agent of local.agents)
-          if (agent.runtime === "claude" && !agent.leftStopped) {
-            stopped.set(agent.pubkey, agent.name);
-            unsure ||= agent.leftStopped === undefined;
-          }
-      for (const [pubkey, name] of stopped)
-        if (!status?.agents.some((a) => a.pubkey === pubkey && a.running))
-          found.set(pubkey, name);
-      if (plugin.enabled() === false)
-        for (const agent of agents()?.agents ?? [])
-          if (agent.type === APP_CLAUDE_TYPE && agent.place === "here")
-            found.set(agent.pubkey, agent.name);
-    }
-    return [...found.values()];
+  /** Notes who stopped with this computer's background program, but for the
+   * ones it knows were stopped by hand. */
+  const noteStopped = () => {
+    const local = machineId ? null : host.snapshot().status;
+    if (!local || local.running) return;
+    for (const agent of local.agents)
+      if (agent.runtime === "claude" && !agent.leftStopped)
+        stopped.add(agent.pubkey);
   };
 
   const reach = async () => (machineId ? saved(machineId) : state.reachHere());
@@ -315,6 +289,9 @@ export function createTurnOn(
           ready: false,
           phase: now.phase,
           ...(percent !== undefined ? { percent } : {}),
+          ...(now.download?.totalBytes
+            ? { megabytes: Math.round(now.download.totalBytes / 1_000_000) }
+            : {}),
         },
       });
     };
@@ -343,7 +320,7 @@ export function createTurnOn(
       error:
         error ??
         (status?.installKind === "external"
-          ? "It was set up outside Buzz. Start it there, then try again."
+          ? "What runs Claude here was set up outside Buzz. Start it there, then try again."
           : "Check your internet connection, then try again."),
     });
     return false;
@@ -407,12 +384,9 @@ export function createTurnOn(
           throw new Error("Couldn't turn on Claude in Buzz. Try again.");
         alive();
         const id = (await reach())?.id;
-        const { status } = id
-          ? await startAgents(state, id, stopped.keys())
-          : {};
+        const { status } = id ? await startAgents(state, id, stopped) : {};
         alive();
         stopped.clear();
-        unsure = false;
         startedProgram = false;
         turningOn = undefined;
         if (status?.signedIn) signedIn(status, "already");
@@ -460,7 +434,7 @@ export function createTurnOn(
       await call("claude.signin.cancel").catch(() => undefined);
       return;
     }
-    go("ask");
+    go("idle");
     // Noted before anything is waited for: opening it again resets these.
     const before = turningOn;
     turningOn = undefined;
@@ -495,19 +469,12 @@ export function createTurnOn(
       };
     },
     goal: () => goal,
-    /** From a button: asks first when something would be installed or
-     * started, and picks up a run that is still going. `named`: the agents
-     * that start are named beside the button already. */
-    open(next: TurnOnGoal = "turn-on", named = false) {
+    /** From a button: starts at once, or picks up a run that is still going. */
+    async open(next: TurnOnGoal = "turn-on"): Promise<void> {
       if (RUNNING_STEPS.has(snapshot.step)) return;
       goal = next;
       // An update in between starts none of them either.
-      const updated = snapshot.step === "old";
-      const agreed = updated ? (snapshot.starts ?? []) : [];
-      if (!updated) {
-        stopped.clear();
-        unsure = false;
-      }
+      if (snapshot.step !== "old") stopped.clear();
       startedProgram = false;
       turningOn = undefined;
       const now = state.snapshot();
@@ -515,20 +482,11 @@ export function createTurnOn(
         ? now.others.find((other) => other.machine.id === machineId)?.claude
         : now.here;
       const status = claude?.status;
-      const known = status ? { status } : {};
       if (claude?.state === "old") return go("old");
-      if (next === "sign-in" && status?.installed) return go("sign-in", known);
-      const also = starts();
-      if (
-        status?.installed &&
-        (named || also.every((name) => agreed.includes(name)))
-      )
-        return void turnOn();
-      go("ask", {
-        ...known,
-        starts: also,
-        ...(status || stopped.size ? { startsStopped: unsure } : {}),
-      });
+      if (next === "sign-in" && status?.installed)
+        return go("sign-in", { status });
+      noteStopped();
+      await turnOn();
     },
     turnOn,
     /** Closing the window: goes on by itself, unless it had already failed.
@@ -647,12 +605,10 @@ export const turnOnWindow = {
     machineId?: string,
     {
       goal,
-      named,
       onReady,
       update,
     }: {
       goal?: TurnOnGoal;
-      named?: boolean;
       onReady?: () => void;
       update?: boolean;
     } = {},
@@ -660,7 +616,7 @@ export const turnOnWindow = {
     const key = machineId ?? "";
     const flow = flows.get(key) ?? createTurnOn(machineId);
     flows.set(key, flow);
-    flow.open(goal, named);
+    void flow.open(goal);
     show({
       flow,
       ...(onReady ? { onReady } : {}),

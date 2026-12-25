@@ -7,7 +7,6 @@ import {
   updateRemoteMachine,
 } from "../../features/agents/remote-machines";
 import { addMachine, computer, fresh, KEY, PAGE, signedIn } from "./testing";
-import { APP_CLAUDE_TYPE } from "./plugin-switch";
 import { claudeAgentsHere, turnOff } from "./turn-off";
 import { createTurnOn } from "./turn-on";
 
@@ -81,12 +80,8 @@ it("installs what is missing, turns Claude on, then signs in without keeping the
   const seen: string[] = [];
   flow.subscribe(() => seen.push(JSON.stringify(flow.snapshot())));
 
-  flow.open();
-  // Nothing is installed or started before the person says so.
-  expect(flow.snapshot().step).toBe("ask");
-  expect(methods()).toEqual([]);
-
-  await flow.turnOn();
+  // One press starts all of it.
+  await flow.open();
   expect(methods()).toEqual(["claude.install.start", "claude.set"]);
   expect(state.plugin.enabled()).toBe(true);
   expect(flow.snapshot().step).toBe("sign-in");
@@ -101,7 +96,7 @@ it("installs what is missing, turns Claude on, then signs in without keeping the
   expect(seen.join()).not.toContain("s3cret");
 });
 
-it("skips the question and the sign-in when Claude is there and signed in", async () => {
+it("skips the sign-in when Claude is there and signed in", async () => {
   const { state, methods } = computer({
     answer: scripted({ installed: true, signIn: signedIn() }),
   });
@@ -126,8 +121,7 @@ it("keeps where a failed download stopped, and tries again", async () => {
     }),
   });
   const flow = createTurnOn(undefined, { state, wait });
-  flow.open();
-  await flow.turnOn();
+  await flow.open();
   expect(flow.snapshot()).toMatchObject({
     step: "download-failed",
     install: { state: "failed", percent: 62 },
@@ -249,8 +243,7 @@ it("stops the download and the background program it started on Cancel", async (
         release = resolve;
       }),
   });
-  flow.open();
-  const run = flow.turnOn();
+  const run = flow.open();
   await vi.waitFor(() => expect(methods()).toContain("claude.install.start"));
   await vi.waitFor(() =>
     expect(flow.snapshot().install?.state).toBe("downloading"),
@@ -263,7 +256,7 @@ it("stops the download and the background program it started on Cancel", async (
     enabled: false,
     status: { running: false },
   });
-  expect(flow.snapshot().step).toBe("ask");
+  expect(flow.snapshot().step).toBe("idle");
   expect(state.plugin.enabled()).toBe(false);
 });
 
@@ -328,7 +321,7 @@ it("says it is starting agents, and takes that back on Cancel", async () => {
       method === "claude.set" ? [params.enabled] : [],
     ),
   ).toEqual([true, false]);
-  expect(flow.snapshot().step).toBe("ask");
+  expect(flow.snapshot().step).toBe("idle");
   expect(state.plugin.enabled()).toBe(false);
 });
 
@@ -640,48 +633,12 @@ it("starts no agent once it is cancelled while the plugin turns on", async () =>
   Object.assign(pc.state.plugin, { set: plugin });
   await pc.host.refresh();
   const flow = createTurnOn(undefined, { state: pc.state, wait });
-  flow.open();
-  const run = flow.turnOn();
+  const run = flow.open();
   await vi.waitFor(() => expect(plugin).toHaveBeenCalled());
   const cancelled = flow.cancel();
   letGo();
   await Promise.all([run, cancelled]);
   expect(pc.methods()).not.toContain("restart");
-});
-
-it("names the agents that start with Claude before it starts them", async () => {
-  const pc = computer({
-    answer: scripted({ installed: true }),
-  });
-  await pc.state.refresh();
-  const flow = createTurnOn(undefined, {
-    state: pc.state,
-    wait,
-    agents: () =>
-      ({
-        agents: [
-          {
-            pubkey: "b".repeat(64),
-            name: "Quill",
-            type: APP_CLAUDE_TYPE,
-            place: "here",
-          },
-          {
-            pubkey: "c".repeat(64),
-            name: "Laptop",
-            type: APP_CLAUDE_TYPE,
-            place: "elsewhere",
-          },
-        ],
-      }) as never,
-  });
-  flow.open();
-  expect(flow.snapshot()).toMatchObject({ step: "ask", starts: ["Quill"] });
-  expect(pc.state.plugin.enabled()).toBe(false);
-  // Named beside the button already: nothing to ask.
-  flow.open("turn-on", true);
-  await vi.waitFor(() => expect(flow.snapshot().step).toBe("sign-in"));
-  expect(pc.state.plugin.enabled()).toBe(true);
 });
 
 it("starts the agents that stopped with the background program, also after its update", async () => {
@@ -713,21 +670,13 @@ it("starts the agents that stopped with the background program, also after its u
   const stop = pc.state.subscribe(() => {});
   await pc.host.refresh();
   const flow = createTurnOn(undefined, { state: pc.state, wait });
-  flow.open();
-  // Too old to tell whether somebody had stopped it before.
-  expect(flow.snapshot()).toMatchObject({
-    step: "ask",
-    starts: ["Harbor"],
-    startsStopped: true,
-  });
-  await flow.turnOn();
+  await flow.open();
   expect(flow.snapshot().step).toBe("old");
   updateRemoteMachine(pc.state.hereMachine()?.id ?? "", {
     capabilities: { claude: 1 },
   });
   await vi.waitFor(() => expect(pc.state.snapshot().here.state).toBe("on"));
 
-  // Agreed to already: goes on by itself.
   flow.open();
   await vi.waitFor(() =>
     expect(flow.snapshot()).toMatchObject({
@@ -780,13 +729,7 @@ it.each([
       claudeAgentsHere(pc.state.snapshot(), undefined).map(({ name }) => name),
     ).toEqual(program ? ["Scout"] : []);
     const flow = createTurnOn(undefined, { state: pc.state, wait });
-    flow.open();
-    expect(flow.snapshot()).toMatchObject({
-      step: "ask",
-      starts: ["Scout"],
-      startsStopped: false,
-    });
-    await flow.turnOn();
+    await flow.open();
     expect(flow.snapshot().step).toBe("done");
     expect(
       pc.made.flatMap(([method, params]) =>
@@ -816,8 +759,7 @@ it("still stops what it started when it is opened again during Cancel", async ()
     state: pc.state,
     wait: () => new Promise(() => {}),
   });
-  flow.open();
-  void flow.turnOn();
+  void flow.open();
   await vi.waitFor(() =>
     expect(flow.snapshot().install?.state).toBe("downloading"),
   );
@@ -858,8 +800,7 @@ it.each([
     });
     await pc.host.refresh();
     const flow = createTurnOn(undefined, { state: pc.state, wait });
-    flow.open();
-    await flow.turnOn();
+    await flow.open();
     expect(flow.snapshot().step).toBe("done");
     expect(pc.methods().filter((method) => method === "restart")).toHaveLength(
       restarts,

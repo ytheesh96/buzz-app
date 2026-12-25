@@ -1,5 +1,5 @@
 // Claude's row in Settings → Plugins. Its switch is Claude on this computer,
-// not only the original plugin, so the row says and does that.
+// not only the original plugin, so the row's button does that.
 import { useMemo } from "react";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useRemoteMachines } from "../../features/agents/remote-machines";
@@ -13,22 +13,14 @@ import { openTurnOff } from "./windows";
 const isClaude = (plugin: PluginInfo) =>
   plugin.source === "bundled" && plugin.manifest.id === CLAUDE_PLUGIN;
 
-const LINES = {
-  on: "On for this computer. Agents answer even when Buzz is closed.",
-  signIn: "Not signed in. Agents here can't answer until you sign in.",
-  app: "Answers only while Buzz is open.",
-  old: "Update this machine to keep agents answering when Buzz is closed.",
-  off: "Agents that use Claude.",
-} as const;
-
 type Listed = PluginInfo & { note?: string; unlisted?: boolean };
 
-/** AIs a machine brings itself. Not plugins: the list only says who has them. */
+/** Harnesses a machine brings itself. Not plugins: the list only says who has them. */
 const ON_MACHINES = [
   ["hermes", "Hermes"],
   ["antigravity", "Antigravity"],
 ] as const;
-const machineAi = (id: string, name: string, note: string): Listed => ({
+const onMachine = (id: string, name: string, note: string): Listed => ({
   manifest: {
     id: `local.buzz-host.${id}`,
     name,
@@ -54,7 +46,6 @@ export function useClaudeListing(
     here.state === "on" &&
     here.status !== undefined &&
     needsSignIn(here.status);
-  const line = LINES[signIn ? "signIn" : (here.state as keyof typeof LINES)];
   const on = here.state === "on";
   const offered = useOffered();
   const machines = useRemoteMachines();
@@ -62,23 +53,14 @@ export function useClaudeListing(
   const listed = useMemo(() => {
     // Without always-on agents, the plugins are all there is to list.
     const always = catalog?.plugins.some(isAlwaysOn);
-    if (!catalog || !(always || line)) return catalog;
+    if (!catalog || !(always || on)) return catalog;
     const plugins = catalog.plugins.map((plugin): Listed => {
       if (isAlwaysOn(plugin)) return { ...plugin, unlisted: true };
       if (always && isWhileOpen(plugin))
         return offered(plugin.manifest.id)
-          ? {
-              ...plugin,
-              manifest: { ...plugin.manifest, description: LINES.app },
-            }
+          ? plugin
           : { ...plugin, unlisted: true };
-      return line && isClaude(plugin)
-        ? {
-            ...plugin,
-            enabled: plugin.enabled || on,
-            manifest: { ...plugin.manifest, description: line },
-          }
-        : plugin;
+      return on && isClaude(plugin) ? { ...plugin, enabled: true } : plugin;
     });
     if (always)
       for (const [id, name] of ON_MACHINES) {
@@ -87,7 +69,7 @@ export function useClaudeListing(
         );
         const [first] = having;
         plugins.push(
-          machineAi(
+          onMachine(
             id,
             name,
             !first
@@ -99,7 +81,7 @@ export function useClaudeListing(
         );
       }
     return { ...catalog, plugins };
-  }, [catalog, line, on, offered, machines, hereId]);
+  }, [catalog, on, offered, machines, hereId]);
   return {
     catalog: listed,
     /** The row's button, when it isn't the plugin's own Enable or Disable. */
@@ -108,7 +90,7 @@ export function useClaudeListing(
         ? undefined
         : signIn
           ? "Sign in"
-          : here.state === "app"
+          : here.state === "app" || here.state === "off"
             ? "Turn on"
             : here.state === "old"
               ? "Update"

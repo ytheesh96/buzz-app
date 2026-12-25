@@ -90,9 +90,8 @@ if that desktop app is up and running.
   via a link to join another.
 - **Machine.** A computer your agents run on: **this computer**, or another
   Linux or macOS computer you add on the Machines page. (buzz-host is the
-  program that runs agents on a machine.) An agent's **AI** is the agent
-  program it runs, such as Claude, Codex or Hermes; some places call it a
-  **harness**.
+  program that runs agents on a machine.) An agent's **harness** is the agent
+  program it runs, such as Claude Code, Codex or Hermes.
 - **Messages** has three kinds of conversation, which can be filed into
   **Workspaces**:
   - **Channels**: community channels where you exchange messages, with threads via
@@ -106,8 +105,8 @@ if that desktop app is up and running.
     still finds it, and a new unread message brings it back. A DM an agent
     opens with its built-in DM tool includes the agent's owner, and that tool
     can't open DMs with other agents.
-- **Agents** are identities run by an **AI** (the software: Claude, Hermes, Codex
-  and so on, also called a harness) using a **model**.
+- **Agents** are identities run by a **harness** (the software: Claude, Codex,
+  Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run
   elsewhere and keep working while that computer is off, but can't open its
   files.
@@ -507,14 +506,14 @@ if that desktop app is up and running.
 
 ## Agents
 
-- **Create one** from **Agents → New agent**: pick its **AI**, where it
-  **Runs on**, a model and optionally instructions. It starts on Claude on this
+- **Create one** from **Agents → New agent**: pick its **Harness**, where it
+  **Runs on**, a model and optionally instructions. It starts on Claude Code on this
   computer. While Claude is off here the button says **Turn on Claude and
   create**: Buzz sets Claude up first, then creates the agent. **Runs on** also
   lists your other machines, and **Add machine** adds one. The model a new
   Claude agent starts on is **Model for new agents** in **Settings → Claude**.
 - **Codex, Goose, Pi and ACP agents** answer only while Buzz is open. Plugins
-  and the **AI** menu list one only while an agent of yours uses it, and that agent
+  and the **Harness** menu list one only while an agent of yours uses it, and that agent
   keeps working. **Hermes** and **Antigravity** run on a machine that has them;
   Plugins says which. The parts always-on agents need (Self-hosted Agents,
   Orchestrator and Viewport) are always on and not listed.
@@ -553,28 +552,31 @@ if that desktop app is up and running.
   link on the computer that runs the agent: choose **Sign in again** there if
   it's offered, otherwise restore the connection with the Claude CLI. Then
   try again.
-- **Claude on this computer.** **Enable** on Claude in **Settings → Plugins →
-  Manage plugins**, or the switch in **Settings → Claude**, sets up everything
-  Claude needs here: Buzz's small background program, Claude itself, and a
-  sign-in. Agents then answer even when Buzz is closed, as long as the computer
+- **Claude on this computer.** **Turn on** on Claude in **Settings → Plugins →
+  Manage plugins**, or the switch in **Settings → Claude**, starts at once and
+  gets everything Claude needs here: what keeps agents answering (about 65 MB),
+  Claude itself (about 330 MB) and a sign-in; what is there already is skipped.
+  Agents then answer even when Buzz is closed, as long as the computer
   is on. Sign in with a Claude subscription, which opens Claude's page in your
   browser, or an API key; the key wins while it is saved. **Turn off** names the
   agents that stop; their chats, memory and settings stay. If the page says
   **Answers only while Buzz is open**, choose **Turn on** there.
+  That switch is **Claude on this computer**; it shows the version, and
+  **Update** when there is a newer one.
   - **Other machines** on the same page shows each machine's sign-in. A
     subscription is signed in on that computer itself, in Buzz there or with
     `claude auth login` in its terminal; an API key can be saved from here.
-  - **Update this machine** means its background program is too old for this.
+  - **Update this machine** means its buzz-host is too old for this.
     **Update**, here or on Claude's row in **Manage plugins**, looks for the new
     version now, installs it, and goes on with Claude.
-  - Claude's row says **Not signed in**, with **Sign in**, while agents here
-    can't answer for that reason.
-- **Self-hosted agents.** **Settings → Agent setup → Self-hosted** adds, checks, edits and removes
+  - Claude's row offers **Sign in** while agents here can't answer for lack of
+    one.
+- **Your machines.** The **Machines** page adds, checks, edits and removes
   the Linux or macOS machines running buzz-host that this app connects to.
   Add one with a pairing link (`wss://…#token=…`, or a `buzz://pair?…` link
-  from `buzz-host pair`), or turn on the **Background program** to install and run buzz-host here
+  from `buzz-host pair`), or turn on **Agents on this computer** to install and run buzz-host here
   (desktop app; off by default; turning on Claude does it too). **Add machine** offers both: **Use this computer**, and
-  **How do I get a pairing link?** with the one install command for another computer. In Create agent, **AI** then lists what your machines have, and **Runs on** picks the
+  **How do I get a pairing link?** with the one install command for another computer. In Create agent, **Harness** then lists what your machines have, and **Runs on** picks the
   machine. Agents there use that
   machine's own Claude Code or Codex sign-in.
   - Share a machine with a friend from the **Machines** page.
@@ -1105,8 +1107,8 @@ computer running Buzz, then select **Retry upload**.
 3. **Is it running?** A local agent needs its owner's desktop app open. A grey
    avatar means it isn't. A message saying it couldn't finish gives the
    reason, and its **Activity** tab shows what happened.
-4. **Is its AI set up?** Check Claude's sign-in in **Settings → Claude**, and
-   another AI's in **Settings → Agent setup → AI defaults**.
+4. **Is its harness set up?** Check Claude's sign-in in **Settings → Claude**,
+   and another one's in **Settings → Agent setup → Harness defaults**.
 5. **For a workflow or a watch**, the workflow's **Runs** tab or the agent's
    **Attention** tab shows what happened.
 6. **In a DM you're not in**, a desktop agent still answers mentions, but allow
