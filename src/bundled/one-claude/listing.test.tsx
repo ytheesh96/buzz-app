@@ -153,7 +153,7 @@ it("lists an AI that needs Buzz open only for someone who uses it", () => {
     result.current.catalog?.plugins.find(
       ({ manifest }) => manifest.id === "buzz.codex",
     )?.manifest.description,
-  ).toBe("Answers only while Buzz is open.");
+  ).toBe("Its own words.");
 });
 
 it("says which machine has an AI Buzz can't install", () => {

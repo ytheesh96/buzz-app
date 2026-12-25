@@ -492,7 +492,7 @@ test("Self-hosted Agents: its exports and what it registers", () => {
       registered.types.map((t) => t.id),
       ["omarchy"],
     );
-    assert.equal(registered.types[0].title, "Self-hosted");
+    assert.equal(registered.types[0].title, "Your machines");
     assert.deepEqual(
       registered.types[0].tabs.map((t) => t.id),
       ["activity", "settings"],

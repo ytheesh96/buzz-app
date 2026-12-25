@@ -180,12 +180,12 @@ export function createMcpMachineSection({ React, client, ctx }) {
         h(
           "h4",
           { className: "m-0 text-body-sm font-medium" },
-          "From this machine's AI configs",
+          "From this machine's harness configs",
         ),
         inherited.length
           ? h(
               "div",
-              { role: "list", "aria-label": "AI config servers" },
+              { role: "list", "aria-label": "Harness config servers" },
               inherited.map((i) =>
                 h(Row, {
                   key: `${i.runtime}:${i.name}:${i.source}`,
@@ -206,7 +206,7 @@ export function createMcpMachineSection({ React, client, ctx }) {
           : h(
               "p",
               { className: caption },
-              "None. Servers in an AI's own config (like ~/.claude.json) show here.",
+              "None. Servers in a harness's own config (like ~/.claude.json) show here.",
             ),
       ),
       h(

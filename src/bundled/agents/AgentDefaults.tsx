@@ -54,7 +54,7 @@ export function AgentDefaults({
   if (!ordered.length) return null;
   return (
     <div className="mt-section-gap">
-      <InlineHeader title="AI defaults" />
+      <InlineHeader title="Harness defaults" />
       <SettingsGroup>
         {ordered.map((type) => {
           if (!type.provider) return null;

@@ -390,7 +390,7 @@ export async function adoptLocalBuzzHost(
       attestedRelays: [],
       note:
         up.installKind === "external"
-          ? "Detected externally deployed buzz-host (deploy.sh) without an up-token. Pair it in Agent setup → Self-hosted or wait for relay discovery."
+          ? "Detected externally deployed buzz-host (deploy.sh) without an up-token. Pair it on the Machines page or wait for relay discovery."
           : null,
     };
   }

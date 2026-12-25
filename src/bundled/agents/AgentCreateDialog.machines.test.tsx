@@ -59,7 +59,7 @@ function makeSelfHostedType(mountedIds: string[]): RegisteredAgentType {
     pluginId: "local.buzz-host",
     revision: "1",
     id: "omarchy",
-    title: "Self-hosted",
+    title: "Your machines",
     description: "Self-hosted buzz-host remote agent",
     defaults: () => ({ config: { runtime: "claude", instructions: "" } }),
     adopt: (carry, saved) => ({
@@ -194,7 +194,7 @@ it("lets the user pick between This computer and configured remote machines and 
   expect(machineForAgent(createdAgent.pubkey)?.id).toBe(linux.id);
 });
 
-it("asks for the AI first and keeps Self-hosted out of it", async () => {
+it("asks for the harness first and keeps where it runs out of it", async () => {
   const machine = addRemoteMachine({
     name: "Omarchy",
     url: "wss://omarchy.example.org:8447",
@@ -222,18 +222,18 @@ it("asks for the AI first and keeps Self-hosted out of it", async () => {
     />,
   );
   const dialog = screen.getByRole("dialog", { name: "Create agent" });
-  const ai = () => within(dialog).getByRole("combobox", { name: "AI" });
+  const ai = () => within(dialog).getByRole("combobox", { name: "Harness" });
   const names = () =>
     within(dialog)
       .getAllByRole("combobox")
       .map((box) => box.getAttribute("aria-label"));
-  expect(names().slice(0, 2)).toEqual(["AI", "Runs on"]);
+  expect(names().slice(0, 2)).toEqual(["Harness", "Runs on"]);
   expect(ai()).toHaveTextContent("Claude");
   await user.click(ai());
   expect(await screen.findByRole("option", { name: /Other/ })).toBeVisible();
-  // Nobody here uses Codex, and nobody chooses "Self-hosted" as an AI.
+  // Nobody here uses Codex, and a machine is no harness.
   expect(
-    screen.queryByRole("option", { name: /Codex|Self-hosted/ }),
+    screen.queryByRole("option", { name: /Codex|Your machines/ }),
   ).toBeNull();
   await user.keyboard("{Escape}");
 
@@ -244,7 +244,7 @@ it("asks for the AI first and keeps Self-hosted out of it", async () => {
   );
   expect(ai()).toHaveTextContent("Claude");
 
-  // An AI Buzz runs itself has one place.
+  // A harness Buzz runs itself has one place.
   await user.click(ai());
   await user.click(await screen.findByRole("option", { name: /Other/ }));
   expect(

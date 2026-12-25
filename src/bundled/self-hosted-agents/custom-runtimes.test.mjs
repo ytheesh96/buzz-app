@@ -214,7 +214,8 @@ async function renderIdentity({ hello, runtime, restart }) {
   );
   const options = () =>
     [
-      ...(r.container.querySelector('select[aria-label="AI"]')?.options ?? []),
+      ...(r.container.querySelector('select[aria-label="Harness"]')?.options ??
+        []),
     ].map((o) => [o.value, o.textContent]);
   const submit = async () => {
     const form = r.container.querySelector("form");
@@ -234,7 +235,7 @@ test("rendered: a save made mid-turn says it applies when the turn ends", async 
     runtime: "custom:opencode",
     restart: "when-idle",
   });
-  await r.select("AI", "claude");
+  await r.select("Harness", "claude");
   await submit();
   assert.equal(saves.at(-1)?.runtime, "claude");
   const status = r.container.querySelector('[role="status"]');
@@ -256,10 +257,10 @@ test("rendered: the Harness dropdown lists the machine's custom runtimes and kee
     ["custom:opencode", "OpenCode"],
   ]);
   assert.equal(
-    r.container.querySelector('select[aria-label="AI"]').value,
+    r.container.querySelector('select[aria-label="Harness"]').value,
     "custom:opencode",
   );
-  await r.select("AI", "claude");
+  await r.select("Harness", "claude");
   await submit();
   assert.equal(saves.at(-1).runtime, "claude");
   assert.equal(

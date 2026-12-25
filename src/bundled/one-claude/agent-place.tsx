@@ -1,4 +1,4 @@
-// Create agent's first two rows: which AI, then where it runs. Claude on this
+// Create agent's first two rows: its harness, then where it runs. Claude on this
 // computer is the start. An always-on agent is the self-hosted type with a
 // runtime and a machine; an agent Buzz runs itself keeps its own type and has
 // no place to choose. `AgentCreateDialog` keeps the rest of the form.
@@ -48,7 +48,7 @@ const CLAUDE = "claude";
 const HERE = "here";
 const ADD = "add";
 const TITLES: Readonly<Record<string, string>> = {
-  claude: "Claude",
+  claude: "Claude Code",
   hermes: "Hermes",
   antigravity: "Antigravity",
 };
@@ -101,7 +101,7 @@ function hereLine(here: ClaudeHere, name = "Claude"): string {
     case "unavailable":
       return "Buzz can't run agents in the background here. Add a Linux or Mac computer to run them on.";
     case "offline":
-      return "Buzz's background program doesn't answer.";
+      return "Claude on this computer doesn't answer.";
     default:
       return here.status && needsSignIn(here.status)
         ? `${name} needs a sign-in here. Buzz asks for it first.`
@@ -116,7 +116,7 @@ type Choose = (
 ) => void;
 
 export type AgentPlace = Readonly<{
-  /** AI and Runs on, for the top of the agent's settings group. */
+  /** Harness and Runs on, for the top of the agent's settings group. */
   rows: ReactNode;
   /** Add machine, kept outside the agent's form. */
   dialog?: ReactNode;
@@ -271,7 +271,7 @@ export function useAgentPlace({
 
   if (!enabled || !type) return { rows: undefined, introduces: true };
 
-  // ----- AI -----
+  // ----- Harness -----
   const isApp = !onMachine;
   const appIsClaude = isApp && type.key === app?.key;
   const others = [
@@ -439,10 +439,10 @@ export function useAgentPlace({
     <>
       <PreferenceRow
         id={aiRow}
-        title="AI"
+        title="Harness"
         trailing={
           <Select
-            label="AI"
+            label="Harness"
             variant="compact"
             align="end"
             value={aiValue}
@@ -549,7 +549,13 @@ export function useAgentPlace({
           }
         />
       ) : (
-        <PreferenceRow title="Model" trailing={newAgentModel() || "Default"} />
+        <>
+          <PreferenceRow
+            title="Model"
+            trailing={newAgentModel() || "Default"}
+          />
+          <PreferenceRow title="Effort" trailing="Default" />
+        </>
       )}
     </SettingsGroup>
   );

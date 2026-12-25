@@ -603,7 +603,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     /Limit reached/,
     "the Identity banner while a hold is active",
   );
-  assert.match(r.text(), /\bAI\b/);
+  assert.match(r.text(), /Harness/);
   assert.match(r.text(), /Model: default/);
   for (const moved of [
     /Continue when the limit resets/,
@@ -613,7 +613,7 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     /Sandbox runner/,
   ])
     assert.doesNotMatch(r.text(), moved, `${moved} moved to the Settings tab`);
-  await r.select("AI", "hermes");
+  await r.select("Harness", "hermes");
   await submit();
   assert.deepEqual(
     saved,
@@ -667,9 +667,9 @@ test("rendered: Identity (agentUi) keeps Harness/Model/Instructions + hold banne
     "no read-only duplicate of the editable rows",
   );
   assert.equal(
-    r.container.querySelector('select[aria-label="AI"]'),
+    r.container.querySelector('select[aria-label="Harness"]'),
     null,
-    "AI stays on Identity",
+    "Harness stays on Identity",
   );
   await r.click("Continue when the limit resets");
   await r.select("If the usage limit is reached, use", "hermes");
@@ -814,11 +814,12 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
   });
 
   // A runtime change drops the level; Hermes here lists none, so the row goes away.
-  await r.select("AI", "hermes");
+  await r.select("Harness", "hermes");
   assert.equal(effortSelect(), null, "no Effort row without levels");
 
   // Codex is offered to nobody; an agent still on it shows so, and can leave it.
-  const harness = () => r.container.querySelector('select[aria-label="AI"]');
+  const harness = () =>
+    r.container.querySelector('select[aria-label="Harness"]');
   assert.ok(![...harness().options].some((o) => o.value === "codex"));
   answers["settings.get"] = { ...answers["settings.get"], runtime: "codex" };
   await r.render(
@@ -829,7 +830,7 @@ test("rendered: Identity offers the harness's effort levels and saves the pick; 
   );
   assert.equal(harness().value, "codex");
   assert.match(harness().selectedOptions[0].textContent, /no longer supported/);
-  await r.select("AI", "claude");
+  await r.select("Harness", "claude");
   assert.ok(![...harness().options].some((o) => o.value === "codex"));
 });
 

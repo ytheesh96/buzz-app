@@ -1,4 +1,4 @@
-// Which AIs and parts Buzz offers, by plugin. The plugins themselves stay
+// Which harnesses and parts Buzz offers, by plugin. The plugins themselves stay
 // registered: agents that use one keep running, and only these lists change.
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
@@ -22,7 +22,7 @@ const ALWAYS_ON: ReadonlySet<string> = new Set([
   "local.buzz-host.orchestrator",
   "local.buzz-host.viewport",
 ]);
-/** AIs that can't answer with Buzz closed yet: offered where one is in use. */
+/** Harnesses that can't answer with Buzz closed yet: offered where one is in use. */
 const WHILE_OPEN: ReadonlySet<string> = new Set([
   "buzz.codex",
   "buzz.goose",
@@ -71,7 +71,7 @@ export function useTypesToSetUp<T extends Pick<RegisteredAgentType, "key">>(
   }, [types, used]);
 }
 
-/** Whether an AI is offered, by its plugin's id or an agent type's key. */
+/** Whether a harness is offered, by its plugin's id or an agent type's key. */
 export function useOffered(): (idOrTypeKey: string) => boolean {
   const used = useInUse();
   return useCallback(

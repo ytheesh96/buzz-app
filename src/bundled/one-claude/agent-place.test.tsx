@@ -92,7 +92,7 @@ it("starts on Claude on this computer, with the model chosen for new agents", as
       "Answers while this computer is on, even with Buzz closed.",
     ),
   ).toBeVisible();
-  expect(screen.getByRole("combobox", { name: "AI" })).toHaveTextContent(
+  expect(screen.getByRole("combobox", { name: "Harness" })).toHaveTextContent(
     "Claude",
   );
   expect(screen.getByRole("combobox", { name: "Runs on" })).toHaveTextContent(
@@ -104,7 +104,7 @@ it("starts on Claude on this computer, with the model chosen for new agents", as
     model: "opus",
     machineId: pc.state.hereMachine()?.id,
   });
-  await userEvent.click(screen.getByRole("combobox", { name: "AI" }));
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
   expect(await screen.findAllByRole("option", { name: /Claude/ })).toHaveLength(
     1,
   );

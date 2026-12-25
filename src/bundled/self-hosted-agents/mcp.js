@@ -68,7 +68,7 @@ export function hostedMcpCapability({ view, pubkey, call, label }) {
     transports: view.transports?.length ? view.transports : ["stdio", "http"],
     label,
     note: view.sandboxed
-      ? "This agent runs in a sandbox: its stdio servers start inside it, and servers from the machine's own AI config aren't offered."
+      ? "This agent runs in a sandbox: its stdio servers start inside it, and servers from the machine's own harness config aren't offered."
       : undefined,
     ...(view.inheritedAllowed
       ? {
@@ -77,7 +77,7 @@ export function hostedMcpCapability({ view, pubkey, call, label }) {
             return {
               servers: (found.servers ?? []).map(({ name, source }) => ({
                 name,
-                source: source || "From this machine's AI config",
+                source: source || "From this machine's harness config",
               })),
             };
           },

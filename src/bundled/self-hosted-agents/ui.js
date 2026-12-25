@@ -214,7 +214,7 @@ export function modelChoices(models) {
         g.models.map((m) => ({ id: m.id, label: m.label, family: g.label })),
       ),
     };
-  // The runtime's own "default" entry is the picker's Default.
+  // The runtime's own "default" entry is the picker's Harness default.
   return {
     byFamily: false,
     models: (models ?? [])
@@ -229,7 +229,7 @@ export function effortOptions(efforts, value) {
     {
       value: "",
       label: "Default",
-      description: "The level this AI uses on the machine",
+      description: "The level this harness uses on the machine",
     },
   ];
   for (const e of efforts ?? [])
@@ -238,7 +238,7 @@ export function effortOptions(efforts, value) {
     options.push({
       value,
       label: value,
-      ...(efforts ? { description: "Not offered by this AI" } : {}),
+      ...(efforts ? { description: "Not offered by this harness" } : {}),
     });
   return options;
 }

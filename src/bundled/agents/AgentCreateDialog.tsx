@@ -566,7 +566,7 @@ export function AgentCreateDialog({
       ? item.adopt({ instructions }, next)
       : next;
   };
-  // Which AI and where it runs, for a new agent (one-claude/agent-place.tsx).
+  // Which harness and where it runs, for a new agent (one-claude/agent-place.tsx).
   const place = useAgentPlace({
     enabled:
       !reviewingSettings &&
@@ -592,7 +592,7 @@ export function AgentCreateDialog({
     update || reviewingSettings || pending || avatarBusy || !type
       ? ""
       : nothingSetUp
-        ? "Set up an AI first"
+        ? "Set up a harness first"
         : place.refused
           ? place.refused
           : admission.state === "held" ||
@@ -602,7 +602,7 @@ export function AgentCreateDialog({
                 !place.first &&
                 !picked)
             ? type.remote && !isSelfHostedSelected
-              ? "Sign in, or pick another AI"
+              ? "Sign in, or pick another harness"
               : "Finish the setup above"
             : !waiting && admission.state === "open" && !name.trim()
               ? "Add a name"
@@ -767,19 +767,15 @@ export function AgentCreateDialog({
   };
   const saveSettings: AgentViewProps["save"] = (config) =>
     create(false, { config });
-  // Create agent calls it AI where it also says where the agent runs.
-  const harnessTitle = types.some((item) => item.key === SELF_HOSTED_TYPE_KEY)
-    ? "AI"
-    : "Harness";
   const harnessRow = (
     <PreferenceRow
       id={harnessId}
-      title={harnessTitle}
+      title="Harness"
       subtitle="The agent program it runs, such as Claude Code."
       trailing={
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <Select
-            label={harnessTitle}
+            label="Harness"
             variant="compact"
             align="end"
             value={type?.key ?? ""}
@@ -1127,7 +1123,7 @@ export function AgentCreateDialog({
                   <PreferenceRow
                     icon={<PlugIcon size={20} aria-hidden="true" />}
                     title="One thing to set up first"
-                    subtitle="Set up an AI on this computer for Automatic, or choose Custom to select another one."
+                    subtitle="Set up a local harness for Automatic, or choose Custom to select another harness."
                     trailing={
                       openSettings && (
                         <Button
@@ -1210,7 +1206,7 @@ export function AgentCreateDialog({
             ) : (
               <p role="alert" className="m-0 text-body-sm text-danger">
                 {edited?.configProblem ??
-                  "Settings are unavailable for this AI."}
+                  "Settings are unavailable for this harness."}
               </p>
             )
           ) : Create ? (
