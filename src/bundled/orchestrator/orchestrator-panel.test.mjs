@@ -56,6 +56,10 @@ test("a task's line: who, roughly how long and the step; then its result or why 
     taskLine({ status: "starting", workerName: "Octopus" }, NOW),
     "Octopus · Starting",
   );
+  assert.equal(
+    taskLine({ ...running, latestStep: null }, NOW),
+    "Octopus · 4 min · Working",
+  );
   assert.match(
     taskLine({ ...running, latestStep: { title: "x".repeat(300) } }, NOW),
     / · x{99}…$/,
