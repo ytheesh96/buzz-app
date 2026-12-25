@@ -65,6 +65,12 @@ const respondThread = async (
   return respondWindow(h, rows, more);
 };
 const root = message(alice, "a", "Root", 1);
+const choice = {
+  authorId: viewer.pubkey,
+  optionId: "ship",
+  createdAt: 2,
+  draft: { body: "Sent" },
+};
 const replacementId = "f".repeat(64);
 const membership = {
   type: "member_joined",
@@ -110,6 +116,7 @@ const rowValue = (): ChannelMessage => ({
   threadRootId: root.id,
   replyCount: 1,
   participants: [alice.pubkey],
+  choices: [choice],
 });
 const reply = (text: string, time: number, parent = root.id) =>
   message(alice, "a", text, time, [
@@ -121,6 +128,45 @@ function seeded() {
   h.traffic.receive([root]);
   return { ...h, view: h.session.thread("a", root.id) };
 }
+
+it("shows a pick of a message's options in an open thread", () => {
+  const offer = signed(alice, {
+    kind: 9,
+    created_at: 10,
+    content: "Ship?",
+    tags: [
+      ["h", "a"],
+      ["p", viewer.pubkey],
+      ["e", root.id, "", "reply"],
+      ["option", "ship", "Ship it"],
+      ["option", "hold", "Hold"],
+    ],
+  });
+  const h = seeded();
+  h.traffic.receive([offer]);
+  const choices = () =>
+    h.view
+      .snapshot()
+      .replies.find(({ id }) => id === offer.id)
+      ?.choices?.map(({ optionId }) => optionId);
+  h.view.subscribe(() => {});
+  expect(h.view.snapshot().replies).toHaveLength(1);
+  expect(choices()).toBeUndefined();
+  h.traffic.receive([
+    signed(viewer, {
+      kind: 7,
+      created_at: 20,
+      content: "Ship it",
+      tags: [
+        ["e", offer.id],
+        ["p", alice.pubkey],
+        ["h", "a"],
+        ["choice", "ship"],
+      ],
+    }),
+  ]);
+  expect(choices()).toEqual(["ship"]);
+});
 
 it("drops shared row identity when any compared field changes", () => {
   const previous = rowValue();
@@ -175,6 +221,18 @@ it("drops shared row identity when any compared field changes", () => {
         const { attachmentSeams: _seams, ...changed } = row;
         return changed;
       },
+    ],
+    [
+      "options",
+      (row) => ({ ...row, options: [{ id: "ship", label: "Ship it" }] }),
+    ],
+    ["draft", (row) => ({ ...row, draft: [{ name: "body", text: "Hi" }] })],
+    [
+      "choices.draft",
+      (row) => ({
+        ...row,
+        choices: [{ ...choice, draft: { body: "Changed" } }],
+      }),
     ],
     ["attachmentSeams.offset", (row) => ({ ...row, attachmentSeams: [2] })],
     ["mentions", (row) => ({ ...row, mentions: [replacementId] })],

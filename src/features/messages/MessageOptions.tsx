@@ -273,12 +273,15 @@ function MessageDraft({
 export function MessageOptions({
   row,
   audience,
+  scope,
   choose,
   outbox,
   nameOf,
 }: {
   row: ChannelMessage;
   audience: OptionAudience;
+  /** Where the viewer's edits to a draft are kept. */
+  scope?: string | undefined;
   /** Queues the pick in `outbox` and returns its event ID. */
   choose?:
     | ((row: ChannelMessage, optionId: string, draft?: DraftText) => string)
@@ -287,9 +290,9 @@ export function MessageOptions({
   /** A person's display name, for "Edited by" and "Waiting for". */
   nameOf?: ((pubkey: string) => string | undefined) | undefined;
 }) {
-  // Edits outlive this row's mount: the timeline unmounts rows scrolled away.
-  const editKey = `${audience.viewer ?? ""}:${row.id}`;
-  const [unsent, edit] = useDraftEdits(editKey);
+  // Edits outlive this row's mount and a restart.
+  const editScope = scope ?? audience.viewer ?? "";
+  const [unsent, edit] = useDraftEdits(editScope, row.id);
   // The pick could not even be queued.
   const [refused, setRefused] = useState(false);
   const [hinted, setHinted] = useState(false);
@@ -314,8 +317,8 @@ export function MessageOptions({
       outgoing.delivery === "accepted" ||
       outgoing.delivery === "seen");
   useEffect(() => {
-    if (pickedMine) clearDraftEdits(editKey);
-  }, [pickedMine, editKey]);
+    if (pickedMine) clearDraftEdits(editScope, row.id);
+  }, [pickedMine, editScope, row.id]);
   if (!rule || !row.options) return null;
   const interactive = rule.interactive && !!choose;
   const failed =

@@ -28,6 +28,17 @@ export function recoveryChanged(a, b) {
   );
 }
 
+/** What a save sends: only what changed here, the backup as one choice. */
+export function recoveryPatch(a, b) {
+  const x = normalizeRecoveryDraft(a);
+  const y = normalizeRecoveryDraft(b);
+  const { autoResume, ...backup } = x;
+  return {
+    ...(autoResume !== y.autoResume ? { autoResume } : {}),
+    ...(recoveryChanged({ ...x, autoResume: y.autoResume }, y) ? backup : {}),
+  };
+}
+
 /**
  * Backup choices: "None" plus the allowed runtimes other than the primary,
  * from the machine's own list. A custom runtime can be a primary but never a

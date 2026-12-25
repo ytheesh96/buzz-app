@@ -41,6 +41,7 @@ function recorder(results = {}) {
 test("the backend reads the view and saves through mcp.set in one call, values and all", async () => {
   const next = view({ list: { servers: [], enabledInherited: [] } });
   const { calls, call } = recorder({
+    "mcp.get": view(),
     "mcp.set": next,
     "mcp.values.names": { names: ["BUZZMCP_X"] },
   });
@@ -73,6 +74,7 @@ test("the backend reads the view and saves through mcp.set in one call, values a
     "mcp.set",
     {
       pubkey,
+      base: view().list,
       list: { servers: [], enabledInherited: [] },
       values,
       carry: [],
@@ -83,7 +85,10 @@ test("the backend reads the view and saves through mcp.set in one call, values a
 });
 
 test("an edited server's new slot carries its saved values on the host, not through this device", async () => {
-  const { calls, call } = recorder({ "mcp.set": view() });
+  const { calls, call } = recorder({
+    "mcp.get": view(),
+    "mcp.set": view(),
+  });
   const backend = hostedMcpBackend({
     view: view(),
     pubkey,
@@ -117,12 +122,78 @@ test("an edited server's new slot carries its saved values on the host, not thro
     "mcp.set",
     {
       pubkey,
+      base: view().list,
       list: { servers: [edited], enabledInherited: [] },
       values: [],
       carry: [{ from: server.slot, to: edited.slot }],
       removeUnused: true,
     },
   ]);
+});
+
+test("a list changed elsewhere since it was read is shown instead of replaced", async () => {
+  const added = { ...server, name: "linear", slot: "fedcba9876543210" };
+  const now = view({
+    list: { servers: [server, added], enabledInherited: [] },
+  });
+  const { calls, call } = recorder({ "mcp.get": now });
+  const seen = [];
+  const backend = hostedMcpBackend({
+    view: view(),
+    pubkey,
+    call,
+    where: "m1",
+    onView: (v) => seen.push(v),
+  });
+  await assert.rejects(
+    backend.save(
+      { servers: [{ ...server, enabled: false }], enabledInherited: [] },
+      [],
+    ),
+    /changed somewhere else/,
+  );
+  assert.deepEqual(seen, [now]);
+  assert.equal(
+    calls.some(([method]) => method === "mcp.set"),
+    false,
+  );
+});
+
+test("a list changed while it was being saved is shown instead of replaced", async () => {
+  const empty = { servers: [], enabledInherited: [] };
+  const now = view();
+  // Its first server, added elsewhere between the look and the save.
+  const answers = [view({ list: empty }), now];
+  const sent = [];
+  const seen = [];
+  const refusal = { message: "" };
+  const backend = () =>
+    hostedMcpBackend({
+      view: view({ list: empty }),
+      pubkey,
+      call: async (method, params) => {
+        if (method === "mcp.get") return answers.shift();
+        sent.push(params.base);
+        throw new Error(refusal.message);
+      },
+      where: "m1",
+      onView: (v) => seen.push(v),
+    });
+  refusal.message =
+    "This agent's MCP servers were changed somewhere else meanwhile, so nothing was saved. Load the list again and redo your change.";
+  await assert.rejects(
+    backend().save(empty, []),
+    /The list now shows them; make your change again/,
+  );
+  // An empty list is a base too: left out, the host wouldn't check.
+  assert.deepEqual(sent, [empty]);
+  assert.deepEqual(seen, [now]);
+
+  // Any other refusal is said as it came, and the list stays as shown.
+  answers.push(view({ list: empty }));
+  refusal.message = "These values couldn't be saved on this host";
+  await assert.rejects(backend().save(empty, []), /couldn't be saved/);
+  assert.deepEqual(seen, [now]);
 });
 
 test("a list error shows as the backend's notice", () => {

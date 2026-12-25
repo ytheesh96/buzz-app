@@ -19,6 +19,7 @@
 // the app's `conversation.registerTimelineItems` contribution, fed by
 // `orchestrator.tasks` reads while the chat is on screen.
 
+import { failureReason } from "../agent-activity/ActivityAccessory";
 import { agentListOf } from "../self-hosted-agents/agent-list.js";
 import {
   onVisibility,
@@ -155,6 +156,8 @@ export function delegationItems(entries, previous = new Map()) {
 
 const BAD = new Set(["failed", "timed_out", "interrupted"]);
 
+const reasonOf = (t) => failureReason(t.error).full;
+
 const CHAT_NAME_MAX = 32;
 const shortName = (name) => {
   const chars = [...String(name ?? "")];
@@ -233,6 +236,7 @@ export function lineParts(
       quote,
       took,
     ];
+  const why = t.status === "failed" ? failureReason(t.error).short : "";
   const verb =
     t.status === "timed_out"
       ? "timed out"
@@ -246,6 +250,7 @@ export function lineParts(
     " on ",
     quote,
     took,
+    ...(why ? [" · ", { text: why, truncate: true }] : []),
   ];
 }
 
@@ -286,14 +291,25 @@ export function createDelegationLines({
     let agents = new Map();
     let off = null;
     const listeners = new Set();
+    // Agents that handed out tasks keep their lines once it is turned off, and
+    // while their machine doesn't answer.
     const update = (r) => {
       const next = new Map(
         (r?.agents ?? [])
           .filter(
-            (a) => a?.orchestrate === true && typeof a.pubkey === "string",
+            (a) =>
+              typeof a?.pubkey === "string" &&
+              (a.orchestrate === true || agents.has(a.pubkey.toLowerCase())),
           )
-          .map((a) => [a.pubkey.toLowerCase(), { name: a.name || "" }]),
+          .map((a) => [
+            a.pubkey.toLowerCase(),
+            { name: a.name || "", machineId: a.machineId },
+          ]),
       );
+      const failed = new Set((r?.errors ?? []).map((e) => e.machineId));
+      for (const [pubkey, agent] of agents)
+        if (!next.has(pubkey) && failed.has(agent.machineId))
+          next.set(pubkey, agent);
       const same =
         next.size === agents.size &&
         [...next].every(([p, a]) => agents.get(p)?.name === a.name);
@@ -636,7 +652,9 @@ export function createDelegationLines({
         session,
         avatars,
         parts,
-        title: `${when} · ${task.status}`,
+        title: [when, task.status, BAD.has(task.status) && reasonOf(task)]
+          .filter(Boolean)
+          .join(" · "),
       }),
     );
   }

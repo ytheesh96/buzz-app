@@ -4,6 +4,7 @@ import {
 } from "../messages/profile-mentions";
 import { profileKey } from "../profiles/target";
 import type { ChannelMessage, Profile } from "./contracts";
+import { withDraftText } from "./message-choices";
 import type { CustomEmoji } from "./emoji";
 import { workflowLabel } from "./workflow-attribution";
 import type { EventData } from "./events";
@@ -24,11 +25,13 @@ export type ForwardSnapshot = Readonly<{
 }>;
 /** Freeze display bindings without creating notification recipients. */
 export function snapshotMessage(
-  row: ChannelMessage,
+  source: ChannelMessage,
   authorName: string,
   profiles?: ReadonlyMap<string, Profile>,
   agents: readonly { pubkey: string; name: string }[] = [],
+  viewer?: string,
 ): ForwardSnapshot {
+  const row = withDraftText(source, viewer);
   if (row.forward) {
     const snapshot = row.forward.snapshot;
     const { edited: _edited, ...unedited } = row;

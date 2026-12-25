@@ -92,6 +92,22 @@ it("shows a step's own description, cleaned up, in place of its tool", () => {
     "Run focused tests · Failed",
   );
 });
+it("names a step whose start was missed, though its repeat has no title", () => {
+  const turns = [{ turnId: "t", state: "working" }];
+  const repeat = {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "t",
+    status: "in_progress",
+    kind: "read",
+  };
+  const records = [frame("1", "t", repeat)];
+  expect(currentActivity(records, turns)).toEqual({
+    title: "Reading",
+    detail: "",
+  });
+  records.push(frame("2", "t", { ...repeat, status: "failed" }));
+  expect(currentActivity(records, turns)?.title).toBe("Reading · Failed");
+});
 it("says a step waits for permission until it is answered", () => {
   const turns = [{ turnId: "t", state: "working" }];
   const ask = (

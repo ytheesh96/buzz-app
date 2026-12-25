@@ -79,6 +79,7 @@ export async function resolveForward(
       name,
       session.profiles.snapshot(),
       session.agentLibrary?.snapshot().identities ?? [],
+      session.viewer,
     );
     return {
       row: prepared.row,

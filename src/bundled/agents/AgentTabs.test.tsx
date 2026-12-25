@@ -685,3 +685,23 @@ it("shows the host's rows once, on Settings, for a type without split settings",
   await user.click(screen.getByRole("tab", { name: "Settings" }));
   expect(screen.getAllByText("Agent settings")).toHaveLength(1);
 });
+
+it("scrolls the chosen tab into view", async () => {
+  const user = userEvent.setup();
+  const { props } = editingFixture(false);
+  const shown = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (options) {
+    shown(this.textContent, options);
+  };
+  try {
+    render(<AgentTabs {...props} />, { wrapper: ToastProvider });
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    expect(shown).toHaveBeenLastCalledWith("Settings", {
+      block: "nearest",
+      inline: "nearest",
+    });
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});

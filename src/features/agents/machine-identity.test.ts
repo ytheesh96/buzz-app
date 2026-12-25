@@ -1038,6 +1038,38 @@ describe("a found card", () => {
     expect(remoteMachinesSnapshot()).toHaveLength(cards);
   });
 
+  it("stays beside a card whose token its tailnet address doesn't name", async () => {
+    const front = studioAt("wss://studio.tail.ts.net:8447");
+    find(studio, [wss(front.url)]);
+    other.hello = {
+      ...studio.hello,
+      irohNodeId: other.iroh,
+      publicGuestUrl: front.url,
+    };
+    const theirs = add(other, "bha_other");
+    await check(theirs);
+    expect(card("studio")).toBeDefined();
+    expect(holder()).toBe("studio");
+  });
+
+  it("is found again once the card that held its id is removed", async () => {
+    other.hello = {
+      ...studio.hello,
+      irohNodeId: other.iroh,
+      machinePubkey: other.hello.machinePubkey,
+    };
+    studio.refuses = ["bha_other"];
+    const theirs = add(other, "bha_other");
+    await check(theirs);
+    status("studio", other.hello.machinePubkey, [wss(other.url)]);
+    find(studio);
+    expect(card("studio")).toBeUndefined();
+    removeRemoteMachine(theirs);
+    find(studio);
+    expect(card("studio")?.url).toBe(studio.url);
+    expect(holder()).toBe("studio");
+  });
+
   it("asks about a tailnet card without a token, and joins it once removed", async () => {
     const front = studioAt("wss://studio.tail.ts.net:8447");
     findByLink();

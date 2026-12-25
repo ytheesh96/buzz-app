@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
+import { snapshotMessage } from "../relay/forwarded-message";
 import { buzzLinkTarget } from "../navigation/buzz-links";
 import { deepLinkStep } from "../navigation/deep-links";
 import { profileTarget } from "../profiles/target";
@@ -39,6 +40,35 @@ it("copies prose mentions as exact profile links and retains Markdown and attach
   ).toBe(
     `**Hello [@Morgan](${profileTarget(person)})**\n\nhttps://example.com/a.png`,
   );
+});
+it("copies and forwards a message with its draft, as sent once it was", () => {
+  const viewer = "c".repeat(64);
+  const stranger = "d".repeat(64);
+  const offer = {
+    ...row,
+    content: "Here is the draft:",
+    mentions: [],
+    options: [{ id: "send", label: "Send" }],
+    draft: [{ name: "body", text: "Hi Sam" }],
+  };
+  const pick = (authorId: string, body: string) => ({
+    authorId,
+    optionId: "send",
+    createdAt: 2,
+    draft: { body },
+  });
+  const chosen = {
+    ...offer,
+    choices: [pick(stranger, "Not asked"), pick(viewer, "Hello Sam")],
+  };
+  for (const text of [
+    (from: ChannelMessage) => messageCopyText(from, profiles, [], viewer),
+    (from: ChannelMessage) =>
+      snapshotMessage(from, "Agent", profiles, [], viewer).content,
+  ]) {
+    expect(text(offer)).toBe("Here is the draft:\n\n> Hi Sam");
+    expect(text(chosen)).toBe("Here is the draft:\n\n> Hello Sam");
+  }
 });
 it.each([
   // 73 × 137 = 10,001 cells, one over the budget.

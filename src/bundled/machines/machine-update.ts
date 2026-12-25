@@ -263,8 +263,16 @@ export async function loadMachineUpdate(
     void follow(client, machineId, info.lastFinishedAt, deps);
     return;
   }
-  // Keep a finished run's outcome on screen until there is something newer.
-  if (current && (current.phase === "done" || current.phase === "failed")) {
+  // Keep a finished run's outcome on screen until there is something newer: a
+  // later version to install, or a later result.
+  if (
+    (current?.phase === "done" || current?.phase === "failed") &&
+    current.info?.lastFinishedAt === info.lastFinishedAt &&
+    !(
+      info.available &&
+      versionLabel(info.latest) !== versionLabel(current.target)
+    )
+  ) {
     set(machineId, { ...current, info });
     return;
   }

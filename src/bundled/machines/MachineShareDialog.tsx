@@ -30,6 +30,7 @@ import { useProfiles } from "../agents/AgentShareAccess";
 import styles from "../channels/ChannelMembersDialog.module.css";
 import { useMemberSearch } from "../channels/useMemberSearch";
 import type {
+  MachineInviteResult,
   MachineShareLimits,
   MachineSharePerson,
   MachineSharing,
@@ -53,6 +54,42 @@ export function personStatus(person: MachineSharePerson): string {
   return person.agentCount === 1 ? "1 agent" : `${person.agentCount} agents`;
 }
 
+/** A whole number from 1 to `max`. The field may be empty while typing; it
+ * shows the number in use again when left. */
+function LimitField({
+  label,
+  max,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  max: number;
+  value: number;
+  disabled: boolean | undefined;
+  onChange(next: number): void;
+}) {
+  const [typed, setTyped] = useState<string>();
+  return (
+    <Field label={label}>
+      <Input
+        type="number"
+        min={1}
+        max={max}
+        value={typed ?? String(value)}
+        disabled={disabled}
+        onChange={(event) => {
+          const raw = event.target.value;
+          setTyped(raw);
+          if (raw.trim())
+            onChange(Math.min(max, Math.max(1, Math.round(Number(raw) || 1))));
+        }}
+        onBlur={() => setTyped(undefined)}
+      />
+    </Field>
+  );
+}
+
 /** Max agents, parallel chats, runtimes and the sandboxed desktop for one person. */
 export function LimitsEditor({
   value,
@@ -68,41 +105,23 @@ export function LimitsEditor({
   const picked = value.allowedRuntimes.length
     ? value.allowedRuntimes
     : runtimes.map((r) => r.id);
-  const number = (raw: string, min: number, max: number) =>
-    Math.min(max, Math.max(min, Math.round(Number(raw) || min)));
   return (
     <div className="grid gap-3">
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Max agents">
-          <Input
-            type="number"
-            min={1}
-            max={20}
-            value={String(value.maxAgents)}
-            disabled={disabled}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                maxAgents: number(event.target.value, 1, 20),
-              })
-            }
-          />
-        </Field>
-        <Field label="Max parallel chats">
-          <Input
-            type="number"
-            min={1}
-            max={8}
-            value={String(value.maxConcurrency)}
-            disabled={disabled}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                maxConcurrency: number(event.target.value, 1, 8),
-              })
-            }
-          />
-        </Field>
+        <LimitField
+          label="Max agents"
+          max={20}
+          value={value.maxAgents}
+          disabled={disabled}
+          onChange={(maxAgents) => onChange({ ...value, maxAgents })}
+        />
+        <LimitField
+          label="Max parallel chats"
+          max={8}
+          value={value.maxConcurrency}
+          disabled={disabled}
+          onChange={(maxConcurrency) => onChange({ ...value, maxConcurrency })}
+        />
       </div>
       {runtimes.length > 0 && (
         <fieldset className="m-0 grid gap-2 border-0 p-0">
@@ -188,6 +207,10 @@ export function MachineShareDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // Invites made here whose message failed to send, by the person's id.
+  const [unsent, setUnsent] = useState<
+    ReadonlyMap<string, MachineInviteResult>
+  >(new Map());
   const input = useRef<HTMLElement>(null);
   const link = useCopyFeedback({ reportsRefusal: true });
 
@@ -246,6 +269,9 @@ export function MachineShareDialog({
     }
   };
 
+  const sentTo = (label: string) =>
+    `Invite sent to ${label}. They'll get an Accept & Connect prompt in Buzz.`;
+
   const invite = (pubkey: string, label: string) =>
     run(async () => {
       const result = await sharing.invite(machine, {
@@ -254,13 +280,25 @@ export function MachineShareDialog({
         limits,
         invitedBy: me,
       });
-      if (result.sent)
-        return `Invite sent to ${label}. They'll get an Accept & Connect prompt in Buzz.`;
-      throw new Error(
-        result.inviteUrl
-          ? `${result.dmError ?? "Sending the invite failed."} ${result.inviteUrl}`
-          : (result.dmError ?? "Sending the invite failed."),
-      );
+      if (result.sent) return sentTo(label);
+      const failed = result.dmError ?? "Sending the invite failed.";
+      const { id } = result;
+      if (!id) throw new Error(failed);
+      // The invite exists: list the person, with the ways to deliver it.
+      setUnsent((known) => new Map(known).set(id, result));
+      setError(failed);
+      return undefined;
+    });
+
+  const sendAgain = (id: string, label: string) =>
+    run(async () => {
+      await unsent.get(id)?.sendAgain?.();
+      setUnsent((known) => {
+        const next = new Map(known);
+        next.delete(id);
+        return next;
+      });
+      return sentTo(label);
     });
 
   const copyLink = () =>
@@ -539,7 +577,9 @@ export function MachineShareDialog({
                     person.pubkey
                       ? profiles.get(person.pubkey)?.picture
                       : undefined,
-                    personStatus(person),
+                    unsent.has(person.id)
+                      ? "Invite not sent"
+                      : personStatus(person),
                     <MenuRoot>
                       <MenuTrigger
                         render={
@@ -553,6 +593,27 @@ export function MachineShareDialog({
                         }
                       />
                       <MenuPopup align="end">
+                        {unsent.get(person.id)?.sendAgain && (
+                          <MenuItem
+                            onClick={() => void sendAgain(person.id, label)}
+                          >
+                            Send again
+                          </MenuItem>
+                        )}
+                        {unsent.get(person.id)?.inviteUrl && (
+                          <MenuItem
+                            onClick={() =>
+                              void run(async () => {
+                                await writeClipboardText(
+                                  unsent.get(person.id)?.inviteUrl ?? "",
+                                );
+                                return "Link copied.";
+                              })
+                            }
+                          >
+                            Copy link
+                          </MenuItem>
+                        )}
                         <MenuItem
                           onClick={() => {
                             setLimits(person.limits);
