@@ -49,6 +49,8 @@ export type TurnOnSnapshot = Readonly<{
   install?: ClaudeInstall;
   /** What went wrong, in plain words, for the failed steps. */
   error?: string;
+  /** The technical text behind `error`, where that says it in plain words. */
+  detail?: string;
   /** Claude's sign-in at the last reading. */
   status?: ClaudeStatus;
   /** It was signed in before anything was asked here. */
@@ -148,6 +150,33 @@ const signInFailure = (text = ""): { error: string } => ({
     "Claude couldn't sign in. Try again.",
 });
 
+/** Why the background program couldn't be downloaded or unpacked, with what to
+ * do. The installer's own text is technical, so it goes in the details; one
+ * that isn't known here is shown as it came. */
+const PROGRAM_FAILURES: readonly [RegExp, string][] = [
+  [
+    /no space left|os error 28\b|disk quota|not enough (disk )?space/i,
+    "There isn't enough free space on this computer. Free up about 1 GB, then try again.",
+  ],
+  [
+    /error sending request|download interrupted|could not read SHA256SUMS/i,
+    "Check your internet connection, then try again.",
+  ],
+  [
+    /could not download .*\(HTTP \d+\)/i,
+    "The download isn't available right now. Try again later.",
+  ],
+];
+const programFailure = ({ error, logs }: LocalBuzzHostSnapshot) => {
+  if (!error) return undefined;
+  // Unpacking ends with a line that only says it failed; why came just before.
+  const detail = /could not extract/i.test(error)
+    ? [...logs.slice(-5, -1), error].join("\n")
+    : error;
+  const plain = PROGRAM_FAILURES.find(([known]) => known.test(detail))?.[1];
+  return plain ? { error: plain, detail } : { error };
+};
+
 /** The background program's download, as a whole percent. */
 const programPercent = ({ download }: LocalBuzzHostSnapshot) =>
   download?.totalBytes
@@ -197,7 +226,12 @@ export function createTurnOn(
     step: TurnOnStep,
     change: Partial<TurnOnSnapshot> & { error?: string } = {},
   ) => {
-    const { error: _error, starting: _starting, ...rest } = snapshot;
+    const {
+      error: _error,
+      detail: _detail,
+      starting: _starting,
+      ...rest
+    } = snapshot;
     snapshot = Object.freeze({ ...rest, step, busy: false, ...change });
     for (const listener of [...listeners]) listener();
   };
@@ -314,14 +348,15 @@ export function createTurnOn(
       set({ program: { ready: true } });
       return true;
     }
-    const { error, status } = host.snapshot();
+    const now = host.snapshot();
     go("program-failed", {
       program: { ready: false },
-      error:
-        error ??
-        (status?.installKind === "external"
-          ? "What runs Claude here was set up outside Buzz. Start it there, then try again."
-          : "Check your internet connection, then try again."),
+      ...(programFailure(now) ?? {
+        error:
+          now.status?.installKind === "external"
+            ? "What runs Claude here was set up outside Buzz. Start it there, then try again."
+            : "Check your internet connection, then try again.",
+      }),
     });
     return false;
   };

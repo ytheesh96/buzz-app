@@ -97,6 +97,7 @@ export function computer({
   supported = true,
   agents = [],
   watch = () => () => {},
+  install = () => {},
   answer,
 }: {
   program?: boolean;
@@ -107,6 +108,8 @@ export function computer({
   /** Its agents, as the background program lists them from outside. */
   agents?: LocalHostStatus["agents"];
   watch?: NonNullable<ClaudeStateDeps["watch"]>;
+  /** Its background program's install; throws where that fails. */
+  install?: (log: (line: string) => void) => void;
   answer(
     method: string,
     params: Raw,
@@ -135,7 +138,8 @@ export function computer({
   const host = createLocalBuzzHostController({
     isTauri: () => true,
     status,
-    up: async () => {
+    up: async ({ onProgress }) => {
+      install((line) => onProgress({ kind: "log", line }));
       running = true;
       addMachine("This computer", { url: LOCAL, claude });
       return {

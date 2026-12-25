@@ -222,11 +222,21 @@ export function TurnOnDialog({
           (download
             ? "Check your internet connection, then try again."
             : "Try again."),
-        (download || (here && !now.program.ready)) && (
-          <SettingsGroup>
-            <Needed now={now} here={here} />
-          </SettingsGroup>
-        ),
+        <>
+          {(download || (here && !now.program.ready)) && (
+            <SettingsGroup>
+              <Needed now={now} here={here} />
+            </SettingsGroup>
+          )}
+          {now.detail && (
+            <details>
+              <summary className="text-body-sm">Details</summary>
+              <p className="m-0 whitespace-pre-wrap break-words text-body-sm text-subtle">
+                {now.detail}
+              </p>
+            </details>
+          )}
+        </>,
         <>
           <Button onClick={onClose}>Close</Button>
           <Button variant="primary" onClick={() => void flow.turnOn()}>

@@ -404,6 +404,26 @@ it("says so when Claude was signed in with a key that is billed instead of the s
   expect(onClose).not.toHaveBeenCalled();
 });
 
+it("keeps the technical text of a failed download in the details", async () => {
+  const text =
+    "Could not write download file: No space left on device (os error 28)";
+  const pc = computer({
+    program: false,
+    install: () => {
+      throw new Error(text);
+    },
+    answer: () => fresh(),
+  });
+  const flow = createTurnOn(undefined, { state: pc.state });
+  void flow.open();
+  render(<TurnOnDialog state={pc.state} window={{ flow }} onClose={vi.fn()} />);
+  expect(
+    await screen.findByText(/Free up about 1 GB, then try again/),
+  ).toBeVisible();
+  expect(screen.getByText(text).closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+});
+
 it("says how much it downloads, and what for only once it takes long", async () => {
   const pc = computer({
     answer: (method) =>
