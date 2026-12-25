@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { RemoteMachine } from "../../features/agents/remote-machines";
 import type { RelaySession } from "../../features/relay/session";
 import type { MachineSharing, MachineSharingState } from "./machine-services";
-import { MachineShareDialog } from "./MachineShareDialog";
+import { DEFAULT_LIMITS, MachineShareDialog } from "./MachineShareDialog";
 
 afterEach(cleanup);
 
@@ -155,15 +155,21 @@ it("lists someone whose invite failed to send, and sends that same invite again"
   const sharing = setup();
   await screen.findByText("Hasn't accepted yet");
   const sendAgain = vi.fn(async () => {});
+  const state = await sharing.read();
   sharing.invite.mockImplementation(async () => {
-    const state = await sharing.read();
-    state.people.push({
-      id: "t2",
-      pubkey: cai,
-      label: "Cai",
-      state: "pending",
-      agentCount: 0,
-      limits: state.people[0]?.limits as MachineShareLimits,
+    sharing.read.mockResolvedValue({
+      ...state,
+      people: [
+        ...state.people,
+        {
+          id: "t2",
+          pubkey: cai,
+          label: "Cai",
+          state: "pending",
+          agentCount: 0,
+          limits: DEFAULT_LIMITS,
+        },
+      ],
     });
     return {
       id: "t2",
