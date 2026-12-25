@@ -21,7 +21,7 @@
   max-height: min(calc(var(--available-height) - 2px), 48rem);
   flex-direction: column;
 }
-/* "Your plugins" heads the popover; search, once there is one, sits at its
+/* "Plugins" heads the popover; search, once there is one, sits at its
    end, about one column wide, and gives way before the title does. */
 .header {
   display: flex;

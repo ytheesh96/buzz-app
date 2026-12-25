@@ -56,9 +56,8 @@ export function ConnectChoice({
           Connect to your community
         </h1>
         <p className="mt-2 text-body text-subtle">
-          New to Buzz? Create a key on this computer. You don’t need an account.
-          If you’ve used Buzz before, use the key you have
-          {onConnect ? " or sign in" : ""}, so you stay the same person.
+          If you’re new, you don’t need an account. If you’ve used Buzz before,
+          say so, and you stay the same person.
         </p>
       </div>
       <div
@@ -76,12 +75,11 @@ export function ConnectChoice({
       {askInvite && (
         <div className="flex flex-col gap-3 text-left">
           <p className="m-0 text-body-sm text-standard">
-            This community admits members by invite. Paste your invite before
-            you create your key.
+            This community admits members by invite. Paste your invite first.
           </p>
           <Field
             label="Invite link or code"
-            description="No invite? Create your key anyway, then send your public key to a community administrator so they can add you."
+            description="No invite? Go on anyway, then send your public key to a community administrator so they can add you."
           >
             <Input
               autoComplete="off"
@@ -106,10 +104,10 @@ export function ConnectChoice({
       )}
       <div className="flex flex-col gap-2">
         <Button variant="prominent" size="lg" onClick={onCreate}>
-          Create a key on this computer
+          I’m new to Buzz
         </Button>
         <Button size="lg" data-return-focus="import" onClick={onImport}>
-          Use an existing key
+          I’ve used Buzz before
         </Button>
         {onConnect && (
           <Button size="lg" data-return-focus="sign-in" onClick={onConnect}>

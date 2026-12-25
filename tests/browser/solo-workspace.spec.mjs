@@ -351,7 +351,7 @@ test("Solo chat Activity opens the agent's profile locally, restores per convers
   await trigger.press("Enter");
   await expect(panel).toBeVisible();
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await pluginAction(page, "Agent Activity").click();
   // Closing Settings returns to the retained Solo visit without the trigger.
   await closeSettings(page);

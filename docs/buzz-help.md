@@ -169,8 +169,8 @@ if that desktop app is up and running.
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
-  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
-  or reorder your pins. Then come **Solo**,
+  plugin pages. Open **Plugins** there to find other pages, pin or unpin a
+  plugin, or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
   same. Cards that plugins add, including extra Solo sections, start at the
@@ -204,7 +204,7 @@ if that desktop app is up and running.
     **Speech to text**, **External apps** and **Software updates**. In the
     Mac app, **Buzz → Check for Updates…** opens **Software updates** and
     checks.
-  - **Plugins**: **Manage plugins**, plus each plugin's own page (Builderlab,
+  - **Plugins**: the list of plugins, plus each plugin's own page (Builderlab,
     Attention, Claude, GitHub, Focus and so on).
     Owners delete an archived hosted community on the web: in Builderlab,
     open **Communities → Archived**, open the community's menu and pick
@@ -227,14 +227,19 @@ if that desktop app is up and running.
 
 - **First launch.** **Join with an invite link** joins a community by its
   invite link or address. Unless Builderlab hosts the community, someone new
-  needs no account: **Create a key on this computer** makes an identity and
-  offers a copy of its key to save, which is the only backup. **Sign up with
-  Builderlab** creates an account instead. **I’ve used Buzz before** opens
-  **Let’s find your account**: continue with an older Buzz identity on this
+  needs no account: **I’m new to Buzz** makes an identity and offers a copy of
+  its key to save, which is the only backup, and **I’ve used Buzz before** asks
+  for the key you saved. On the first page, **Sign up with Builderlab** creates
+  an account instead, and **I’ve used Buzz before** opens **Let’s find your
+  account**: continue with an older Buzz identity on this
   computer, sign in with your account, or enter your private key. None of these
   create a new identity, and a sign-in to an account with no identity yet asks
   before making one. If the browser tab stays open after you sign in, **Return to Buzz**
   on it brings Buzz to the front.
+- **Your first channel.** If you aren’t in a channel yet, Messages lists
+  **Channels you can join**. **Join** adds you and opens the channel. Channels
+  you left are listed too. Archived and private ones aren’t: ask someone in a
+  private channel to add you.
 - **Find an old identity on your Mac.** If Buzz has not found the old app, choose
   **Find my Buzz identity on this Mac**. Buzz checks only when you click and uses
   the identity it finds to sign you in. Your Mac may ask you to allow access.
@@ -266,7 +271,8 @@ if that desktop app is up and running.
   arrow returns to where you started. If Buzz stops waiting it shows **Finish
   in your browser**: finish there, then choose **Continue**. Pages that lead to
   the join name the community you were invited to.
-- **Keep a copy of your key.** Your identity is a private key. Buzz shows
+- **Keep a copy of your key.** Your key is your password for Buzz. It’s a
+  private key that starts with `nsec1`, and nobody can reset it. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost
   identity. Never paste a private key into a chat.
@@ -563,8 +569,8 @@ if that desktop app is up and running.
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
   **Settings → Agent setup → Harness defaults**. For a pixel avatar drawn from
-  the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
-  plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
+  the agent's name, turn on **Bitties** in **Settings → Plugins**
+  (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
 - **A Pi agent's provider** is set in **Provider and model**. A provider that
   signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
@@ -913,8 +919,8 @@ workflow being enabled, so turning it on again is a separate choice.
 
 ## Plugins
 
-Open **All plugins** and choose the **Explore plugins** gear beside **Your plugins**.
-**Settings → Manage plugins** and **Profile → Plugins** also open **All**.
+Open **Plugins** in the sidebar and choose **Get more**.
+**Settings → Plugins** and **Profile → Plugins** also open **All**.
 Choose **Installed**, where you can turn plugins off, update them, or add a plugin
 from a Git repository or a local folder. This view shows plugins you added and
 bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
@@ -976,8 +982,8 @@ releases. Review the download before confirming.
 By default, the top bar shows new plugin update notices at most once every 2
 hours. To change that interval, open **Installed** and choose **…** beside
 **Added by you**, then pick a frequency under **Top bar update notices**.
-Manage plugins and the profile menu’s **Plugins** list show every available
-update at any time.
+**Settings → Plugins** and the profile menu’s **Plugins** list show every
+available update at any time.
 
 Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
@@ -1017,7 +1023,7 @@ data folder and build.
 ## Docs
 
 Docs is a bundled plugin for live Markdown documents shared with people and
-agents. It’s off by default. Enable **Docs** in **Plugins → All plugins → Explore plugins**, then open it from the dock. Auto-save waits until you pause typing.
+agents. It’s off by default. Enable **Docs** in **Plugins → Get more**, then open it from the dock. Auto-save waits until you pause typing.
 You can keep editing while a save is in progress. If a save fails, use Retry save.
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
@@ -1123,8 +1129,8 @@ answer, the row says why; no other provider answers instead.
 
 ## Usage
 
-Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins →
-Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
+Usage is a bundled plugin, off by default. Turn it on in **Settings →
+Plugins**. **Settings → Plugins → Usage** estimates what your agents on
 this computer cost, at published API prices unless a harness records its own
 cost. It is an estimate, not your bill. While Usage is on, today's total shows
 beside Send and updates every 10 seconds while an agent works; select it
@@ -1133,8 +1139,8 @@ Hosted agents and agents on other devices are not counted. Only you see it.
 
 ## Saved
 
-Saved is a bundled plugin, off by default in new profiles. Turn it on in **Settings → Plugins →
-Manage plugins**, then open **Saved** from the sidebar's **Plugins** card.
+Saved is a bundled plugin, off by default in new profiles. Turn it on in
+**Settings → Plugins**, then open **Saved** from the sidebar's **Plugins** card.
 
 Hover a message and choose the bookmark, or right-click it and choose
 **Save**, to keep it in **Saved**. Choose the bookmark again to remove it. **⋯ → Remind me** saves it with a due time, which notifies you when
@@ -1167,7 +1173,7 @@ can be deleted.
 ## Smart routing
 
 Smart routing is a bundled plugin, off by default. Turn it on in **Settings →
-Plugins → Manage plugins**. It routes only while a decisions provider is set up
+Plugins**. It routes only while a decisions provider is set up
 under **Settings → Buzz → Decisions API** (such as Builderlab with decisions or
 a TypeSafe key); **Settings → Plugins → Smart routing** shows whether it is
 routing or waiting for a provider.

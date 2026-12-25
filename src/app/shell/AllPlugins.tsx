@@ -25,7 +25,6 @@ import type {
   PointerSensorProps,
 } from "@dnd-kit/core";
 import {
-  GearIcon,
   GripVerticalIcon,
   PinFilledIcon,
   PinIcon,
@@ -33,6 +32,7 @@ import {
   PuzzleIcon,
 } from "../../shared/design-system/icons/index";
 import { DropLine } from "../../shared/design-system/ui/DropLine";
+import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   NavigationCard,
@@ -379,7 +379,7 @@ export function AllPlugins({
         openOnHover="preview"
         render={
           <NavigationItem
-            label="All plugins"
+            label="Plugins"
             variant="row"
             icon={
               <span className="shell-page-icon">
@@ -422,7 +422,7 @@ export function AllPlugins({
           }
         >
           <div className={styles.header}>
-            <PopoverTitle>Your plugins</PopoverTitle>
+            <PopoverTitle>Plugins</PopoverTitle>
             {searchable && (
               <div className={styles.search}>
                 <SearchField
@@ -444,18 +444,19 @@ export function AllPlugins({
               </div>
             )}
             {onExplore && (
-              <IconButton
+              <Button
+                size="sm"
                 data-explore-plugins=""
-                aria-label="Explore plugins"
-                title="Explore plugins"
+                aria-label="Get more plugins"
                 aria-current={exploring ? "page" : undefined}
-                icon={<GearIcon size={16} aria-hidden="true" />}
                 onClick={() => {
                   opened.current = true;
                   setOpen(false);
                   onExplore();
                 }}
-              />
+              >
+                Get more
+              </Button>
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the rows' own buttons */}
@@ -483,7 +484,7 @@ export function AllPlugins({
                 <ul
                   className={styles.list}
                   data-searching={searching || undefined}
-                  aria-label="Your plugins"
+                  aria-label="Plugins"
                 >
                   {pinned.length > 0 && rest.length > 0 && (
                     <li className={styles.pinnedLabel} aria-hidden="true">

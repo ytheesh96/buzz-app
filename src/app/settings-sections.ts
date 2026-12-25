@@ -59,7 +59,7 @@ const app: readonly SettingsSection[] = [
 ];
 const plugins: SettingsSection = {
   id: "plugins",
-  label: "Manage plugins",
+  label: "Plugins",
   icon: SquaresFourIcon,
 };
 const developer: SettingsSection = {

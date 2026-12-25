@@ -214,7 +214,7 @@ it.each([
   ).not.toBeInTheDocument();
 });
 
-it("links to Manage plugins while Agent Activity is off", async () => {
+it("links to Plugins while Agent Activity is off", async () => {
   const user = userEvent.setup();
   const openSettings = vi.fn();
   const { activity } = fakeActivity({ status: "disabled" });
@@ -226,9 +226,9 @@ it("links to Manage plugins while Agent Activity is off", async () => {
   const Tab = createActivityTab(relay, openSettings);
   render(<Tab agent={agent} save={vi.fn()} />);
   expect(screen.getByRole("status")).toHaveTextContent(
-    "Turn on Agent Activity in Manage plugins to see activity.",
+    "Turn on Agent Activity in Plugins to see activity.",
   );
-  await user.click(screen.getByRole("button", { name: "Manage plugins" }));
+  await user.click(screen.getByRole("button", { name: "Plugins" }));
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("plugins");
 });
 

@@ -1523,7 +1523,7 @@ export function Welcome({
     const needsInvite = (codeError?: string) =>
       setJoinError({
         title: "This community needs an invite",
-        error: `${found.host} admits members by invite, and this key has none yet. Paste an invite link or code, or send your public key to a community administrator so they can add you, then try again.`,
+        error: `${found.host} admits members by invite, and you don’t have one yet. Paste an invite link or code, or send your public key to a community administrator so they can add you, then try again.`,
         denied: { found, consent },
         codeError,
       });
@@ -2158,7 +2158,7 @@ export function Welcome({
             // Opened by the connect choice's key import, with the community
             // it found still held: in the same render as the cancel, so the
             // signed-out landing can't look it up again first. Focus returns
-            // to Use an existing key, which led here.
+            // to I’ve used Buzz before, which led here.
             if (finding && !invited?.found) {
               returnFocus.current = "import";
               return backToChoice();

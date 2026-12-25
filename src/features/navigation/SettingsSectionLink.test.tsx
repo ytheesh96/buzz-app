@@ -14,13 +14,13 @@ it("opens its section from the keyboard", async () => {
     <p>
       Turn one on in{" "}
       <SettingsSectionLink section="plugins" open={open}>
-        Manage plugins
+        Plugins
       </SettingsSectionLink>
       .
     </p>,
   );
   await user.tab();
-  expect(screen.getByRole("button", { name: "Manage plugins" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Plugins" })).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(open).toHaveBeenCalledExactlyOnceWith("plugins");
 });
@@ -29,12 +29,9 @@ it("reads as plain text where nothing can open Settings", () => {
   render(
     <p>
       Turn one on in{" "}
-      <SettingsSectionLink section="plugins">
-        Manage plugins
-      </SettingsSectionLink>
-      .
+      <SettingsSectionLink section="plugins">Plugins</SettingsSectionLink>.
     </p>,
   );
-  expect(screen.getByText("Turn one on in Manage plugins.")).toBeVisible();
+  expect(screen.getByText("Turn one on in Plugins.")).toBeVisible();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });

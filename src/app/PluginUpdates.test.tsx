@@ -597,7 +597,7 @@ it("shows a new update in the top bar at most every 2 hours by default, then off
   }
 });
 
-it("saves the update notice interval chosen in Manage plugins", async () => {
+it("saves the update notice interval chosen in Plugins", async () => {
   const user = userEvent.setup();
   const open = () =>
     user.click(screen.getByRole("button", { name: "Top bar update notices" }));
@@ -943,9 +943,9 @@ it("offers several plugin updates from one top-bar menu", async () => {
     within(menu)
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["Update Notes", "Update Other", "Manage plugins"]);
+  ).toEqual(["Update Notes", "Update Other", "Open Plugins"]);
   await user.click(
-    within(menu).getByRole("menuitem", { name: "Manage plugins" }),
+    within(menu).getByRole("menuitem", { name: "Open Plugins" }),
   );
   expect(f.navigation.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
@@ -1313,7 +1313,7 @@ it("keeps one top-bar click queued while another review owns the lease, then ret
     });
     expect(menuUpdate).toHaveAttribute("aria-disabled", "true");
     expect(
-      screen.getByRole("menuitem", { name: "Manage plugins" }),
+      screen.getByRole("menuitem", { name: "Open Plugins" }),
     ).not.toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Escape}{Escape}");
     expect(screen.getByRole("button", { name: "Profile" })).toHaveFocus();
@@ -2681,7 +2681,7 @@ it("requires review when a fresh update removes a process artifact constraint", 
 });
 
 it.each(["unchanged", "failed"])(
-  "shares a notification review's fresh %s result with Manage plugins",
+  "shares a notification review's fresh %s result with Plugins",
   async (outcome) => {
     const f = fixture();
     f.freshCandidate.revision = f.plugin.revision;
@@ -3265,7 +3265,7 @@ it("notes once what the policy installed or updated automatically", async () => 
     await screen.findByText("Example Org installed or updated 2 plugins"),
   ).toBeVisible();
   expect(screen.getByText("A, B")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Plugins" }));
   expect(f.navigation.open).toHaveBeenCalledWith({
     version: 1,
     kind: "settings",

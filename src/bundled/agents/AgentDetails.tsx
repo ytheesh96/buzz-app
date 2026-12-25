@@ -541,7 +541,7 @@ export function AgentDetails({
               <p className="m-0 mb-4 text-body-sm text-secondary">
                 Enable the plugin that provides this agent's type in{" "}
                 <SettingsSectionLink section="plugins" open={openSettings}>
-                  Manage plugins
+                  Plugins
                 </SettingsSectionLink>{" "}
                 to change its settings.
               </p>

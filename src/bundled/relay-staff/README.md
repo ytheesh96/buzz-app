@@ -2,7 +2,7 @@
 
 Review reports and feedback, investigate issues, and take action.
 
-The plugin is on by default; **Settings → Plugins → Manage plugins** can turn it off.
+The plugin is on by default; **Settings → Plugins** can turn it off.
 
 Moderation appears in Settings when your account has staff access on the
 connected relay. Only operators can manage staff and backfills.

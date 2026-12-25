@@ -21,7 +21,7 @@ test("Local Settings retain plugin recovery without blocking Profile and Appeara
   await expect(
     page.getByRole("heading", { name: "Appearance", exact: true }),
   ).toBeVisible();
-  await button(page, "Manage plugins").click();
+  await button(page, "Plugins").click();
   await expect(button(page, "Try again")).toBeVisible({ timeout: 1500 });
   await expect(button(page, "Back up & reset settings")).toBeVisible();
   await button(page, "Back up & reset settings").click();

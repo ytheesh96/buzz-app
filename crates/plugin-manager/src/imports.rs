@@ -266,7 +266,7 @@ impl PreparedImport {
                     if url == target.url && sha256 == target.sha256)
         }) {
             return Err(
-                "The managed policy pins a different version. Review it in Manage plugins.".into(),
+                "The managed policy pins a different version. Review it in Plugins.".into(),
             );
         }
         Ok(())

@@ -488,7 +488,7 @@ it.each([
   },
 );
 
-it("leads plugin switches with Manage plugins and notification switches with their section", () => {
+it("leads plugin switches with Plugins and notification switches with their section", () => {
   const change = vi.fn();
   const state = {
     configuration: {
@@ -526,7 +526,7 @@ it("leads plugin switches with Manage plugins and notification switches with the
       .getAllByRole("rowgroup")
       .map((group) => group.getAttribute("aria-label")),
   ).toEqual(["Settings", "Plugins"]);
-  expect(rows("Settings")).toEqual(["Manage plugins — Plugins"]);
+  expect(rows("Settings")).toEqual(["Plugins — Settings"]);
   expect(rows("Plugins")[0]).toBe("Profiles — Other");
   fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
     key: "Enter",

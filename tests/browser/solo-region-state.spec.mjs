@@ -110,7 +110,7 @@ test.describe("disabled plugin chat fallback", () => {
       .getAttribute("data-message-id");
 
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Solo region fixture", false);
     await closeSettings(page);
 
@@ -175,7 +175,7 @@ test.describe("disabled plugin chat fallback", () => {
     );
 
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Solo region fixture", true);
     await closeSettings(page);
 

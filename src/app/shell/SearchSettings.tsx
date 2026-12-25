@@ -146,7 +146,8 @@ export function useSearchSettings({
             {
               key: "search-section-" + section.id,
               label: section.label,
-              detail: group.label,
+              // Plugins is both a group and a section: don't name it twice.
+              detail: group.label === section.label ? "Settings" : group.label,
               icon: section.icon ?? GearIcon,
               rank,
               ...(match?.positions.length ? { matches: match.positions } : {}),
@@ -307,7 +308,7 @@ export function useSearchSettings({
           .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
       : [];
   // Each group ranks by its best row, not by its own label, which is just as
-  // generic: "plugins" leads with Manage plugins, not the Plugins switches.
+  // generic: "plugins" leads with Plugins, not the Plugins switches.
   return [
     {
       label: "Settings",

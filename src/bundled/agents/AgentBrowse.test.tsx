@@ -606,18 +606,16 @@ async function noTypes(
 // Desktop where no plugin registered a type that runs agents here: every
 // agent plugin off, or one on that failed to activate. The component cannot
 // tell these apart, so it names what is missing, not why.
-it("says why a shared agent can't be imported here, and links Manage plugins", async () => {
+it("says why a shared agent can't be imported here, and links Plugins", async () => {
   const openSettings = vi.fn();
   const dialog = await noTypes("ready", openSettings);
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
   expect(within(dialog).getByRole("button", { name: "Import" })).toBeDisabled();
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Manage plugins" }),
-  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Plugins" }));
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("plugins");
   // Settings opens in place of the dialog, not over it.
   expect(
@@ -625,7 +623,7 @@ it("says why a shared agent can't be imported here, and links Manage plugins", a
   ).not.toBeInTheDocument();
 });
 
-// Only a hosted type is on, so Manage plugins shows a plugin enabled. The
+// Only a hosted type is on, so Plugins shows a plugin enabled. The
 // page keeps hosted types out of Import, since an imported agent needs a key
 // here, and the dialog must not claim no plugin is on.
 it("does not say no plugin is on when only a hosted type is", async () => {
@@ -649,16 +647,14 @@ it("does not say no plugin is on when only a hosted type is", async () => {
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
   expect(within(dialog).queryByText(/plugin is turned on/)).toBeNull();
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Manage plugins" }),
-  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Plugins" }));
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("plugins");
 });
 
-it("keeps Manage plugins plain text while a shared agent is still importing", async () => {
+it("keeps Plugins plain text while a shared agent is still importing", async () => {
   const read = vi.fn().mockResolvedValue([shared]);
   const props = importing();
   let fail = () => {};
@@ -695,12 +691,12 @@ it("keeps Manage plugins plain text while a shared agent is still importing", as
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
   // Opening Settings would close the dialog over the import, which Close
   // may not do either, so the link waits as plain text.
   expect(
-    within(dialog).queryByRole("button", { name: "Manage plugins" }),
+    within(dialog).queryByRole("button", { name: "Plugins" }),
   ).not.toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
   await act(async () => {
@@ -710,9 +706,7 @@ it("keeps Manage plugins plain text while a shared agent is still importing", as
   expect(within(dialog).getByRole("alert")).toHaveTextContent(
     "Keychain access was denied",
   );
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Manage plugins" }),
-  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Plugins" }));
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("plugins");
   expect(
     screen.queryByRole("dialog", { name: "Shared helper" }),
@@ -727,7 +721,7 @@ it("tells a browser that shared agents import only in the desktop app", async ()
       "Agents runs in the desktop app. Open Buzz there to import one.",
     ),
   ).toBeVisible();
-  expect(within(dialog).queryByText(/Manage plugins/)).not.toBeInTheDocument();
+  expect(within(dialog).queryByText(/Plugins/)).not.toBeInTheDocument();
 });
 
 it("says a shared agent can't be imported while Agents could not load", async () => {
@@ -735,7 +729,7 @@ it("says a shared agent can't be imported while Agents could not load", async ()
   expect(
     within(dialog).getByText("Agents could not load. Keychain is locked."),
   ).toBeVisible();
-  expect(within(dialog).queryByText(/Manage plugins/)).not.toBeInTheDocument();
+  expect(within(dialog).queryByText(/Plugins/)).not.toBeInTheDocument();
 });
 
 it("waits for agent types to register instead of asking for a plugin", async () => {
@@ -747,7 +741,7 @@ it("waits for agent types to register instead of asking for a plugin", async () 
   expect(
     within(dialog).queryByText(/No harness that runs agents on this computer/),
   ).not.toBeInTheDocument();
-  expect(within(dialog).queryByText(/Manage plugins/)).not.toBeInTheDocument();
+  expect(within(dialog).queryByText(/Plugins/)).not.toBeInTheDocument();
 });
 
 it("collapses long instructions and expands them on request", async () => {

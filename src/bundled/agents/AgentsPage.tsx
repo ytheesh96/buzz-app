@@ -1915,7 +1915,7 @@ function AgentPeek({
             <>
               This agent’s harness is unavailable in this client. Check{" "}
               <SettingsSectionLink section="plugins" open={openSettings}>
-                Manage plugins
+                Plugins
               </SettingsSectionLink>{" "}
               or use a build with this harness configured.
             </>
