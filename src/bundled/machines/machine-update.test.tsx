@@ -193,6 +193,40 @@ it("doesn't wait to look again at a machine that didn't answer", async () => {
   expect(slept).not.toHaveBeenCalled();
 });
 
+it("doesn't take the answer of a minute ago for a new one", async () => {
+  let clock = 1_800_000_000_000;
+  const checkedAt = new Date(clock - 70_000).toISOString();
+  // Offline: an older buzz-host repeats its last answer without a word.
+  const client = {
+    call: async () => ({ ...available, checkedAt }),
+  } as unknown as MachineClient;
+  const deps = {
+    now: () => clock,
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+  };
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+});
+
+it("looks again at once where the machine says that it couldn't look", async () => {
+  const slept = vi.fn(async () => {});
+  let looked = false;
+  const checkedAt = new Date().toISOString();
+  const client = {
+    call: async (_method: string, params: { refresh?: true }) => ({
+      ...available,
+      checkedAt,
+      ...(params.refresh ? { looked } : {}),
+    }),
+  } as unknown as MachineClient;
+  const deps = { sleep: slept };
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  looked = true;
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(true);
+  expect(slept).not.toHaveBeenCalled();
+});
+
 it("knows that a machine with a slow clock looked", async () => {
   const HOUR = 3_600_000;
   const behind = () => new Date(Date.now() - HOUR).toISOString();
