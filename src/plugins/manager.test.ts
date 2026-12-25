@@ -13,7 +13,11 @@ import { PagesService } from "../features/pages/service";
 import { SettingsCardsService } from "../features/settings/service";
 import type { PluginStorage } from "./storage";
 import type { StorageResult } from "./types";
-import { pluginInstalled } from "./installation-status";
+import {
+  pluginInstalled,
+  pluginSwitches,
+  subscribePluginSwitches,
+} from "./installation-status";
 
 const ready = (
   enabled = true,
@@ -322,6 +326,25 @@ it("distinguishes a disabled installation from a confirmed uninstall", async () 
   });
   expect(await plugins.change("remove", "example")).toBe(true);
   expect(pluginInstalled(root, "example")).toBe(false);
+});
+
+it("tells the machines' reporter which switches are on, once known", async () => {
+  const enabled = { ...ready(true, true), externalPluginsPaused: false };
+  const { plugins, root } = harness({
+    getCatalog: vi.fn(async () => enabled),
+    changePlugin: vi.fn(async () => ready(false, true)),
+  });
+  const seen: (boolean | undefined)[] = [];
+  const stop = subscribePluginSwitches(root, () =>
+    seen.push(pluginSwitches(root)?.get("example")),
+  );
+  expect(pluginSwitches(root)).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seen.at(-1)).toBe(true);
+  await plugins.change("disable", "example");
+  expect(seen.at(-1)).toBe(false);
+  expect(seen).toContain(undefined); // not during the change
+  stop();
 });
 
 it("holds other plugin edits until a delete's release and delete finish", async () => {
