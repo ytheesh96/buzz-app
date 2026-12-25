@@ -1743,7 +1743,7 @@ it("is an agent type on the desktop app", () => {
   const { type } = installed();
   expect(type).toMatchObject({
     id: "claude-code",
-    title: "Claude",
+    title: "Claude Code",
     icon: ClaudeLogoIcon,
   });
   expect(type.defaults()).toEqual({ config: DEFAULT_CONFIG });
@@ -2784,7 +2784,7 @@ it("offers Set up Claude beside Harness when Claude is picked, then its models",
   );
   const user = userEvent.setup();
   await user.type(screen.getByLabelText("Name"), "Nova");
-  await choose("Harness", "Claude");
+  await choose("Harness", "Claude Code");
   const add = await screen.findByRole("button", { name: "Add Claude API key" });
   expect(add).toHaveTextContent("Add key");
   // Nothing opens by itself; Model and Thinking wait for the key.

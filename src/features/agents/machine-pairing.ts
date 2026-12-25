@@ -1,6 +1,6 @@
 // `buzz://pair?url=<url>[&name=<name>]#token=<token>`: a buzz-host pairing
 // link (`buzz-host pair` prints one). Opening it only prefills Add machine in
-// Settings → Agent setup → Self-hosted; the user still confirms with Connect
+// Machines; the user still confirms with Connect
 // and save. The token stays in the fragment and never enters a navigation
 // target, browser history or a log: it waits here, in memory, for the form.
 import { parseMachineInput } from "./remote-machines";

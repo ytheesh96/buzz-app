@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, expect, test } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { Dialog } from "./Dialog";
 
@@ -41,3 +48,26 @@ test.each([0, 1, 2])(
     expect(screen.queryByRole("dialog")).toBeNull();
   },
 );
+
+/** One press of the mouse, the `count`th in a row, as the browser counts them. */
+function press(target: Element, count: number) {
+  const mouse = { button: 0, detail: count };
+  fireEvent.pointerDown(target, { ...mouse, pointerType: "mouse" });
+  fireEvent.mouseDown(target, mouse);
+  fireEvent.pointerUp(target, { ...mouse, pointerType: "mouse" });
+  fireEvent.mouseUp(target, mouse);
+  fireEvent.click(target, mouse);
+}
+
+test("the second click of the double click that opened a dialog leaves it open", async () => {
+  const onOpenChange = vi.fn();
+  render(<Dialog open onOpenChange={onOpenChange} title="Settings" />);
+  await screen.findByRole("dialog");
+  const backdrop = document.querySelector(".buzz-dialog-backdrop") as Element;
+
+  press(backdrop, 2);
+  expect(onOpenChange).not.toHaveBeenCalled();
+
+  press(backdrop, 1);
+  expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+});

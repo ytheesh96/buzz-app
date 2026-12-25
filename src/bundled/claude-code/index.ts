@@ -363,7 +363,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     hooks: { events: CLAUDE_HOOK_EVENTS },
     retire: (pubkey) => runtime.retire(pubkey),
     protection: true,
-    title: "Claude",
+    title: "Claude Code",
     icon: ClaudeLogoIcon,
     description:
       "Claude on this computer. Each thread it is mentioned in is one continuing session.",

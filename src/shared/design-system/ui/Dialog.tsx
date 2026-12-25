@@ -289,7 +289,10 @@ function MountedDialog({
         if (
           !next &&
           (preventClose ||
-            (details.reason === "outside-press" && windowDrag.wasWindowDrag()))
+            (details.reason === "outside-press" &&
+              // The second click of a double click belongs to the first, which
+              // opened this: its backdrop is under the pointer by then.
+              (details.event.detail > 1 || windowDrag.wasWindowDrag())))
         ) {
           details.cancel();
           return;

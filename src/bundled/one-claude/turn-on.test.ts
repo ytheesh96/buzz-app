@@ -492,6 +492,74 @@ it.each([
   expect(shown).not.toMatch(/:\/\/|See/);
 });
 
+it.each([
+  [
+    "Could not download buzz-host checksums: error sending request for url (https://x.example/SHA256SUMS)",
+    "Check your internet connection, then try again.",
+  ],
+  [
+    "Download interrupted: error decoding response body",
+    "Check your internet connection, then try again.",
+  ],
+  [
+    "Could not write download file: No space left on device (os error 28)",
+    "There isn't enough free space on this computer. Free up about 1 GB, then try again.",
+  ],
+  [
+    "Could not download buzz-host-linux-x64.tar.gz (HTTP 503).",
+    "The download isn't available right now. Try again later.",
+  ],
+  [
+    "Checksum mismatch for buzz-host-linux-arm64.tar.gz: expected 0a1b, got 2c3d.",
+    "The download was damaged, so nothing was installed. Try again. If it happens again, try later or on another network.",
+  ],
+])("says plainly why its program didn't download: %j", async (text, said) => {
+  let broken = true;
+  const { state } = computer({
+    program: false,
+    install: () => {
+      if (broken) throw new Error(text);
+    },
+    answer: scripted({ installed: true }),
+  });
+  const flow = createTurnOn(undefined, { state, wait });
+  await flow.open();
+  expect(flow.snapshot()).toMatchObject({
+    step: "program-failed",
+    error: said,
+    detail: text,
+  });
+  broken = false;
+  await flow.turnOn();
+  expect(flow.snapshot().step).toBe("sign-in");
+  expect(flow.snapshot()).not.toHaveProperty("detail");
+});
+
+it("finds a full disk while unpacking, and shows what it doesn't know as it came", async () => {
+  let fail = (log: (line: string) => void) => {
+    log("tar: node: Cannot write: No space left on device");
+    log("tar: Exiting with failure status due to previous errors");
+    throw new Error(
+      "Could not extract buzz-host bundle: tar: Exiting with failure status due to previous errors",
+    );
+  };
+  const { state } = computer({
+    program: false,
+    install: (log) => fail(log),
+    answer: scripted(),
+  });
+  const flow = createTurnOn(undefined, { state, wait });
+  await flow.open();
+  expect(flow.snapshot().error).toMatch(/^There isn't enough free space/);
+  expect(flow.snapshot().detail).toMatch(/No space left/);
+  fail = () => {
+    throw new Error("Unsafe path in buzz-host bundle: ../x");
+  };
+  await flow.turnOn();
+  expect(flow.snapshot().error).toBe("Unsafe path in buzz-host bundle: ../x");
+  expect(flow.snapshot()).not.toHaveProperty("detail");
+});
+
 it("never shows the address when the browser doesn't open", async () => {
   const { state } = computer({ answer: scripted({ installed: true }) });
   await state.host.refresh();

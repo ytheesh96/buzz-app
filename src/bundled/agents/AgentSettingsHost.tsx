@@ -7,6 +7,7 @@ import type {
   Carry,
   RegisteredAgentType,
 } from "../../features/agents/service";
+import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
 import type { ConfigBase } from "../../features/agents/community-config";
 import { ArrowRightIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -136,7 +137,15 @@ export function useAgentSettingsHost({
                       agents={agents}
                       agent={agent}
                       type={type}
-                      types={types}
+                      types={types.filter(
+                        ({ key }) => key !== SELF_HOSTED_TYPE_KEY,
+                      )}
+                      place={
+                        agent.place === "here" &&
+                        types.some(({ key }) => key === SELF_HOSTED_TYPE_KEY)
+                          ? "This computer"
+                          : undefined
+                      }
                       dirty={dirty}
                       action={action}
                       selected={stagedType?.key ?? agent.type}
@@ -164,6 +173,7 @@ function TypeField({
   type,
   types,
   dirty,
+  place,
   selected,
   onSelect,
   action,
@@ -173,6 +183,8 @@ function TypeField({
   agent: Agent;
   type: RegisteredAgentType | undefined;
   types: readonly RegisteredAgentType[];
+  /** Where it runs, beside agents that run on other machines. */
+  place: string | undefined;
   dirty: boolean;
   selected: string;
   action?: ReactNode;
@@ -348,6 +360,13 @@ function TypeField({
           </div>
         }
       />
+      {place && (
+        <PreferenceRow
+          title="Runs on"
+          subtitle="Only while Buzz is open."
+          trailing={place}
+        />
+      )}
       {reloadSettings && (
         <PreferenceRow
           title="Settings have changed"

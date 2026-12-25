@@ -151,6 +151,7 @@ export function TurnOnDialog({
   // was signed in already is simply on.
   const nothingToSay =
     now.alreadySignedIn &&
+    !(now.status && insteadOfSubscription(now.status)) &&
     !now.status?.agents.some(({ startFailed }) => startFailed);
   const finished = step === "done" && Boolean(onReady || nothingToSay);
   useEffect(() => {
@@ -180,6 +181,8 @@ export function TurnOnDialog({
     <Dialog
       open
       size="compact"
+      // It would go on unseen after a stray click; Cancel stops it.
+      dismissOnOutsideClick={step !== "working"}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -221,11 +224,21 @@ export function TurnOnDialog({
           (download
             ? "Check your internet connection, then try again."
             : "Try again."),
-        (download || (here && !now.program.ready)) && (
-          <SettingsGroup>
-            <Needed now={now} here={here} />
-          </SettingsGroup>
-        ),
+        <>
+          {(download || (here && !now.program.ready)) && (
+            <SettingsGroup>
+              <Needed now={now} here={here} />
+            </SettingsGroup>
+          )}
+          {now.detail && (
+            <details>
+              <summary className="text-body-sm">Details</summary>
+              <p className="m-0 whitespace-pre-wrap break-words text-body-sm text-subtle">
+                {now.detail}
+              </p>
+            </details>
+          )}
+        </>,
         <>
           <Button onClick={onClose}>Close</Button>
           <Button variant="primary" onClick={() => void flow.turnOn()}>

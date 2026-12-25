@@ -372,6 +372,12 @@ function normalizeRuntimes(raw: unknown): readonly string[] | undefined {
   const clean = [
     ...new Set(
       raw
+        // buzz-host's hello names each with whether it is installed there.
+        .map((entry) =>
+          (entry as { available?: unknown } | null)?.available === false
+            ? undefined
+            : ((entry as { id?: unknown } | null)?.id ?? entry),
+        )
         .filter((entry): entry is string => typeof entry === "string")
         .map((entry) => entry.trim())
         .filter(Boolean),

@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { resetRemoteMachinesCache } from "../../features/agents/remote-machines";
+import {
+  resetRemoteMachinesCache,
+  updateRemoteMachine,
+} from "../../features/agents/remote-machines";
+import type { Agents } from "../../features/agents/service";
+import { listedPlugin, pluginNote } from "../../app/plugin-rules";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useClaudeListing } from "./listing";
-import { computer, fresh, signedIn } from "./testing";
+import { provideAgentLists } from "./agent-lists";
+import { useTypesToSetUp } from "./plugin-list";
+import { addMachine, computer, fresh, signedIn } from "./testing";
 import { turnOnWindow } from "./turn-on";
 
 beforeEach(() => {
@@ -29,7 +36,7 @@ const plugin = (id: string, enabled: boolean) =>
 const catalog = (enabled: boolean): Catalog => ({
   profile: "",
   location: "",
-  plugins: [plugin("buzz.claude-code", enabled), plugin("buzz.goose", false)],
+  plugins: [plugin("buzz.claude-code", enabled), plugin("buzz.github", false)],
 });
 
 it("says that Claude is on for this computer in its own words, and leaves the others alone", async () => {
@@ -44,9 +51,9 @@ it("says that Claude is on for this computer in its own words, and leaves the ot
       manifest: { description: "Its own words." },
     }),
   );
-  const goose = result.current.catalog?.plugins[1] as PluginInfo;
-  expect(goose).toBe(own.plugins[1]);
-  expect(result.current.toggle(goose)).toBe(false);
+  const other = result.current.catalog?.plugins[1] as PluginInfo;
+  expect(other).toBe(own.plugins[1]);
+  expect(result.current.toggle(other)).toBe(false);
 });
 
 it("opens the window instead of switching, and says Turn on while it needs Buzz", async () => {
@@ -109,4 +116,87 @@ it("keeps the plain switch where nothing can run in the background", async () =>
   );
   expect(result.current.catalog).toBe(own);
   expect(result.current.toggle(own.plugins[0] as PluginInfo)).toBe(false);
+});
+
+const agentsOn = (...types: string[]) =>
+  ({
+    snapshot: () => ({ agents: types.map((type) => ({ type })), running: [] }),
+    subscribe: () => () => {},
+  }) as unknown as Agents;
+
+it("lists an AI that needs Buzz open only for someone who uses it", () => {
+  const own: Catalog = {
+    ...catalog(false),
+    plugins: [
+      "local.buzz-host",
+      "local.buzz-host.orchestrator",
+      "local.buzz-host.viewport",
+      "buzz.codex",
+      "buzz.goose",
+      "buzz.pi",
+      "buzz.acp",
+      "buzz.github",
+    ].map((id) => plugin(id, true)),
+  };
+  const pc = computer({ answer: () => fresh() });
+  const { result } = renderHook(() => useClaudeListing(own, pc.state));
+  const ids = () =>
+    result.current.catalog?.plugins
+      .filter((item) => listedPlugin(item) && !pluginNote(item))
+      .map(({ manifest }) => manifest.id);
+  expect(ids()).toEqual(["buzz.github"]);
+  act(() => {
+    stops.push(provideAgentLists(agentsOn("buzz.codex/codex", "other/x")));
+  });
+  expect(ids()).toEqual(["buzz.codex", "buzz.github"]);
+  expect(
+    result.current.catalog?.plugins.find(
+      ({ manifest }) => manifest.id === "buzz.codex",
+    )?.manifest.description,
+  ).toBe("Its own words.");
+});
+
+it("says which machine has an AI Buzz can't install", () => {
+  const pc = computer({ answer: () => fresh() });
+  const studio = addMachine("Studio");
+  updateRemoteMachine(studio.id, { runtimes: ["claude", "hermes"] });
+  const own: Catalog = {
+    ...catalog(false),
+    plugins: [plugin("local.buzz-host", true)],
+  };
+  const { result } = renderHook(() => useClaudeListing(own, pc.state));
+  expect(
+    result.current.catalog?.plugins.map((item) => [
+      item.manifest.name,
+      pluginNote(item),
+    ]),
+  ).toEqual([
+    ["local.buzz-host", undefined],
+    ["Hermes", "On Studio"],
+    ["Antigravity", "Not on your machines"],
+  ]);
+});
+
+it("sets up only the AIs someone uses, and Claude on its own page", () => {
+  const types = [
+    "local.buzz-host/omarchy",
+    "block.builderlab/hosted",
+    "buzz.claude-code/claude-code",
+    "buzz.goose/goose",
+  ].map((key) => ({ key }));
+  const { result } = renderHook(() => useTypesToSetUp(types));
+  const keys = () => result.current.map(({ key }) => key);
+  expect(keys()).toEqual([
+    "local.buzz-host/omarchy",
+    "block.builderlab/hosted",
+  ]);
+  act(() => {
+    stops.push(provideAgentLists(agentsOn("buzz.claude-code/claude-code")));
+  });
+  expect(keys()).toContain("buzz.claude-code/claude-code");
+  expect(keys()).not.toContain("buzz.goose/goose");
+  // Where nothing runs always on, everything is as it was.
+  expect(
+    renderHook(() => useTypesToSetUp(types.slice(1))).result.current,
+  ).toHaveLength(3);
 });

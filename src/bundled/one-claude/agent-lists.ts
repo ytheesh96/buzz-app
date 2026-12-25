@@ -46,7 +46,7 @@ function runtimesIn(value: unknown, found: Set<string>) {
 
 /** Which AIs review is saved natively and tells nobody, so it is read again
  * whenever something that shows it appears. */
-async function readReviews() {
+export async function readReviews() {
   const from = reviews;
   const saved = await from?.snapshot().catch(() => undefined);
   if (from !== reviews) return;
