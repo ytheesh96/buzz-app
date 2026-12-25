@@ -180,7 +180,7 @@ function ActivityFeed({
       <Note>
         Turn on Agent Activity in{" "}
         <SettingsSectionLink section="plugins" open={openSettings}>
-          Manage plugins
+          Plugins
         </SettingsSectionLink>{" "}
         to see activity.
       </Note>

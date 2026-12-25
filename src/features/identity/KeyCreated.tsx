@@ -24,13 +24,27 @@ export function KeyCreated({
           Save a copy of your key
         </h1>
         <p className="mt-2 text-body text-subtle">
-          This key is your Buzz identity, and it’s saved only on this computer.
-          If you lose the computer without a copy, the identity is gone for
-          good. Copy it now and keep it somewhere safe, such as a password
-          manager.
+          Your key is your password for Buzz. It’s only on this computer, and
+          nobody can reset it for you. Copy it now and keep it somewhere safe,
+          such as a password manager.
         </p>
       </div>
-      <PrivateKey identity={identity} />
+      <PrivateKey identity={identity}>
+        {({ input, warning, actions, feedback }) => (
+          <div>
+            <label
+              className="mb-2 block text-label-sm"
+              htmlFor="identity-private-key"
+            >
+              Your key
+            </label>
+            {warning}
+            {input}
+            {actions}
+            {feedback}
+          </div>
+        )}
+      </PrivateKey>
       <p className="m-0 text-body-sm text-subtle">
         You can copy it later in Settings → Buzz → Identity.
       </p>

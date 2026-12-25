@@ -158,7 +158,7 @@ async function applyRow(
         if (!(await plugins.installImport(token, candidate.path))) {
           const reason =
             plugins.snapshot().error ??
-            "Check Manage plugins for the installed version.";
+            "Check Plugins for the installed version.";
           // A false result can also mean Buzz lost the native result. Only a
           // fresh read of the exact old package can separate refusal from doubt.
           const installed = installedById(
@@ -180,7 +180,7 @@ async function applyRow(
         );
         const pin = comparePackagePin(installed, row.offer.sha256);
         if (!pin?.current || pin.installed.url !== new URL(row.offer.url).href)
-          throw new Error("Check Manage plugins for the installed version.");
+          throw new Error("Check Plugins for the installed version.");
         return { row, status: "updated" };
       },
     );

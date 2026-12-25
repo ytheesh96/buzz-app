@@ -1156,7 +1156,7 @@ it("lists active primary pages in the app dock", async () => {
     within(pagesNav())
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["All plugins"]);
+  ).toEqual(["Plugins"]);
   expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   expect(
     screen.getByRole("complementary", { name: "Sidebar" }),
@@ -1480,13 +1480,13 @@ async function activityTurnedOff() {
   ).closest<HTMLElement>('[role="alert"]');
   if (!card) throw new Error("Expected the failure alert");
   expect(
-    within(card).getByText("Turn it on in Manage plugins to open this page."),
+    within(card).getByText("Turn it on in Plugins to open this page."),
   ).toBeVisible();
   expect(
     within(card)
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["Manage plugins", "Go to Messages"]);
+  ).toEqual(["Open Plugins", "Go to Messages"]);
   return card;
 }
 
@@ -1523,11 +1523,11 @@ async function backOntoTurnedOffActivity() {
   return { current, visit, card };
 }
 
-it("says when the open page's plugin is turned off, again after Back, and its Manage plugins opens that plugin and returns to the page", async () => {
+it("says when the open page's plugin is turned off, again after Back, and its Plugins opens that plugin and returns to the page", async () => {
   const { current, visit, card } = await backOntoTurnedOffActivity();
 
   await userEvent.click(
-    within(card).getByRole("button", { name: "Manage plugins" }),
+    within(card).getByRole("button", { name: "Open Plugins" }),
   );
   await waitFor(() =>
     expect(current.navigation.snapshot().entry.target).toEqual({
@@ -1691,7 +1691,7 @@ it("a Settings section that isn’t available offers Try again, not Go to Messag
   ).toBeVisible();
 });
 
-it("a turned-off plugin's Settings section offers Manage plugins, not Go to Messages", async () => {
+it("a turned-off plugin's Settings section offers Plugins, not Go to Messages", async () => {
   const current = legacyPageFixture();
   await findActivityRow();
   await act(() => current.plugins.change("disable", "buzz.agents"));
@@ -1710,14 +1710,12 @@ it("a turned-off plugin's Settings section offers Manage plugins, not Go to Mess
   ).closest<HTMLElement>('[role="alert"]');
   if (!card) throw new Error("Expected the failure alert");
   expect(
-    within(card).getByText(
-      "Turn it on in Manage plugins to open this section.",
-    ),
+    within(card).getByText("Turn it on in Plugins to open this section."),
   ).toBeVisible();
   expect(
     within(card)
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["Manage plugins"]);
+  ).toEqual(["Open Plugins"]);
   expect(screen.queryByRole("button", { name: "Go to Messages" })).toBeNull();
 });

@@ -1577,8 +1577,19 @@ it("shows a first directory read's pages to browsing only, and names them for re
     ]);
     expect(h.channels.openDirectory?.()).toEqual([]);
     expect(list).not.toHaveBeenCalled();
-    (await h.next(39000)).respond([open(2, 1_700_000_001)]);
+    (await h.next(39000)).respond([
+      metadata(relay, id(2), "open-2", 1_700_000_001, [
+        ["public"],
+        ["t", "stream"],
+        ["auto_join"],
+      ]),
+    ]);
     expect(await done).toEqual({ partial: false });
+    expect(h.channels.browseDirectory?.().map((c) => !!c.autoJoin)).toEqual([
+      false,
+      false,
+      true,
+    ]);
     expect(list).toHaveBeenCalledTimes(1);
     expect(pages).toHaveBeenCalledTimes(2);
     const names = ["open-0", "open-1", "open-2"];

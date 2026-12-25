@@ -17,7 +17,7 @@ test.use({ historyCounts: { alpha: 1, beta: 0 } });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 async function plugins(page) {
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await openPluginView(page, "Installed plugins");
 }
 

@@ -4,13 +4,13 @@ Give an agent a pixel avatar drawn from its name.
 
 ## Getting started
 
-Bitties comes with Buzz and is off by default. Turn it on in **Settings → Plugins → Manage plugins**.
+Bitties comes with Buzz and is off by default. Turn it on in **Settings → Plugins**.
 
 1. Create an agent, or open an agent's **Change avatar**, and choose the **Bitties** tab in the avatar picker.
 2. The Bitty follows the name as you type. **Shuffle** picks a random one, the lock keeps the current one through renames, and the strip offers twelve more for the same name.
 3. Save. The Bitty is uploaded as an ordinary image, so later renames don't change it and it stays if you turn this plugin off.
 
-Turn Bitties off again in **Settings → Plugins → Manage plugins** to remove the tab.
+Turn Bitties off again in **Settings → Plugins** to remove the tab.
 
 ---
 

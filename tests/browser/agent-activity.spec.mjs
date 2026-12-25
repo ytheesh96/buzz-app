@@ -276,9 +276,7 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
   ).length;
   await page.getByRole("button", { name: "Your profile", exact: true }).click();
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await openPluginView(page, "Installed plugins");
   const toggle = pluginAction(page, "Agent Activity");
   const disabled = page.waitForResponse(
@@ -306,9 +304,7 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
 
   await page.getByRole("button", { name: "Your profile", exact: true }).click();
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
   await searchBrowsePlugins(page, "Agent Activity");
   // Wait for the new display generation to reach the host before publishing.
   const enabled = page.waitForResponse(

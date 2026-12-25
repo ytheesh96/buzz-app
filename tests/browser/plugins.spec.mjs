@@ -48,14 +48,14 @@ test("a second plugin uses the same launcher slot without remounting a legacy pa
   await expect(draft).toHaveValue("Keep the page instance");
   await button(page, "Notes").click();
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Notes fixture", false);
   // The workspace behind Settings is hidden; inspect it after closing.
   await closeSettings(page);
   await expect(button(page, "Notes")).toHaveCount(0);
   await expect(card(page, "Notes")).toHaveCount(0);
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Notes fixture", true);
   await closeSettings(page);
   await expect(button(page, "Notes")).toBeVisible();
@@ -191,7 +191,7 @@ test("A new Solo chat places companion plugins in its draft state and removes di
   await expect(card(page, "Companion fixture")).toHaveCount(1);
   await button(page, "Notes").click();
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Notes fixture", false);
   await closeSettings(page);
   await newChat(page);

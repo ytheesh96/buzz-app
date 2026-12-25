@@ -44,6 +44,9 @@ export type LocalAgentSummary = Readonly<{
   name: string;
   runtime: string;
   state: string;
+  /** A Claude agent that is down: stopped by hand, or along with buzz-host.
+   * Missing when buzz-host can't tell. */
+  leftStopped?: boolean;
 }>;
 
 export type LocalHostStatus = Readonly<{
@@ -290,8 +293,10 @@ export function findLocalAdoptedMachine(
       local,
     ),
   );
-  // One shared with the person can't set anything up, even here.
-  return mine.find(({ role }) => role !== "guest") ?? mine[0];
+  // One shared with the person can't set anything up, even here. One added by
+  // hand comes before a found one, which then joins it.
+  const own = mine.filter(({ role }) => role !== "guest");
+  return own.find(({ source }) => source === "manual") ?? own[0] ?? mine[0];
 }
 
 /** This computer's owner token belongs on a card with this computer's address.
@@ -301,10 +306,18 @@ function takeBackToken(up: LocalHostUpResult, local: LocalAddresses): void {
   const isHere = (machine: RemoteMachine) =>
     findLocalAdoptedMachine(local, [machine]) !== undefined;
   const machines = remoteMachinesSnapshot();
-  let here = machines.some(isHere);
+  // A found card isn't one yet: it joins the card that has the token. One known
+  // to be another machine's never becomes this computer's.
+  let here = machines.some((m) => m.source === "manual" && isHere(m));
+  const found = machines.find((m) => m.source === "discovered" && isHere(m));
+  const ownIds = [up.machineId, found?.machineId].filter(Boolean);
   for (const machine of machines) {
     if (machine.token !== up.token || isHere(machine)) continue;
-    if (here) {
+    const others =
+      machine.machineId &&
+      ownIds.length > 0 &&
+      !ownIds.includes(machine.machineId);
+    if (here || others) {
       // Without its role it no longer holds on to agents that run here.
       updateRemoteMachine(machine.id, { token: "", role: undefined });
       continue;
@@ -377,7 +390,7 @@ export async function adoptLocalBuzzHost(
       attestedRelays: [],
       note:
         up.installKind === "external"
-          ? "Detected externally deployed buzz-host (deploy.sh) without an up-token. Pair it in Agent setup → Self-hosted or wait for relay discovery."
+          ? "Detected externally deployed buzz-host (deploy.sh) without an up-token. Pair it on the Machines page or wait for relay discovery."
           : null,
     };
   }
@@ -431,20 +444,24 @@ export async function adoptLocalBuzzHost(
         r.type === "wss",
     )?.url ?? preferredUrl;
 
+  // This computer's own program names its id. When Buzz can't read it, a found
+  // card with this computer's address has it.
+  const foundId = findLocalAdoptedMachine(
+    local,
+    remoteMachinesSnapshot().filter(({ source }) => source === "discovered"),
+  )?.machineId;
+  const machineId = probe.machineId ?? up.machineId ?? foundId;
+  const ownId = foundId === machineId ? foundId : up.machineId;
+
   const commonFields = {
     name: cleanName,
     url: effectiveUrl,
     token: up.token,
     routes,
     source: "manual" as const,
-    ...((probe.machineId ?? up.machineId)
-      ? { machineId: probe.machineId ?? up.machineId }
-      : {}),
-    // This computer's own program names its id, so a found card with it is this
-    // computer too.
-    ...(up.machineId
-      ? { checkedId: { machineId: up.machineId, same: true } }
-      : {}),
+    ...(machineId ? { machineId } : {}),
+    // A found card with this computer's id is this computer too.
+    ...(ownId ? { checkedId: { machineId: ownId, same: true } } : {}),
     ...(probe.platform ? { platform: probe.platform } : {}),
     ...(probe.host ? { host: probe.host } : {}),
     ...(probe.role ? { role: probe.role } : {}),
@@ -520,6 +537,9 @@ export type LocalBuzzHostController = Readonly<{
     enabled: boolean,
     options?: { releaseDir?: string },
   ): Promise<void>;
+  /** Before the plugin that starts the service comes back on without anybody
+   * asking for the service: one that was stopped meanwhile stays off. */
+  keepStopped(): Promise<void>;
   /** Installs (or reinstalls from `releaseDir`) and starts the service. */
   start(options?: {
     releaseDir?: string;
@@ -906,6 +926,14 @@ export function createLocalBuzzHostController(
     else await stop();
   };
 
+  const keepStopped = async () => {
+    if (!desktop || disposed || !state.enabled) return;
+    const status = await callStatus().catch(() => undefined);
+    if (disposed || status?.running) return;
+    writeEnabled(false);
+    emit({ enabled: false });
+  };
+
   const getPairingLink = async () => {
     if (!desktop) {
       throw new Error(
@@ -982,6 +1010,7 @@ export function createLocalBuzzHostController(
     refresh,
     ensureRunningIfEnabled,
     setEnabled,
+    keepStopped,
     start,
     restart,
     setTailscaleServe,

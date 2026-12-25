@@ -4190,9 +4190,16 @@ export function createChannelStore(
     return Object.freeze({
       id,
       name,
-      ...(type === "stream" || type === "forum" ? { channelType: type } : {}),
+      ...(soloChannelMetadata(event)
+        ? { channelType: "solo" as const }
+        : type === "stream" || type === "forum"
+          ? { channelType: type }
+          : {}),
       ...(tag(event, "about") ? { description: tag(event, "about") } : {}),
       ...(hasTag(event, "archived", "true") ? { archived: true as const } : {}),
+      ...(event.tags.some(([key]) => key === "auto_join")
+        ? { autoJoin: true as const }
+        : {}),
     });
   }
   function openDirectoryChannels(events: readonly RelayEvent[]) {

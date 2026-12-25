@@ -15,7 +15,7 @@ test("the Scheduled row reorders and hides like other plugin rows", async ({
   const rowNames = async () =>
     (await pages.getByRole("button").allInnerTexts())
       .map((text) => text.split("\n")[0].replace(/\d+$/, "").trim())
-      .filter((text) => text && text !== "All plugins");
+      .filter((text) => text && text !== "Plugins");
 
   const scheduled = pages.getByRole("button", { name: /^Scheduled/ });
   // Waiting messages need nothing from you, so they carry no count.
@@ -27,11 +27,11 @@ test("the Scheduled row reorders and hides like other plugin rows", async ({
   const others = before.filter((name) => name !== "Scheduled");
   console.log("ROWS before", before.join(", "));
 
-  // Drag it to the top in All plugins.
+  // Drag it to the top in Plugins.
   await pages
-    .getByRole("button", { name: "All plugins", exact: true })
+    .getByRole("button", { name: "Plugins", exact: true })
     .press("Enter");
-  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const popup = page.getByRole("dialog", { name: "Plugins" });
   const from = await popup
     .getByRole("button", { name: "Scheduled", exact: true })
     .boundingBox();
@@ -49,7 +49,7 @@ test("the Scheduled row reorders and hides like other plugin rows", async ({
   await page.keyboard.press("Escape");
   await expect(popup).toBeHidden();
   await pages
-    .getByRole("button", { name: "All plugins", exact: true })
+    .getByRole("button", { name: "Plugins", exact: true })
     .press("Enter");
 
   // Unpin hides it from the card once you leave it (the open page keeps its
@@ -69,10 +69,10 @@ test("the Scheduled row reorders and hides like other plugin rows", async ({
 
   // Pinning it again brings it back.
   await pages
-    .getByRole("button", { name: "All plugins", exact: true })
+    .getByRole("button", { name: "Plugins", exact: true })
     .press("Enter");
   await page
-    .getByRole("dialog", { name: "Your plugins" })
+    .getByRole("dialog", { name: "Plugins" })
     .getByRole("button", { name: "Pin Scheduled", exact: true })
     .click();
   await expect.poll(rowNames).toContain("Scheduled");

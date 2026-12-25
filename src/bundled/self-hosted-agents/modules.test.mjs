@@ -492,7 +492,7 @@ test("Self-hosted Agents: its exports and what it registers", () => {
       registered.types.map((t) => t.id),
       ["omarchy"],
     );
-    assert.equal(registered.types[0].title, "Self-hosted");
+    assert.equal(registered.types[0].title, "Your machines");
     assert.deepEqual(
       registered.types[0].tabs.map((t) => t.id),
       ["activity", "settings"],
@@ -1404,6 +1404,8 @@ test("multi-machine client routes RPCs by machineId and agent pubkey, and fans o
             result: { pubkey: "33".repeat(32) },
           }),
         });
+      } else if (msg.method === "activate") {
+        this.onmessage?.({ data: JSON.stringify({ id: msg.id, result: {} }) });
       }
     }
     close() {
@@ -1457,6 +1459,7 @@ test("multi-machine client routes RPCs by machineId and agent pubkey, and fans o
       );
 
       // Per-agent RPC automatically routes to the owning machine's WebSocket.
+      const hostUrl = "wss://mac.example.org/_buzz-host";
       const macSettings = await client.call("settings.get", {
         pubkey: macAgent.pubkey,
       });
@@ -1475,6 +1478,14 @@ test("multi-machine client routes RPCs by machineId and agent pubkey, and fans o
       assert.equal(provisioned.pubkey, "33".repeat(32));
       const hostMap = JSON.parse(localStorage.getItem(AGENT_HOSTS_KEY));
       assert.equal(hostMap["33".repeat(32)], "mac-1");
+      // So does finishing a setup later, by which time Buzz may not know it.
+      localStorage.removeItem(AGENT_HOSTS_KEY);
+      await client.call(
+        "activate",
+        { pubkey: "33".repeat(32) },
+        { machineId: "mac-1" },
+      );
+      assert.equal(client.urlForAgent("33".repeat(32)), hostUrl);
 
       // An agent whose machine isn't known is never looked for on another one.
       const count = () => [...callsByUrl.values()].flat().length;

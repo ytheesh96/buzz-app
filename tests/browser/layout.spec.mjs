@@ -408,7 +408,7 @@ test("joined sidebar and workspace surface, real link panel and compact communit
   ).toHaveValue("Fixture Reader");
   // Settings is the only open dialog.
   await expect(page.getByRole("dialog")).toHaveCount(1);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   // Channels is required; use another page to exercise UI activation.
   await openPluginView(page, "Installed plugins");
   const projects = pluginAction(page, "Workflows");
@@ -431,7 +431,7 @@ test("joined sidebar and workspace surface, real link panel and compact communit
   await expect(projects).toHaveAccessibleName(/^Enable /);
   await expectWorkflowsChoice(0);
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "Workflows", true);
   await expectWorkflowsChoice(1);
 });
@@ -770,7 +770,7 @@ companionTest(
       })
       .and(page.locator("button[aria-expanded]"));
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await expect(companion).toHaveCount(0);
     await expect(retainedCompanion).toHaveCount(1);
     await expect(retainedLaunch).toHaveCount(1);
@@ -926,7 +926,7 @@ companionTest(
 
     // Reach the plugin toggle with real wheel input in the page's scrollport.
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await openPluginView(page, "Installed plugins");
     const settingsPage = page.getByRole("main").locator(".buzz-settings-page");
     await expect(enabled).not.toBeInViewport();
@@ -991,7 +991,7 @@ sidePanelOverlapTest(
     await page.setViewportSize({ width: 1440, height: 950 });
     await open(page, app);
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Side panel fixture", true);
     await closeSettings(page);
     await openPage(page, "Messages");

@@ -16,7 +16,7 @@ export async function disableNotesFixture(page) {
 // The details trigger stays named while Enable/Disable changes after activation.
 export function pluginAction(page, name) {
   return page
-    .getByRole("region", { name: /^(Installed|Explore) plugins$/ })
+    .getByRole("region", { name: /^(Installed|Get more) plugins$/ })
     .getByRole("article")
     .filter({
       has: page.getByRole("button", {
@@ -30,7 +30,7 @@ export function pluginAction(page, name) {
 export async function openPluginView(page, name) {
   const view = page.getByRole("region", { name, exact: true });
   const tab = page.locator("[data-manage-plugins-page]").getByRole("tab", {
-    name: name === "Explore plugins" ? "All" : /^Installed\b/,
+    name: name === "Get more plugins" ? "All" : /^Installed\b/,
     exact: true,
   });
   await expect(view.or(tab).first()).toBeVisible();
@@ -39,7 +39,7 @@ export async function openPluginView(page, name) {
 }
 
 export async function searchBrowsePlugins(page, query) {
-  await openPluginView(page, "Explore plugins");
+  await openPluginView(page, "Get more plugins");
   const search = page.getByRole("searchbox", { name: "Search plugins" });
   if (!(await search.isVisible()))
     await page

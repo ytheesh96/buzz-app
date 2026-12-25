@@ -1218,7 +1218,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         <EmptyState
           icon={<WarningCircleIcon />}
           title={`${route.turnedOff.name} is turned off`}
-          description={`Turn it on in Manage plugins to open this ${settings ? "section" : "page"}.`}
+          description={`Turn it on in Plugins to open this ${settings ? "section" : "page"}.`}
           action={
             <>
               <Button
@@ -1228,7 +1228,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                   openSettingsSection("plugins", route.turnedOff?.id)
                 }
               >
-                Manage plugins
+                Open Plugins
               </Button>
               {messagesButton("quiet")}
             </>

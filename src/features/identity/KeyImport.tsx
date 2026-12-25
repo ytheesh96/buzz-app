@@ -122,9 +122,13 @@ export function KeyImport({
         (the key on your other device).
       </>
     ) : input.kind === "encrypted" ? (
-      "Password-protected backups aren’t supported here yet. Paste the nsec1 key itself."
+      "Password-protected backups aren’t supported here yet. Paste the key itself. It starts with nsec1."
     ) : input.kind === "invalid" ? (
-      "That doesn’t look like a valid nsec. Paste an nsec1 key."
+      /^npub1/i.test(text.trim()) ? (
+        "That’s your public key, the one others can see. Paste your private key. It starts with nsec1."
+      ) : (
+        "That isn’t a Buzz key. A key starts with nsec1. Check that you copied all of it."
+      )
     ) : undefined);
   return (
     <OnboardingScreen
@@ -159,8 +163,12 @@ export function KeyImport({
                 Enter your private key
               </h1>
               <p className="text-body text-subtle">
-                Paste your private key to sign in to Buzz. You can also select
-                or drop a text file with your key.
+                Your key is your password for Buzz. Paste the copy you saved, or
+                select or drop a text file with it. Never share it.
+              </p>
+              <p className="text-body-sm text-subtle">
+                No copy? On a device where you’re still signed in, open Settings
+                → Buzz → Identity and choose Copy private key.
               </p>
               {automaticBackup && (
                 <p className="text-body-sm text-subtle">

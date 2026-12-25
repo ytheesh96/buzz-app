@@ -1763,7 +1763,7 @@ it.for([
   }
 });
 
-it("opens Manage plugins from its agents' Activity tab while Agent Activity is off", async () => {
+it("opens Plugins from its agents' Activity tab while Agent Activity is off", async () => {
   const identity = fiBuild(async () => {
     throw new Error("No request expected");
   });
@@ -1824,7 +1824,7 @@ it("opens Manage plugins from its agents' Activity tab while Agent Activity is o
     );
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: "Manage plugins" }));
+      .click(screen.getByRole("button", { name: "Plugins" }));
     expect(navigation.open).toHaveBeenCalledExactlyOnceWith({
       version: 1,
       kind: "settings",

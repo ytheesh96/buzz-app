@@ -87,7 +87,7 @@ type Importing = Readonly<{
   onImported(agent: Agent): void;
   /** Opens an agent of yours that an import would only copy. */
   onOpen?: ((agent: Agent) => void) | undefined;
-  /** Opens a Settings section, such as Manage plugins. */
+  /** Opens a Settings section, such as Plugins. */
   openSettings?: ((section: string) => void) | undefined;
 }>;
 
@@ -600,7 +600,7 @@ export function NoImportTypes({
         <>
           No harness that runs agents on this computer is available. Check{" "}
           <SettingsSectionLink section="plugins" open={openSettings}>
-            Manage plugins
+            Plugins
           </SettingsSectionLink>
           .
         </>

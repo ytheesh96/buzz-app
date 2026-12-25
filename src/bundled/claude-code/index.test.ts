@@ -124,11 +124,15 @@ it.each([true, false])(
             target: entry.target,
             signal: attempt.signal,
           } as PageNavigation;
-          return (
+          // The Claude page, which shows this plugin's settings inside it.
+          const { credentials } = (
             Card({ active: () => true, navigation: page }) as ReactElement<{
-              connection: ClaudeConnection;
+              credentials(
+                embedded: boolean,
+              ): ReactElement<{ connection: ClaudeConnection }>;
             }>
-          ).props.connection;
+          ).props;
+          return credentials(true).props.connection;
         };
         void navigation.open(parent);
         presentation().onOpenChange(true);

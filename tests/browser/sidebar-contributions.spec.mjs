@@ -50,14 +50,14 @@ test.describe("plugin sidebar contributions", () => {
       await expect(page.locator('[data-sidebar-section="solo"]')).toBeVisible();
 
       await openSettings(page);
-      await selectSettingsSection(page, "Manage plugins");
+      await selectSettingsSection(page, "Plugins");
       await setPluginEnabled(page, title, false);
       await closeSettings(page);
       await openSidebar();
       await expect(section).toHaveCount(0);
 
       await openSettings(page);
-      await selectSettingsSection(page, "Manage plugins");
+      await selectSettingsSection(page, "Plugins");
       await setPluginEnabled(page, title, true);
       await closeSettings(page);
       await openSidebar();

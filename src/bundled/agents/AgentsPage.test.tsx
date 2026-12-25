@@ -3438,13 +3438,13 @@ it("explains an unavailable harness without claiming the key is on another devic
 
   await user.click(within(grid).getByText("Starf"));
   expect(screen.getByText(/harness is unavailable/)).toHaveTextContent(
-    "Check Manage plugins or use a build with this harness configured.",
+    "Check Plugins or use a build with this harness configured.",
   );
   expect(screen.queryByText(/another of your devices/)).not.toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Delete agent" }),
   ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Manage plugins" }));
+  await user.click(screen.getByRole("button", { name: "Plugins" }));
   expect(navigator.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
     kind: "settings",
@@ -3452,7 +3452,7 @@ it("explains an unavailable harness without claiming the key is on another devic
   });
 });
 
-it("links a profile whose type's plugin is off to Manage plugins", async () => {
+it("links a profile whose type's plugin is off to Plugins", async () => {
   const user = userEvent.setup();
   const navigator = {
     open: vi.fn(async () => ({ status: "opened" as const })),
@@ -3466,11 +3466,9 @@ it("links a profile whose type's plugin is off to Manage plugins", async () => {
   expect(
     within(settings).getByText(/provides this agent's type/),
   ).toHaveTextContent(
-    "Enable the plugin that provides this agent's type in Manage plugins to change its settings.",
+    "Enable the plugin that provides this agent's type in Plugins to change its settings.",
   );
-  await user.click(
-    within(settings).getByRole("button", { name: "Manage plugins" }),
-  );
+  await user.click(within(settings).getByRole("button", { name: "Plugins" }));
   expect(navigator.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
     kind: "settings",
@@ -4144,7 +4142,7 @@ it.each(["error", "unavailable"] as const)(
 
 // No plugin registered a type that runs agents here: every agent plugin off,
 // or one on that failed to activate. The dialog names what is missing.
-it("links Import an agent to Manage plugins while no type runs agents here", async () => {
+it("links Import an agent to Plugins while no type runs agents here", async () => {
   const user = userEvent.setup();
   const navigator = {
     open: vi.fn(async () => ({ status: "opened" as const })),
@@ -4160,11 +4158,9 @@ it("links Import an agent to Manage plugins while no type runs agents here", asy
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
-  await user.click(
-    within(dialog).getByRole("button", { name: "Manage plugins" }),
-  );
+  await user.click(within(dialog).getByRole("button", { name: "Plugins" }));
   expect(navigator.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
     kind: "settings",
@@ -4177,7 +4173,7 @@ it("links Import an agent to Manage plugins while no type runs agents here", asy
 });
 
 // Only a hosted type is on. Import keeps it out, since an imported agent
-// needs a key here, and must not claim no plugin is on: Manage plugins shows
+// needs a key here, and must not claim no plugin is on: Plugins shows
 // one enabled.
 it("does not say no plugin is on when only a hosted type is", async () => {
   const user = userEvent.setup();
@@ -4201,12 +4197,12 @@ it("does not say no plugin is on when only a hosted type is", async () => {
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
   expect(within(dialog).queryByText(/plugin is turned on/)).toBeNull();
 });
 
-it("keeps Manage plugins plain text while an import is still running", async () => {
+it("keeps Plugins plain text while an import is still running", async () => {
   const user = userEvent.setup();
   const navigator = {
     open: vi.fn(async () => ({ status: "opened" as const })),
@@ -4233,18 +4229,18 @@ it("keeps Manage plugins plain text while an import is still running", async () 
   expect(
     within(dialog).getByText(/No harness that runs agents on this computer/),
   ).toHaveTextContent(
-    "No harness that runs agents on this computer is available. Check Manage plugins.",
+    "No harness that runs agents on this computer is available. Check Plugins.",
   );
   // Opening Settings would close the dialog over the import, which Close
   // and Escape may not do either, so the link waits as plain text.
   expect(
-    within(dialog).queryByRole("button", { name: "Manage plugins" }),
+    within(dialog).queryByRole("button", { name: "Plugins" }),
   ).not.toBeInTheDocument();
   await user.keyboard("{Escape}");
   expect(screen.getByRole("dialog", { name: "Import an agent" })).toBeVisible();
   finish();
   await user.click(
-    await within(dialog).findByRole("button", { name: "Manage plugins" }),
+    await within(dialog).findByRole("button", { name: "Plugins" }),
   );
   expect(navigator.open).toHaveBeenCalledExactlyOnceWith({
     version: 1,
@@ -4256,7 +4252,7 @@ it("keeps Manage plugins plain text while an import is still running", async () 
   ).not.toBeInTheDocument();
 });
 
-it("links a Marketplace agent's Import to Manage plugins while no agent type plugin is on", async () => {
+it("links a Marketplace agent's Import to Plugins while no agent type plugin is on", async () => {
   const user = userEvent.setup();
   const navigator = {
     open: vi.fn(async () => ({ status: "opened" as const })),
@@ -4296,9 +4292,7 @@ it("links a Marketplace agent's Import to Manage plugins while no agent type plu
     );
     await user.click(screen.getByRole("button", { name: "Import" }));
     const dialog = screen.getByRole("dialog", { name: "Marketplace helper" });
-    await user.click(
-      within(dialog).getByRole("button", { name: "Manage plugins" }),
-    );
+    await user.click(within(dialog).getByRole("button", { name: "Plugins" }));
     expect(navigator.open).toHaveBeenCalledExactlyOnceWith({
       version: 1,
       kind: "settings",

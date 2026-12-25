@@ -469,6 +469,9 @@ it.each([
   ["profile", "Profile", "Community", "profile"],
   ["agent setup", "Agent setup", "Buzz", "agents"],
   ["software updates", "Software updates", "Buzz", "updates"],
+  // Its earlier names, never shown.
+  ["manage plugins", "Plugins", "Settings", "plugins"],
+  ["explore plugins", "Plugins", "Settings", "plugins"],
 ])(
   "lists the %s section under Settings and opens it on Enter or click",
   (query, label, group, id) => {
@@ -488,7 +491,7 @@ it.each([
   },
 );
 
-it("leads plugin switches with Manage plugins and notification switches with their section", () => {
+it("leads plugin switches with Plugins and notification switches with their section", () => {
   const change = vi.fn();
   const state = {
     configuration: {
@@ -526,7 +529,7 @@ it("leads plugin switches with Manage plugins and notification switches with the
       .getAllByRole("rowgroup")
       .map((group) => group.getAttribute("aria-label")),
   ).toEqual(["Settings", "Plugins"]);
-  expect(rows("Settings")).toEqual(["Manage plugins — Plugins"]);
+  expect(rows("Settings")).toEqual(["Plugins — Settings"]);
   expect(rows("Plugins")[0]).toBe("Profiles — Other");
   fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
     key: "Enter",

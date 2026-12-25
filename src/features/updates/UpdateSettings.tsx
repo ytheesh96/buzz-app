@@ -236,7 +236,7 @@ export function UpdateSettings({
                         Updates are skipped while you have unsent drafts. Turn
                         on Drafts & sent in{" "}
                         <SettingsSectionLink section="plugins" open={onSection}>
-                          Manage plugins
+                          Plugins
                         </SettingsSectionLink>
                         .
                       </p>

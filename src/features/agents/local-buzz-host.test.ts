@@ -248,6 +248,38 @@ describe("adoptLocalBuzzHost", () => {
     ).toBe("");
   });
 
+  it("gives a card that holds this computer's token its own address back", async () => {
+    const card = addRemoteMachine({
+      name: "Mine",
+      token: "bha_local_admin_token",
+      url: "ws://127.0.0.1:8467",
+      routes: [
+        {
+          type: "iroh",
+          nodeId: "irohnode1234567890",
+          endpointAddr: irohAddress("friendnode12345678"),
+        },
+        { type: "wss", url: "ws://127.0.0.1:8467" },
+      ],
+    });
+    await adoptLocalBuzzHost(makeUp(), {
+      probeMachine: vi.fn().mockResolvedValue({ role: "admin", agents: [] }),
+      refreshMachine: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(remoteMachinesSnapshot()).toMatchObject([
+      {
+        id: card.id,
+        routes: [
+          { type: "wss", url: "ws://127.0.0.1:8467" },
+          { type: "iroh", nodeId: "irohnode1234567890" },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(remoteMachinesSnapshot())).not.toContain(
+      "endpointAddr",
+    );
+  });
+
   it("knows this computer's own machine by any port of its tailnet name", () => {
     const machine = (url: string, routes: RemoteMachineRoute[] = []) =>
       ({ url, routes: [...routes, { type: "wss", url }] }) as const;
@@ -671,6 +703,29 @@ describe("createLocalBuzzHostController", () => {
       phase: "stopped",
     });
   });
+
+  it.each([
+    [true, true, 1],
+    [false, false, 0],
+  ])(
+    "with the program running %s, its plugin coming back leaves it on %s",
+    async (running, enabled, starts) => {
+      localStorage.setItem(LOCAL_BUZZ_HOST_ENABLED_KEY, "true");
+      const up = vi.fn().mockResolvedValue(makeUp());
+      const controller = createLocalBuzzHostController({
+        isTauri: () => true,
+        status: vi.fn().mockResolvedValue(makeStatus({ running })),
+        up,
+        probeMachine: vi.fn().mockResolvedValue({ role: "admin", agents: [] }),
+        attestMachine: vi.fn().mockResolvedValue(true),
+        refreshMachine: vi.fn().mockResolvedValue(undefined),
+      });
+      await controller.keepStopped();
+      expect(controller.snapshot().enabled).toBe(enabled);
+      await controller.ensureRunningIfEnabled();
+      expect(up).toHaveBeenCalledTimes(starts);
+    },
+  );
 
   it("turning off during an install waits for it to finish, then stops", async () => {
     let finishUp!: () => void;

@@ -120,7 +120,7 @@ const CREATE_ANYWAY = "Create a new identity anyway";
 /** The landing's sign-in once a Builderlab session or a key is saved here. */
 const SESSION_SIGN_IN = "Sign in";
 /** Connect to {host}'s primary: a key with no account. */
-const CREATE_KEY = "Create a key on this computer";
+const CREATE_KEY = "I’m new to Buzz";
 /** Connect to {host}'s account choice, which names the build portal. */
 const CONNECT = "Sign in with Builderlab";
 const viewer = "ab".repeat(32);
@@ -331,7 +331,9 @@ it("keeps native titlebar actions available throughout identity setup without dr
   await act(async () => restored.resolve(null));
   drag();
   expect(startDragging).toHaveBeenCalledTimes(2);
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   await user.type(screen.getByLabelText("Private key (nsec)"), key);
   expect(startDragging).toHaveBeenCalledTimes(2);
   drag();
@@ -383,13 +385,13 @@ it("offers alternatives, passes exactly the imported key, and keeps secrets out 
     </IdentitySetup>,
   );
   const useKey = await screen.findByRole("button", {
-    name: "Use an existing key",
+    name: "I’ve used Buzz before",
   });
   await user.click(useKey);
   expect(screen.getByLabelText("Private key (nsec)")).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    screen.getByRole("button", { name: "Use an existing key" }),
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
   ).toHaveFocus();
   await user.keyboard("{Enter}");
   await user.type(screen.getByLabelText("Private key (nsec)"), key);
@@ -655,7 +657,7 @@ it.each([
     expect(identity.snapshot().status).toBe("missing");
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(
-      await screen.findByRole("button", { name: "Use an existing key" }),
+      await screen.findByRole("button", { name: "I’ve used Buzz before" }),
     ).toBeEnabled();
     expect(
       vi
@@ -685,7 +687,7 @@ it.each([
     ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(
-      await screen.findByRole("button", { name: "Use an existing key" }),
+      await screen.findByRole("button", { name: "I’ve used Buzz before" }),
     ).toBeEnabled();
     identity.dispose();
   },
@@ -733,7 +735,7 @@ it("keeps a failed cancellation visible and blocks key changes until Back succee
   ).toBe(false);
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(
-    await screen.findByRole("button", { name: "Use an existing key" }),
+    await screen.findByRole("button", { name: "I’ve used Buzz before" }),
   ).toBeEnabled();
   expect(cancellations).toBe(2);
   identity.dispose();
@@ -2149,7 +2151,7 @@ it("a found landing URL pauses on Connect to {host} with no sign-in and no key, 
   // Found: nothing runs until the user says who provides the key.
   expect(connectButton()).toBeEnabled();
   expect(
-    screen.getByRole("button", { name: "Use an existing key" }),
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
   ).toBeEnabled();
   expect(
     screen.queryByRole("heading", { name: "Finding community" }),
@@ -2228,7 +2230,7 @@ it("Cancel on the waiting page after Connect from the choice returns to the choi
   }
 });
 
-it("Use an existing key from the choice imports the key with no sign-in, no link and no backup offer, and lands on Join Community for the address", async () => {
+it("I’ve used Buzz before from the choice imports the key with no sign-in, no link and no backup offer, and lands on Join Community for the address", async () => {
   const relay = landingRelay();
   // Hold the import so the progress page can be seen.
   const imported = deferred<string>();
@@ -2258,7 +2260,9 @@ it("Use an existing key from the choice imports the key with no sign-in, no link
   // The choice is about the community already; the import it opens names it
   // as the step after.
   expect(screen.queryByText(JOIN_NEXT)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   expect(
     screen.getByRole("heading", { name: "Enter your private key" }),
   ).toBeVisible();
@@ -2277,7 +2281,9 @@ it("Use an existing key from the choice imports the key with no sign-in, no link
   expect(
     screen.queryByRole("heading", { name: "Get started with Buzz" }),
   ).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   expect(keyField()).toHaveValue("");
   await user.paste(ownedNsec);
   await user.click(continueWithKey());
@@ -2347,7 +2353,9 @@ it("a native import refusal from the choice stays under the field, and Back retu
     </Welcome>,
   );
   await connectChoicePage(user, relay);
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   await user.paste(ownedNsec);
   await user.click(continueWithKey());
   expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -2364,7 +2372,7 @@ it("a native import refusal from the choice stays under the field, and Back retu
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(connectChoiceHeading()).toBeVisible();
   expect(
-    screen.getByRole("button", { name: "Use an existing key" }),
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
   ).toHaveFocus();
   expect(relay.relayCalls).toEqual(relay.lookup);
   identity.dispose();
@@ -2522,7 +2530,7 @@ it.each([
     expect(screen.getByText(host)).toBeVisible();
     expect(
       screen.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual([CREATE_KEY, "Use an existing key", CONNECT, ""]);
+    ).toEqual([CREATE_KEY, "I’ve used Buzz before", CONNECT, ""]);
     expect(connect).not.toHaveBeenCalled();
     expect(relay.relayCalls).toEqual(relay.lookup);
     identity.dispose();
@@ -2548,8 +2556,10 @@ it("a build with no Builderlab sign-in offers no account anywhere: a found commu
   await user.type(urlField(), "relay.example.com:8443{Enter}");
   await act(async () => relay.info.resolve());
   expect(connectChoiceHeading()).toBeVisible();
-  expect(landingButtons()).toEqual([CREATE_KEY, "Use an existing key"]);
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  expect(landingButtons()).toEqual([CREATE_KEY, "I’ve used Buzz before"]);
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   expect(
     screen.getByRole("heading", { name: "Enter your private key" }),
   ).toBeVisible();
@@ -4269,7 +4279,9 @@ it("a key imported from Connect to {host} joins with no account to save the comm
     }),
   ).toBeVisible();
   expect(connectChoiceHost()).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   await user.paste(ownedNsec);
   await user.click(continueWithKey());
   expect(
@@ -4783,7 +4795,7 @@ it("a relay that refuses the read says the community needs an invite, shows the 
     }),
   ).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "relay.example.com:8443 admits members by invite, and this key has none yet. Paste an invite link or code, or send your public key to a community administrator so they can add you, then try again.",
+    "relay.example.com:8443 admits members by invite, and you don’t have one yet. Paste an invite link or code, or send your public key to a community administrator so they can add you, then try again.",
   );
   // No code was given, so the field starts empty with nothing refused.
   expect(
@@ -6312,7 +6324,7 @@ it("on Let's find your account with a hosted invite held, the next step reads be
 
 /**
  * The connect choice for an invite link to a community this build's
- * Builderlab doesn't host, then Use an existing key, whose Find it on this Mac
+ * Builderlab doesn't host, then I’ve used Buzz before, whose Find it on this Mac
  * finds nothing and offers Sign in with Builderlab instead.
  */
 async function choiceKeyImportSignIn(
@@ -6333,7 +6345,9 @@ async function choiceKeyImportSignIn(
   });
   const user = userEvent.setup();
   await screen.findByRole("heading", { name: "Connect to your community" });
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   await user.click(
     await screen.findByRole("button", {
       name: "Don’t have it? Find it on this Mac",
@@ -6355,7 +6369,7 @@ it("Back on Let's find your account, from the connect choice's key import, retur
     ).toBeVisible();
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Use an existing key" }),
+        screen.getByRole("button", { name: "I’ve used Buzz before" }),
       ).toHaveFocus(),
     );
     expect(relay.relayCalls).toEqual(relay.lookup);
@@ -6385,7 +6399,7 @@ it("Use my private key on Let's find your account, from the connect choice's key
     ).toBeVisible();
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Use an existing key" }),
+        screen.getByRole("button", { name: "I’ve used Buzz before" }),
       ).toHaveFocus(),
     );
     await user.click(screen.getByRole("button", { name: CONNECT }));
@@ -6451,7 +6465,9 @@ it("a build with no Builderlab sign-in keeps an invite link on Enter your privat
   expect(
     await screen.findByRole("heading", { name: "Connect to your community" }),
   ).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Use an existing key" }));
+  await user.click(
+    screen.getByRole("button", { name: "I’ve used Buzz before" }),
+  );
   expect(
     await screen.findByRole("heading", { name: "Enter your private key" }),
   ).toBeVisible();
@@ -8106,7 +8122,7 @@ const expectNoImportActions = () => {
     expect(screen.queryByRole("button", { name })).toBeNull();
 };
 const invalidKeyCopy =
-  "That doesn’t look like a valid nsec. Paste an nsec1 key.";
+  "That isn’t a Buzz key. A key starts with nsec1. Check that you copied all of it.";
 /** Connect as a linked account, then open the import page from Welcome back. */
 async function keyImportPage(
   user: ReturnType<typeof userEvent.setup>,
@@ -8151,7 +8167,7 @@ it("Enter your private key on Welcome back classifies what is pasted, and Back r
   const user = userEvent.setup();
   await keyImportPage(user, identity);
   expect(
-    screen.getByText(/Paste your private key to sign in to Buzz\./),
+    screen.getByText(/Your key is your password for Buzz\. Paste the copy/),
   ).toBeVisible();
   // Masked and focused on arrival; reveal requires an explicit action.
   expect(keyField()).toHaveFocus();
@@ -8168,6 +8184,12 @@ it("Enter your private key on Welcome back classifies what is pasted, and Back r
   await user.paste("hello");
   expect(screen.getByRole("alert")).toHaveTextContent(invalidKeyCopy);
   expect(keyField()).toHaveAccessibleDescription(invalidKeyCopy);
+  expect(continueWithKey()).toBeDisabled();
+  await user.clear(keyField());
+  await user.paste(npubEncode(owned.pubkey));
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "That’s your public key, the one others can see.",
+  );
   expect(continueWithKey()).toBeDisabled();
   await user.clear(keyField());
   expect(screen.queryByRole("alert")).toBeNull();
@@ -8433,7 +8455,7 @@ it("a linked account is welcomed back with its npub, accepts only the linked key
   ).toBeVisible();
   expect(screen.getByRole("button", { name: /^Saved key,/ })).toBeEnabled();
   expect(screen.queryByText(owned.pubkey)).toBeNull();
-  for (const name of ["Set me up", "Use an existing key"])
+  for (const name of ["Set me up", "I’ve used Buzz before"])
     expect(screen.queryByRole("button", { name })).toBeNull();
   expect(
     screen.getByRole("button", { name: "Use a different account" }),

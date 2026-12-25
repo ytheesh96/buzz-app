@@ -529,7 +529,7 @@ it("notes that unsent drafts skip installs while Drafts & sent is off", async ()
   const { rerender } = render(view(false));
   const note = /Updates are skipped while you have unsent drafts/;
   expect(screen.getByText(note)).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Manage plugins" }));
+  await user.click(screen.getByRole("button", { name: "Plugins" }));
   expect(onSection).toHaveBeenCalledWith("plugins");
   rerender(view(true));
   expect(screen.queryByText(note)).toBeNull();

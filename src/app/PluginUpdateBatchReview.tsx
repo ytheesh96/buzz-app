@@ -295,7 +295,7 @@ export function PluginUpdateBatchReview({
             const status =
               item.status === "updated"
                 ? currentActivation?.status === "failed"
-                  ? `Updated, but couldn't start. ${currentActivation.error ?? "See Manage plugins."}`
+                  ? `Updated, but couldn't start. ${currentActivation.error ?? "See Plugins."}`
                   : currentActivation?.status === "starting"
                     ? "Updated. Starting…"
                     : "Updated."

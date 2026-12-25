@@ -115,7 +115,13 @@ function fakeAgentUi(React) {
           },
           groups
             .flatMap((g) => g.options)
-            .map((o) => h("option", { key: o.value, value: o.value }, o.label)),
+            .map((o) =>
+              h(
+                "option",
+                { key: o.value, value: o.value, disabled: o.disabled },
+                o.label,
+              ),
+            ),
         ),
       ),
     ModelPicker: ({ label, value }) =>
@@ -268,6 +274,23 @@ test("rendered: the Harness dropdown lists the machine's custom runtimes and kee
     true,
     "tells buzz-host this app lists custom runtimes",
   );
+});
+
+test("rendered: a harness the machine doesn't have can't be chosen, but an agent on it keeps it", async () => {
+  const off = (r) =>
+    [
+      ...r.container.querySelectorAll('select[aria-label="Harness"] option'),
+    ].flatMap((option) => (option.disabled ? [option.value] : []));
+  const claude = await renderIdentity({
+    hello: OWNER_HELLO,
+    runtime: "claude",
+  });
+  assert.deepEqual(off(claude.r), ["antigravity"]);
+  const antigravity = await renderIdentity({
+    hello: OWNER_HELLO,
+    runtime: "antigravity",
+  });
+  assert.deepEqual(off(antigravity.r), []);
 });
 
 test("rendered: an agent on a custom runtime the machine no longer offers still shows it, named", async () => {

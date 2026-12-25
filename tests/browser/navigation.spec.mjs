@@ -223,9 +223,9 @@ test.extend({ pluginFixtures: true })(
     const draft = page.getByRole("textbox", { name: "Legacy page draft" });
     await draft.fill("Keep my draft");
     await openSettings(page);
-    await button(page, "Manage plugins").click();
+    await button(page, "Plugins").click();
     await expect(
-      page.getByRole("region", { name: "Explore plugins" }),
+      page.getByRole("region", { name: "Get more plugins" }),
     ).toBeVisible();
     await page.goBack();
     await expect(settingsDialog(page)).toBeVisible();
@@ -256,7 +256,7 @@ test.extend({ enabledPlugins: ["buzz.github"] })(
     await github.click();
     await expect(github).toHaveAttribute("aria-current", "page");
     await sections
-      .getByRole("button", { name: "Manage plugins", exact: true })
+      .getByRole("button", { name: "Plugins", exact: true })
       .click();
     await setPluginEnabled(page, "GitHub", false);
     await page.goBack();
@@ -268,7 +268,7 @@ test.extend({ enabledPlugins: ["buzz.github"] })(
       }),
     ).toBeVisible({ timeout: 3000 });
     await expect(
-      card.getByRole("button", { name: "Manage plugins", exact: true }),
+      card.getByRole("button", { name: "Open Plugins" }),
     ).toBeVisible();
     await expect(
       card.getByRole("button", { name: "Go to Messages" }),

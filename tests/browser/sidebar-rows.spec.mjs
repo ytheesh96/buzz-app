@@ -39,7 +39,7 @@ appTest(
         .toEqual(ids);
     await expectOrder(["alpha", "beta", "gamma"]);
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Host row fixture", true);
     await closeSettings(page);
     await expect(
@@ -100,7 +100,7 @@ appTest(
       await expect(beta).toBeVisible();
     }
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Host row fixture", false);
     await closeSettings(page);
     await expectOrder(["alpha", "beta", "gamma"]);
@@ -121,7 +121,7 @@ appTest.describe("ordinary Solo rows", () => {
       const row = page.locator('[data-solo-destination-id="beta"]');
       await expect(row).toBeVisible();
       await openSettings(page);
-      await selectSettingsSection(page, "Manage plugins");
+      await selectSettingsSection(page, "Plugins");
       await setPluginEnabled(page, "Host row fixture", true);
       await closeSettings(page);
       const decorated = page
@@ -173,7 +173,7 @@ appTest.describe("ordinary Solo rows", () => {
         await expect(row).toBeFocused();
       }
       await openSettings(page);
-      await selectSettingsSection(page, "Manage plugins");
+      await selectSettingsSection(page, "Plugins");
       await setPluginEnabled(page, "Host row fixture", false);
       await closeSettings(page);
       await expect(decorated).toHaveCount(0);
@@ -191,7 +191,7 @@ appTest(
     await openPage(page, "Messages");
     const section = page.locator('[data-sidebar-section="channels"]');
     await openSettings(page);
-    await selectSettingsSection(page, "Manage plugins");
+    await selectSettingsSection(page, "Plugins");
     await setPluginEnabled(page, "Host row fixture", true);
     await closeSettings(page);
     const decorated = section.locator('[data-plugin-row="decorated"]');

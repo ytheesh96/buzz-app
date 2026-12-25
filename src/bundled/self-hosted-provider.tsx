@@ -38,6 +38,7 @@ import {
 } from "./machines/machine-services";
 import { MachinesPage, SelfHostedSetUp } from "./machines/lazy";
 import { startPluginSwitches } from "./machines/plugin-switches";
+import { registerOneClaude } from "./one-claude";
 
 const MACHINES_PAGE_ID = "machines";
 
@@ -157,6 +158,10 @@ export function withSelfHostedProvider(module: PluginModule): PluginModule {
             }),
           );
         }
+      });
+      registerOneClaude(ctx, {
+        relay: sources.relay,
+        openMachines: () => openMachinesPage?.(),
       });
       ctx.inject(["pages", "navigation"], (scope) => {
         const navigator = scope.navigation;

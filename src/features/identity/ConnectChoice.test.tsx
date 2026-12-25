@@ -23,10 +23,8 @@ it("asks a members-only community's invite before a key exists, keeping the code
   const onCodeChange = vi.fn();
   choice({ community: "https://relay.example.com", onCodeChange });
   expect(screen.getByText(/admits members by invite/)).toBeVisible();
-  // Creating a key stays possible: an administrator can add it later.
-  expect(
-    screen.getByRole("button", { name: "Create a key on this computer" }),
-  ).toBeEnabled();
+  // Going on without one stays possible: an administrator can add it later.
+  expect(screen.getByRole("button", { name: "I’m new to Buzz" })).toBeEnabled();
 
   await user.click(screen.getByLabelText("Invite link or code"));
   await user.paste("https://relay.example.com/invite/v2.code");

@@ -408,7 +408,7 @@ export function createViews(
     unavailable:
       "Buzz couldn't open its install review. Close any other plugin review, wait a moment, then try again.",
     failed:
-      "Buzz couldn't use this listing's source. Check its repository, or add it from Manage plugins.",
+      "Buzz couldn't use this listing's source. Check its repository, or add it from Plugins.",
   };
 
   function Progress({ listing }: { listing: Listing }) {
@@ -449,7 +449,7 @@ export function createViews(
               ? `${listing.name} was ${phase === "updated" ? "updated" : "added"}. ${
                   on
                     ? "It is turned on."
-                    : "Check Manage plugins to see whether it is turned on."
+                    : "Check Plugins to see whether it is turned on."
                 }`
               : null}
           </Step>
@@ -460,7 +460,7 @@ export function createViews(
           >
             {done
               ? !on
-                ? "Once it is turned on in Manage plugins."
+                ? "Once it is turned on in Plugins."
                 : listing.setup?.length
                   ? "Once the steps above are done."
                   : "Nothing else to set up."
@@ -487,7 +487,7 @@ export function createViews(
               data-size="sm"
               onClick={() => void ctx.navigation.open(installedPluginsTarget)}
             >
-              Manage plugins
+              Open Plugins
             </button>
           </div>
         ) : null}
@@ -588,14 +588,14 @@ export function createViews(
                 onClose();
               }}
             >
-              Open Manage plugins
+              Open Plugins
             </button>
           </div>
         }
       >
         <ol>
           <li>
-            Open <strong>Plugins → Manage plugins</strong> and choose{" "}
+            Open <strong>Plugins</strong> and choose{" "}
             <strong>Git repository</strong>.
           </li>
           <li>
@@ -1179,7 +1179,7 @@ export function createViews(
     return (
       <>
         <button type="button" className="bm-back" onClick={() => open(null)}>
-          ← All plugins
+          ← Back
         </button>
         <div className="bm-detail">
           <div>

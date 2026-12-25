@@ -5,7 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MachineClient } from "./machine-services";
 import {
+  canOfferUpdate,
   loadMachineUpdate,
+  lookForMachineUpdate,
   machineUpdateSnapshot,
   parseUpdateInfo,
   resetMachineUpdates,
@@ -122,6 +124,120 @@ it("does not mistake an earlier run's outcome for this one", async () => {
   await loadMachineUpdate(client, "m1");
   await startMachineUpdate(client, "m1", instant);
   expect(machineUpdateSnapshot("m1")?.phase).toBe("done");
+});
+
+it("goes on saying it updates while the files are swapped", async () => {
+  const { client } = fakeClient([
+    available,
+    // Between two versions it doesn't look like a release install.
+    { ...available, managed: false, inProgress: true, state: "installing" },
+    {
+      ...available,
+      installed: "0.2.0",
+      available: false,
+      state: "done",
+      lastFinishedAt: "2026-12-06T05:00:00.000Z",
+    },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  const offered: boolean[] = [];
+  await startMachineUpdate(client, "m1", {
+    sleep: async () => {
+      offered.push(canOfferUpdate(machineUpdateSnapshot("m1")));
+    },
+  });
+  expect(offered).toEqual([true, true]);
+});
+
+it("looks again only once the machine's own minute is over", async () => {
+  let clock = 1_800_000_000_000;
+  let asked = Number.NEGATIVE_INFINITY;
+  const yesterday = new Date(clock - 86_400_000).toISOString();
+  const answers: boolean[] = [];
+  const client = {
+    async call(_method: string, params: { refresh?: true }) {
+      if (params.refresh) {
+        clock += 5; // on its way
+        answers.push(clock - asked >= 60_000);
+        if (clock - asked >= 60_000) asked = clock;
+        clock += 5;
+      }
+      // Offline: it only knows its answer of yesterday.
+      return { ...available, checkedAt: yesterday };
+    },
+  } as unknown as MachineClient;
+  const deps = {
+    now: () => clock,
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+  };
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  expect(answers).toEqual([true, true]);
+});
+
+it("doesn't wait to look again at a machine that didn't answer", async () => {
+  const slept = vi.fn(async () => {});
+  const deps = { sleep: slept };
+  let there = false;
+  const client = {
+    async call() {
+      if (!there) throw new Error("The connection was closed");
+      return { ...available, checkedAt: new Date().toISOString() };
+    },
+  } as unknown as MachineClient;
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  there = true;
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(true);
+  expect(slept).not.toHaveBeenCalled();
+});
+
+it("doesn't take the answer of a minute ago for a new one", async () => {
+  let clock = 1_800_000_000_000;
+  const checkedAt = new Date(clock - 70_000).toISOString();
+  // Offline: an older buzz-host repeats its last answer without a word.
+  const client = {
+    call: async () => ({ ...available, checkedAt }),
+  } as unknown as MachineClient;
+  const deps = {
+    now: () => clock,
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+  };
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+});
+
+it("looks again at once where the machine says that it couldn't look", async () => {
+  const slept = vi.fn(async () => {});
+  let looked = false;
+  const checkedAt = new Date().toISOString();
+  const client = {
+    call: async (_method: string, params: { refresh?: true }) => ({
+      ...available,
+      checkedAt,
+      ...(params.refresh ? { looked } : {}),
+    }),
+  } as unknown as MachineClient;
+  const deps = { sleep: slept };
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(false);
+  looked = true;
+  expect(await lookForMachineUpdate(client, "m1", undefined, deps)).toBe(true);
+  expect(slept).not.toHaveBeenCalled();
+});
+
+it("knows that a machine with a slow clock looked", async () => {
+  const HOUR = 3_600_000;
+  const behind = () => new Date(Date.now() - HOUR).toISOString();
+  let checkedAt = new Date(Date.now() - 20 * HOUR).toISOString();
+  const client = {
+    async call(_method: string, params: { refresh?: true }) {
+      if (params.refresh) checkedAt = behind();
+      return { ...available, checkedAt };
+    },
+  } as unknown as MachineClient;
+  expect(await lookForMachineUpdate(client, "m1")).toBe(true);
 });
 
 it("reports a rolled-back update with its reason", async () => {

@@ -442,8 +442,8 @@ it.each([false, true])("groups plugins (Essentials=%s)", async (essentials) => {
     />,
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
-  const content = screen.getByRole("region", { name: "Manage plugins" });
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+  const content = screen.getByRole("region", { name: "Plugins" });
   for (const tab of within(content).getAllByRole("tab")) {
     const panel = document.getElementById(
       tab.getAttribute("aria-controls") ?? "",
@@ -646,7 +646,7 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   } as unknown as Parameters<typeof Settings>[0]["plugins"];
 
   render(<Settings {...host} cards={cards} plugins={plugins} />);
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
 
   const bundledCard = screen.getByRole("button", {
     name: "View Channels details",
@@ -880,7 +880,7 @@ export function apply(ctx) {
     const view = render(<Settings {...host} cards={cards} plugins={plugins} />);
     try {
       await waitFor(() => expect(plugins.startup()).toBe("ready"));
-      fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+      fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
       fireEvent.click(
         await screen.findByRole("button", { name: "View Repair details" }),
       );
@@ -1035,7 +1035,7 @@ function reviewPluginFixture(
   const view = render(content());
   const showSettings = (show: boolean) => view.rerender(content(show));
   if (!extra.pluginsPage)
-    fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   return { external, snapshot, publish, manager, view, showSettings };
 }
 
@@ -1261,7 +1261,7 @@ it("lists Core-tagged bundled plugins in their categories and filters them like 
 it("omits filter tab semantics when the catalog is unavailable", () => {
   const { cards } = registry([]);
   render(<Settings {...host} cards={cards} />);
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   expect(screen.queryByRole("tablist", { name: "Plugins" })).toBeNull();
   expect(screen.queryByRole("tabpanel", { hidden: true })).toBeNull();
 });
@@ -1443,9 +1443,7 @@ it("returns focus to the Plugins section when the selected plugin is deleted", a
     expect(
       screen.queryByRole("complementary", { name: "Zebra external details" }),
     ).toBeNull();
-    expect(
-      screen.getByRole("region", { name: "Manage plugins" }),
-    ).toHaveFocus();
+    expect(screen.getByRole("region", { name: "Plugins" })).toHaveFocus();
   });
 });
 
@@ -1514,7 +1512,7 @@ it("shows administration only within a selected community", () => {
   expect(screen.queryByText("Membership body")).toBeNull();
 });
 
-it("opens Manage plugins from the Decisions API hint", async () => {
+it("opens Plugins from the Decisions API hint", async () => {
   const user = userEvent.setup();
   const { cards } = registry([]);
   const providers: never[] = [];
@@ -1544,13 +1542,11 @@ it("opens Manage plugins from the Decisions API hint", async () => {
   );
   const { rerender } = render(view("decisions"));
   const section = await screen.findByRole("region", { name: "Decisions API" });
-  await user.click(
-    within(section).getByRole("button", { name: "Manage plugins" }),
-  );
+  await user.click(within(section).getByRole("button", { name: "Plugins" }));
   expect(onSection).toHaveBeenCalledExactlyOnceWith("plugins");
   // The link is hidden with its section, so focus moves into the one it opened.
   rerender(view("plugins"));
-  expect(screen.getByRole("region", { name: "Manage plugins" })).toHaveFocus();
+  expect(screen.getByRole("region", { name: "Plugins" })).toHaveFocus();
 });
 
 it("opens Builderlab from Identity sync only while its card is registered", async () => {
@@ -1852,7 +1848,7 @@ it("links a plugin's details to the Settings sections it adds", async () => {
   expect(document.getElementById("settings-content")).toHaveFocus();
 });
 
-it("reopens the details a Manage plugins visit showed on Back or Forward, not on a new visit", async () => {
+it("reopens the details a Plugins visit showed on Back or Forward, not on a new visit", async () => {
   const user = userEvent.setup();
   const { cards } = registry([
     {
@@ -1923,7 +1919,7 @@ const shownDetails = () =>
 const toggleDetails = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name: `View ${name} details` }));
 
-/** Manage plugins visits from p1. */
+/** Plugins visits from p1. */
 function pluginVisits() {
   const fixture = pluginSectionsFixture(registry([]).cards);
   const { rerender } = render(
@@ -2067,7 +2063,7 @@ it("shows the list on Back to a visit that never opened details", () => {
   expect(shown()).toBeNull();
 });
 
-it("records nothing for a section Manage plugins is left for", () => {
+it("records nothing for a section Plugins is left for", () => {
   const { visit, toggle, stored } = pluginVisits();
   toggle("GitHub");
   visit("appearance", { entryId: "s2" });
@@ -2793,7 +2789,7 @@ it("renders a bundled plugin's README below its status, never an external one's"
   } as unknown as Parameters<typeof Settings>[0]["plugins"];
 
   render(<Settings {...host} cards={cards} plugins={plugins} />);
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   fireEvent.click(
     screen.getByRole("button", { name: "View Channels details" }),
   );
@@ -2916,9 +2912,9 @@ it("keeps related plugins out of the pane even when tags overlap", () => {
   };
 
   render(<Settings {...host} cards={cards} plugins={plugins} />);
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
-  const header = screen
-    .getByRole("heading", { name: "Manage plugins" })
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+  const header = within(screen.getByRole("region", { name: "Plugins" }))
+    .getByRole("heading", { name: "Plugins" })
     .closest("[data-buzz-ui]");
   expect(header).toContainElement(screen.getByRole("button", { name: "Add" }));
   fireEvent.click(
@@ -3038,7 +3034,7 @@ it("keeps navigation focus when returning to Plugins after viewing details", () 
     screen.getByRole("button", { name: "View Zebra external details" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Profile" }));
-  const plugins = screen.getByRole("button", { name: "Manage plugins" });
+  const plugins = screen.getByRole("button", { name: "Plugins" });
   plugins.focus();
   fireEvent.click(plugins);
   expect(
@@ -3091,7 +3087,7 @@ it("restores the Plugins region when the closed detail row was filtered out", ()
       key: "Escape",
     },
   );
-  expect(screen.getByRole("region", { name: "Manage plugins" })).toHaveFocus();
+  expect(screen.getByRole("region", { name: "Plugins" })).toHaveFocus();
 });
 
 it("announces a new action failure while inspecting another failed plugin", () => {
@@ -3717,9 +3713,9 @@ it("recommends managed plugins in Settings and points to them from navigation", 
     managed: managedPolicy("missing"),
   });
   act(fixture.publish);
-  expect(
-    screen.getByRole("button", { name: /Manage plugins/ }),
-  ).toHaveTextContent("1 recommended plugin");
+  expect(screen.getByRole("button", { name: /Plugins/ })).toHaveTextContent(
+    "1 recommended plugin",
+  );
   fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
   const group = screen.getByRole("region", {
     name: "Recommended by Example Org",
@@ -3747,9 +3743,9 @@ it("marks installed managed plugins and keeps the badge only for pending work", 
     managed: managedPolicy("current"),
   });
   act(fixture.publish);
-  expect(
-    screen.getByRole("button", { name: /Manage plugins/ }),
-  ).not.toHaveTextContent("recommended");
+  expect(screen.getByRole("button", { name: /Plugins/ })).not.toHaveTextContent(
+    "recommended",
+  );
   expect(screen.queryByRole("region", { name: /Recommended by/ })).toBeNull();
   const row = screen.getByRole("button", {
     name: "View Zebra external details",
@@ -3772,9 +3768,9 @@ it("offers Review update for a managed plugin whose pinned commit changed", () =
     managed: managedPolicy("outdated"),
   });
   act(fixture.publish);
-  expect(
-    screen.getByRole("button", { name: /Manage plugins/ }),
-  ).toHaveTextContent("1 recommended plugin");
+  expect(screen.getByRole("button", { name: /Plugins/ })).toHaveTextContent(
+    "1 recommended plugin",
+  );
   fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
   expect(
     screen.getByRole("button", { name: "Review update example.external" }),
@@ -3949,7 +3945,7 @@ it("opens a requested plugin source in Plugins and cancels it when Settings clos
       installRequests={requests}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   const outcome = requests.request(requestedSource, market);
   const dialog = await screen.findByRole("dialog", { name: "Add a plugin" });
   expect(within(dialog).getByLabelText("Git or GitHub repository")).toHaveValue(
@@ -3990,7 +3986,7 @@ it("refuses a plugin request while the add dialog is open", async () => {
       installRequests={requests}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   fireEvent.click(await screen.findByRole("button", { name: "Add" }));
   await screen.findByRole("dialog", { name: "Add a plugin" });
   await expect(requests.request(requestedSource, market)).resolves.toBe(
@@ -4296,7 +4292,7 @@ it("retains the serial background Git loop across Settings remounts", async () =
     await waitFor(() => expect(checkGit).toHaveBeenCalledOnce());
     fixture.showSettings(false);
     fixture.showSettings(true);
-    fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
     await act(async () => {});
     expect(checkGit).toHaveBeenCalledOnce();
   } finally {
@@ -4312,7 +4308,7 @@ it("retains the serial background Git loop across Settings remounts", async () =
   expect(checkGit).toHaveBeenCalledTimes(3);
 });
 
-it("reuses an in-flight source read after leaving and reopening Manage plugins", async () => {
+it("reuses an in-flight source read after leaving and reopening Plugins", async () => {
   const fixture = reviewPluginFixture();
   Object.assign(fixture.external, { updateSource: savedGitSource });
   let finish!: (result: ReturnType<typeof gitCheckResult>) => void;
@@ -4327,7 +4323,7 @@ it("reuses an in-flight source read after leaving and reopening Manage plugins",
   try {
     await waitFor(() => expect(checkGit).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: "Profile" }));
-    fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
     await act(async () => {});
     expect(checkGit).toHaveBeenCalledOnce();
   } finally {
@@ -4745,7 +4741,7 @@ it("keeps keyboard focus on the row action when discovery finds an update", asyn
   ).toHaveFocus();
 });
 
-it("does not reacquire on a new Manage plugins visit while the section stays mounted", async () => {
+it("does not reacquire on a new Plugins visit while the section stays mounted", async () => {
   const navigation = {
     entryId: "first",
     target: { version: 1, kind: "settings", section: "plugins" },
@@ -4769,7 +4765,7 @@ it("does not reacquire on a new Manage plugins visit while the section stays mou
   expect(checkGit).toHaveBeenCalledOnce();
 });
 
-it("shows a background check's update immediately on opening Manage plugins without another read", async () => {
+it("shows a background check's update immediately on opening Plugins without another read", async () => {
   const fixture = reviewPluginFixture();
   fireEvent.click(screen.getByRole("button", { name: "Profile" }));
   await act(async () => {});
@@ -4780,7 +4776,7 @@ it("shows a background check's update immediately on opening Manage plugins with
   // The background check has published its update before Settings opens.
   await screen.findByRole("button", { name: /^Update Zebra external\b/ });
   expect(checkGit).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   expect(
     screen.getByRole("button", { name: "Update Zebra external" }),
   ).toBeVisible();
@@ -4819,7 +4815,7 @@ it("reviews a requested plugin artifact in place of the add dialog and cancels i
       installRequests={requests}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   const outcome = requests.request(
     {
       id: "example.artifact",
@@ -4943,6 +4939,6 @@ it("retries an unavailable managed policy once on Settings open without visiting
     for (const listener of listeners) listener();
   });
   await waitFor(() => expect(refreshManaged).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole("button", { name: "Manage plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   expect(refreshManaged).toHaveBeenCalledTimes(1);
 });

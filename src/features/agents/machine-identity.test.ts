@@ -35,6 +35,7 @@ import {
   findDiscoveredMachineMatch,
   mergeAgentMachines,
   mergeDiscoveredMachine,
+  machineForAgent,
   possibleSameMachine,
   refreshAllRemoteMachines,
   refreshRemoteMachine,
@@ -43,6 +44,7 @@ import {
   remoteMachineStatusesSnapshot,
   removeRemoteMachine,
   resetRemoteMachinesCache,
+  setAgentMachine,
   updateRemoteMachine,
 } from "./remote-machines";
 
@@ -59,6 +61,8 @@ type Host = {
   refuses?: string[];
   /** Fails to check a token: with this error, or without any answer. */
   fails?: string;
+  /** Holds its answers back until this settles. */
+  slow?: Promise<unknown>;
 };
 
 const key = (digit: string) => digit.repeat(64);
@@ -107,7 +111,10 @@ class Socket {
       ? "Invalid or revoked access token"
       : at.fails;
     const answer = method === "auth" && error ? { id, error } : { id, result };
-    queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(answer) }));
+    const data = JSON.stringify(answer);
+    if (at.slow && method !== "auth")
+      void at.slow.then(() => this.onmessage?.({ data }));
+    else queueMicrotask(() => this.onmessage?.({ data }));
   }
   close() {
     this.onclose?.();
@@ -308,6 +315,26 @@ describe("this computer's owner token", () => {
     await refreshAllRemoteMachines();
     expect(other.tokens).toEqual([]);
   });
+
+  it.each(["found by itself", "not found yet"])(
+    "leaves another machine's card its name and address, this computer %s",
+    async (found) => {
+      // An older version could save this computer's token there.
+      const theirs = save(other, "Other", "bha_owner");
+      if (found === "found by itself")
+        status("here", here.hello.machinePubkey, [iroh(here.iroh)]);
+      const { machine } = await adopt();
+      expect(machine).toMatchObject({ url: LOOPBACK, token: "bha_owner" });
+      expect(remoteMachinesSnapshot()).toHaveLength(2);
+      expect(card(theirs)).toMatchObject({
+        name: "Other",
+        url: other.url,
+        token: "",
+      });
+      await refreshAllRemoteMachines();
+      expect(other.tokens).toEqual([]);
+    },
+  );
 });
 
 describe("a card's private link", () => {
@@ -357,6 +384,29 @@ describe("normal life", () => {
     await refreshRemoteMachine(id);
     expect(irohOf(id)).toEqual([key("4")]);
     expect(remoteMachinesSnapshot()).toHaveLength(1);
+  });
+
+  it("hears an agent it got while a check was under way", async () => {
+    const id = save(studio, "Studio", "bha_studio");
+    await refreshRemoteMachine(id);
+    let answer = () => {};
+    studio.slow = new Promise<void>((done) => {
+      answer = done;
+    });
+    const check = refreshRemoteMachine(id);
+    await vi.waitFor(() =>
+      expect(remoteMachineStatusesSnapshot()[id]?.state).toBe("checking"),
+    );
+    setAgentMachine(key("e"), id);
+    // The machine made its list before that.
+    answer();
+    await check;
+    expect(machineForAgent(key("e"))?.id).toBe(id);
+    expect(status("studio", key("e"), [iroh(studio.iroh)])?.id).toBe(id);
+    // One it stopped listing long ago signs for it no more.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600_000);
+    await refreshRemoteMachine(id);
+    expect(status("studio", key("e"), [iroh(studio.iroh)])).toBeUndefined();
   });
 
   it("learns a reinstalled machine's new key once it connects", async () => {
@@ -665,6 +715,66 @@ describe("a found card", () => {
     },
   );
 
+  describe("beside a card of another machine that reports its id and key", () => {
+    const added = key("f");
+    /** A status that agent signs, as the found machine's own would be. */
+    const speaks = () =>
+      status("studio", added, [wss(other.url)], [added])?.id ?? "";
+    const claims = async () => {
+      other.hello = { ...studio.hello, irohNodeId: other.iroh };
+      studio.refuses = ["bha_other"];
+      const theirs = add(other, "bha_other");
+      await check(theirs);
+      return theirs;
+    };
+    const place = (id: string) => {
+      setAgentMachine(added, id);
+      other.agents = [added];
+    };
+    const unchanged = (before: unknown) => {
+      expect(card("studio")).toEqual(before);
+      expect(holder()).toBe("studio");
+      // Its own next status still counts.
+      expect(find(studio)).toBe("studio");
+    };
+
+    it.each(["checked", "not checked yet", "removed again", "reopened"])(
+      "is only changed by its own agents, the other card %s",
+      async (then) => {
+        await check(find(studio));
+        const theirs = await claims();
+        if (then === "not checked yet")
+          updateRemoteMachine(theirs, { checkedId: undefined });
+        place(theirs);
+        expect(machineForAgent(added)?.id).toBe(theirs);
+        if (then === "removed again") removeRemoteMachine(theirs);
+        if (then === "reopened") resetRemoteMachinesCache();
+        const before = card("studio");
+        expect(speaks()).not.toBe("studio");
+        unchanged(before);
+        // The other card's agent stays where it is.
+        if (then !== "removed again")
+          expect(machineForAgent(added)?.id).toBe(theirs);
+      },
+    );
+
+    it.each(["kept", "removed"])(
+      "is only changed by its own agents when it is found later, the other card %s",
+      async (then) => {
+        const theirs = await claims();
+        place(theirs);
+        await check(theirs);
+        if (then === "removed") removeRemoteMachine(theirs);
+        find(studio);
+        await vi.waitFor(() => expect(card("studio")?.url).toBe(studio.url));
+        find(studio);
+        const before = card("studio");
+        expect(speaks()).not.toBe("studio");
+        unchanged(before);
+      },
+    );
+  });
+
   it("isn't changed by a status of a machine that turned out to be another", async () => {
     const theirs = add(other, "bha_other");
     const found = find(studio);
@@ -739,6 +849,57 @@ describe("a found card", () => {
     expect(remoteMachinesSnapshot()).toHaveLength(1);
     expect(holder()).toBe(machine?.id);
   });
+
+  it.each([LOOPBACK, "ws://127.0.0.1:9000"])(
+    "of this computer joins its card added by hand at %s once it is turned on",
+    async (url) => {
+      localStatus = { installKind: "portable", loopbackUrl: LOOPBACK };
+      here.agents = [agent];
+      hosts = [here, { ...here, url, iroh: "tunnel" }];
+      const say = () =>
+        status("here", here.hello.machinePubkey, [iroh(key("1"))], [agent]);
+      say();
+      // Its private link doesn't answer, so Buzz can't tell yet.
+      here.iroh = "unreachable";
+      const mine = add(here, "bha_owner", url);
+      await check(mine);
+      expect(remoteMachinesSnapshot()).toHaveLength(2);
+      for (let times = 0; times < 2; times++) {
+        const { machine } = await adopt({ pubkey: key("1") });
+        await check(machine?.id ?? "");
+        say();
+        expect(remoteMachinesSnapshot()).toMatchObject([
+          { id: mine, name: "By hand", url: LOOPBACK, token: "bha_owner" },
+        ]);
+        expect(holder()).toBe(mine);
+      }
+    },
+  );
+
+  it.each([undefined, "before"])(
+    "of this computer joins its card when Buzz reads the id %s here",
+    async (machineId) => {
+      here.agents = [agent];
+      const url = "ws://127.0.0.1:9000";
+      hosts = [here, { ...here, url, iroh: "tunnel" }];
+      here.iroh = "unreachable";
+      const say = () =>
+        status("here", here.hello.machinePubkey, [iroh(key("1"))], [agent]);
+      say();
+      const mine = add(here, "bha_owner", url);
+      await check(mine);
+      const { machine } = await adopt({
+        pubkey: key("1"),
+        machineId,
+      } as Partial<LocalHostUpResult>);
+      await check(machine?.id ?? "");
+      say();
+      expect(remoteMachinesSnapshot()).toMatchObject([
+        { id: mine, name: "By hand", url: LOOPBACK, token: "bha_owner" },
+      ]);
+      expect(holder()).toBe(mine);
+    },
+  );
 
   it("joins a shared machine's card at the address it was shared with", async () => {
     find(studio);

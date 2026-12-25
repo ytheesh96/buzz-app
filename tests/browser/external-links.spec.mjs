@@ -96,7 +96,7 @@ test("unhandled links open externally and disabling GitHub restores the fallback
   await expect(panel).toBeVisible();
 
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "GitHub", false);
   await closeSettings(page);
   await openMessages(page);
@@ -107,7 +107,7 @@ test("unhandled links open externally and disabling GitHub restores the fallback
   ).toBeVisible();
 
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "GitHub", true);
   await closeSettings(page);
   await openMessages(page);
@@ -419,7 +419,7 @@ test("composer link menu opens the GitHub pane, copies the URL and opens ordinar
   expect(context.pages()).toHaveLength(1);
 
   await openSettings(page);
-  await selectSettingsSection(page, "Manage plugins");
+  await selectSettingsSection(page, "Plugins");
   await setPluginEnabled(page, "GitHub", false);
   await closeSettings(page);
   await openMessages(page);

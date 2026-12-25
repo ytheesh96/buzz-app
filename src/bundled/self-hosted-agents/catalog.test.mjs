@@ -260,6 +260,8 @@ test("hostedModels caches per conversation and invalidates when session.state re
               ? { ...threadAChat }
               : { runtime: "claude", model: "", effort: "" },
         };
+      } else if (msg.method === "list") {
+        result = { agents: [{ pubkey }] };
       } else {
         result = {};
       }

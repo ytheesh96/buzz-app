@@ -17,7 +17,7 @@ import {
   resolvePluginPins,
 } from "./presentation";
 
-/** The Plugins card's pins and its All plugins row, which lists every plugin
+/** The Plugins card's pins and its Plugins row, which lists every plugin
  * that is on and has a page. */
 export function usePluginNavigation({
   plugins,
