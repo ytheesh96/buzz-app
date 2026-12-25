@@ -612,7 +612,9 @@ if that desktop app is up and running.
   gets everything Claude needs here: what keeps agents answering (about 65 MB),
   Claude itself (about 330 MB) and a sign-in; what is there already is skipped.
   Agents then answer even when Buzz is closed, as long as the computer
-  is on. Sign in with a Claude subscription, which opens Claude's page in your
+  is on. For that, Buzz installs a small background program, one for all agents:
+  it starts by itself when you log in, and other computers can use it only with
+  a secret token. Sign in with a Claude subscription, which opens Claude's page in your
   browser, or an API key; the key wins while it is saved. **Turn off** names the
   agents that stop; their chats, memory and settings stay. If the page says
   **Answers only while Buzz is open**, choose **Turn on** there.
