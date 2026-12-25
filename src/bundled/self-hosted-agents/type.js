@@ -702,6 +702,8 @@ export function createType({
       const next = { ...loaded, ...patch, status };
       setDraft(next);
       setLoaded(next);
+      // What was read while this was being saved, or changed elsewhere before.
+      retry();
       recovery.refresh();
       setNotice(
         restart === "when-idle"
