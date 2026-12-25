@@ -126,8 +126,9 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
 
     /**
      * Invite a Buzz member: a guest token bound to their pubkey, sent to them
-     * as a DM. A failed DM keeps the invite and returns `dmError` with the
-     * link to copy instead (the secret is shown only this once).
+     * as a DM. A failed DM keeps the invite and returns `dmError`, the link to
+     * copy instead (the secret is shown only this once) and `sendAgain()`,
+     * which sends the same invite once more.
      */
     async invite(machine, { pubkey, name, limits, invitedBy }, signal) {
       const recipient = cleanKey(pubkey);
@@ -148,21 +149,28 @@ export function createMachineSharing({ client, relay, timeoutMs = 20000 }) {
         },
         on(machine, signal),
       );
+      const send = async (sending) =>
+        sendInviteDm(
+          session(),
+          recipient,
+          formatInviteMessage({
+            url: info.publicGuestUrl,
+            token: created.token,
+            label: created.record?.label,
+            ownerPubkey: recipient,
+            routes: created.routes,
+          }),
+          sending,
+        );
       try {
-        const message = formatInviteMessage({
-          url: info.publicGuestUrl,
-          token: created.token,
-          label: created.record?.label,
-          ownerPubkey: recipient,
-          routes: created.routes,
-        });
-        await sendInviteDm(session(), recipient, message, signal);
+        await send(signal);
         return { id: created.record?.id, sent: true };
       } catch (error) {
         return {
           id: created.record?.id,
           sent: false,
           inviteUrl: created.inviteUrl || "",
+          sendAgain: () => send(),
           dmError: `The invite was created, but sending it failed (${String(error?.message ?? error)}). Copy the link to send it yourself.`,
         };
       }

@@ -27,6 +27,9 @@ import {
   subscribeRemoteMachines,
 } from "../../features/agents/remote-machines";
 
+/** How long a list waits for a machine whose last list failed. */
+const FAILED_WAIT_MS = 2000;
+
 /** The saved machine with this id. */
 export const machineById = (id) =>
   remoteMachinesSnapshot().find((machine) => machine.id === id);
@@ -101,37 +104,89 @@ export function createClient() {
       agents.map((a) => a.pubkey).filter((p) => typeof p === "string" && p),
     );
 
-  async function callAllList(params, options) {
+  // Machines whose last list failed: id -> why.
+  const failedLists = new Map();
+
+  async function callAllList(params, { onPart, onLate, ...options }) {
     const machines = remoteMachinesSnapshot();
     if (!machines.length) return { agents: [], errors: [] };
-    const settled = await Promise.allSettled(
-      machines.map(async (machine) => {
-        const hasIroh =
-          machine.token &&
-          machine.routes.some((r) => r.type === "iroh" && r.endpointAddr);
-        if (!primaryWssUrl(machine) && !hasIroh) return [];
-        const res = await machineConnection(machine).call(
-          "list",
-          params,
-          options,
-        );
-        const agents = Array.isArray(res?.agents) ? res.agents : [];
-        recordAgents(machine, agents);
-        const session = sessionOf(machine);
-        const platform = machine.platform ?? session?.platform ?? undefined;
-        const desktop =
-          machine.capabilities?.desktop ?? session?.capabilities?.desktop;
-        const desktopSupported =
-          desktop !== undefined ? desktop !== false : platform !== "darwin";
-        return agents.map((a) => ({
-          ...a,
-          machineId: machine.id,
-          machineName: machine.name,
-          machinePlatform: platform,
-          desktopSupported,
-        }));
+    const settled = new Array(machines.length);
+    const readings = machines.map(async (machine) => {
+      const hasIroh =
+        machine.token &&
+        machine.routes.some((r) => r.type === "iroh" && r.endpointAddr);
+      if (!primaryWssUrl(machine) && !hasIroh) return [];
+      const res = await machineConnection(machine).call(
+        "list",
+        params,
+        options,
+      );
+      const agents = Array.isArray(res?.agents) ? res.agents : [];
+      recordAgents(machine, agents);
+      const session = sessionOf(machine);
+      const platform = machine.platform ?? session?.platform ?? undefined;
+      const desktop =
+        machine.capabilities?.desktop ?? session?.capabilities?.desktop;
+      const desktopSupported =
+        desktop !== undefined ? desktop !== false : platform !== "darwin";
+      return agents.map((a) => ({
+        ...a,
+        machineId: machine.id,
+        machineName: machine.name,
+        machinePlatform: platform,
+        desktopSupported,
+      }));
+    });
+    const wait = async (machine, reading) => {
+      const known = failedLists.get(machine.id);
+      reading.then(
+        () => failedLists.delete(machine.id),
+        (reason) => failedLists.set(machine.id, reason),
+      );
+      if (known === undefined) return reading;
+      // It failed last time: the others wait only briefly for this one, and
+      // its agents are read again when it answers after all.
+      let timer;
+      const late = Symbol("late");
+      const first = await Promise.race([
+        reading,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, FAILED_WAIT_MS, late);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (first !== late) return first;
+      reading.then(
+        () => onLate?.(),
+        () => {},
+      );
+      throw known;
+    };
+    await Promise.all(
+      readings.map(async (reading, i) => {
+        try {
+          const value = await wait(machines[i], reading);
+          settled[i] = { status: "fulfilled", value };
+        } catch (reason) {
+          settled[i] = { status: "rejected", reason };
+          return;
+        }
+        const pending = machines.filter((_, at) => !settled[at]);
+        if (pending.length)
+          onPart?.({
+            ...mergeLists(machines, settled),
+            pending: pending.map((machine) => machine.id),
+          });
       }),
     );
+    const { agents, errors } = mergeLists(machines, settled);
+    if (!agents.length && errors.length === machines.length) {
+      throw new Error(errors[0].error);
+    }
+    return { agents, errors };
+  }
+
+  /** One list from the machines that answered so far, and why others failed. */
+  function mergeLists(machines, settled) {
     const agents = [];
     const seen = new Set();
     const errors = [];
@@ -154,9 +209,6 @@ export function createClient() {
         agents.push(agent);
       }
     });
-    if (!agents.length && errors.length === machines.length) {
-      throw new Error(errors[0].error);
-    }
     return { agents, errors };
   }
 

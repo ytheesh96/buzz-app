@@ -768,3 +768,100 @@ test("source: with server push, a chat on screen reads on each pushed task chang
     "the watch ends with the chat",
   );
 });
+
+test("source: lines stay while their machine doesn't answer, and after handing out tasks is turned off", async () => {
+  const base = stubClient({ tasks: [task()] });
+  const on = {
+    pubkey: GIRAFFE.pubkey,
+    name: "Giraffe",
+    orchestrate: true,
+    machineId: "m1",
+  };
+  let hear;
+  const client = {
+    ...base,
+    agents: {
+      subscribe(listener) {
+        hear = listener;
+        listener({ agents: [on], errors: [] });
+        return () => {};
+      },
+    },
+  };
+  const lines = createDelegationLines({
+    React: { createElement: () => null },
+    client,
+    openChat: () => false,
+    canOpenChat: () => false,
+    notice: () => null,
+    timers: fakeTimers(),
+  });
+  const scope = {
+    session: sessionWith([{ id: "dm", members: [GIRAFFE.pubkey] }]),
+    channelId: "dm",
+  };
+  const off = lines.source.subscribe(scope, () => {});
+  await settle();
+  const shown = () => lines.source.items(scope).map((i) => i.id);
+  assert.deepEqual(shown(), ["t1:start"]);
+  hear({ agents: [], errors: [{ machineId: "m1", error: "asleep" }] });
+  await settle();
+  assert.deepEqual(shown(), ["t1:start"]);
+  hear({ agents: [{ ...on, orchestrate: false }], errors: [] });
+  await settle();
+  assert.deepEqual(shown(), ["t1:start"]);
+  hear({ agents: [], errors: [] });
+  await settle();
+  assert.deepEqual(shown(), [], "a removed agent's lines go");
+  off();
+});
+
+test("a failed task's line says why, and its hover text all of it", async () => {
+  const failed = task({
+    status: "failed",
+    endedAt: NOW,
+    error: "Claude isn't signed in on this machine. Sign in, then try again.",
+  });
+  const words = (over) =>
+    text(
+      lineParts(
+        { line: "end", task: { ...failed, ...over }, agent: GIRAFFE },
+        NOW,
+      ),
+    );
+  assert.equal(
+    words(),
+    "Po failed on “Fix flaky tests” · 4m 00s · Claude isn't signed in on this machine",
+  );
+  assert.equal(
+    words({ error: "spawn /home/alex/.local/bin/claude ENOENT" }),
+    "Po failed on “Fix flaky tests” · 4m 00s",
+    "a path stays out",
+  );
+
+  const r = await renderer();
+  let title = "";
+  const lines = createDelegationLines({
+    React: r.React,
+    client: stubClient({ tasks: [] }),
+    openChat: () => false,
+    canOpenChat: () => false,
+    notice: () => (props) => {
+      title = props.title;
+      return null;
+    },
+  });
+  const [, end] = delegationItems([{ task: failed, agent: GIRAFFE }]).get(
+    "t1",
+  ).items;
+  await r.render(
+    r.React.createElement(lines.source.component, {
+      item: end,
+      session: {},
+      channelId: "dm",
+      canOpen: () => false,
+      open: () => false,
+    }),
+  );
+  assert.match(title, / · failed · Claude isn't signed in .*then try again\.$/);
+});

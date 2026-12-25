@@ -338,3 +338,46 @@ it("offers the page's Update button only when two or more machines need it", asy
   expect(starts(first.call)).toBe(1);
   expect(starts(second.call)).toBe(1);
 });
+
+it("drops an update's outcome once there is a newer version or a later result", async () => {
+  const done = {
+    ...available,
+    installed: "0.2.0",
+    available: false,
+    state: "done",
+    lastFinishedAt: "2026-12-06T05:00:00.000Z",
+  };
+  const { client } = fakeClient([
+    available,
+    done,
+    done,
+    { ...done, latest: "0.3.0", available: true },
+  ]);
+  await loadMachineUpdate(client, "m1");
+  await startMachineUpdate(client, "m1", instant);
+  await loadMachineUpdate(client, "m1");
+  expect(updateLine(machineUpdateSnapshot("m1"))).toBe("Updated to v0.2.0.");
+  await loadMachineUpdate(client, "m1");
+  expect(updateLine(machineUpdateSnapshot("m1"))).toBe("Update ready: v0.3.0");
+
+  const failed = {
+    ...available,
+    state: "failed",
+    lastError: "no space left",
+    lastFinishedAt: "2026-12-06T05:00:00.000Z",
+  };
+  const repaired = fakeClient([
+    available,
+    failed,
+    failed,
+    { ...done, lastFinishedAt: "2026-12-07T04:00:00.000Z" },
+  ]).client;
+  await loadMachineUpdate(repaired, "m2");
+  await startMachineUpdate(repaired, "m2", instant);
+  await loadMachineUpdate(repaired, "m2");
+  expect(updateLine(machineUpdateSnapshot("m2"))).toBe(
+    "Update failed: no space left",
+  );
+  await loadMachineUpdate(repaired, "m2");
+  expect(updateLine(machineUpdateSnapshot("m2"))).toBe("");
+});
