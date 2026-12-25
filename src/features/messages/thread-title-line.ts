@@ -59,6 +59,13 @@ export function isThreadTitleLine(
     !!threadTitleText(row.content, row.attachments) &&
     !row.threadRootId &&
     (startsThreads || row.replyCount > 0) &&
+    canMinimizeMessage(row)
+  );
+}
+
+/** Rows that must keep host controls, notices or their own presentation. */
+export function canMinimizeMessage(row: ChannelMessage) {
+  return (
     row.delivery !== "failed" &&
     row.delivery !== "unknown" &&
     !row.forward &&
@@ -67,6 +74,8 @@ export function isThreadTitleLine(
     !row.diff &&
     !row.agentEnvelope &&
     !row.pluginRequest &&
+    // Local patch: folding would hide the tap-to-choose options.
+    !row.options &&
     // An agents-only title stays quiet; a details post keeps its brief.
     row.audience !== "details" &&
     !row.workflowOwnerId &&
