@@ -329,10 +329,9 @@ it("distinguishes a disabled installation from a confirmed uninstall", async () 
 });
 
 it("tells the machines' reporter which switches are on, once known", async () => {
-  const enabled = { ...ready(true, true), externalPluginsPaused: false };
   const { plugins, root } = harness({
-    getCatalog: vi.fn(async () => enabled),
-    changePlugin: vi.fn(async () => ready(false, true)),
+    getCatalog: vi.fn(async () => ready()),
+    changePlugin: vi.fn(async () => ready(false)),
   });
   const seen: (boolean | undefined)[] = [];
   const stop = subscribePluginSwitches(root, () =>
@@ -345,6 +344,20 @@ it("tells the machines' reporter which switches are on, once known", async () =>
   expect(seen.at(-1)).toBe(false);
   expect(seen).toContain(undefined); // not during the change
   stop();
+});
+
+it("keeps plugins that don't come with Buzz out of what machines are told", async () => {
+  const both = { ...ready(true, true), externalPluginsPaused: false };
+  const [other] = both.catalog.plugins;
+  if (!other) throw new Error("no plugin");
+  both.catalog.plugins.push({
+    ...other,
+    manifest: { ...other.manifest, id: "bundled" },
+    source: "bundled",
+  });
+  const { root } = harness({ getCatalog: vi.fn(async () => both) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect([...(pluginSwitches(root) ?? [])]).toEqual([["bundled", true]]);
 });
 
 it("holds other plugin edits until a delete's release and delete finish", async () => {

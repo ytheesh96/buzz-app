@@ -25,18 +25,19 @@ export function pluginInstalled(ctx: Context, id: string) {
     );
 }
 
-/** Host-only: each plugin's switch on the Plugins page. Undefined while that
- * isn't known: at startup, during a change, or after a failed read. */
+/** Host-only: the switch of each plugin that comes with Buzz, as the Plugins
+ * page shows it. Others aren't in it, because machines are told these, also one
+ * that is shared with the user. Undefined while they aren't known: at startup,
+ * during a change, or after a failed read. */
 export function pluginSwitches(ctx: Context) {
   const snapshot = installations.get(ctx.root)?.();
   if (!snapshot || snapshot.busy || snapshot.refreshError) return;
   const { configuration } = snapshot;
   if (configuration.status !== "ready") return;
   return new Map(
-    configuration.catalog.plugins.map(({ manifest, enabled }) => [
-      manifest.id,
-      enabled,
-    ]),
+    configuration.catalog.plugins
+      .filter(({ source }) => source === "bundled")
+      .map(({ manifest, enabled }) => [manifest.id, enabled]),
   );
 }
 
