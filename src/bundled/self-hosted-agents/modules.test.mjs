@@ -1,5 +1,5 @@
 // Unit tests for the plugins' modules.
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -1482,6 +1482,100 @@ test("multi-machine client routes RPCs by machineId and agent pubkey, and fans o
     globalThis.localStorage = prevStorage;
     globalThis.WebSocket = prevWs;
   }
+});
+
+test("a machine that doesn't answer holds back neither the others' agents nor the next list", async (t) => {
+  const { createClient } = await import("./client.js");
+  const mem = new Map();
+  const previous = [globalThis.localStorage, globalThis.WebSocket];
+  globalThis.localStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+  let asleep = true;
+  const opening = [];
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor(url) {
+      this.url = url;
+      const open = () => this.onopen?.();
+      if (asleep && url.includes("asleep")) opening.push(open);
+      else queueMicrotask(open);
+    }
+    send(raw) {
+      const { id, method } = JSON.parse(raw);
+      const name = this.url.includes("asleep") ? "22" : "11";
+      const result =
+        method === "list"
+          ? { agents: [{ pubkey: name.repeat(32), name }] }
+          : { role: "admin" };
+      this.onmessage?.({ data: JSON.stringify({ id, result }) });
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  };
+  vi.useFakeTimers();
+  t.onTestFinished(() => {
+    vi.useRealTimers();
+    [globalThis.localStorage, globalThis.WebSocket] = previous;
+  });
+  const machine = (id) => ({
+    id,
+    name: id,
+    url: `wss://${id}.example.org`,
+    token: `bha_${id}`,
+    platform: "linux",
+    routes: [{ type: "wss", url: `wss://${id}.example.org` }],
+  });
+  localStorage.setItem(
+    MACHINES_KEY,
+    JSON.stringify([machine("awake"), machine("asleep")]),
+  );
+  const client = createClient();
+  t.onTestFinished(() => client.close());
+  const names = (list) => list.agents.map((a) => a.name);
+  const parts = [];
+  let late = 0;
+  let took = 0;
+  const list = async () => {
+    const started = Date.now();
+    const result = await client.call(
+      "list",
+      {},
+      {
+        allMachines: true,
+        onPart: (part) => parts.push([names(part), part.pending]),
+        onLate: () => late++,
+      },
+    );
+    took = Date.now() - started;
+    return result;
+  };
+  const first = list();
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(parts, [[["11"], ["asleep"]]]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  assert.deepEqual(names(await first), ["11"]);
+
+  const second = list();
+  await vi.advanceTimersByTimeAsync(3000);
+  const result = await second;
+  assert.deepEqual(names(result), ["11"]);
+  assert.equal(result.errors[0].machineId, "asleep");
+  assert.ok(took <= 2000, `took ${took} ms`);
+
+  // It wakes up: whoever reads is told, and the next list has its agents.
+  asleep = false;
+  for (const open of opening) open();
+  await vi.advanceTimersByTimeAsync(100);
+  assert.equal(late, 1);
+  const third = list();
+  await vi.advanceTimersByTimeAsync(100);
+  assert.deepEqual(names(await third), ["11", "22"]);
 });
 
 test("Iroh -> WSS multi-route resolution and fallback for RPC and Viewport VNC", async () => {

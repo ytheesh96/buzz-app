@@ -116,3 +116,18 @@ test("a guest reads only who shared the machine", async () => {
   );
   assert.ok(!client.calls.some((c) => c.method === "tokens.list"));
 });
+
+test("an invite that failed to send can be sent again without making another", async () => {
+  const client = stubClient();
+  const result = await createMachineSharing({ client }).invite(MACHINE, {
+    pubkey: ROBIN,
+    name: "Robin",
+    invitedBy: OWNER,
+  });
+  assert.equal(result.sent, false);
+  await assert.rejects(result.sendAgain());
+  assert.equal(
+    client.calls.filter((c) => c.method === "tokens.create").length,
+    1,
+  );
+});

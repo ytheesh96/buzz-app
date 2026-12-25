@@ -1,5 +1,6 @@
 import type { PluginModule } from "../plugins/api";
 import { hostOnlyComponent } from "../plugins/provenance";
+import { MiniAppsOffer, offersMiniApps } from "./MiniAppsOffer";
 import { PluginRequestCard } from "./PluginRequestCard";
 
 export const inject = [
@@ -16,6 +17,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
       : null;
   };
   const plugins = ctx.pluginManagement.manager();
+  // Mini apps is off until someone turns it on; until then its blocks say so.
+  ctx.conversation.registerCodeBlock({
+    id: "mini-apps-offer",
+    title: "Mini apps are off",
+    matches: (language) => offersMiniApps(plugins, language),
+    component: () => <MiniAppsOffer plugins={plugins} />,
+  });
   const holdReview = () => ctx.pluginReviewHold.hold();
   ctx.conversation.registerMessage({
     id: "plugin-request",

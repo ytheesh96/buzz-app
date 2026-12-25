@@ -747,7 +747,7 @@ const ONLY_CODE =
  * `short` is its first clause that says something, `full` all of it. Keys are
  * cut out. Each is empty when it would show a path, an address or data, or
  * only repeat that it couldn't finish. */
-function failureReason(reason: string | undefined) {
+export function failureReason(reason: string | undefined) {
   const plain = (text: string) =>
     /^\s*[{[<]/.test(text) ||
     PRIVATE_DETAIL.test(text.replace(COMMAND, " ").replace(MCP_SERVER, "MCP"))
