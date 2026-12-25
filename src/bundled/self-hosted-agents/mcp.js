@@ -31,6 +31,14 @@ export function hostedMcpBackend({ view, pubkey, call, where, onView }) {
     // says it can.
     carriesValues: view.carriesValues === true,
     save: async (list, values, carry = []) => {
+      // A save writes the whole list, so it goes out only over the one shown.
+      const now = await call("mcp.get", { pubkey });
+      if (JSON.stringify(now.list) !== JSON.stringify(view.list)) {
+        onView(now);
+        throw new Error(
+          "Its MCP servers were changed somewhere else. The list now shows them; make your change again.",
+        );
+      }
       // One transaction on the host: stage values and carried ones, write the
       // list, then drop values no server in it uses (the old slots').
       onView(

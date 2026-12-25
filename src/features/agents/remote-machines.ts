@@ -117,6 +117,8 @@ export type RemoteMachineProbeResult = Readonly<{
   machinePubkey?: string;
   /** The Iroh key it says it answers at (newer buzz-host). */
   irohNodeId?: string;
+  /** It let this token in, not only the person's tailnet login. */
+  tokenId?: string;
   platform?: string;
   host?: string;
   role?: "admin" | "guest";
@@ -736,6 +738,15 @@ function writeMachineSigners(machineId: string, entry: MachineSigners): void {
     );
   } catch {
     // Without storage the binding lasts only as long as this check.
+  }
+}
+
+function forgetMachineSigners(machineId: string): void {
+  const { [machineId]: _gone, ...rest } = readMachineSigners();
+  try {
+    storage()?.setItem(MACHINE_SIGNERS_KEY, JSON.stringify(rest));
+  } catch {
+    // As when writing them.
   }
 }
 
@@ -1687,6 +1698,11 @@ export function removeRemoteMachine(id: string): void {
     }
   }
   writeMachinesToStorage(next);
+  // Its id is open again: what this card said about it goes with it.
+  const removed = existing.find((m) => m.id === id);
+  const machineId = removed && knownMachineId(removed);
+  if (machineId && !next.some((m) => knownMachineId(m) === machineId))
+    forgetMachineSigners(machineId);
   const hosts = readAgentHostsFromStorage();
   const filtered: Record<string, string> = {};
   let changed = false;
@@ -2110,6 +2126,9 @@ async function checkMachine(
   const role =
     hello.role === "admin" || hello.role === "guest" ? hello.role : undefined;
   return Object.freeze({
+    ...(typeof hello.tokenId === "string" && hello.tokenId
+      ? { tokenId: hello.tokenId }
+      : {}),
     ...(machineId ? { machineId } : {}),
     ...(machinePubkey ? { machinePubkey } : {}),
     ...(irohNodeId ? { irohNodeId } : {}),
@@ -2408,6 +2427,9 @@ async function answersAtSigned(
         allowLoopbackTunnel: typeof target !== "string",
       });
       if (there.machineId !== probe.machineId) return false;
+      // buzz-host's tailnet address lets its owner in whatever the token is.
+      if (typeof target === "string" && isTailnetUrl(target) && !there.tokenId)
+        return undefined;
       return there.role === "admin" || notItsToken;
     } catch (error) {
       // Only a refused token is an answer.

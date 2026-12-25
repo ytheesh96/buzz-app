@@ -1,5 +1,6 @@
 // The plugin's calls to the machines saved in Buzz. Each goes to one machine:
-// `options.machineId`'s, the one that runs `params.pubkey`, or the one in use.
+// `options.machineId`'s, the one that runs `params.pubkey`, or, for a call
+// about no agent, the one in use.
 // The machines and their connections are Buzz's own, shared with the rest of
 // the app.
 import { resolveMachineWebSocketCandidates } from "../../features/agents/iroh-tunnel";
@@ -40,8 +41,7 @@ function machinesFor(pubkey, machineId) {
   if (!pubkey && !machineId) return reachableMachines();
   const machine =
     machineById(machineId) ??
-    (pubkey ? machineForAgent(pubkey) : undefined) ??
-    activeMachine();
+    (pubkey ? machineForAgent(pubkey) : activeMachine());
   return machine ? [machine] : [];
 }
 
@@ -70,13 +70,16 @@ export function createClient() {
     for (const listener of [...listeners]) listener();
   };
 
-  function resolveTarget(params, options) {
-    const target =
+  function resolveTarget(params, options, method) {
+    const known =
       machineById(options?.machineId) ??
       (typeof params?.pubkey === "string"
         ? machineForAgent(params.pubkey)
-        : undefined) ??
-      activeMachine();
+        : undefined);
+    // Another machine doesn't have the agent, so its answer would mean nothing.
+    if (!known && params?.pubkey && method !== "provision")
+      throw new Error("The computer it runs on isn’t connected here");
+    const target = known ?? activeMachine();
     if (!target)
       throw new Error(
         "No machine added yet. Open Machines → Add machine and paste the machine's pairing link or address.",
@@ -163,7 +166,7 @@ export function createClient() {
     if (method === "list" && options.allMachines) {
       return callAllList(params, options);
     }
-    const target = resolveTarget(params, options);
+    const target = resolveTarget(params, options, method);
     const result = await machineConnection(target).call(
       method,
       params,
@@ -184,13 +187,15 @@ export function createClient() {
     sessionFor: (machineId) =>
       sessionOf(machineId ? machineById(machineId) : activeMachine()),
     machineFor: (pubkeyOrId) =>
-      machineForAgent(pubkeyOrId) ?? machineById(pubkeyOrId) ?? activeMachine(),
+      pubkeyOrId
+        ? (machineForAgent(pubkeyOrId) ?? machineById(pubkeyOrId))
+        : activeMachine(),
     urlForAgent(pubkey) {
-      const machine = machineForAgent(pubkey) ?? activeMachine();
+      const machine = pubkey ? machineForAgent(pubkey) : activeMachine();
       return machine ? primaryWssUrl(machine) : "";
     },
     async resolveUrlsForAgent(pubkey, wsPath) {
-      const machine = machineForAgent(pubkey) ?? activeMachine();
+      const machine = pubkey ? machineForAgent(pubkey) : activeMachine();
       return machine
         ? resolveMachineWebSocketCandidates(machine, { path: wsPath })
         : [];

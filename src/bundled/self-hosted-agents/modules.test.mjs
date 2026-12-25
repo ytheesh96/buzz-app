@@ -1475,6 +1475,16 @@ test("multi-machine client routes RPCs by machineId and agent pubkey, and fans o
       assert.equal(provisioned.pubkey, "33".repeat(32));
       const hostMap = JSON.parse(localStorage.getItem(AGENT_HOSTS_KEY));
       assert.equal(hostMap["33".repeat(32)], "mac-1");
+
+      // An agent whose machine isn't known is never looked for on another one.
+      const count = () => [...callsByUrl.values()].flat().length;
+      const before = count();
+      await assert.rejects(
+        client.call("remove", { pubkey: "44".repeat(32) }),
+        /isn’t connected here/,
+      );
+      assert.equal(count(), before);
+      assert.equal(client.machineFor("44".repeat(32)), undefined);
     } finally {
       client.close();
     }
