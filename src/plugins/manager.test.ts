@@ -13,7 +13,11 @@ import { PagesService } from "../features/pages/service";
 import { SettingsCardsService } from "../features/settings/service";
 import type { PluginStorage } from "./storage";
 import type { StorageResult } from "./types";
-import { pluginInstalled } from "./installation-status";
+import {
+  pluginInstalled,
+  pluginSwitches,
+  subscribePluginSwitches,
+} from "./installation-status";
 
 const ready = (
   enabled = true,
@@ -322,6 +326,38 @@ it("distinguishes a disabled installation from a confirmed uninstall", async () 
   });
   expect(await plugins.change("remove", "example")).toBe(true);
   expect(pluginInstalled(root, "example")).toBe(false);
+});
+
+it("tells the machines' reporter which switches are on, once known", async () => {
+  const { plugins, root } = harness({
+    getCatalog: vi.fn(async () => ready()),
+    changePlugin: vi.fn(async () => ready(false)),
+  });
+  const seen: (boolean | undefined)[] = [];
+  const stop = subscribePluginSwitches(root, () =>
+    seen.push(pluginSwitches(root)?.get("example")),
+  );
+  expect(pluginSwitches(root)).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seen.at(-1)).toBe(true);
+  await plugins.change("disable", "example");
+  expect(seen.at(-1)).toBe(false);
+  expect(seen).toContain(undefined); // not during the change
+  stop();
+});
+
+it("keeps plugins that don't come with Buzz out of what machines are told", async () => {
+  const both = { ...ready(true, true), externalPluginsPaused: false };
+  const [other] = both.catalog.plugins;
+  if (!other) throw new Error("no plugin");
+  both.catalog.plugins.push({
+    ...other,
+    manifest: { ...other.manifest, id: "bundled" },
+    source: "bundled",
+  });
+  const { root } = harness({ getCatalog: vi.fn(async () => both) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect([...(pluginSwitches(root) ?? [])]).toEqual([["bundled", true]]);
 });
 
 it("holds other plugin edits until a delete's release and delete finish", async () => {

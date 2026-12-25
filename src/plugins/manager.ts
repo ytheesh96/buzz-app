@@ -142,7 +142,14 @@ export function createPluginManager(
     refreshError,
   });
   let snapshot = read();
-  const unbindInstallation = bindPluginInstallation(ctx, () => snapshot);
+  const unbindInstallation = bindPluginInstallation(
+    ctx,
+    () => snapshot,
+    (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  );
   const publish = () => {
     if (closed) return;
     snapshot = read();

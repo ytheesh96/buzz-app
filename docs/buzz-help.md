@@ -1113,7 +1113,10 @@ images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution
-host must have Docs enabled. Saving requires relay support for NIP-AR doc
+host must have Docs enabled. Agents on machines running buzz-host follow the
+switches on your Plugins page, for **Docs** and the other plugins that come with
+Buzz and give agents tools. If you use Buzz on several computers, the
+switch you flipped last counts. Saving requires relay support for NIP-AR doc
 records. Docs does not migrate Canvas or the separate Shared notes format.
 
 ## Attention
