@@ -186,6 +186,41 @@ done
 if [[ -z "${WEBKIT_A11Y_BUS_ADDRESS+x}" ]]; then
   export WEBKIT_A11Y_BUS_ADDRESS=unix:path=/nonexistent
 fi
+# Two workarounds for Apple's graphics chips; neither replaces what the caller set.
+# The chip's name in the device tree says it: the kernel driver's name isn't the
+# same everywhere.
+_buzz_apple_gpu=
+for _buzz_uevent in /sys/class/drm/*/device/uevent; do
+  if [[ -r "$_buzz_uevent" && "$(<"$_buzz_uevent")" == *=apple,agx-* ]]; then
+    _buzz_apple_gpu=1
+    break
+  fi
+done 2>/dev/null
+if [[ -n "$_buzz_apple_gpu" ]]; then
+  # Mesa's own threading makes WebKit's graphics memory grow without end. Remove
+  # once Mesa fixes the growth.
+  if [[ -z "${GALLIUM_THREAD+x}" ]]; then
+    export GALLIUM_THREAD=0
+  fi
+  # The hardware video decoder pads the picture's height (1080 to 1088), and
+  # GStreamer and WebKit then look for the colours in the wrong place: green video,
+  # or a crash. Decode in software if GStreamer's libav plugin is there; if not,
+  # keep video off WebKit's GL path, which is slower. A caller who ranks decoders
+  # has chosen how video plays, so leave it all alone then. Remove once 1080p
+  # H.264, HEVC and VP9 play right without this.
+  if [[ -z "${GST_PLUGIN_FEATURE_RANK+x}" ]]; then
+    if [[ -r /usr/lib/gstreamer-1.0/libgstlibav.so ||
+          -r /usr/lib64/gstreamer-1.0/libgstlibav.so ||
+          -r /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibav.so ]]; then
+      export GST_PLUGIN_FEATURE_RANK=v4l2slh264dec:NONE,v4l2slh265dec:NONE,v4l2slvp9dec:NONE
+    else
+      export GST_PLUGIN_FEATURE_RANK=v4l2slvp9dec:NONE
+      if [[ -z "${WEBKIT_GST_DISABLE_GL_SINK+x}" ]]; then
+        export WEBKIT_GST_DISABLE_GL_SINK=1
+      fi
+    fi
+  fi
+fi
 exec -a "Buzz" "$here/Buzz.bin" "$@"
 SHIM
 chmod +x "$APP_BIN"
