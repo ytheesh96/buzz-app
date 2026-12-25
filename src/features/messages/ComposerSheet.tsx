@@ -1,4 +1,5 @@
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   type CSSProperties,
   type ReactNode,
@@ -303,13 +304,20 @@ function useGrowth(mounted: boolean) {
       const reversing = clipPath !== "none";
       // Give tall sheets the same short travel without over-shrinking small ones.
       const scale = Math.max(0.95, 1 - 32 / (element.offsetHeight || 1));
+      // WebKitGTK draws the sheet into window-sized textures and, for seconds,
+      // keeps a set for every size it had: growing holds hundreds of MB. There
+      // it fades in at its full size.
+      const from =
+        isTauri() && navigator.platform.startsWith("Linux")
+          ? sheetRest.transform
+          : `scale(${scale})`;
       last.current.animation = element.animate(
         reversing
           ? [
               { ...sheetRest, clipPath },
               { ...sheetRest, clipPath: expanded },
             ]
-          : [{ transform: `scale(${scale})`, opacity: 0.86 }, sheetRest],
+          : [{ transform: from, opacity: 0.86 }, sheetRest],
         {
           duration: 260,
           // Carry the opening past its resting scale before settling back.
