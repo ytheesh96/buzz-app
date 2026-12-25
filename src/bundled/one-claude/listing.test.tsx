@@ -6,7 +6,7 @@ import {
   updateRemoteMachine,
 } from "../../features/agents/remote-machines";
 import type { Agents } from "../../features/agents/service";
-import { listedPlugin, pluginNote } from "../../app/plugin-rules";
+import { hasNoSwitch, listedPlugin, pluginNote } from "../../app/plugin-rules";
 import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useClaudeListing } from "./listing";
 import { provideAgentLists } from "./agent-lists";
@@ -124,36 +124,32 @@ const agentsOn = (...types: string[]) =>
     subscribe: () => () => {},
   }) as unknown as Agents;
 
-it("lists an AI that needs Buzz open only for someone who uses it", () => {
+it("lists the AIs that need Buzz open and says so beside their switch", () => {
   const own: Catalog = {
     ...catalog(false),
     plugins: [
-      "local.buzz-host",
-      "local.buzz-host.orchestrator",
-      "local.buzz-host.viewport",
-      "buzz.codex",
-      "buzz.goose",
-      "buzz.pi",
-      "buzz.acp",
-      "buzz.github",
-    ].map((id) => plugin(id, true)),
+      plugin("local.buzz-host", true),
+      plugin("local.buzz-host.orchestrator", true),
+      plugin("local.buzz-host.viewport", true),
+      plugin("buzz.codex", true),
+      { ...plugin("buzz.goose", true), error: "It broke." },
+      plugin("buzz.pi", false),
+      plugin("buzz.acp", false),
+      plugin("buzz.github", true),
+    ],
   };
   const pc = computer({ answer: () => fresh() });
   const { result } = renderHook(() => useClaudeListing(own, pc.state));
-  const ids = () =>
-    result.current.catalog?.plugins
-      .filter((item) => listedPlugin(item) && !pluginNote(item))
-      .map(({ manifest }) => manifest.id);
-  expect(ids()).toEqual(["buzz.github"]);
-  act(() => {
-    stops.push(provideAgentLists(agentsOn("buzz.codex/codex", "other/x")));
-  });
-  expect(ids()).toEqual(["buzz.codex", "buzz.github"]);
+  const note = "Answers only while Buzz is open";
+  // Switched as they were, with their own words and errors.
   expect(
-    result.current.catalog?.plugins.find(
-      ({ manifest }) => manifest.id === "buzz.codex",
-    )?.manifest.description,
-  ).toBe("Its own words.");
+    result.current.catalog?.plugins.filter(
+      (item) => listedPlugin(item) && !hasNoSwitch(item),
+    ),
+  ).toEqual([
+    ...own.plugins.slice(3, 7).map((item) => ({ ...item, note })),
+    own.plugins[7],
+  ]);
 });
 
 it("says which machine has an AI Buzz can't install", () => {
@@ -177,7 +173,7 @@ it("says which machine has an AI Buzz can't install", () => {
   ]);
 });
 
-it("sets up only the AIs someone uses, and Claude on its own page", () => {
+it("sets up every AI that is on, and Claude on its own page", () => {
   const types = [
     "local.buzz-host/omarchy",
     "block.builderlab/hosted",
@@ -189,12 +185,12 @@ it("sets up only the AIs someone uses, and Claude on its own page", () => {
   expect(keys()).toEqual([
     "local.buzz-host/omarchy",
     "block.builderlab/hosted",
+    "buzz.goose/goose",
   ]);
   act(() => {
     stops.push(provideAgentLists(agentsOn("buzz.claude-code/claude-code")));
   });
   expect(keys()).toContain("buzz.claude-code/claude-code");
-  expect(keys()).not.toContain("buzz.goose/goose");
   // Where nothing runs always on, everything is as it was.
   expect(
     renderHook(() => useTypesToSetUp(types.slice(1))).result.current,

@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { PluginManager } from "../../plugins/manager";
 import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
 import { provideReviews } from "./agent-lists";
-import { keepPartsOn, useOffered, useTypesToSetUp } from "./plugin-list";
+import { keepPartsOn, useTypesToSetUp } from "./plugin-list";
 
 it("turns a part back on once, and leaves everything else as it was", async () => {
   const listeners = new Set<() => void>();
@@ -62,32 +62,20 @@ it("leaves a background program that was stopped by hand off", async () => {
   await vi.waitFor(() => expect(order).toEqual(["kept", "local.buzz-host"]));
 });
 
-it("keeps Codex's sign-in for someone whose security reviews use it", async () => {
+it("keeps Claude's sign-in for someone whose security reviews use it", async () => {
   const types = [
     { key: SELF_HOSTED_TYPE_KEY },
-    { key: "buzz.codex/codex" },
-    { key: "buzz.goose/goose" },
+    { key: "buzz.claude-code/claude-code" },
   ];
-  const { result } = renderHook(() => ({
-    types: useTypesToSetUp(types).map(({ key }) => key),
-    codex: useOffered()("buzz.codex"),
-  }));
-  expect(result.current).toEqual({
-    types: [SELF_HOSTED_TYPE_KEY],
-    codex: false,
-  });
-  const model = { runtime: "buzz.codex", id: "" };
+  const { result } = renderHook(() => useTypesToSetUp(types));
+  expect(result.current).toEqual(types.slice(0, 1));
+  const model = { runtime: "buzz.claude-code", id: "" };
   const stop = provideReviews({
     snapshot: async () => ({
       defaults: null,
       agents: [{ binding: { provider: "p", policy: { review: { model } } } }],
     }),
   } as never);
-  await waitFor(() =>
-    expect(result.current).toEqual({
-      types: [SELF_HOSTED_TYPE_KEY, "buzz.codex/codex"],
-      codex: true,
-    }),
-  );
+  await waitFor(() => expect(result.current).toEqual(types));
   stop();
 });

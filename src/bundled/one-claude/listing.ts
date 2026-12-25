@@ -5,7 +5,7 @@ import type { Catalog, PluginInfo } from "../../plugins/types";
 import { useRemoteMachines } from "../../features/agents/remote-machines";
 import { type ClaudeState, claudeState, useClaude } from "./claude-state";
 import { needsSignIn } from "./claude-status";
-import { isAlwaysOn, isWhileOpen, useOffered } from "./plugin-list";
+import { isAlwaysOn, isWhileOpen } from "./plugin-list";
 import { CLAUDE_PLUGIN } from "./plugin-switch";
 import { turnOnWindow } from "./turn-on";
 import { openTurnOff } from "./windows";
@@ -13,7 +13,11 @@ import { openTurnOff } from "./windows";
 const isClaude = (plugin: PluginInfo) =>
   plugin.source === "bundled" && plugin.manifest.id === CLAUDE_PLUGIN;
 
-type Listed = PluginInfo & { note?: string; unlisted?: boolean };
+type Listed = PluginInfo & {
+  note?: string;
+  unlisted?: boolean;
+  noSwitch?: boolean;
+};
 
 /** Harnesses a machine brings itself. Not plugins: the list only says who has them. */
 const ON_MACHINES = [
@@ -35,6 +39,7 @@ const onMachine = (id: string, name: string, note: string): Listed => ({
   reloadable: false,
   error: null,
   note,
+  noSwitch: true,
 });
 
 export function useClaudeListing(
@@ -47,7 +52,6 @@ export function useClaudeListing(
     here.status !== undefined &&
     needsSignIn(here.status);
   const on = here.state === "on";
-  const offered = useOffered();
   const machines = useRemoteMachines();
   const hereId = here.machine?.id;
   const listed = useMemo(() => {
@@ -57,9 +61,7 @@ export function useClaudeListing(
     const plugins = catalog.plugins.map((plugin): Listed => {
       if (isAlwaysOn(plugin)) return { ...plugin, unlisted: true };
       if (always && isWhileOpen(plugin))
-        return offered(plugin.manifest.id)
-          ? plugin
-          : { ...plugin, unlisted: true };
+        return { ...plugin, note: "Answers only while Buzz is open" };
       return on && isClaude(plugin) ? { ...plugin, enabled: true } : plugin;
     });
     if (always)
@@ -81,7 +83,7 @@ export function useClaudeListing(
         );
       }
     return { ...catalog, plugins };
-  }, [catalog, on, offered, machines, hereId]);
+  }, [catalog, on, machines, hereId]);
   return {
     catalog: listed,
     /** The row's button, when it isn't the plugin's own Enable or Disable. */

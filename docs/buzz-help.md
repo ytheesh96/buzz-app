@@ -572,9 +572,10 @@ if that desktop app is up and running.
   create**: Buzz sets Claude up first, then creates the agent. **Runs on** also
   lists your other machines, and **Add machine** adds one. The model a new
   Claude agent starts on is **Model for new agents** in **Settings → Claude**.
-- **Codex, Goose, Pi and ACP agents** answer only while Buzz is open. Plugins
-  and the **Harness** menu list one only while an agent of yours uses it, and that agent
-  keeps working. **Hermes** and **Antigravity** run on a machine that has them;
+- **Codex, Goose, Pi and ACP agents** answer only while Buzz is open, and
+  Plugins says so beside each. While one is on there, the **Harness** menu and
+  **Settings → Agent setup** offer it; Codex and Goose start on, Pi and ACP agents
+  start off. **Hermes** and **Antigravity** run on a machine that has them;
   Plugins says which. The parts always-on agents need (Self-hosted Agents,
   Orchestrator and Viewport) are always on and not listed.
 - For a pixel avatar drawn from
