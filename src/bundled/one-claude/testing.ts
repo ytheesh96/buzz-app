@@ -71,9 +71,12 @@ export function addMachine(
   {
     url = `wss://${name.toLowerCase().replace(/\W+/g, "-")}.example`,
     claude = 1,
+    own = false,
   }: {
     url?: string;
     claude?: number;
+    /** Its signed status names the person as its owner. */
+    own?: boolean;
   } = {},
 ): RemoteMachine {
   return addRemoteMachine({
@@ -83,6 +86,7 @@ export function addMachine(
     machineId: `id-${name}`,
     role: "admin",
     capabilities: claude ? { claude } : {},
+    ...(own ? { checkedId: { machineId: `id-${name}`, same: true } } : {}),
   });
 }
 

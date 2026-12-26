@@ -5,6 +5,7 @@
 // snapshot, an error or a log.
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalBuzzHostSnapshot } from "../../features/agents/local-buzz-host";
+import { isOwnMachine } from "../../features/agents/remote-machines";
 import {
   type ClaudeState,
   claudeState,
@@ -580,7 +581,15 @@ export function createTurnOn(
       await attempt(
         async (alive) => {
           go("key", { busy: true });
-          await call("claude.key.set", { key: key.trim() }, SWITCH_TIMEOUT_MS);
+          const to = await reach();
+          if (!to || (machineId && !isOwnMachine(to)))
+            throw new Error("Buzz can't tell that this machine is yours.");
+          await calls.call(
+            to,
+            "claude.key.set",
+            { key: key.trim() },
+            SWITCH_TIMEOUT_MS,
+          );
           done = true;
           alive();
           signedIn((await read(alive))?.status);

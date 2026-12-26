@@ -200,7 +200,7 @@ it("tells of each agent that stopped, also when another needed a second try", as
 
 it("signs another machine in there or with a key, with nothing dead to press", async () => {
   const user = userEvent.setup();
-  const mini = addMachine("Mac mini");
+  const mini = addMachine("Mac mini", { own: true });
   let status = fresh({ on: true, claude: { installed: true } });
   const pc = computer({
     program: false,
@@ -234,6 +234,29 @@ it("signs another machine in there or with a key, with nothing dead to press", a
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("API key")).toBeVisible();
   expect(document.body.innerHTML).not.toContain(KEY);
+});
+
+it("asks for no API key for a machine that isn't known to be yours", async () => {
+  const user = userEvent.setup();
+  const mini = addMachine("Mac mini");
+  let status = fresh({ on: true, claude: { installed: true } });
+  const pc = computer({ program: false, answer: () => status });
+  const flow = createTurnOn(mini.id, { state: pc.state });
+  await flow.turnOn();
+  render(
+    <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
+  );
+  expect(screen.getByText(/Sign in on Mac mini itself/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /API key/ })).toBeNull();
+  expect(await flow.saveKey(KEY)).toBe(false);
+  expect(pc.methods()).not.toContain("claude.key.set");
+
+  // A subscription signed in over there still counts.
+  act(flow.back);
+  status = { ...status, signIn: signedIn() };
+  await user.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("Claude subscription")).toBeVisible();
+  expect(flow.snapshot().step).toBe("done");
 });
 
 it("offers to turn Claude on for the computer while it answers only with Buzz open", async () => {

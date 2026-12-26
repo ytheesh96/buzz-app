@@ -629,7 +629,8 @@ if that desktop app is up and running.
   **Update** when there is a newer one.
   - **Other machines** on the same page shows each machine's sign-in. A
     subscription is signed in on that computer itself, in Buzz there or with
-    `claude auth login` in its terminal; an API key can be saved from here.
+    `claude auth login` in its terminal. An API key can be saved from here
+    once Buzz has checked that the machine is yours; agents there can use it.
   - **Update this machine** means its buzz-host is too old for this.
     **Update**, here or on Claude's row in **Plugins**, looks for the new
     version now, installs it, and goes on with Claude.

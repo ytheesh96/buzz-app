@@ -124,13 +124,12 @@ export function signInAddress(raw: unknown): string | undefined {
   const { state, url } = record(raw);
   if (state !== "waiting" || typeof url !== "string") return undefined;
   try {
-    const { protocol, hostname, username, password } = new URL(url);
+    const { protocol, hostname, port, username, password } = new URL(url);
     const theirs = ["claude.ai", "claude.com", "anthropic.com"].some(
       (host) => hostname === host || hostname.endsWith(`.${host}`),
     );
-    return protocol === "https:" && theirs && !username && !password
-      ? url
-      : undefined;
+    const plain = protocol === "https:" && !port && !username && !password;
+    return plain && theirs ? url : undefined;
   } catch {
     return undefined;
   }

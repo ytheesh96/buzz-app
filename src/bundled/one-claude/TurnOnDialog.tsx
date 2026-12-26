@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { isOwnMachine } from "../../features/agents/remote-machines";
 import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import {
   CaretRightIcon,
@@ -126,6 +127,8 @@ export function TurnOnDialog({
   const { machineId } = flow;
   const other = machineId ? saved(machineId) : undefined;
   const here = !machineId;
+  // Whoever owns a machine can read the key kept on it.
+  const takesKey = here || Boolean(other && isOwnMachine(other));
   const place = here ? "this computer" : (other?.name ?? "that machine");
   const live = here
     ? claude.here
@@ -349,13 +352,15 @@ export function TurnOnDialog({
               }
             />
           )}
-          <PreferenceRow
-            icon={<LockIcon size={20} aria-hidden="true" />}
-            title="API key"
-            subtitle="Pay for what you use."
-            onClick={flow.useKey}
-            trailing={<CaretRightIcon size={16} aria-hidden="true" />}
-          />
+          {takesKey && (
+            <PreferenceRow
+              icon={<LockIcon size={20} aria-hidden="true" />}
+              title="API key"
+              subtitle="Pay for what you use."
+              onClick={flow.useKey}
+              trailing={<CaretRightIcon size={16} aria-hidden="true" />}
+            />
+          )}
         </SettingsGroup>,
         <Button onClick={onClose}>Not now</Button>,
       );
@@ -372,7 +377,11 @@ export function TurnOnDialog({
           />
         </SettingsGroup>,
         <>
-          <Button onClick={flow.useKey}>Use an API key</Button>
+          {takesKey ? (
+            <Button onClick={flow.useKey}>Use an API key</Button>
+          ) : (
+            <Button onClick={onClose}>Close</Button>
+          )}
           <Button
             variant="primary"
             onClick={() =>
@@ -390,7 +399,7 @@ export function TurnOnDialog({
         <div ref={keyField}>
           <ApiKeyForm
             label="Anthropic API key"
-            description={`Kept on ${place}. Only Claude gets it.`}
+            description={`Kept on ${place}. Agents ${here ? "here" : "there"} can use it.`}
             value={key}
             onValueChange={setKey}
             saving={now.busy}
