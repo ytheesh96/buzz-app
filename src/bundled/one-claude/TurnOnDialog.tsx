@@ -333,7 +333,7 @@ export function TurnOnDialog({
             <PreferenceRow
               icon={<UserIcon size={20} aria-hidden="true" />}
               title="Claude subscription"
-              subtitle={`Sign in on ${place} itself: in Buzz there, or run “claude auth login” in its terminal.`}
+              subtitle="Sign in there: in Buzz, or with “claude auth login” in a terminal."
               trailing={
                 <Button
                   size="sm"
@@ -365,7 +365,7 @@ export function TurnOnDialog({
             <PreferenceRow
               icon={<LockIcon size={20} aria-hidden="true" />}
               title="API key"
-              subtitle={`Not from here: Buzz hasn't found ${place} among your own machines. Save it in Buzz on ${place} itself.`}
+              subtitle="Not from here: Buzz hasn't found this machine among your own. Save the key in Buzz there."
             />
           )}
         </SettingsGroup>,
@@ -409,7 +409,7 @@ export function TurnOnDialog({
             description={
               here
                 ? "Kept on this computer. Agents here can use it."
-                : `Kept on ${place}. Agents there can use it, and so can whoever runs ${place}.`
+                : `Kept on ${place}. Agents there can use it, and so can whoever runs that machine.`
             }
             value={key}
             onValueChange={setKey}

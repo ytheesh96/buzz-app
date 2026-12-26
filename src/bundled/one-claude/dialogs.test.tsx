@@ -225,7 +225,7 @@ it("signs another machine in there or with a key, with nothing dead to press", a
   expect(
     screen.queryByRole("button", { name: /Claude subscription/ }),
   ).toBeNull();
-  expect(screen.getByText(/Sign in on Mac mini itself/)).toBeVisible();
+  expect(screen.getByText(/Sign in there/)).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: /API key/ }));
   const field = screen.getByLabelText("Anthropic API key");
@@ -246,9 +246,9 @@ it("asks for no API key for a machine that isn't known to be yours", async () =>
   render(
     <TurnOnDialog state={pc.state} window={{ flow }} onClose={() => {}} />,
   );
-  expect(screen.getByText(/Sign in on Mac mini itself/)).toBeVisible();
+  expect(screen.getByText(/Sign in there/)).toBeVisible();
   expect(screen.queryByRole("button", { name: /API key/ })).toBeNull();
-  expect(screen.getByText(/Save it in Buzz on Mac mini itself/)).toBeVisible();
+  expect(screen.getByText(/Save the key in Buzz there/)).toBeVisible();
   expect(await flow.saveKey(KEY)).toBe(false);
   expect(pc.methods()).not.toContain("claude.key.set");
 
