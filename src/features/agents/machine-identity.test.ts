@@ -33,6 +33,7 @@ import {
   agentHostMapSnapshot,
   dropForeignIrohRoutes,
   findDiscoveredMachineMatch,
+  isOwnMachine,
   mergeAgentMachines,
   mergeDiscoveredMachine,
   machineForAgent,
@@ -773,6 +774,26 @@ describe("a found card", () => {
         unchanged(before);
       },
     );
+  });
+
+  it("tells which cards added by hand are the person's own", async () => {
+    const own = (id: string) => {
+      const saved = card(id);
+      return saved && isOwnMachine(saved);
+    };
+    const mine = add(studio, "bha_studio");
+    const theirs = add(other, "bha_other");
+    await checkAll();
+    // Both say "admin"; no signed status has named either yet.
+    expect([own(mine), own(theirs)]).toEqual([false, false]);
+    find(studio);
+    other.hello = { ...studio.hello, irohNodeId: other.iroh };
+    await checkAll();
+    expect([own(mine), own(theirs)]).toEqual([true, false]);
+    // One that is only shared stays someone else's, whatever names it.
+    studio.hello.role = "guest";
+    await check(mine);
+    expect(own(mine)).toBe(false);
   });
 
   it("isn't changed by a status of a machine that turned out to be another", async () => {

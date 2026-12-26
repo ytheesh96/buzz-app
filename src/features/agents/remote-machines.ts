@@ -1228,6 +1228,18 @@ function checkedSame(
     : undefined;
 }
 
+/** Whether this is a machine of the person's own: one that a signed status
+ * naming them as its owner was found for, or a card added by hand that was
+ * checked to be that machine (see `checkFoundMachine`). Its role alone is only
+ * what the machine says. */
+export function isOwnMachine(card: RemoteMachine): boolean {
+  if (card.role === "guest" || card.unverified) return false;
+  return (
+    card.source === "discovered" ||
+    checkedSame(card, knownMachineId(card)) === true
+  );
+}
+
 /** The card added by hand that may be the same machine as this found one:
  * it reports the same id, and Buzz checked but couldn't tell. Only one that
  * answers: joined, the agents could only be reached there. */
