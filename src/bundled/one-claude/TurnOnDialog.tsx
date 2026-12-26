@@ -352,13 +352,20 @@ export function TurnOnDialog({
               }
             />
           )}
-          {takesKey && (
+          {takesKey ? (
             <PreferenceRow
               icon={<LockIcon size={20} aria-hidden="true" />}
               title="API key"
               subtitle="Pay for what you use."
               onClick={flow.useKey}
               trailing={<CaretRightIcon size={16} aria-hidden="true" />}
+            />
+          ) : (
+            // Said, not left out: the row was here before for every machine.
+            <PreferenceRow
+              icon={<LockIcon size={20} aria-hidden="true" />}
+              title="API key"
+              subtitle={`Not from here: Buzz hasn't found ${place} among your own machines. Save it in Buzz on ${place} itself.`}
             />
           )}
         </SettingsGroup>,
@@ -399,7 +406,11 @@ export function TurnOnDialog({
         <div ref={keyField}>
           <ApiKeyForm
             label="Anthropic API key"
-            description={`Kept on ${place}. Agents ${here ? "here" : "there"} can use it.`}
+            description={
+              here
+                ? "Kept on this computer. Agents here can use it."
+                : `Kept on ${place}. Agents there can use it, and so can whoever runs ${place}.`
+            }
             value={key}
             onValueChange={setKey}
             saving={now.busy}

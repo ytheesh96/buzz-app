@@ -248,6 +248,7 @@ it("asks for no API key for a machine that isn't known to be yours", async () =>
   );
   expect(screen.getByText(/Sign in on Mac mini itself/)).toBeVisible();
   expect(screen.queryByRole("button", { name: /API key/ })).toBeNull();
+  expect(screen.getByText(/Save it in Buzz on Mac mini itself/)).toBeVisible();
   expect(await flow.saveKey(KEY)).toBe(false);
   expect(pc.methods()).not.toContain("claude.key.set");
 
