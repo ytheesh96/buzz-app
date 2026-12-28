@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef } from "react";
 import {
   frameWatch,
@@ -13,6 +14,10 @@ const wrap = (angle: number) => ((angle + Math.PI * 3) % TAU) - Math.PI;
 /** Decorative mobile welcome bees; no React renders in the animation loop. */
 export function OnboardingBees({ entering = false }: { entering?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
+  // WebKitGTK redraws the strips of the window the bees cross into textures of
+  // exactly that size and, for seconds, keeps each one: a new size every frame
+  // can hold gigabytes. As its own layer, a bee is drawn once and only moved.
+  const layered = isTauri() && navigator.platform.startsWith("Linux");
   useEffect(() => {
     const area = root.current;
     if (
@@ -194,7 +199,11 @@ export function OnboardingBees({ entering = false }: { entering?: boolean }) {
   return (
     <div ref={root} className={styles.bees} aria-hidden="true">
       {BEE_IDS.map((id) => (
-        <span key={id} className={styles.bee}>
+        <span
+          key={id}
+          className={styles.bee}
+          style={layered ? { willChange: "transform" } : undefined}
+        >
           <span className={entering ? styles.beeArrival : undefined} />
         </span>
       ))}
