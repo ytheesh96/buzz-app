@@ -22,10 +22,13 @@ export function listedPlugin(plugin: PluginInfo & { unlisted?: boolean }) {
   );
 }
 
-/** What an entry says where it has nothing to switch, such as the machines
- * that have an AI Buzz can't install (one-claude/listing.ts). */
+/** What an entry says beside its switch (one-claude/listing.ts). */
 export const pluginNote = (plugin: PluginInfo & { note?: string }) =>
   plugin.note;
+/** Nothing to switch: an AI Buzz can't install, where the note says which
+ * machines have it. */
+export const hasNoSwitch = (plugin: PluginInfo & { noSwitch?: boolean }) =>
+  plugin.noSwitch === true;
 
 /** Bundled plugins that need community or relay access to turn on. */
 const RESTRICTED_PLUGINS = ["buzz.moderation", "buzz.relay-staff"];

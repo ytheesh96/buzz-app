@@ -39,7 +39,6 @@ import {
   useClaude,
 } from "./claude-state";
 import { needsSignIn } from "./claude-status";
-import { useOffered } from "./plugin-list";
 import { newAgentModel } from "./new-agent-model";
 import { APP_CLAUDE_TYPE } from "./plugin-switch";
 import { turnOnWindow } from "./turn-on";
@@ -162,7 +161,6 @@ export function useAgentPlace({
   state?: ClaudeState;
 }): AgentPlace {
   const claude = useClaude(state);
-  const offered = useOffered();
   const machines = useRemoteMachines();
   const statuses = useRemoteMachineStatuses();
   const { here } = claude;
@@ -470,12 +468,7 @@ export function useAgentPlace({
                     leading: icon(id),
                   })),
                   ...types
-                    .filter(
-                      (item) =>
-                        item !== hosted &&
-                        item !== app &&
-                        (item === type || offered(item.key)),
-                    )
+                    .filter((item) => item !== hosted && item !== app)
                     .map((item) => ({
                       value: `type:${item.key}`,
                       label: item.title,
