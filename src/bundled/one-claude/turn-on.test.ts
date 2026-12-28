@@ -6,6 +6,7 @@ import {
   resetRemoteMachinesCache,
   updateRemoteMachine,
 } from "../../features/agents/remote-machines";
+import { signInAddress } from "./claude-status";
 import { addMachine, computer, fresh, KEY, PAGE, signedIn } from "./testing";
 import { claudeAgentsHere, turnOff } from "./turn-off";
 import { createTurnOn } from "./turn-on";
@@ -274,7 +275,7 @@ it("says an older buzz-host needs an update instead of trying", async () => {
 });
 
 it("turns another machine on without touching this computer", async () => {
-  const mini = addMachine("Mac mini");
+  const mini = addMachine("Mac mini", { own: true });
   const { state, made } = computer({
     program: false,
     answer: scripted({ installed: true }),
@@ -558,6 +559,13 @@ it("finds a full disk while unpacking, and shows what it doesn't know as it came
   await flow.turnOn();
   expect(flow.snapshot().error).toBe("Unsafe path in buzz-host bundle: ../x");
   expect(flow.snapshot()).not.toHaveProperty("detail");
+});
+
+it("opens only a plain address of Anthropic's own pages", () => {
+  const opens = (url: string) => signInAddress({ state: "waiting", url });
+  expect(opens(PAGE)).toBe(PAGE);
+  expect(opens("https://claude.ai:8443/oauth/authorize")).toBeUndefined();
+  expect(opens("https://claude.example/oauth/authorize")).toBeUndefined();
 });
 
 it("never shows the address when the browser doesn't open", async () => {

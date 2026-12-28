@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { isOwnMachine } from "../../features/agents/remote-machines";
 import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import {
   CaretRightIcon,
@@ -126,6 +127,8 @@ export function TurnOnDialog({
   const { machineId } = flow;
   const other = machineId ? saved(machineId) : undefined;
   const here = !machineId;
+  // Whoever owns a machine can read the key kept on it.
+  const takesKey = here || Boolean(other && isOwnMachine(other));
   const place = here ? "this computer" : (other?.name ?? "that machine");
   const live = here
     ? claude.here
@@ -330,7 +333,7 @@ export function TurnOnDialog({
             <PreferenceRow
               icon={<UserIcon size={20} aria-hidden="true" />}
               title="Claude subscription"
-              subtitle={`Sign in on ${place} itself: in Buzz there, or run “claude auth login” in its terminal.`}
+              subtitle="Sign in there: in Buzz, or with “claude auth login” in a terminal."
               trailing={
                 <Button
                   size="sm"
@@ -349,13 +352,22 @@ export function TurnOnDialog({
               }
             />
           )}
-          <PreferenceRow
-            icon={<LockIcon size={20} aria-hidden="true" />}
-            title="API key"
-            subtitle="Pay for what you use."
-            onClick={flow.useKey}
-            trailing={<CaretRightIcon size={16} aria-hidden="true" />}
-          />
+          {takesKey ? (
+            <PreferenceRow
+              icon={<LockIcon size={20} aria-hidden="true" />}
+              title="API key"
+              subtitle="Pay for what you use."
+              onClick={flow.useKey}
+              trailing={<CaretRightIcon size={16} aria-hidden="true" />}
+            />
+          ) : (
+            // Said, not left out: the row was here before for every machine.
+            <PreferenceRow
+              icon={<LockIcon size={20} aria-hidden="true" />}
+              title="API key"
+              subtitle="Not from here: Buzz hasn't found this machine among your own. Save the key in Buzz there."
+            />
+          )}
         </SettingsGroup>,
         <Button onClick={onClose}>Not now</Button>,
       );
@@ -372,7 +384,11 @@ export function TurnOnDialog({
           />
         </SettingsGroup>,
         <>
-          <Button onClick={flow.useKey}>Use an API key</Button>
+          {takesKey ? (
+            <Button onClick={flow.useKey}>Use an API key</Button>
+          ) : (
+            <Button onClick={onClose}>Close</Button>
+          )}
           <Button
             variant="primary"
             onClick={() =>
@@ -390,7 +406,11 @@ export function TurnOnDialog({
         <div ref={keyField}>
           <ApiKeyForm
             label="Anthropic API key"
-            description={`Kept on ${place}. Only Claude gets it.`}
+            description={
+              here
+                ? "Kept on this computer. Agents here can use it."
+                : `Kept on ${place}. Agents there can use it, and so can whoever runs that machine.`
+            }
             value={key}
             onValueChange={setKey}
             saving={now.busy}
