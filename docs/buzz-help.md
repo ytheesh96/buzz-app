@@ -572,9 +572,10 @@ if that desktop app is up and running.
   create**: Buzz sets Claude up first, then creates the agent. **Runs on** also
   lists your other machines, and **Add machine** adds one. The model a new
   Claude agent starts on is **Model for new agents** in **Settings → Claude**.
-- **Codex, Goose, Pi and ACP agents** answer only while Buzz is open. Plugins
-  and the **Harness** menu list one only while an agent of yours uses it, and that agent
-  keeps working. **Hermes** and **Antigravity** run on a machine that has them;
+- **Codex, Goose, Pi and ACP agents** answer only while Buzz is open, and
+  Plugins says so beside each. While one is on there, the **Harness** menu and
+  **Settings → Agent setup** offer it; Codex and Goose start on, Pi and ACP agents
+  start off. **Hermes** and **Antigravity** run on a machine that has them;
   Plugins says which. The parts always-on agents need (Self-hosted Agents,
   Orchestrator and Viewport) are always on and not listed.
 - For a pixel avatar drawn from
@@ -629,7 +630,9 @@ if that desktop app is up and running.
   **Update** when there is a newer one.
   - **Other machines** on the same page shows each machine's sign-in. A
     subscription is signed in on that computer itself, in Buzz there or with
-    `claude auth login` in its terminal; an API key can be saved from here.
+    `claude auth login` in its terminal. An API key can be saved from here
+    in the desktop app, once Buzz has found the machine among your own.
+    Agents there can use the key, and so can whoever runs that machine.
   - **Update this machine** means its buzz-host is too old for this.
     **Update**, here or on Claude's row in **Plugins**, looks for the new
     version now, installs it, and goes on with Claude.
@@ -1113,7 +1116,10 @@ images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution
-host must have Docs enabled. Saving requires relay support for NIP-AR doc
+host must have Docs enabled. Agents on machines running buzz-host follow the
+switches on your Plugins page, for **Docs** and the other plugins that come with
+Buzz and give agents tools. If you use Buzz on several computers, the
+switch you flipped last counts. Saving requires relay support for NIP-AR doc
 records. Docs does not migrate Canvas or the separate Shared notes format.
 
 ## Attention

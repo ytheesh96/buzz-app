@@ -163,6 +163,7 @@ import {
 } from "../features/host/secrets";
 import {
   accessMessage,
+  hasNoSwitch,
   isRequiredPlugin,
   listedPlugin,
   pluginNote,
@@ -863,6 +864,9 @@ function PluginDetails({
           {access === "checking" ? "Checking…" : "Unavailable"}
         </span>
       )}
+      {pluginNote(plugin) && (
+        <span className="text-body-sm text-subtle">{pluginNote(plugin)}</span>
+      )}
       <div className={styles.pluginPrimaryActions}>
         {managedUpdate ? (
           <Button
@@ -889,11 +893,8 @@ function PluginDetails({
         <div className="flex flex-auto gap-2">
           <div className={styles.pluginPrimaryAction}>
             {/* Channels is required and has no enable/disable control. */}
-            {pluginNote(plugin) ? (
-              <span className="text-body-sm text-subtle">
-                {pluginNote(plugin)}
-              </span>
-            ) : plugin.manifest.id === "buzz.channels" ? (
+            {hasNoSwitch(plugin) ? null : plugin.manifest.id ===
+              "buzz.channels" ? (
               <Button variant="outline" size="sm" disabled>
                 Required
               </Button>
@@ -2512,6 +2513,11 @@ export function Settings({
                   {access === "checking" ? "Checking…" : "Unavailable"}
                 </span>
               )}
+              {pluginNote(plugin) && (
+                <span className="self-center text-body-sm text-subtle">
+                  {pluginNote(plugin)}
+                </span>
+              )}
               {updateAvailable ? (
                 <Tooltip content={null} open={false} disableHoverablePopup>
                   <Button
@@ -2534,11 +2540,7 @@ export function Settings({
                     Update
                   </Button>
                 </Tooltip>
-              ) : pluginNote(plugin) ? (
-                <span className="self-center text-body-sm text-subtle">
-                  {pluginNote(plugin)}
-                </span>
-              ) : isRequiredPlugin(plugin) ? (
+              ) : hasNoSwitch(plugin) ? null : isRequiredPlugin(plugin) ? (
                 <Button variant="outline" size="sm" disabled>
                   Required
                 </Button>

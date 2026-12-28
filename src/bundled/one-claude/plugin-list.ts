@@ -1,6 +1,6 @@
-// Which harnesses and parts Buzz offers, by plugin. The plugins themselves stay
-// registered: agents that use one keep running, and only these lists change.
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+// What the plugin list and Agent setup say of the harnesses and parts Buzz has.
+// The plugins themselves stay registered, and only these lists change.
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { SELF_HOSTED_TYPE_KEY } from "../../features/agents/remote-machines";
 import type { RegisteredAgentType } from "../../features/agents/service";
 import { localBuzzHost } from "../../features/agents/local-buzz-host";
@@ -12,7 +12,7 @@ import {
   reviewsWith,
   subscribeAgentLists,
 } from "./agent-lists";
-import { CLAUDE_PLUGIN, pluginSwitch } from "./plugin-switch";
+import { APP_CLAUDE_TYPE, CLAUDE_PLUGIN, pluginSwitch } from "./plugin-switch";
 
 /** The plugin that starts the background program. */
 const HOST_PLUGIN = "local.buzz-host";
@@ -22,7 +22,7 @@ const ALWAYS_ON: ReadonlySet<string> = new Set([
   "local.buzz-host.orchestrator",
   "local.buzz-host.viewport",
 ]);
-/** Harnesses that can't answer with Buzz closed yet: offered where one is in use. */
+/** Harnesses that can't answer with Buzz closed yet: the list says so. */
 const WHILE_OPEN: ReadonlySet<string> = new Set([
   "buzz.codex",
   "buzz.goose",
@@ -35,53 +35,32 @@ const bundled = (plugin: PluginInfo, ids: ReadonlySet<string>) =>
 export const isAlwaysOn = (plugin: PluginInfo) => bundled(plugin, ALWAYS_ON);
 export const isWhileOpen = (plugin: PluginInfo) => bundled(plugin, WHILE_OPEN);
 
-/** An agent type's key starts with its plugin's id. */
-const pluginOf = (typeKey: string) => typeKey.slice(0, typeKey.indexOf("/"));
-
-/** The ids of the plugins whose agents Buzz runs that some agent, or a
- * security review, uses. */
-const inUse = () => {
+/** Whether an agent Buzz runs itself, or a security review, uses Claude. */
+const claudeInUse = () => {
   const { agents = [], running = [] } = agentLists() ?? {};
-  const ids = new Set(
-    [...agents, ...running].map((agent) => pluginOf(agent.type)),
+  return (
+    reviewsWith(CLAUDE_PLUGIN) ||
+    [...agents, ...running].some(({ type }) => type === APP_CLAUDE_TYPE)
   );
-  return [...WHILE_OPEN, CLAUDE_PLUGIN]
-    .filter((id) => ids.has(id) || reviewsWith(id))
-    .join(" ");
 };
-
-function useInUse() {
-  useEffect(() => void readReviews(), []);
-  return useSyncExternalStore(subscribeAgentLists, inUse, inUse);
-}
 
 /** The agent types to set up in Settings → Agent setup. Claude has its own
  * page, so there it is only for the agents Buzz runs with it. */
 export function useTypesToSetUp<T extends Pick<RegisteredAgentType, "key">>(
   types: readonly T[],
 ): readonly T[] {
-  const used = useInUse();
-  return useMemo(() => {
-    if (!types.some(({ key }) => key === SELF_HOSTED_TYPE_KEY)) return types;
-    const ids = used.split(" ");
-    return types.filter(({ key }) => {
-      const id = pluginOf(key);
-      return !(WHILE_OPEN.has(id) || id === CLAUDE_PLUGIN) || ids.includes(id);
-    });
-  }, [types, used]);
-}
-
-/** Whether a harness is offered, by its plugin's id or an agent type's key. */
-export function useOffered(): (idOrTypeKey: string) => boolean {
-  const used = useInUse();
-  return useCallback(
-    (idOrTypeKey) => {
-      const id = idOrTypeKey.includes("/")
-        ? pluginOf(idOrTypeKey)
-        : idOrTypeKey;
-      return !WHILE_OPEN.has(id) || used.split(" ").includes(id);
-    },
-    [used],
+  useEffect(() => void readReviews(), []);
+  const used = useSyncExternalStore(
+    subscribeAgentLists,
+    claudeInUse,
+    claudeInUse,
+  );
+  return useMemo(
+    () =>
+      used || !types.some(({ key }) => key === SELF_HOSTED_TYPE_KEY)
+        ? types
+        : types.filter(({ key }) => key !== APP_CLAUDE_TYPE),
+    [types, used],
   );
 }
 
