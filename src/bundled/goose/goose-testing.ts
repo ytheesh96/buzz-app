@@ -505,12 +505,18 @@ export function fakeSpawn(
         case "_goose/unstable/providers/list":
           // Saving a provider's fields sets it up, as goose lists it after.
           return reply(id, {
-            entries: (options.providers ?? []).map((entry) => ({
-              ...entry,
-              configured:
-                Boolean(entry.configured) ||
-                Boolean(options.saved?.get(String(entry.providerId))?.size),
-            })),
+            entries: (options.providers ?? []).map((entry) => {
+              const saved = Boolean(
+                options.saved?.get(String(entry.providerId))?.size,
+              );
+              return {
+                ...entry,
+                ...(entry.available !== undefined || saved
+                  ? { available: Boolean(entry.available) || saved }
+                  : {}),
+                configured: Boolean(entry.configured) || saved,
+              };
+            }),
           });
         case "_goose/unstable/config/read":
           return reply(id, {

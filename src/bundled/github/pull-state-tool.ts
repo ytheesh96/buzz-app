@@ -33,7 +33,7 @@ export function addPullStateTool(
       required: ["url"],
       additionalProperties: false,
     },
-    async call(_client, _context, args) {
+    async call(client, _context, args) {
       // The store reads issues' state too, for links; this is pull requests'.
       if (
         typeof args.url !== "string" ||
@@ -43,6 +43,7 @@ export function addPullStateTool(
       const { state, readAt, error } = await states.read(args.url, {
         maxAge: args.fresh === true ? 0 : PULL_REFRESH_MS,
         ...(args.details === true ? { level: "details" as const } : {}),
+        ...(client.signal ? { signal: client.signal } : {}),
       });
       if (state === "failed")
         throw new Error(

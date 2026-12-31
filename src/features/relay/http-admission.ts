@@ -1,5 +1,6 @@
 import type { ReadFilter } from "./events.ts";
 import { ReadError } from "./errors.ts";
+import { readBoundedText } from "./read-bounded-text.ts";
 
 /** Admission owns starts, not retries or delivery semantics. An admitted write is
  * still sent once; a lost response is never permission to repeat it. */
@@ -440,23 +441,9 @@ export function presenceFilter(raw: unknown): raw is ReadFilter[] {
     )
   );
 }
-export async function presenceText(response: Response): Promise<string> {
-  if (!response.body) throw new Error("Presence body missing");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0,
-    text = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > 1024 * 1024)
-        throw new Error("Presence response exceeds capacity");
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+export function presenceText(response: Response): Promise<string> {
+  return readBoundedText(response, 1024 * 1024, {
+    missing: "Presence body missing",
+    tooLarge: "Presence response exceeds capacity",
+  });
 }

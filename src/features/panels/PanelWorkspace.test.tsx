@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { StrictMode, useRef, useState } from "react";
+import { memo, StrictMode, useMemo, useRef, useState } from "react";
 import {
   act,
   cleanup,
@@ -14,7 +14,12 @@ import { afterEach, expect, test, vi } from "vitest";
 import closeRequest from "../../../src-tauri/src/close-request.js?raw";
 import switchTabRequest from "../../../src-tauri/src/switch-tab-request.js?raw";
 import { Context } from "@deepseek-ai/cordis";
-import { PanelWorkspace, usePanelTabTitle } from "./PanelWorkspace";
+import {
+  InlinePanelScope,
+  PanelWorkspace,
+  usePanelTabHost,
+  usePanelTabTitle,
+} from "./PanelWorkspace";
 import { PanelsService } from "./service";
 import { PanelSubview } from "./PanelSubview";
 import { PanelDock } from "./PanelDock";
@@ -104,34 +109,91 @@ function Fixture({
 const tabs = () => screen.getByRole("tablist", { name: "Panel tabs" });
 const tab = (name: string) => within(tabs()).getByRole("tab", { name });
 
-test("a plugin panel names its tab with panels.useTabTitle, and renders without one outside a tab", () => {
+test("inline profiles open detail tabs without renaming the conversation", async () => {
+  const user = userEvent.setup();
+  render(
+    <PanelWorkspace
+      value="chat"
+      select={() => {}}
+      items={[
+        {
+          id: "chat",
+          label: "Chat",
+          content: (
+            <InlinePanelScope title={() => {}}>
+              <Profile authorized />
+            </InlinePanelScope>
+          ),
+        },
+      ]}
+    />,
+  );
+  await user.click(screen.getByText("Open log"));
+  expect(tab("Harness log")).toHaveAttribute("aria-selected", "true");
+  await user.click(
+    screen.getByRole("button", { name: "Close Harness log tab" }),
+  );
+  expect(tab("Chat")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("Open log")).toBeVisible();
+});
+
+test.each([false, "", 0])(
+  "a workspace with label content %j keeps its accessible name",
+  (labelContent) => {
+    render(
+      <PanelWorkspace
+        value="chat"
+        select={() => {}}
+        items={[{ id: "chat", label: "Chat", labelContent, content: null }]}
+      />,
+    );
+    expect(
+      within(tab("Chat")).getByText(labelContent === 0 ? "0" : "Chat"),
+    ).toBeVisible();
+  },
+);
+
+test("a plugin panel names its tab with panels.useTabTitle, and renders without one outside a tab", async () => {
   const ctx = new Context();
   ctx.provide("pluginStatus", {
     isActive: () => true,
     subscribe: () => () => {},
   });
   const { useTabTitle } = new PanelsService(ctx);
+  const actions = [{ label: "Open build", run() {} }];
   function Build({ id }: { id: string }) {
-    useTabTitle?.(`#${id}`);
+    useTabTitle?.(id, undefined, actions);
     return <p>Build {id}</p>;
   }
-  const { rerender } = render(
+  const workspace = (id: string, rich = true) => (
     <PanelWorkspace
       value="ci"
       select={() => {}}
-      items={[{ id: "ci", label: "CI", content: <Build id="1" /> }]}
-    />,
+      items={[
+        {
+          id: "ci",
+          label: "CI",
+          labelContent: rich && <strong>Builds</strong>,
+          close() {},
+          content: <Build id={id} />,
+        },
+      ]}
+    />
   );
-  expect(tab("#1")).toBeInTheDocument();
-  rerender(
-    <PanelWorkspace
-      value="ci"
-      select={() => {}}
-      items={[{ id: "ci", label: "CI", content: <Build id="2" /> }]}
-    />,
-  );
-  expect(tab("#2")).toBeInTheDocument();
-  expect(within(tabs()).queryByRole("tab", { name: "CI" })).toBeNull();
+  const { rerender } = render(workspace("#1"));
+  expect(tab("#1")).toHaveTextContent("#1");
+  rerender(workspace("#2"));
+  expect(tab("#2")).toHaveTextContent("#2");
+  expect(screen.queryByText("Builds")).toBeNull();
+  rerender(workspace("   "));
+  expect(tab("CI")).toHaveTextContent("Builds");
+  expect(screen.getByRole("button", { name: "Close CI tab" })).toBeVisible();
+  rerender(workspace("", false));
+  expect(tab("CI")).toHaveTextContent("CI");
+  fireEvent.contextMenu(tab("CI"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Open build" }),
+  ).toBeVisible();
   cleanup();
   render(<Build id="3" />);
   expect(screen.getByText("Build 3")).toBeInTheDocument();
@@ -258,6 +320,39 @@ test("local details are retained sibling tabs and close without dismissing the p
   );
   expect(tab("Ada")).toHaveFocus();
   expect(within(tabs()).queryByRole("tab", { name: "Harness log" })).toBeNull();
+});
+
+test("renaming an open local detail keeps the reader's tab and focus", async () => {
+  const user = userEvent.setup();
+  const workspace = (title: string) => (
+    <PanelWorkspace
+      value="profile"
+      select={() => {}}
+      items={[
+        {
+          id: "profile",
+          label: "Profile",
+          content: (
+            <>
+              <input aria-label="Profile draft" />
+              <PanelSubview title={title} backLabel="Back" onBack={() => {}}>
+                <input aria-label="Log filter" />
+              </PanelSubview>
+            </>
+          ),
+        },
+      ]}
+    />
+  );
+  const view = render(workspace("general"));
+  await user.type(screen.getByLabelText("Log filter"), "kept");
+  await user.click(tab("Profile"));
+  await user.click(screen.getByLabelText("Profile draft"));
+  view.rerender(workspace("renamed"));
+  expect(tab("renamed")).toHaveAttribute("aria-selected", "false");
+  expect(tab("Profile")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByLabelText("Profile draft")).toHaveFocus();
+  expect(screen.getByLabelText("Log filter")).toHaveValue("kept");
 });
 
 test("revoking access removes the local tab; closing its owner also removes retained local content", async () => {
@@ -1222,4 +1317,41 @@ test("native Close from the main conversation leaves focus to a side tab that as
   act(() => expect(requestClose()).toBe("handled"));
   expect(close).toHaveBeenCalledTimes(2);
   expect(composer).toHaveFocus();
+});
+
+test("switching tabs does not re-render a memoized usePanelTabHost caller in a covered tab", async () => {
+  const user = userEvent.setup();
+  let coveredRenders = 0;
+  const CoveredBody = memo(function CoveredBody() {
+    usePanelTabHost();
+    coveredRenders++;
+    return <p>Covered body</p>;
+  });
+
+  function Harness() {
+    const [selected, setSelected] = useState("a");
+    const items = useMemo(
+      () => [
+        { id: "a", label: "Tab A", content: <p>A</p> },
+        { id: "b", label: "Tab B", content: <p>B</p> },
+        { id: "c", label: "Tab C", content: <CoveredBody /> },
+      ],
+      [],
+    );
+    return (
+      <PanelWorkspace
+        focusOnMount={false}
+        items={items}
+        value={selected}
+        select={setSelected}
+      />
+    );
+  }
+
+  render(<Harness />);
+  const initialRenders = coveredRenders;
+  await user.click(screen.getByRole("tab", { name: "Tab B" }));
+  await user.click(screen.getByRole("tab", { name: "Tab A" }));
+  await user.click(screen.getByRole("tab", { name: "Tab B" }));
+  expect(coveredRenders).toBe(initialRenders);
 });

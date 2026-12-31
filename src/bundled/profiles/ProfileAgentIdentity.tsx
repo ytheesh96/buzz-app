@@ -6,8 +6,10 @@ import {
   useArrivesLate,
 } from "../../features/profiles/owner-label";
 import type { RelaySession } from "../../features/relay/session";
-import { Button } from "../../shared/design-system/ui/Button";
-import styles from "./Profiles.module.css";
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { avatarMedia } from "../../shared/avatar-source";
+import styles from "./ProfileInfoBento.module.css";
 import { useProfileNames } from "./useProfileName";
 
 export function ProfileAgentIdentity({
@@ -21,31 +23,46 @@ export function ProfileAgentIdentity({
   viewer: string | undefined;
   context: PanelProps["context"];
 }) {
-  const { known } = useProfileNames(session, owner);
+  const { known, profile } = useProfileNames(session, owner);
+  const ownerName =
+    profile?.verified?.fullName ?? profile?.verified?.displayName ?? known;
   const self = owner === viewer;
-  const late = useArrivesLate(self || !!known);
-  if (!self && !known) return null;
-  const name = agentOwnerLabel(owner, viewer, known ?? "");
+  const late = useArrivesLate(self || !!ownerName);
+  if (!self && !ownerName) return null;
+  const name = agentOwnerLabel(owner, viewer, ownerName ?? "");
   const target = profileTarget(owner);
+  const row = (
+    <>
+      <span className={styles.ownerAvatar}>
+        <Avatar
+          src={avatarMedia(profile?.picture, session.media)}
+          size="fill"
+          alt=""
+          fallback={ownerName ?? name}
+        />
+      </span>
+      <span className={styles.content}>
+        <span className={`text-body-sm ${styles.value}`}>{name}</span>
+      </span>
+    </>
+  );
   return (
     <section
       aria-label="Agent identity"
-      className={`${styles.agentIdentity}${late && !self ? " buzz-arrive" : ""}`}
+      className={late && !self ? "buzz-arrive" : undefined}
     >
-      <div>
-        {target && context?.canOpen(target) ? (
-          <Button
-            size="compact"
-            variant="ghost"
-            aria-label={ownerProfileButtonLabel(name, known ?? "", self)}
-            onClick={() => (context.push ?? context.open)(target)}
-          >
-            {name}
-          </Button>
-        ) : (
-          name
-        )}
-      </div>
+      {target && context?.canOpen(target) ? (
+        <SurfaceButton
+          type="button"
+          className={`${styles.tile} ${styles.copyTile}`}
+          aria-label={ownerProfileButtonLabel(name, ownerName ?? "", self)}
+          onClick={() => (context.push ?? context.open)(target)}
+        >
+          {row}
+        </SurfaceButton>
+      ) : (
+        <div className={styles.tile}>{row}</div>
+      )}
     </section>
   );
 }

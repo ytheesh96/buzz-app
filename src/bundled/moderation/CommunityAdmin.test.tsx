@@ -10,12 +10,18 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { npubEncode } from "nostr-tools/nip19";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { RelayData } from "../../features/relay/service";
 import { mediaUrl } from "../../features/relay/transport";
 import { publicKeyLabels } from "../../shared/identity/public-key";
-import { allowedActions, membersFromSnapshot } from "./api";
+import {
+  allowedActions,
+  membersFromSnapshot,
+  reflects,
+  type MemberChange,
+} from "./api";
 import { CommunityAdmin } from "./CommunityAdmin";
+import { createCommunityMembership } from "./membership";
 
 // Exercise the retained direct-add implementation while its shipping UI is hidden.
 vi.mock("./features", () => ({ DIRECT_MEMBER_ADD_ENABLED: true }));
@@ -47,10 +53,24 @@ afterEach(() => {
 
 it("reads roles only from the relay-signed member list", () => {
   expect(membersFromSnapshot(snapshot(roster), relayKey)).toEqual([
-    { pubkey: owner, role: "owner" },
-    { pubkey: admin, role: "admin" },
-    { pubkey: member, role: "member" },
+    { pubkey: owner, role: "owner", grants: [] },
+    { pubkey: admin, role: "admin", grants: [] },
+    { pubkey: member, role: "member", grants: [] },
   ]);
+  // Grants attach only to listed members, once each, with well-formed names.
+  expect(
+    membersFromSnapshot(
+      snapshot([
+        ...roster,
+        ["grant", member, "maintainer"],
+        ["grant", member, "maintainer"],
+        ["grant", member, "moderator"],
+        ["grant", "3".repeat(64), "maintainer"],
+        ["grant", admin, "Not A Grant"],
+      ]),
+      relayKey,
+    ).map(({ grants }) => grants),
+  ).toEqual([[], [], ["maintainer", "moderator"]]);
   expect(() =>
     membersFromSnapshot(snapshot(roster, owner), relayKey),
   ).toThrow();
@@ -65,22 +85,65 @@ it("reads roles only from the relay-signed member list", () => {
   ).toEqual([]);
 });
 
+it("recognizes each accepted change in a roster, including a no-op add", () => {
+  const members = membersFromSnapshot(
+    snapshot([...roster, ["grant", member, "maintainer"]]),
+    relayKey,
+  );
+  const shown = (change: MemberChange) => reflects(change)(members);
+  expect(shown({ action: "add", pubkey: member, role: "admin" })).toBe(true);
+  expect(shown({ action: "add", pubkey: "9".repeat(64), role: "member" })).toBe(
+    false,
+  );
+  expect(shown({ action: "role", pubkey: member, role: "admin" })).toBe(false);
+  expect(shown({ action: "role", pubkey: member, role: "member" })).toBe(true);
+  expect(shown({ action: "remove", pubkey: member })).toBe(false);
+  expect(shown({ action: "remove", pubkey: "9".repeat(64) })).toBe(true);
+  expect(
+    shown({
+      action: "grant",
+      pubkey: member,
+      grant: "maintainer",
+      enabled: true,
+    }),
+  ).toBe(true);
+  expect(
+    shown({
+      action: "grant",
+      pubkey: member,
+      grant: "maintainer",
+      enabled: false,
+    }),
+  ).toBe(false);
+});
+
 it("offers only actions the relay permission matrix allows", () => {
-  const m = (role: "owner" | "admin" | "member") => ({ pubkey: member, role });
-  expect(allowedActions("owner", m("member"), false)).toEqual([
+  const m = (role: "owner" | "admin" | "member", grants: string[] = []) => ({
+    pubkey: member,
+    role,
+    grants,
+  });
+  expect(allowedActions("owner", m("member"), false, true)).toEqual([
     "promote",
+    "appoint-maintainer",
     "remove",
   ]);
-  expect(allowedActions("owner", m("admin"), false)).toEqual([
+  expect(allowedActions("owner", m("admin"), false, true)).toEqual([
     "demote",
     "remove",
   ]);
-  expect(allowedActions("owner", m("owner"), false)).toEqual([]);
-  expect(allowedActions("owner", m("admin"), true)).toEqual([]);
-  expect(allowedActions("admin", m("member"), false)).toEqual(["remove"]);
-  expect(allowedActions("admin", m("admin"), false)).toEqual([]);
-  expect(allowedActions("member", m("member"), false)).toEqual([]);
-  expect(allowedActions(undefined, m("member"), false)).toEqual([]);
+  expect(allowedActions("owner", m("owner"), false, true)).toEqual([]);
+  expect(allowedActions("owner", m("admin"), true, true)).toEqual([]);
+  expect(allowedActions("admin", m("member"), false, true)).toEqual([
+    "appoint-maintainer",
+    "remove",
+  ]);
+  expect(
+    allowedActions("admin", m("member", ["maintainer"]), false, true),
+  ).toEqual(["remove-maintainer", "remove"]);
+  expect(allowedActions("admin", m("admin"), false, true)).toEqual([]);
+  expect(allowedActions("member", m("member"), false, true)).toEqual([]);
+  expect(allowedActions(undefined, m("member"), false, true)).toEqual([]);
 });
 
 function relay(
@@ -88,6 +151,7 @@ function relay(
   events = [snapshot(roster)],
   profiles = new Map<string, { name: string; picture?: string }>(),
   people: { pubkey: string; name: string }[] = [],
+  community = "https://primary.example",
 ) {
   const read = vi.fn(async () => events);
   const live = new Set<
@@ -102,6 +166,8 @@ function relay(
       return () => live.delete(listener);
     },
     read,
+    // Writer confirmations: the same scripted answers, without live merging.
+    readRemote: read,
     viewer,
     // The real sizing rewrite behind a pass-through proxy, as the session applies it.
     media: (url: string, size?: "small") =>
@@ -118,13 +184,13 @@ function relay(
   const value = {
     status: "ready",
     generation: 1,
-    scope: `https://primary.example:${viewer}`,
+    scope: `${community}:${viewer}`,
     viewer,
     session,
   };
   return {
-    emit: () => {
-      for (const listener of live) listener({ events });
+    emit: (event: ReturnType<typeof snapshot>) => {
+      for (const listener of live) listener({ events: [event] });
     },
     read,
     relay: {
@@ -275,46 +341,180 @@ it("confirms member removal and shows the relay's refusal", async () => {
   });
 });
 
-it("keeps an accepted removal when the refresh fails and retries read-only", async () => {
+it.each([
+  ["legacy", {}, false],
+  [
+    "grants-only",
+    { supported_extensions: ["buzz-community-maintainers"] },
+    true,
+  ],
+  [
+    "policy-serving",
+    {
+      channel_creation: "maintainers",
+      supported_extensions: ["buzz-community-maintainers"],
+    },
+    true,
+  ],
+  ["unreadable", undefined, false],
+] as const)(
+  "only offers supported controls on a %s relay",
+  async (name, info, grants) => {
+    const user = userEvent.setup();
+    const calls = broker({
+      "icon-info": () =>
+        info ? Response.json(info) : new Response(null, { status: 503 }),
+    });
+    const { relay: data } = relay(
+      admin,
+      undefined,
+      undefined,
+      undefined,
+      `https://${name}.example`,
+    );
+    render(<CommunityAdmin relay={data} active={() => true} />);
+    await waitFor(() =>
+      expect(calls.some(({ route }) => route === "icon-info")).toBe(true),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /^Actions for / }),
+    );
+    await waitFor(async () =>
+      expect(
+        (await screen.findAllByRole("menuitem")).map(
+          (item) => item.textContent,
+        ),
+      ).toEqual(grants ? ["Make maintainer", "Remove"] : ["Remove"]),
+    );
+    // Channel creation policy waits for the coordinated relay change.
+    expect(screen.queryByText("Who can create channels")).toBeNull();
+    expect(
+      calls.some(({ route }) => route === "settings" || route === "member"),
+    ).toBe(false);
+  },
+);
+
+it("keeps member actions locked until an accepted Maintainer grant is confirmed", async () => {
   const user = userEvent.setup();
   const calls = broker({
-    member: () => Response.json({ accepted: true, message: "" }),
+    member: () => Response.json({ accepted: true }),
+    "icon-info": () =>
+      Response.json({ supported_extensions: ["buzz-community-maintainers"] }),
   });
-  const { relay: data, read } = relay(owner);
+  const { relay: data, read } = relay(
+    admin,
+    undefined,
+    undefined,
+    undefined,
+    "https://current.example",
+  );
   render(<CommunityAdmin relay={data} active={() => true} />);
-  const menus = await screen.findAllByRole("button", { name: /^Actions for / });
-  read.mockRejectedValueOnce(new Error("relay unavailable"));
-  await user.click(menus[1] as HTMLElement);
-  await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  // Admins act on ordinary members only.
+  const [actions] = await screen.findAllByRole("button", {
+    name: /^Actions for /,
+  });
+  await user.click(actions as HTMLElement);
   await user.click(
-    within(await screen.findByRole("alertdialog")).getByRole("button", {
-      name: "Remove",
-    }),
+    await screen.findByRole("menuitem", { name: "Make maintainer" }),
   );
+  read.mockResolvedValueOnce([snapshot(roster)]);
+  const grant = await screen.findByRole("alertdialog");
+  expect(grant).toHaveTextContent(
+    "They get the Maintainer grant. Their community role stays Member.",
+  );
+  await user.click(
+    within(grant).getByRole("button", { name: "Make maintainer" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(/out of date/i);
+  expect(screen.queryByText(/Member · Maintainer/)).not.toBeInTheDocument();
   expect(
-    await screen.findByText("Change accepted by the relay."),
-  ).toBeVisible();
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "Could not load members: relay unavailable The list below may be out of date.",
-  );
-  // A stale list offers no further destructive commands.
-  expect(screen.queryAllByRole("button", { name: /^Actions for / })).toEqual(
-    [],
-  );
-  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    screen.queryByRole("button", { name: /^Actions for / }),
+  ).not.toBeInTheDocument();
+
   read.mockResolvedValueOnce([
-    snapshot([
-      ["member", owner, "owner"],
-      ["member", admin, "admin"],
-    ]),
+    snapshot([...roster, ["grant", member, "maintainer"]]),
   ]);
   await user.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(
-    1,
+  expect(await screen.findByText(/Member · Maintainer/)).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await user.click(
+    screen.getAllByRole("button", { name: /^Actions for / })[0] as HTMLElement,
   );
-  expect(calls.filter((c) => c.route === "member")).toHaveLength(1);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Remove maintainer" }),
+  );
+  read.mockResolvedValue([snapshot(roster)]);
+  const revoke = await screen.findByRole("alertdialog");
+  expect(revoke).toHaveTextContent(
+    "They lose the Maintainer grant. Their community role stays Member.",
+  );
+  await user.click(
+    within(revoke).getByRole("button", { name: "Remove maintainer" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByText(/Member · Maintainer/)).toBeNull(),
+  );
+  expect(calls.filter((c) => c.route === "member").map((c) => c.body)).toEqual(
+    [true, false].map((enabled) => ({
+      action: "grant",
+      pubkey: member,
+      grant: "maintainer",
+      enabled,
+    })),
+  );
+  expect(calls.some(({ route }) => route === "settings")).toBe(false);
 });
+
+it.each([
+  ["fails", "relay unavailable"],
+  ["returns no roster", "the relay did not return the current list."],
+])(
+  "keeps an accepted removal when the refresh %s and retries read-only",
+  async (_, reason) => {
+    const user = userEvent.setup();
+    const calls = broker({
+      member: () => Response.json({ accepted: true, message: "" }),
+    });
+    const { relay: data, read } = relay(owner);
+    render(<CommunityAdmin relay={data} active={() => true} />);
+    const menus = await screen.findAllByRole("button", {
+      name: /^Actions for /,
+    });
+    if (reason === "relay unavailable")
+      read.mockRejectedValueOnce(new Error(reason));
+    else read.mockResolvedValueOnce([]);
+    await user.click(menus[1] as HTMLElement);
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    expect(
+      await screen.findByText("Change accepted by the relay."),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      `Could not load members: ${reason} The list below may be out of date.`,
+    );
+    // A stale list offers no further destructive commands.
+    expect(screen.queryAllByRole("button", { name: /^Actions for / })).toEqual(
+      [],
+    );
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    read.mockResolvedValueOnce([
+      snapshot([
+        ["member", owner, "owner"],
+        ["member", admin, "admin"],
+      ]),
+    ]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(
+      screen.getAllByRole("button", { name: /^Actions for / }),
+    ).toHaveLength(1);
+    expect(calls.filter((c) => c.route === "member")).toHaveLength(1);
+  },
+);
 
 it("picks up a promotion made elsewhere from the live roster stream", async () => {
   broker({});
@@ -323,14 +523,13 @@ it("picks up a promotion made elsewhere from the live roster stream", async () =
   await screen.findByText(
     "Only community owners and admins can invite people or manage members.",
   );
-  read.mockResolvedValueOnce([
-    snapshot([
-      ["member", owner, "owner"],
-      ["member", member, "admin"],
-    ]),
+  const promoted = snapshot([
+    ["member", owner, "owner"],
+    ["member", member, "admin"],
   ]);
-  act(() => emit());
+  act(() => emit({ ...promoted, id: "d".repeat(64), created_at: 2 }));
   expect(await screen.findByRole("tab", { name: "Invite" })).toBeVisible();
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("recovers from an initial read failure on retry", async () => {
@@ -362,8 +561,12 @@ it("disables an open confirmation when a pending refresh fails", async () => {
   const calls = broker({
     member: () => Response.json({ accepted: true, message: "" }),
   });
-  const { relay: data, read, emit } = relay(owner);
-  render(<CommunityAdmin relay={data} active={() => true} />);
+  const { relay: data, read } = relay(owner);
+  const membership = createCommunityMembership(data);
+  onTestFinished(() => membership.dispose());
+  render(
+    <CommunityAdmin relay={data} membership={membership} active={() => true} />,
+  );
   const menus = await screen.findAllByRole("button", { name: /^Actions for / });
   await user.click(menus[1] as HTMLElement);
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -372,8 +575,9 @@ it("disables an open confirmation when a pending refresh fails", async () => {
   expect(confirm).toBeEnabled();
   const held = deferred<ReturnType<typeof snapshot>[]>();
   read.mockReturnValueOnce(held.promise);
-  // Refresh stays reachable behind the modal in the browser; drive it directly.
-  act(() => emit());
+  act(() => {
+    void membership.refresh();
+  });
   await waitFor(() => expect(confirm).toBeDisabled());
   held.reject(new Error("relay unavailable"));
   expect(
@@ -437,7 +641,10 @@ it("locks sharing tabs after an accepted add whose refresh fails", async () => {
   await user.click(screen.getByRole("tab", { name: "Add directly" }));
   expect(calls.filter((c) => c.route === "member")).toHaveLength(1);
   expect(calls.filter((c) => c.route === "invite")).toHaveLength(1);
-  // Read-only recovery inside the modal re-enables new writes.
+  // Read-only recovery re-enables new writes once the roster shows the addition.
+  read.mockResolvedValue([
+    snapshot([...roster, ["member", "3".repeat(64), "member"]]),
+  ]);
   await user.click(within(dialog).getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(
@@ -624,7 +831,7 @@ it("clears an unsubmitted confirmation when history leaves Members", async () =>
   expect(calls.some((call) => call.route === "member")).toBe(false);
 });
 
-it("creates a fresh invite with unchanged limits after leaving the tab", async () => {
+it("creates a fresh, uncopied invite when its limit is chosen again or the tab returns", async () => {
   const user = userEvent.setup();
   let minted = 0;
   const calls = broker({
@@ -641,17 +848,36 @@ it("creates a fresh invite with unchanged limits after leaving the tab", async (
   render(<CommunityAdmin relay={data} active={() => true} />);
   await user.click(await screen.findByRole("tab", { name: "Invite" }));
   await screen.findByDisplayValue("https://primary.example/invite/1");
-  await user.click(
-    screen.getByRole("button", { name: "Choose maximum invite uses" }),
-  );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /^1 use$/ }),
-  );
+  const chooseOneUse = async () => {
+    await user.click(
+      screen.getByRole("button", { name: "Choose maximum invite uses" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: /^1 use$/ }),
+    );
+  };
+  await chooseOneUse();
   await screen.findByDisplayValue("https://primary.example/invite/2");
+  // Hold the copy so its result arrives once the next link is showing.
+  let finishCopy = () => {};
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(
+    new Promise((resolve) => {
+      finishCopy = resolve;
+    }),
+  );
+  onTestFinished(() => write.mockRestore());
+  await user.click(screen.getByRole("button", { name: "Copy link" }));
+  expect(write).toHaveBeenCalledWith("https://primary.example/invite/2");
+  await chooseOneUse();
+  await screen.findByDisplayValue("https://primary.example/invite/3");
+  await act(async () => finishCopy());
+  expect(screen.getByRole("button", { name: "Copy link" })).toHaveTextContent(
+    "Copy link",
+  );
   await user.click(screen.getByRole("tab", { name: "Members" }));
   await user.click(screen.getByRole("tab", { name: "Invite" }));
   expect(
-    await screen.findByDisplayValue("https://primary.example/invite/3"),
+    await screen.findByDisplayValue("https://primary.example/invite/4"),
   ).toBeVisible();
   expect(
     calls
@@ -915,9 +1141,11 @@ it("withholds a finite link a relay returns for a Never request", async () => {
   await screen.findByDisplayValue("https://primary.example/invite/1");
   await chooseNever(user);
   await user.click(await screen.findByRole("button", { name: "Create link" }));
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "This relay can’t make permanent links yet. Choose an expiry instead.",
-  );
+  expect(
+    await screen.findByText(
+      "This relay can’t make permanent links yet. Choose an expiry instead.",
+    ),
+  ).toHaveRole("status");
   expect(
     screen.getByRole("textbox", { name: "Community invite link" }),
   ).toHaveValue("");

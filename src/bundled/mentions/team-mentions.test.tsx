@@ -1103,6 +1103,35 @@ it("offers a team created through Your teams in both mention choosers", async ()
   }
 });
 
+it("keeps loaded legacy teams usable and quiet while a failed reread retries", async () => {
+  const h = fixture({ count: 2, team: 2 }),
+    publish = vi.fn();
+  const { entries } = h.session.channelKit.snapshot();
+  const view = render(
+    <MentionCompletion
+      session={h.session}
+      scope="test"
+      channelId="parent"
+      publish={publish}
+      observation={{ revision: 1, text: "@Team", start: 5, end: 5 }}
+      query={{ start: 0, end: 5, query: "Team" }}
+    />,
+  );
+  const choice = () =>
+    completion(publish)?.items.find((item) => item.label === "Team");
+  try {
+    await waitFor(() => expect(choice()?.canSelect?.("Enter")).toBe(true));
+    for (const status of ["error", "loading"] as const) {
+      h.catalog({ status, entries, error: "Failed", transient: true });
+      expect(choice()?.canSelect?.("Enter")).toBe(true);
+      expect(completion(publish).status ?? "").not.toMatch(/legacy teams/);
+    }
+  } finally {
+    view.unmount();
+    h.library.dispose();
+  }
+});
+
 it.each(["loading", "error", "unavailable"] as const)(
   "current teams work while the legacy catalog is %s, and stale picks are refused",
   async (status) => {

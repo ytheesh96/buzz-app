@@ -670,3 +670,141 @@ it("reads shared agents on demand when the viewer's library is already ready", a
   library.dispose();
   shared.dispose();
 });
+
+it("keeps loaded rows visible during refresh while marking complete false and pending accurately", async () => {
+  let resolveNext:
+    | ((value: {
+        definitions: [];
+        identities: { pubkey: string; name: string }[];
+      }) => void)
+    | undefined;
+  let rejectNext: ((reason: unknown) => void) | undefined;
+  let calls = 0;
+  const library = createAgentLibrary(async () => {
+    calls++;
+    if (calls === 1)
+      return {
+        definitions: [],
+        identities: [{ pubkey: agent.pubkey, name: agent.name }],
+      };
+    return new Promise((resolve, reject) => {
+      resolveNext = resolve;
+      rejectNext = reject;
+    });
+  });
+  const lifetime = new AbortController();
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    archives: archiveFixture(),
+    signal: lifetime.signal,
+  });
+  try {
+    await choices.refresh();
+    expect(choices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: true,
+      pending: false,
+      templates: { complete: true, pending: false },
+    });
+
+    // Clean revalidation keeps listed rows but must not count as complete.
+    const refresh = choices.refresh(true, { fresh: true });
+    await Promise.resolve();
+    const revalidating = choices.snapshot();
+    expect(revalidating).toMatchObject({
+      status: "ready",
+      complete: false,
+      pending: true,
+      identities: [expect.objectContaining({ pubkey: agent.pubkey })],
+      templates: { complete: false, pending: true },
+    });
+    expect("revalidating" in revalidating).toBe(false);
+
+    // Total transient failure followed by an automatic retry must not flip pending back on.
+    const { ReadError } = await import("../relay/errors");
+    rejectNext?.(new ReadError("unavailable", "Relay read failed (503)", 503));
+    await refresh;
+    expect(choices.snapshot()).toMatchObject({
+      status: "error",
+      complete: false,
+      pending: false,
+      transient: true,
+      templates: { complete: false, pending: false },
+    });
+
+    const retry = choices.refresh();
+    await Promise.resolve();
+    expect(library.queries.snapshot()).toMatchObject({
+      status: "loading",
+      transient: true,
+    });
+    expect(choices.snapshot()).toMatchObject({
+      status: "error",
+      complete: false,
+      pending: false,
+      transient: true,
+      templates: { status: "loading", complete: false, pending: false },
+    });
+    resolveNext?.({
+      definitions: [],
+      identities: [{ pubkey: agent.pubkey, name: agent.name }],
+    });
+    await retry;
+    expect(choices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: true,
+      pending: false,
+      templates: { complete: true, pending: false },
+    });
+
+    // Non-transient total failure keeps its error while a manual retry runs so
+    // Retry stays mounted and focus does not move mid-attempt.
+    const permanent = choices.refresh(true, { fresh: true });
+    await Promise.resolve();
+    rejectNext?.(new ReadError("denied", "Relay read failed (403)", 403));
+    await permanent;
+    expect(choices.snapshot()).toMatchObject({
+      status: "error",
+      complete: false,
+      pending: false,
+      templates: { status: "error", complete: false, pending: false },
+    });
+    expect(choices.snapshot().transient).toBeUndefined();
+
+    const manualRetry = choices.refresh();
+    await Promise.resolve();
+    expect(library.queries.snapshot()).toMatchObject({
+      status: "loading",
+      error: expect.any(String),
+    });
+    expect(library.queries.snapshot().transient).toBeUndefined();
+    expect(choices.snapshot()).toMatchObject({
+      status: "error",
+      error: expect.any(String),
+      complete: false,
+      pending: true,
+      templates: {
+        status: "loading",
+        error: expect.any(String),
+        complete: false,
+        pending: true,
+      },
+    });
+    resolveNext?.({
+      definitions: [],
+      identities: [{ pubkey: agent.pubkey, name: agent.name }],
+    });
+    await manualRetry;
+    expect(choices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: true,
+      pending: false,
+      templates: { status: "ready", complete: true, pending: false },
+    });
+    expect(choices.snapshot().error).toBeUndefined();
+  } finally {
+    lifetime.abort();
+    library.dispose();
+  }
+});

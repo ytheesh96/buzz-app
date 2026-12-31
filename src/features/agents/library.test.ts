@@ -1,8 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { createAgentLibrary, type AgentLibrary } from "./library";
 import { combineInventory } from "./inventory";
+import { ReadError } from "../relay/errors";
+import {
+  RECOVERY_DELAYS_MS,
+  RECOVERY_NOTICE_DELAY_MS,
+} from "../relay/recovery";
 import { createRelaySession } from "../relay/session";
-import { keypair, metadata, roster } from "../relay/testing";
+import { keypair, metadata, roster, signed } from "../relay/testing";
 const library: AgentLibrary = {
   definitions: [
     { id: "brain", name: "Brain" },
@@ -162,11 +167,12 @@ it("establishment rereads a retained partial result, and leaves a complete one",
     error: "Relay inventory unavailable",
   });
   owner.reconnect();
-  await vi.waitFor(() =>
-    expect(owner.queries.snapshot()).toMatchObject({ status: "ready" }),
-  );
+  await vi.waitFor(() => {
+    const snap = owner.queries.snapshot();
+    expect(snap.status).toBe("ready");
+    expect(snap.error).toBeUndefined();
+  });
   expect(read).toHaveBeenCalledTimes(2);
-  expect(owner.queries.snapshot().error).toBeUndefined();
   owner.reconnect();
   expect(owner.queries.snapshot().status).toBe("ready");
   expect(read).toHaveBeenCalledTimes(2);
@@ -301,4 +307,168 @@ it("a fresh refresh supersedes a read in flight, and its waiters wait for the ne
     status: "ready",
     identities: [{ pubkey: "current" }],
   });
+});
+
+it("session recovery retries transient failures only for recovery demand, one background read per tick, and stops on release", async () => {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const viewer = keypair();
+  const relayKey = keypair();
+  const localRow = { pubkey: "a".repeat(64), name: "Local" };
+  const relayRow = signed(viewer, {
+    kind: 30177,
+    tags: [["d", "b".repeat(64)]],
+    content: JSON.stringify({ name: "Remote" }),
+  });
+  let mode: "transient" | "permanent" | "ready" = "transient";
+  let relayAttempts = 0;
+  const relayPriorities: (string | undefined)[] = [];
+  let releaseRelay: (() => void) | undefined;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relayKey.pubkey,
+    media: () => undefined,
+    readAgentLibrary: async () => ({
+      definitions: [],
+      identities: [localRow],
+    }),
+    query: async (filters, _signal, _requestId, priority) => {
+      if (!filters[0]?.kinds?.includes(30177)) return [];
+      relayAttempts++;
+      relayPriorities.push(priority);
+      if (releaseRelay) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseRelay;
+          releaseRelay = () => {
+            prev?.();
+            resolve();
+          };
+        });
+      }
+      if (mode === "transient")
+        throw new ReadError("unavailable", "Relay read failed (502)", 502);
+      if (mode === "permanent")
+        throw new ReadError("denied", "Relay read failed (403)", 403);
+      return [relayRow];
+    },
+  });
+  try {
+    // Plain retain() (naming plugin, sidebar Bestie) does not trigger recovery.
+    const plainRelease = owner.session.agentLibrary.retain({ refresh: false });
+    const initial = owner.session.agentLibrary.refresh();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await initial;
+    expect(owner.session.agentChoices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: false,
+      transient: true,
+      identities: [expect.objectContaining({ pubkey: localRow.pubkey })],
+    });
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    const afterInitial = relayAttempts;
+    await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);
+    expect(relayAttempts).toBe(afterInitial);
+
+    // An open chooser holding recovery demand activates recovery with one read per tick.
+    const chooserRelease = owner.session.agentChoices.retain({
+      recovery: true,
+    });
+    expect(owner.session.recovery?.snapshot().recovering).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECOVERY_DELAYS_MS[0] ?? 1_000);
+    // Single background attempt (not 4 nested retryRead attempts).
+    expect(relayAttempts).toBe(afterInitial + 1);
+    expect(relayPriorities.at(-1)).toBe("background");
+
+    // Next recovery retry runs while keeping localRow visible and complete=false.
+    const attemptsBeforeRetry = relayAttempts;
+    let hold!: () => void;
+    releaseRelay = () => {
+      hold?.();
+    };
+    const waiting = new Promise<void>((resolve) => {
+      hold = resolve;
+    });
+    mode = "ready";
+    const nextDelay =
+      RECOVERY_DELAYS_MS[owner.session.recovery?.snapshot().attempt ?? 1] ??
+      2_000;
+    await vi.advanceTimersByTimeAsync(nextDelay);
+    expect(relayAttempts).toBe(attemptsBeforeRetry + 1);
+    expect(relayPriorities.at(-1)).toBe("background");
+    expect(owner.session.agentLibrary.snapshot().revalidating).toBe(true);
+    expect(owner.session.agentChoices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: false,
+      pending: false,
+      identities: [expect.objectContaining({ pubkey: localRow.pubkey })],
+    });
+    // Another recovery tick joins the in-flight recovery read.
+    const joinedRecovery = owner.session.agentLibrary.refresh({
+      recovery: true,
+    });
+    expect(relayAttempts).toBe(attemptsBeforeRetry + 1);
+
+    // A normal foreground refresh supersedes the single-attempt recovery read,
+    // and a subsequent recovery call joins the foreground read instead.
+    let releaseForeground!: () => void;
+    const foregroundWait = new Promise<void>((resolve) => {
+      releaseForeground = resolve;
+    });
+    const prevRelease = releaseRelay;
+    releaseRelay = () => {
+      releaseForeground();
+    };
+    const foreground = owner.session.agentLibrary.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(relayAttempts).toBe(attemptsBeforeRetry + 2);
+    expect(relayPriorities.at(-1)).toBe("foreground");
+    const joinedForeground = owner.session.agentLibrary.refresh({
+      recovery: true,
+    });
+    expect(relayAttempts).toBe(attemptsBeforeRetry + 2);
+
+    // Finish the superseded read (aborted) and the foreground replacement.
+    prevRelease();
+    const finishForeground = releaseRelay;
+    releaseRelay = undefined;
+    finishForeground();
+    await Promise.all([
+      waiting,
+      foregroundWait,
+      joinedRecovery,
+      foreground,
+      joinedForeground,
+    ]);
+    const recovered = owner.session.agentChoices.snapshot();
+    expect(recovered).toMatchObject({
+      status: "ready",
+      complete: true,
+    });
+    expect(recovered.error).toBeUndefined();
+    expect(recovered.transient).toBeUndefined();
+    expect(
+      owner.session.agentChoices.snapshot().identities.map((a) => a.pubkey),
+    ).toEqual([relayRow.tags[0]?.[1], localRow.pubkey]);
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+
+    // Releasing chooser demand stops transient retries even while plain retain stays held.
+    mode = "transient";
+    const failing = owner.session.agentLibrary.refresh();
+    while (!owner.session.recovery?.snapshot().recovering)
+      await vi.advanceTimersByTimeAsync(500);
+    await failing;
+    expect(owner.session.recovery?.snapshot().recovering).toBe(true);
+    const beforeRelease = relayAttempts;
+    chooserRelease();
+    await Promise.resolve();
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);
+    expect(relayAttempts).toBe(beforeRelease);
+    plainRelease();
+  } finally {
+    warn.mockRestore();
+    owner.dispose();
+    vi.useRealTimers();
+  }
 });

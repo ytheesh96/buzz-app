@@ -21,7 +21,7 @@ import {
 } from "virtua";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import type { InboxItem } from "../../features/relay/inbox";
+import { rowPreviewMentions, type InboxItem } from "../../features/relay/inbox";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type {
   PageTabsProps,
@@ -31,11 +31,7 @@ import type { Navigation } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { ThreadClaims } from "../../features/pages/message-link";
-import {
-  ActivityLoadStatus,
-  activityFailure,
-  useRosterSource,
-} from "./ActivityLoadStatus";
+import { ActivityLoadStatus, useRetryFocus } from "./ActivityLoadStatus";
 import { reactionRows } from "./reaction-rows";
 import { routeOf } from "./route";
 import { activityUnread, MarkAllReadButton } from "./MarkAllRead";
@@ -48,13 +44,9 @@ import {
   rowProfileIds,
 } from "./InboxRow";
 import { withMentionedIds } from "../../features/messages/PreviewText";
-import { activityConversation, useActivityMutes } from "./useActivityMutes";
-import {
-  useChannelRoster,
-  useProfileGeneration,
-  useRelayConnection,
-} from "../../features/relay/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { activityConversation } from "./useActivityMutes";
+import { useActivityProfiles, useInboxActivity } from "./useInboxActivity";
+import { useRelayConnection } from "../../features/relay/react";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
@@ -511,38 +503,27 @@ function InboxList({
   isOpen(target: PageTabTarget): boolean;
 }) {
   const previewId = useId();
-  const list = useChannelRoster(session.channels, { asOf: true });
-  // This page shows activity from every conversation: hear it at once.
-  useEffect(() => session.foreground?.(), [session]);
-  // Rows and filters look channels up by id on every render.
-  const channelById = useMemo(
-    () => new Map(list.channels.map((channel) => [channel.id, channel])),
-    [list.channels],
-  );
-  const muted = useActivityMutes(session);
-  const inbox = useSyncExternalStore(
-    session.unread.subscribeInbox,
-    session.unread.inbox,
-    session.unread.inbox,
-  );
-  const feed = useSyncExternalStore(
-    session.inboxFeed.subscribe,
-    session.inboxFeed.snapshot,
-    session.inboxFeed.snapshot,
-  );
-  const reactionFeed = useSyncExternalStore(
-    session.inboxFeed.reactions.subscribe,
-    session.inboxFeed.reactions.snapshot,
-  );
+  const [error, setError] = useState<string>();
+  const {
+    list,
+    channelById,
+    muted,
+    inbox,
+    feed,
+    reactions: reactionFeed,
+    unmutedReactions: activityReactions,
+    sync,
+    loading,
+    failure,
+    retrying,
+    stale,
+    idle,
+    refresh: refreshActivity,
+  } = useInboxActivity(session, error);
   const choices = useSyncExternalStore(
     session.agentChoices.subscribe,
     session.agentChoices.snapshot,
     session.agentChoices.snapshot,
-  );
-  const sync = useSyncExternalStore(
-    session.unread.subscribeSync,
-    session.unread.sync,
-    session.unread.sync,
   );
   const viewScope = session.scope;
   const [filters, setFilters] = useState(() => readFilters(viewScope));
@@ -763,21 +744,9 @@ function InboxList({
   // Keep the row holding keyboard focus mounted while the user scrolls away.
   const [focusedRowId, setFocusedRowId] = useState<string>();
   const initialSaved = useRef(selections.get(session));
-  const retryFocus = useRef(false);
   const retiredFocus = useRef(false);
-  const retryElement = useRef<HTMLButtonElement | null>(null);
-  const retryButton = useCallback((button: HTMLButtonElement | null) => {
-    retryElement.current = button;
-    if (!button) return;
-    // Capture ownership before removal, not after focus has fallen to body.
-    return () => {
-      retryFocus.current = document.activeElement === button;
-    };
-  }, []);
 
   const [pending, setPending] = useState(false);
-  const [refreshAfterRoster, setRefreshAfterRoster] = useState(false);
-  const [error, setError] = useState<string>();
   /** `unread` is the row's read state when its menu opened, and `follow` its
    * thread's follow state then, which fix the menu's actions for as long as
    * it stays open. */
@@ -810,23 +779,10 @@ function InboxList({
     };
   }, []);
   useEffect(() => {
-    // A completed discovery revision can retire an earlier feed attempt.
+    // Each discovery revision asks again, as for the activity itself.
     void list.asOf;
-    if (list.status !== "ready") return;
-    if (refreshAfterRoster) {
-      setRefreshAfterRoster(false);
-      void Promise.all([
-        session.unread.refresh(),
-        session.inboxFeed.refresh(),
-        session.inboxFeed.reactions.refresh(),
-      ]);
-    } else {
-      void session.unread.ensure();
-      void session.inboxFeed.ensure();
-      void session.inboxFeed.reactions.ensure();
-      session.agentChoices.ensure();
-    }
-  }, [session, list.status, list.asOf, refreshAfterRoster]);
+    if (list.status === "ready") session.agentChoices.ensure();
+  }, [session, list.status, list.asOf]);
   const items = inbox.items;
   const activityItems = items
     .map((item) =>
@@ -916,22 +872,12 @@ function InboxList({
   // Enrich bounded activity candidates before applying Sender: unknown authors
   // must be able to appear after their profiles arrive, even in an empty view.
   // Keep main's bounded optional profile demand, independent of presentation.
-  const activityReactions = reactionFeed.items.filter(
-    (item) =>
-      !muted.has(item.channelId) ||
-      channelById.get(item.channelId)?.channelType === "dm",
-  );
   const candidateIds = [
     ...activityItems.slice(0, 50).map((item) => item.authorId),
     ...activityReactions
       .slice(0, 50)
       .flatMap((item) => item.events.map((event) => event.pubkey)),
   ];
-  const matchingAuthors = [...new Set(candidateIds)].sort().join(":");
-  const authorIds = useMemo(
-    () => (matchingAuthors ? matchingAuthors.split(":") : []),
-    [matchingAuthors],
-  );
   const cachedProfiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
@@ -1109,37 +1055,30 @@ function InboxList({
     }
     recordAnchor();
   }, [rowOrder]);
-  const profileKey = withMentionedIds(
-    [
-      ...authorIds,
-      ...reactionItems
-        .slice(0, 50)
-        .flatMap((item) => rowProfileIds({}, channelById.get(item.channelId))),
-      ...visible
-        .slice(0, 50)
-        .flatMap((item) =>
-          rowProfileIds(item, channelById.get(item.channelId)),
-        ),
-    ],
-    [
-      ...reactionItems.slice(0, 50).map((item) => item.message),
-      ...visible.slice(0, 50).map((item) => item.previewMentions),
-    ],
-  )
-    .sort()
-    .join(":");
-  const profileIds = useMemo(
-    () => (profileKey ? profileKey.split(":") : []),
-    [profileKey],
-  );
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, profileIds),
-    [session, profileIds],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
+  const profiles = useActivityProfiles(
+    session,
+    list,
+    withMentionedIds(
+      [
+        ...candidateIds,
+        ...reactionItems
+          .slice(0, 50)
+          .flatMap((item) =>
+            rowProfileIds({}, channelById.get(item.channelId)),
+          ),
+        ...visible
+          .slice(0, 50)
+          .flatMap((item) =>
+            rowProfileIds(item, channelById.get(item.channelId)),
+          ),
+      ],
+      [
+        ...reactionItems
+          .slice(0, 50)
+          .map((item) => rowPreviewMentions(item.message)),
+        ...visible.slice(0, 50).map((item) => item.previewMentions),
+      ],
+    ),
   );
   const name = useIdentityNames(session.names);
   // Memoized rows skip while their item, names and channel hold.
@@ -1173,14 +1112,6 @@ function InboxList({
     }
     return click;
   };
-  const profileGeneration = useProfileGeneration(session.profiles);
-  useEffect(() => {
-    // A settled discovery revision can retire earlier optional profile reads.
-    void list.asOf;
-    void profileGeneration;
-    if (profileIds.length && list.status === "ready")
-      void session.profiles.ensure(profileIds, "background").catch(() => {});
-  }, [session, profileIds, list.status, list.asOf, profileGeneration]);
   function moveFocus(id: string) {
     const row = [
       ...(workspace.current?.querySelectorAll<HTMLElement>(
@@ -1237,16 +1168,7 @@ function InboxList({
   }
   function refresh(retrySync = false) {
     void run(async () => {
-      if (list.status !== "ready") {
-        setRefreshAfterRoster(true);
-        session.channels.ensureList();
-      } else {
-        await Promise.all([
-          session.unread.refresh(),
-          session.inboxFeed.refresh(),
-          session.inboxFeed.reactions.refresh(),
-        ]);
-      }
+      await refreshActivity();
       if (retrySync && active.current) await session.unread.retrySync();
     });
   }
@@ -1322,11 +1244,15 @@ function InboxList({
     );
   }
   /** Undo outlives the page and the busy guard: unread again on this device
-   * (saved read state is not rewound), on the same local path as Mark unread. */
+   * (saved read state is not rewound). For one message it restores only that
+   * reminder, where Mark unread goes to every device from there on. */
   function undoRead(item: InboxItem) {
     void (async () => {
+      const { target } = item;
       try {
-        await session.unread.markUnreadLocal(item.target);
+        if (target.kind === "message")
+          await session.unread.undoMessageRead(target);
+        else await session.unread.markUnreadLocal(target);
       } catch {
         notify("Couldn't mark unread", "error");
       }
@@ -1390,19 +1316,20 @@ function InboxList({
       );
     };
     // Prepare once per click, not once per Retry: later arrivals are a new intent.
-    let readChannel: (() => Promise<unknown>) | undefined;
+    let readItem: (() => Promise<unknown>) | undefined;
     let readSteps: readonly (() => Promise<unknown>)[] | undefined;
     const work = async () => {
       if (unread) await session.unread.markUnreadLocal(item.target);
-      else if (item.target.kind === "channel") {
-        readChannel ??= session.unread.prepareChannelRead(
-          item.channelId,
-          threadId,
-        );
-        await readChannel();
-      } else if (item.timeline)
-        await session.unread.markTimelineRead(item.channelId, item.messageIds);
-      else {
+      else if (item.target.kind === "channel" || item.timeline) {
+        readItem ??=
+          item.target.kind === "channel"
+            ? session.unread.prepareChannelRead(item.channelId, threadId)
+            : session.unread.prepareTimelineRead(
+                item.channelId,
+                item.messageIds,
+              );
+        await readItem();
+      } else {
         // One cut for every step and Retry: a newer Mark as unread stops it.
         readSteps ??= session.unread.prepareReadThrough(item.readThrough);
         while (remaining.length) {
@@ -1452,33 +1379,7 @@ function InboxList({
     refresh(true);
   }
   const canRead = sync.capability === "frontier-sync";
-  const roster = useRosterSource(session, list.error);
-  // A roster read recovery owns is retrying, not loading: Refresh stays.
-  const loading =
-    (reactionFeed.status === "loading" && !reactionFeed.transient) ||
-    list.status === "idle" ||
-    (list.status === "loading" && !roster.transient) ||
-    inbox.status === "loading" ||
-    (feed.status === "loading" && !feed.transient);
-  const { failure, retrying } = activityFailure([
-    reactionFeed,
-    { error },
-    roster,
-    inbox,
-    feed,
-    sync,
-  ]);
-  useLayoutEffect(() => {
-    if (!retryFocus.current) return;
-    retryFocus.current = false;
-    // Refresh leaves while its read runs: move focus in the commit that
-    // removes it, before the page falls back to its tab.
-    if (document.activeElement !== document.body) return;
-    // A failure that replaced Refresh takes its focus on Retry.
-    if (failure) retryElement.current?.focus({ preventScroll: true });
-    else focusToolbar();
-  });
-  const stale = inbox.freshness === "stale" || retrying;
+  const retryButton = useRetryFocus(failure, focusToolbar);
   const filtered =
     activity !== "all" || senderFilter !== "everyone" || unreadOnly;
   // Nothing unread anywhere: say so, rather than suggest a filter hid it.
@@ -1517,7 +1418,7 @@ function InboxList({
                 </span>
               }
               stale={stale}
-              idle={inbox.status === "idle" || feed.status === "idle"}
+              idle={idle}
               pending={pending}
               buttonRef={retryButton}
               onRetry={retry}
@@ -1783,8 +1684,7 @@ function InboxList({
                         channel,
                         unread &&
                           activity !== "mentions" &&
-                          (item.target.kind === "channel" ||
-                            !muted.has(item.channelId)) &&
+                          activityConversation(item, muted) === item &&
                           selectedId !== item.id,
                       )
                 )

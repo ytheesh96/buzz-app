@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { useSidebarView } from "../../src/bundled/channels/useSidebarView";
 import { ChannelSidebarRow } from "../../src/bundled/channels/ChannelSidebarRow";
@@ -27,6 +27,7 @@ type State = {
   relocated?: boolean;
   anchored?: boolean | undefined;
   animated?: boolean | undefined;
+  retries?: boolean | undefined;
 };
 const rows = (count: number) => Array.from({ length: count }, (_, i) => i);
 const contributionTarget: OpenTarget = {
@@ -70,32 +71,87 @@ const navigator = {
   subscribe: () => () => {},
   snapshot: () => ({ entry: { target: contributionTarget } }),
 } as unknown as Navigation;
+// A plugin's own list of the host's rows. It draws on its own, without the
+// sidebar rerendering or retrying its reveal.
+let pluginRows: readonly number[] = [];
+const pluginListeners = new Set<() => void>();
+const subscribePluginRows = (listener: () => void) => {
+  pluginListeners.add(listener);
+  return () => pluginListeners.delete(listener);
+};
+function PluginList({ at }: { at: string }) {
+  const ids = useSyncExternalStore(subscribePluginRows, () => pluginRows);
+  return (
+    <div data-plugin-list="">
+      {ids.map((id) => (
+        <div
+          key={id}
+          data-plugin-row={id}
+          data-variant="row"
+          aria-current={at === `row:${id}` ? "page" : undefined}
+          style={{ height: 40 }}
+        >
+          Plugin row {id}
+        </div>
+      ))}
+    </div>
+  );
+}
+// As a destination row does: the current one asks for its reveal from its own
+// layout effect, which runs before the sidebar's.
+function Entry({
+  id,
+  current,
+  retry,
+}: {
+  id: number;
+  current: boolean;
+  retry: (() => void) | undefined;
+}) {
+  useLayoutEffect(() => {
+    if (current) retry?.();
+  });
+  return (
+    <div
+      data-row={id}
+      data-variant="row"
+      aria-current={current ? "page" : undefined}
+      style={{ height: 40 }}
+    >
+      Row {id}
+    </div>
+  );
+}
 declare global {
   interface Window {
     sidebar: {
       update(next: Partial<State>): void;
       rows: typeof rows;
       publishContributionRows(next: readonly SidebarSectionRow[]): void;
+      publishPluginRows(next: readonly number[]): void;
     };
   }
 }
 
-function Sidebar({ at, rows, anchored, animated }: Omit<State, "mounted">) {
+function Sidebar({
+  at,
+  rows,
+  anchored,
+  animated,
+  retries,
+}: Omit<State, "mounted">) {
   const view = useSidebarView("fixture", true, at);
   const target =
     at === "conversation:late"
       ? contributionTarget
       : ({ version: 1, kind: "home" } satisfies OpenTarget);
   const entries = rows.map((id) => (
-    <div
+    <Entry
       key={id}
-      data-row={id}
-      data-variant="row"
-      aria-current={at === `row:${id}` ? "page" : undefined}
-      style={{ height: 40 }}
-    >
-      Row {id}
-    </div>
+      id={id}
+      current={at === `row:${id}`}
+      retry={retries ? view.retryReveal : undefined}
+    />
   ));
   const content = (
     <>
@@ -104,6 +160,7 @@ function Sidebar({ at, rows, anchored, animated }: Omit<State, "mounted">) {
       ) : (
         entries
       )}
+      <PluginList at={at} />
       <ChannelSidebarDnd
         writable={false}
         onMove={() => {}}
@@ -168,6 +225,10 @@ function Harness() {
       contributionRows = next;
       for (const listener of contributionListeners) listener();
     },
+    publishPluginRows: (next) => {
+      pluginRows = next;
+      for (const listener of pluginListeners) listener();
+    },
   };
   if (state.relocated !== undefined)
     return (
@@ -207,6 +268,7 @@ function Harness() {
       rows={state.rows}
       anchored={state.anchored}
       animated={state.animated}
+      retries={state.retries}
     />
   ) : null;
 }

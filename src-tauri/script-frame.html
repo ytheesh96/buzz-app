@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Script frame</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      (() => {
+        // What no content policy covers goes before any other code runs. If any
+        // of it stays, the page never says it is ready.
+        const remove = (object, names) => {
+          for (let owner = object; owner; owner = Object.getPrototypeOf(owner))
+            for (const name of names) delete owner[name];
+          return !names.some((name) => name in object);
+        };
+        // Peer connections reach the network.
+        if (!remove(globalThis, ["RTCPeerConnection", "webkitRTCPeerConnection"]))
+          return;
+        // A frame shares the session history of the app's page: Back in here
+        // moves the app, and each entry added here is one more Back to leave it.
+        const moves = [
+          "back", "forward", "go", "pushState", "replaceState",
+          "navigate", "reload", "traverseTo", "updateCurrentEntry",
+        ];
+        for (const object of [
+          history,
+          globalThis.navigation,
+          globalThis.Navigation?.prototype,
+        ])
+          if (object && !remove(object, moves)) return;
+        if (!remove(globalThis, ["navigation"])) return;
+        // The menu on a link and a deep press on it both load its address when the
+        // person picks that. Only document.open could take these listeners away.
+        if (!remove(document, ["open", "write", "writeln"])) return;
+        const { apply } = Reflect;
+        const { preventDefault } = Event.prototype;
+        for (const type of ["contextmenu", "webkitmouseforcewillbegin"])
+          addEventListener(type, (event) => apply(preventDefault, event, []), true);
+        const host = parent;
+        const report = (status) => host.postMessage({ scriptFrame: status }, "*");
+        // The first message carries the script and its port; no other one counts.
+        addEventListener("message", function start(event) {
+          if (event.source !== host) return;
+          removeEventListener("message", start);
+          event.stopImmediatePropagation();
+          try {
+            new Function("port", event.data.code)(event.ports[0]);
+          } catch (error) {
+            console.error(error);
+            report("failed");
+            return;
+          }
+          report("started");
+        });
+        report("ready");
+      })();
+    </script>
+  </body>
+</html>

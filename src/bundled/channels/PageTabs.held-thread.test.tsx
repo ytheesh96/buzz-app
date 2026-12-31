@@ -1,6 +1,20 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { Context } from "@deepseek-ai/cordis";
+import { createRef, useState } from "react";
+import { ConversationService } from "../../features/conversation/service";
+import type { ConversationWorkspaceHandle } from "../../features/conversation/contracts";
+import { PanelsService } from "../../features/panels/service";
+import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  fireEvent,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
@@ -15,6 +29,7 @@ import {
   message,
   metadata,
   roster,
+  signed,
   threadWindowPage,
 } from "../../features/relay/testing";
 import { ConversationWorkspace } from "./PageTabs";
@@ -30,7 +45,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function setup() {
+async function setup({ writable = false } = {}) {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -89,6 +104,13 @@ async function setup() {
       relayAuthor: relay.pubkey,
       scope: origin,
       query,
+      ...(writable && {
+        writer: {
+          kinds: [9],
+          sign: async (template) => signed(viewer, template),
+          publish: async () => {},
+        },
+      }),
       media: () => undefined,
       subscribe(callbacks) {
         traffic = callbacks;
@@ -169,6 +191,9 @@ async function setup() {
     />
   );
   return {
+    host,
+    scope,
+    session: owner.session,
     oldRoot,
     newRoot,
     relayReply,
@@ -270,3 +295,106 @@ it.each(["same target", "moved target"])(
     expect(screen.queryByText(confirmed.content)).not.toBeInTheDocument();
   },
 );
+
+it("opens inline panels after a thread workspace removes a plugin composer", async () => {
+  const { host, scope, session, oldRoot, pending, answerWindow } = await setup({
+    writable: true,
+  });
+  setThreadPlacementPreference("inline");
+  // jsdom gives even the visible reply dock no layout boxes.
+  const rects = vi
+    .spyOn(HTMLElement.prototype, "getClientRects")
+    .mockReturnValue([new DOMRect(0, 0, 800, 500)] as unknown as DOMRectList);
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const panels = new PanelsService(root);
+  const { Composer } = new ConversationService(root).ui;
+  const workspace = createRef<ConversationWorkspaceHandle>();
+  const target = "example-plugin://item/1";
+  try {
+    await root
+      .extend({ pluginOwner: { id: "items", revision: "one" } })
+      .plugin((ctx) => {
+        ctx.panels.register({
+          id: "item",
+          title: "Item",
+          matches: (url) => url === target,
+          component: () => <p>Item details</p>,
+        });
+      })
+      .await();
+    let opened: boolean | undefined;
+    function Body() {
+      const [items, setItems] = useState(false);
+      return items ? (
+        <button
+          type="button"
+          onClick={() => {
+            opened = workspace.current?.openPanel?.(target);
+          }}
+        >
+          First item
+        </button>
+      ) : (
+        <>
+          <Composer
+            session={session}
+            scope={scope}
+            channelId={channelId}
+            channelName="Example"
+            editMessages={[]}
+          />
+          <button type="button" onClick={() => setItems(true)}>
+            Items
+          </button>
+        </>
+      );
+    }
+    const page = (ready: boolean) => (
+      <ConversationWorkspace
+        ref={workspace}
+        id="items"
+        label="Example"
+        target={{ channelId, threadId: oldRoot.id }}
+        scope={scope}
+        session={session}
+        host={{ ...host, panels }}
+        body={() => ready && <Body />}
+      />
+    );
+    const view = render(page(false));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => pending[0]?.answer([oldRoot]));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    const read = pending[1];
+    const filter = read?.filters[0];
+    if (!read || !filter) throw new Error("Missing window");
+    await act(async () => read.answer(await answerWindow(filter, [oldRoot])));
+    expect(screen.getByRole("textbox")).toBeVisible();
+    // The plugin loads after the thread reply box has attached its dock.
+    view.rerender(page(true));
+    expect(screen.getAllByRole("textbox")).toHaveLength(2);
+    fireEvent.click(screen.getByText("Items"));
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    const open = async () => {
+      opened = undefined;
+      fireEvent.click(screen.getByText("First item"));
+      expect(opened).toBe(true);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Item details")).toBeVisible();
+      return dialog;
+    };
+    await open();
+    const dialog = await open();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await open();
+  } finally {
+    cleanup();
+    rects.mockRestore();
+    await root.fiber.dispose();
+  }
+});

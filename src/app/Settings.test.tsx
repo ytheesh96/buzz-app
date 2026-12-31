@@ -2109,6 +2109,7 @@ it("keeps the plugin Open in Buzz shows when the import's dismissal lands later"
   onPluginImportClosed.mockImplementation(() =>
     setTimeout(() => land("plugins", { entryId: "p1", traversal: true })),
   );
+  fireEvent.click(await screen.findByRole("button", { name: "Review plugin" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open in Buzz" }));
   await waitFor(() => expect(entry()).toBe("p1"));
   expect(shown()).toBe("Codex");
@@ -2124,6 +2125,7 @@ it("records the plugin Open in Buzz shows on the visit replacing its import", as
   onPluginImportClosed.mockImplementation(() =>
     land("plugins", { entryId: "p2" }),
   );
+  fireEvent.click(await screen.findByRole("button", { name: "Review plugin" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open in Buzz" }));
   await waitFor(() => expect(shown()).toBe("Codex"));
   expect(stored("p2")).toBe("buzz.codex");
@@ -2195,6 +2197,7 @@ it("keeps an earlier visit's details when an import finishes after Back", async 
   toggle("Codex");
   visit("plugins", { entryId: "p1", pluginId: "buzz.github" });
   visit("plugins", { entryId: "p2", pluginImport: imported });
+  fireEvent.click(await screen.findByRole("button", { name: "Review plugin" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Install plugin" }),
   );

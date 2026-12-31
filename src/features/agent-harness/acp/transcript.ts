@@ -10,7 +10,7 @@ import {
   type TranscriptItem,
   type TranscriptTurn,
 } from "../../agents/activity-transcript";
-import { abortable } from "./agent-sessions";
+import { abortable } from "../../../shared/abortable";
 import { optionState } from "./options";
 import type { AcpProcess } from "./process";
 import type { OptionState, StartConfirmed, TranscriptRead } from "./types";

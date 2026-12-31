@@ -17,6 +17,7 @@ import {
 } from "../relay/events";
 import type { ControlAnswer, ControlRequest } from "./remote-stop";
 import { effectiveEditDto, effectiveEditFilter } from "../relay/effective-edit";
+import { RelayReadTooLarge } from "../relay/errors";
 import { verifyNativeSignatures } from "../relay/native";
 import { parseEvents } from "../relay/transport";
 import { importedEmojiPicture } from "./import-picture";
@@ -388,7 +389,13 @@ export const nativeAgents = (): AgentsNative | undefined =>
           invoke("app_agent_control_answer", { pubkey, relay, answer }),
         query: async ({ pubkey, relay }, filters) =>
           parseEvents(
-            await invoke("app_agent_query", { pubkey, relay, filters }),
+            await invoke("app_agent_query", { pubkey, relay, filters }).catch(
+              (error) => {
+                throw error === "Agent response is too large"
+                  ? new RelayReadTooLarge()
+                  : error;
+              },
+            ),
             verifyAgentRead,
           ),
         artifactSummaries: async ({ pubkey, relay }, filter) =>

@@ -15,16 +15,25 @@ function unreadStore() {
   return {
     unread: {
       inbox: () => inbox,
-      subscribeInbox(listener: () => void) {
+      rowInbox: () => inbox,
+      subscribeRowInbox(listener: () => void) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
     } as unknown as RelaySession["unread"],
-    set(waiting: readonly string[]) {
+    set(waiting: readonly (string | Partial<InboxItem>)[]) {
       inbox = {
         ...inbox,
         items: waiting.map(
-          (channelId) => ({ channelId, unreadCount: 1 }) as InboxItem,
+          (entry) =>
+            (typeof entry === "string"
+              ? {
+                  channelId: entry,
+                  target: { kind: "channel", channelId: entry },
+                  thread: false,
+                  unreadCount: 1,
+                }
+              : { unreadCount: 1, ...entry }) as InboxItem,
         ),
       };
       for (const listener of listeners) listener();
@@ -59,4 +68,60 @@ it("keeps the open conversation in place when a message arrives in it", () => {
   // A message in the open conversation, before it's read, doesn't lift it.
   act(() => store.set(["a", "b"]));
   expect([...result.current]).toEqual(["b"]);
+});
+
+it("keeps muted channels with followed threads or mentions in Unreads first and holds them while open", () => {
+  const store = unreadStore();
+  store.set([
+    {
+      channelId: "muted-thread",
+      target: { kind: "thread", channelId: "muted-thread", rootId: "r1" },
+      thread: true,
+    },
+    {
+      channelId: "muted-dm",
+      target: { kind: "channel", channelId: "muted-dm" },
+      thread: false,
+    },
+  ]);
+  const muted = ["muted-thread", "muted-dm"];
+  const { result, rerender } = renderHook(
+    ({ open }) => useWaitingChannels(store.unread, muted, open),
+    { initialProps: { open: "other" as string | undefined } },
+  );
+  expect([...result.current]).toEqual(["muted-thread"]);
+  // Opening the muted channel and reading its thread holds its place until you leave.
+  rerender({ open: "muted-thread" });
+  expect([...result.current]).toEqual(["muted-thread"]);
+  act(() => store.set([]));
+  expect([...result.current]).toEqual(["muted-thread"]);
+  rerender({ open: "other" });
+  expect([...result.current]).toEqual([]);
+
+  // Even when no raw item is unread (read thread, unread root mention), the
+  // muted channel still surfaces in Unreads first.
+  act(() =>
+    store.set([
+      {
+        channelId: "muted-thread",
+        target: { kind: "thread", channelId: "muted-thread", rootId: "r2" },
+        thread: true,
+        unreadCount: 0,
+        manual: false,
+        mention: {
+          channelId: "muted-thread",
+          target: {
+            kind: "message",
+            channelId: "muted-thread",
+            messageId: "r2",
+          },
+          thread: false,
+          mentioned: true,
+          unreadCount: 1,
+          manual: false,
+        } as InboxItem,
+      },
+    ]),
+  );
+  expect([...result.current]).toEqual(["muted-thread"]);
 });

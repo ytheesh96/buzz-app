@@ -9,8 +9,6 @@ import {
   flushOverflowChecks,
 } from "../markdown/code-blocks";
 import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
-import { ActivityExpansion } from "./ActivityExpansion";
-import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
   activityPresentation,
   workAnchors,
@@ -24,12 +22,11 @@ import {
   isVerifiedRelay,
   relayedRuns,
 } from "./activity-groups";
+import { WorkspacePluginRequests } from "../conversation/WorkspacePluginRequests";
 import { useWorkPlaces } from "../conversation/typing-presentation";
-import { RelayedRunPreview } from "./RelayedRunPreview";
-import { GutterMarkRun } from "./GutterMarkRun";
+import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import { rememberAgentsPreference } from "./mention-preferences";
-import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
@@ -38,9 +35,8 @@ import { moveMessageSelection, selectedMessage } from "./message-selection";
 import { MessageSelection } from "./use-message-selection";
 import { MessageEditScope } from "./MessageEditScope";
 import { useMessageSelectionCopy } from "./selection-copy";
-import { ReplySummary } from "./ReplySummary";
-import { ReplyBranch } from "./ReplyBranch";
 import { replyTree } from "./reply-tree";
+import { ThreadReplyList } from "./ThreadReplyList";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -80,6 +76,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
@@ -94,7 +91,11 @@ import {
   ownsSurface,
   publicMessageNeighbor,
 } from "./message-grouping";
-import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import {
+  MessageComposer,
+  type ComposerSeed,
+  type MessageComposerProps,
+} from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
 import { useListedChannel } from "../relay/listed-channel";
 import { useComposerWrites } from "./composer-writes";
@@ -127,11 +128,17 @@ import {
 } from "./thread-virtualizer/reply-items";
 import type { ThreadReplyItem } from "./thread-virtualizer/types";
 import {
+  handleThreadScrollKey,
+  prepareThreadScrollKey,
   ThreadJumpButton,
-  ThreadVirtualReplyList,
   useRowMountPins,
   useThreadVirtualizer,
 } from "./thread-virtualizer/use-thread-virtualizer";
+
+export type MediaBranch = {
+  subthreadId: string;
+  sourceThreadId: string | undefined;
+};
 
 export type ThreadPanelProps = {
   intro?: ReactNode;
@@ -217,6 +224,7 @@ export type ThreadPanelProps = {
     seconds: number,
     hasComments?: boolean,
     attachments?: ChannelMessage["attachments"],
+    branch?: MediaBranch,
   ): void;
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
@@ -985,7 +993,11 @@ function ThreadMessages({
     () => replyTree(snapshot.replies, snapshot.root?.id),
     [snapshot.replies, snapshot.root?.id],
   );
-  const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const titlePresentation = useThreadTitlePresentation(
+    scope,
+    channelId,
+    conversationKind,
+  );
   const leaves = useMemo(
     () =>
       (tree.children.get(undefined) ?? []).filter(
@@ -1139,44 +1151,75 @@ function ThreadMessages({
     );
     return root ? [root, ...level] : level;
   }, [snapshot.root, snapshot.replies]);
-  // Remembered agents follow the viewer's latest message here, not the root.
-  // Before the viewer writes, a level that only one of their own agents has
-  // written in is addressed to that agent; any other author ends that. Rows
-  // resumed from a closed view, or missing older pages, may not be the whole
-  // thread, so they never seed it. Keyed by the root, so the agent's next
-  // reply doesn't bring back a tag the viewer removed. Undefined until the
-  // first page lands: the seeded root is not yet the thread.
-  const threadSeed = useMemo(() => {
-    if (snapshot.status !== "ready") return undefined;
+  // A reply is addressed to the viewer's own agent whose message it answers.
+  // A chosen reply target decides alone, under its own key: one such an agent
+  // wrote tags that agent, and anyone else's tags no one, whatever the
+  // viewer's latest message tagged, so an untouched tag is withdrawn. With no
+  // target the box answers the root: remembered agents follow the viewer's
+  // latest message at this level, and before the viewer writes, a root one of
+  // their agents wrote tags that agent, whoever else has replied. Rows
+  // resumed from a closed view may hide the viewer's own message, and so may
+  // missing older pages unless the lookup found none of theirs, so they never
+  // seed the root's agent. That seed is keyed by
+  // the root, so the agent's next reply doesn't bring back a tag the viewer
+  // removed. A level that tags no one says so with an empty seed, not none,
+  // so a dropped target's tag is withdrawn too; `awaited` marks one that only
+  // stands in until the thread knows whom the reply answers. With no
+  // target, undefined until the first page lands: the seeded root is not yet
+  // the thread. A target still decides while older replies load or a read
+  // fails, since its row can be on screen then.
+  const threadSeed = useMemo((): ComposerSeed | undefined => {
+    const root = snapshot.root;
+    if (!root || (snapshot.status !== "ready" && !replyParent))
+      return undefined;
+    const ownAgent = (pubkey: string) =>
+      agentChoices.identities.some(
+        (choice) => choice.pubkey === pubkey && !choice.deleting,
+      );
     // Their latest message may not be loaded: tag no one until that is known.
     // If it can't be, the loaded ones are the best evidence left.
     const earlier = snapshot.earlierOwn;
-    if (earlier === "pending") return undefined;
-    if (typeof earlier === "object") return earlier;
-    const own = levelRows
-      .filter((row) => row.authorId === session.viewer)
-      .at(-1);
-    const root = snapshot.root;
-    if (
-      own ||
-      !root ||
-      snapshot.canLoadMore ||
-      snapshot.limited ||
-      snapshot.resumed
-    )
-      return own;
-    return levelRows.every((row) => row.authorId === root.authorId) &&
-      agentChoices.identities.some(
-        (choice) => choice.pubkey === root.authorId && !choice.deleting,
-      )
-      ? { id: root.id, mentions: [root.authorId], standIn: true as const }
-      : undefined;
+    const own =
+      earlier === "pending"
+        ? undefined
+        : typeof earlier === "object"
+          ? earlier
+          : levelRows.filter((row) => row.authorId === session.viewer).at(-1);
+    if (replyParent) {
+      const target = snapshot.replies.find((row) => row.id === replyParent);
+      // A target not loaded yet, or deleted, tags no one under a key of its
+      // own, so the target's seed still applies once it is here.
+      return {
+        id: `${root.id}:${replyParent}${target ? "" : ":"}`,
+        mentions: target && ownAgent(target.authorId) ? [target.authorId] : [],
+        standIn: true,
+        latest: own,
+        ...(target ? {} : { awaited: true as const }),
+      };
+    }
+    if (own) return own;
+    return (earlier === "none" ||
+      (earlier !== "pending" && !snapshot.canLoadMore && !snapshot.limited)) &&
+      !snapshot.resumed &&
+      ownAgent(root.authorId)
+      ? { id: root.id, mentions: [root.authorId], standIn: true }
+      : {
+          id: `${root.id}:`,
+          mentions: [],
+          standIn: true,
+          // The lookup, or the refresh of resumed rows, may still name someone.
+          ...(earlier === "pending" || snapshot.resumed
+            ? { awaited: true as const }
+            : {}),
+        };
   }, [
     snapshot.status,
     snapshot.root,
     snapshot.canLoadMore,
     snapshot.limited,
     snapshot.resumed,
+    snapshot.replies,
+    replyParent,
     snapshot.earlierOwn,
     levelRows,
     session.viewer,
@@ -1187,6 +1230,7 @@ function ThreadMessages({
     ...new Set([
       ...rows.flatMap(rowProfileIds),
       ...(threadSeed?.mentions ?? []),
+      ...(threadSeed?.latest?.mentions ?? []),
     ]),
   ]
     .sort()
@@ -1317,8 +1361,6 @@ function ThreadMessages({
     readonly [ChannelMessage | undefined, readonly ChannelMessage[]] | undefined
   >(undefined);
   const fillAfterResize = useRef<(() => void) | undefined>(undefined);
-  const waitingForMount = useRef<Set<string>>(new Set());
-  const [mountedTick, bumpMountedTick] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new target request ends any in-flight wheel glide.
   useLayoutEffect(() => {
     intent.current++;
@@ -1540,15 +1582,60 @@ function ThreadMessages({
     () => new Set(topLevelGutterRuns.flatMap((run) => run.ids)),
     [topLevelGutterRuns],
   );
-  const foldedGutterIds = useMemo(
+  const foldedGutterRuns = useMemo(
     () =>
-      new Set(
-        topLevelGutterRuns
-          .filter((run) => !run.ids.some((id) => expandedActivity.has(id)))
-          .flatMap((run) => run.ids),
+      topLevelGutterRuns.filter(
+        (run) => !run.ids.some((id) => expandedActivity.has(id)),
       ),
     [topLevelGutterRuns, expandedActivity],
   );
+  const foldedGutterIds = useMemo(
+    () => new Set(foldedGutterRuns.flatMap((run) => run.ids)),
+    [foldedGutterRuns],
+  );
+  const previewArrivals =
+    titlePresentation === "gutter" &&
+    !body &&
+    (composerShown ?? active ?? true);
+  // A background repair can add history to an already ready thread. Only
+  // live deliveries and local sends can start a preview. Minimized plugin
+  // cards can share a mark with relays but keep their own presentation.
+  const incomingRelays = useRef(new Set<string>());
+  const sourceRoot = snapshot.root?.threadRootId ?? resolvedRoot;
+  useLayoutEffect(() => {
+    if (!previewArrivals || !sourceRoot) return;
+    const pending = incomingRelays.current;
+    const stop = session.subscribeIncoming?.((messages) => {
+      for (const message of messages) {
+        if (
+          message.channelId === channelId &&
+          message.threadRootId === sourceRoot &&
+          message.relayedFrom
+        )
+          pending.add(message.messageId);
+      }
+    });
+    return () => {
+      stop?.();
+      pending.clear();
+    };
+  }, [previewArrivals, session, channelId, sourceRoot]);
+  const arrivalRows = useMemo(() => {
+    if (!previewArrivals || !snapshot.root) return [];
+    // Anchor the hook's history cutoff at the root. Two live deliveries
+    // can arrive in reverse timestamp order.
+    const rows = [snapshot.root];
+    for (const reply of snapshot.replies) {
+      if (
+        !previousReplies.current.ids.has(reply.id) &&
+        isVerifiedRelay(reply) &&
+        !minimized.has(reply.id) &&
+        (reply.delivery || incomingRelays.current.has(reply.id))
+      )
+        rows.push(reply);
+    }
+    return rows;
+  }, [previewArrivals, snapshot.root, snapshot.replies, minimized]);
   // Relays hidden inside an unexpanded gutter mark start closed when that mark
   // is plain-clicked open later, while open relays leaving an expanded tray
   // (e.g. when their first nested reply arrives) stay expanded inline.
@@ -1782,7 +1869,74 @@ function ThreadMessages({
       fillAfterResize.current?.();
     },
   });
-  const { controller } = virtual;
+  const { controller, mountedTick, waitForOwner, notifyCommitted } = virtual;
+  const {
+    active: activeArrival,
+    exiting: exitingArrival,
+    pulse,
+    reducedMotion,
+    getProgress,
+    subscribeProgress,
+    dismiss: dismissArrival,
+    setPaused,
+  } = useGutterArrivalPreview({
+    enabled: previewArrivals,
+    runs: foldedGutterRuns,
+    rows: arrivalRows,
+    windowStatus: countsArrivals(snapshot) ? "ready" : "loading",
+    awaitingHead: !!snapshot.recovering,
+    loadingOlder:
+      snapshot.readKind === "older" && snapshot.status === "loading",
+    detached: false,
+    scrollerRef: scroller,
+    // Closing a tray can leave the reader at the bottom without restoring follow.
+    isAtBottom: () =>
+      controller.positioned &&
+      (controller.following || controller.nearBottom()),
+    viewer: session.viewer,
+    compact: density === "compact",
+    expandedIds: expandedActivity,
+  });
+  // Only observe scrolling while a card is visible. Keep virtual list
+  // movement out of the panel's render path.
+  useLayoutEffect(() => {
+    if (!activeArrival) return;
+    const dismissIfAway = () => {
+      if (controller.getSnapshot().showJump) dismissArrival();
+    };
+    dismissIfAway();
+    return controller.subscribe(dismissIfAway);
+  }, [activeArrival, controller, dismissArrival]);
+  const arrivalFor = useCallback(
+    (runId: string | undefined) => {
+      if (!runId) return;
+      const active = activeArrival?.runId === runId ? activeArrival : undefined;
+      const exiting =
+        exitingArrival?.runId === runId ? exitingArrival : undefined;
+      const pulseSide = pulse?.runId === runId ? pulse.side : undefined;
+      if (!active && !exiting && !pulseSide) return;
+      return {
+        active,
+        exiting,
+        pulseSide,
+        reducedMotion,
+        getProgress,
+        subscribeProgress,
+        onDismiss: () => dismissArrival(runId),
+        onPauseChange: setPaused,
+      };
+    },
+    [
+      activeArrival,
+      exitingArrival,
+      pulse,
+      reducedMotion,
+      getProgress,
+      subscribeProgress,
+      dismissArrival,
+      setPaused,
+    ],
+  );
   const openedDetails = useCallback(
     (id: string) => {
       if (id !== latestId.current || handledAutoOpen.has(id)) return;
@@ -2320,50 +2474,71 @@ function ThreadMessages({
         seconds,
         hasMediaComments,
         attachments,
+        ...(subthreadId ? [{ subthreadId, sourceThreadId }] : []),
       );
     },
-    [rootId, onOpenMediaReview, hasMediaComments],
+    [rootId, onOpenMediaReview, hasMediaComments, subthreadId, sourceThreadId],
   );
-  // Without a selected viewer, bare timecodes need one unambiguous video.
-  const videoUrls = new Set(
-    [snapshot.root, snapshot.target, ...snapshot.replies].flatMap(
-      (row) =>
-        row?.attachments
-          .filter((item) => item.kind === "video")
-          .map((item) => item.url) ?? [],
-    ),
+  const targetFor = useMemo(
+    () =>
+      mediaTimeTargets(
+        snapshot.target ? [...rows, snapshot.target] : rows,
+        rootId,
+      ),
+    [rows, snapshot.target, rootId],
   );
-  const videoOwner =
-    videoUrls.size === 1
-      ? [snapshot.root, snapshot.target, ...snapshot.replies].find((row) =>
-          row?.attachments.some((item) => item.kind === "video"),
-        )
-      : undefined;
-  const videoAttachment = videoOwner?.attachments.find(
-    (item) => item.kind === "video",
-  );
-  const canSeekVideo =
-    !!videoAttachment && (videoOwner?.id === rootId || !!onOpenMediaReview);
-  const handleMediaTime = useCallback(
-    (seconds: number) => {
-      if (!videoOwner || !videoAttachment) return;
-      if (onOpenMediaReview) {
-        // Open the connected video at the comment, including root attachments.
-        openRootMedia(videoOwner.id, videoAttachment, Math.max(0, seconds - 3));
-        return;
+  const viewerAvailable = !localOnly && !!onOpenMediaReview && !!rootId;
+  const inline =
+    snapshot.root?.attachments.filter((item) => item.kind === "video")
+      .length === 1;
+  // A reply can outlive its video's owner. Resolve again on click against
+  // the committed thread, without changing callbacks on every arrival.
+  const currentTarget = useRef(targetFor);
+  useLayoutEffect(() => {
+    currentTarget.current = targetFor;
+  }, [targetFor]);
+  const seekHandler = useMemo(() => {
+    const handlers = new WeakMap<ChannelMessage, (seconds: number) => void>();
+    return (comment: ChannelMessage) => {
+      let seek = handlers.get(comment);
+      if (!seek) {
+        seek = (seconds: number) => {
+          const target = currentTarget.current(comment);
+          if (!target) return;
+          const { owner, attachment } = target;
+          if (viewerAvailable)
+            openRootMedia(owner.id, attachment, Math.max(0, seconds - 3));
+          else if (inline && owner.id === rootId)
+            setMediaSeek((current) =>
+              createMediaSeek(
+                scope,
+                owner,
+                seconds,
+                (current?.request ?? 0) + 1,
+              ),
+            );
+        };
+        handlers.set(comment, seek);
       }
-      setMediaSeek((current) =>
-        createMediaSeek(
-          scope,
-          videoOwner,
-          seconds,
-          (current?.request ?? 0) + 1,
-        ),
-      );
+      return seek;
+    };
+  }, [viewerAvailable, openRootMedia, inline, rootId, scope]);
+  const seekFor = useCallback(
+    (comment: ChannelMessage) => {
+      const target = targetFor(comment);
+      if (
+        !target ||
+        comment.diff ||
+        !parseMediaTimeReply(comment.forward?.note ?? comment.content)
+      )
+        return;
+      if (!viewerAvailable && (!inline || target.owner.id !== rootId)) return;
+      return seekHandler(comment);
     },
-    [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
+    [targetFor, viewerAvailable, inline, rootId, seekHandler],
   );
   useLayoutEffect(() => {
+    incomingRelays.current.clear();
     const previous = previousReplies.current;
     const complete = countsArrivals(snapshot);
     // Initial traversal has no baseline. Once complete, retain the last
@@ -2424,16 +2599,8 @@ function ThreadMessages({
     else if (autoOpened.current !== latestId.current)
       autoOpened.current = undefined;
     fillAfterCommit.current?.();
-    if (waitingForMount.current.size === 0) return;
-    let ready = false;
-    for (const ownerId of waitingForMount.current) {
-      if (controller.ownerNode(ownerId) || !virtual.byId.has(ownerId)) {
-        waitingForMount.current.delete(ownerId);
-        ready = true;
-      }
-    }
-    if (ready) bumpMountedTick((value) => value + 1);
-  }, [controller, dismissLatest, virtual.byId]);
+    notifyCommitted();
+  }, [controller, dismissLatest, notifyCommitted]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rendered rows/profiles change scroll height; sending and mountedTick retry pending placement.
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -2528,7 +2695,7 @@ function ThreadMessages({
             break;
           }
           if (result === "pending") {
-            waitingForMount.current.add(projection.ownerOf.get(id) ?? id);
+            waitForOwner(id);
             return;
           }
         }
@@ -2585,7 +2752,7 @@ function ThreadMessages({
       const lineItem = lineRow ? virtual.byId.get(lineRow) : undefined;
       if (lineRow && lineItem?.unreadLine && !controller.ownerNode(lineRow)) {
         if (controller.scrollToOwner(lineRow, 0)) {
-          waitingForMount.current.add(lineRow);
+          waitForOwner(lineRow);
           return;
         }
       }
@@ -2647,12 +2814,13 @@ function ThreadMessages({
     wasHeld.current = replyHeld;
     if (!released || !controller.positioned || !controller.following) return;
     const since = intent.current;
+    const repin = controller.repinner();
     // Latest details that no longer fit show from their start and stop
     // following there; a later pass must not take that back.
     let left = false;
     const restore = () => {
       if (left || intent.current !== since) return;
-      controller.repinBottom();
+      repin();
       left = !controller.following;
     };
     // The composer remounts in the commit after this one, before paint; the
@@ -2705,9 +2873,9 @@ function ThreadMessages({
         controller.following ||
         controller.getSnapshot().rows.some((item) => item.id === owner)
       ) {
-        waitingForMount.current.add(owner);
+        waitForOwner(owner);
       } else if (controller.scrollToOwner(owner, 0)) {
-        waitingForMount.current.add(owner);
+        waitForOwner(owner);
       }
     }
   }, [
@@ -2730,323 +2898,62 @@ function ThreadMessages({
     controller.onReaderInput();
     if (!controller.landed && !routePending) controller.markLanded();
   };
-  const rowRef = useCallback(
-    (item: ThreadReplyItem) =>
-      item.row.id === messageId && !item.group ? selectedBranchRef : undefined,
-    [messageId, selectedBranchRef],
-  );
-  const renderItemContent = useCallback(
-    function renderItem(item: ThreadReplyItem): ReactNode {
-      const {
-        row,
-        depth,
-        continuation,
-        previousOwnsSurface,
-        stackNext,
-        day,
-        unreadLine,
-        unreadAfter,
-        previousId,
-        nextId,
-        orphanNote,
-        descendants,
-        unreadCount,
-        openHistory,
-        group,
-        presentation,
-        requestRows,
-        children,
-      } = item;
-      const unreadLabel = unreadCount
-        ? `${unreadCount} new in available replies`
-        : undefined;
-      const renderMessage = (
-        entry: ChannelMessage,
-        inside = false,
-        branchSummary?: ReactNode,
-      ) => {
-        const recordedActivity = presentation.byRow.get(entry.id);
-        const requestId = presentation.replyRequests.get(entry.id);
-        return (
-          <MessageRow
-            localOnly={localOnly}
-            branchSummary={branchSummary}
-            representedAgents={stableActivity.agents(
-              entry.id,
-              presentation.representedAgents.get(entry.id),
-            )}
-            repliedAgents={stableActivity.agents(
-              `replied:${entry.id}`,
-              presentation.repliedAgents.get(entry.id),
-            )}
-            anchoredAgents={stableActivity.agents("anchored", anchoredAgents)}
-            anchorsWork={workPlaces.rows.has(entry.id)}
-            stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
-            recordedActivity={stableActivity.activity(
-              entry.id,
-              recordedActivity,
-              group ? "history" : recordedActivity?.container,
-            )}
-            viewer={session.viewer}
-            extensions={localOnly ? undefined : extensions}
-            session={localOnly ? undefined : session}
-            scope={scope}
-            onReply={
-              snapshot.root && !soloConversation && !localOnly
-                ? targetReply
-                : undefined
-            }
-            row={entry}
-            getThreadRoot={getThreadRoot}
-            stackPrevious={inside || continuation}
-            previousOwnsSurface={!inside && previousOwnsSurface}
-            stackNext={inside || stackNext}
-            profile={profiles.get(entry.authorId)}
-            participantProfiles={profiles}
-            agentPubkeys={agentPubkeys}
-            media={session.media}
-            onOpenLink={onOpenLink}
-            canOpenLink={canOpenLink}
-            minimized={minimized.get(entry.id)}
-            keepExpanded={kept.has(entry.id)}
-            relayOpen={openRelays.has(entry.id)}
-            onRelayOpenChange={handleRelayOpenChange}
-            day={!inside && day}
-            layout={continuation ? "continuation" : "thread"}
-            compactAvatar={depth > 0}
-            retry={localOnly ? undefined : session.messages.retry}
-            keepMounted={keepRowMounted}
-            onExpandDetails={localOnly ? undefined : expandDetails}
-            onAutoOpenDetails={localOnly ? undefined : openedDetails}
-            detailsState={detailsState}
-            latest={!inside && entry.id === lastMessage?.id}
-            conversationKind={conversationKind}
-            {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
-            {...(!localOnly && onOpenMediaReview && rootId
-              ? { onOpenMediaReview: openRootMedia }
-              : {})}
-          />
-        );
-      };
-      const renderHistory = (entry: ChannelMessage) => (
-        <div ref={entry.id === messageId ? selectedBranchRef : undefined}>
-          {renderMessage(entry, true)}
-        </div>
-      );
-      const toggleGroup = () => toggleActivity(group?.ids ?? [row.id]);
-      // A line that can fold into a group has no work under it, and its
-      // expansion clips what it holds, a focus ring at its edge included. Its
-      // branch's summary follows the expansion.
-      const folds = row.audience === "agents" || !!row.relayedFrom?.verified;
-      // Any other row places the summary, above the work it started. A row
-      // with replies is always shown here: `groups` holds no row that has
-      // replies, so such a row is neither hidden nor grouped. Grouping one
-      // would hide it: a row that places its summary would take the summary
-      // with it, and a line that folds would leave its summary on screen under
-      // no message.
-      const message = (summary: ReactNode) => (
-        <>
-          <ActivityExpansion open={!group} enabled={folds}>
-            {renderMessage(row, false, folds ? undefined : summary)}
-          </ActivityExpansion>
-          {folds && summary}
-        </>
-      );
-      return (
-        <>
-          {unreadLine && (
-            <div className={styles.newMessages} data-new-messages-boundary>
-              <hr className="sr-only select-none" aria-label="New messages" />
-              <span className="select-none" aria-hidden="true">
-                New messages
-              </span>
-            </div>
-          )}
-          {/* Not while the root, or history that may hold the parent, loads. */}
-          {orphanNote && (
-            <p className={styles.threadNote}>
-              Earlier reply unavailable in loaded history.
-            </p>
-          )}
-          {group && (
-            <div data-activity-group-id={group.ids[0]}>
-              {/* A relayed or gutter run lists its lines without their own dividers. */}
-              {day &&
-                ("gutter" in group || "relayed" in group || !openHistory) && (
-                  <DayDivider createdAt={row.createdAt} />
-                )}
-              {"gutter" in group ? (
-                <GutterMarkRun
-                  minimized={minimized}
-                  run={group}
-                  renderMembership={() => null}
-                  gutterMarks={extensions?.gutterMarks}
-                  session={session}
-                  profiles={profiles}
-                  agentPubkeys={agentPubkeys}
-                  viewer={session.viewer}
-                  expanded={openHistory}
-                  onToggle={toggleGroup}
-                  onReveal={(target) => {
-                    const element = scroller.current;
-                    if (!element) return true;
-                    const viewport = element.getBoundingClientRect();
-                    const bounds = target.getBoundingClientRect();
-                    if (
-                      bounds.top < viewport.top ||
-                      bounds.bottom > viewport.bottom
-                    ) {
-                      target.scrollIntoView({
-                        block: "nearest",
-                        behavior: "instant",
-                      });
-                      const rowEl =
-                        target.closest<HTMLElement>("[data-message-id]") ??
-                        target.closest<HTMLElement>("[data-activity-group-id]");
-                      controller.adoptNativeScroll(rowEl ?? undefined);
-                      readingPositioned(element);
-                    }
-                    return true;
-                  }}
-                  renderHistory={(entry) => renderHistory(entry)}
-                  onOpenRelay={openRelayRow}
-                  previousId={previousId}
-                  nextId={nextId}
-                  unreadAfter={unreadAfter}
-                  layout="thread"
-                />
-              ) : "relayed" in group ? (
-                <RelayedRunPreview
-                  session={session}
-                  run={group}
-                  renderHistory={renderHistory}
-                  profiles={profiles}
-                  agentPubkeys={agentPubkeys}
-                  media={session.media}
-                  expanded={openHistory}
-                  onToggle={toggleGroup}
-                  extensions={extensions}
-                  scope={scope}
-                  onOpenLink={openViewLink}
-                  layout="thread"
-                />
-              ) : (
-                <ActivityGroupPreview
-                  session={session}
-                  group={group}
-                  openActivity={openViewLink}
-                  canOpenActivity={canOpenLink}
-                  renderHistory={renderHistory}
-                  profiles={profiles}
-                  media={session.media}
-                  layout="thread"
-                  expanded={openHistory}
-                  onToggle={groupToggle(group)}
-                />
-              )}
-            </div>
-          )}
-          <ReplyBranch
-            message={message}
-            hasReplies={descendants.length > 0}
-            layout={continuation ? "continuation" : "thread"}
-            label={`View ${descendants.length} ${descendants.length === 1 ? "reply" : "replies"}${unreadLabel ? `. ${unreadLabel}` : ""}`}
-            summary={
-              <ReplySummary
-                count={descendants.length}
-                participants={[
-                  ...new Set(
-                    descendants.map((reply) => reply.authorId).reverse(),
-                  ),
-                ]}
-                profiles={profiles}
-                agentPubkeys={agentPubkeys}
-                resolveName={resolveName}
-                media={session.media}
-                unreadLabel={unreadLabel}
-                unreadCount={unreadCount}
-              />
-            }
-            depth={depth}
-            open={expanded.has(row.id)}
-            onExpand={() => {
-              controller.dropFollow();
-              setExpanded((current) => new Set([...current, row.id]));
-            }}
-            collapseLabel={`Collapse ${descendants.length} ${descendants.length === 1 ? "reply" : "replies"}`}
-            onCollapse={() => {
-              controller.dropFollow();
-              setExpanded(
-                (current) =>
-                  new Set([...current].filter((id) => id !== row.id)),
-              );
-            }}
-          >
-            {children.length > 0 && (
-              <ol className={styles.threadList}>
-                {children.map((child) => (
-                  <li
-                    key={child.id}
-                    ref={
-                      child.row.id === messageId && !child.group
-                        ? selectedBranchRef
-                        : undefined
-                    }
-                    className={styles.replyItem}
-                    data-layout={child.continuation ? "continuation" : "thread"}
-                    data-reply-continuation={
-                      child.replyContinuation || undefined
-                    }
-                  >
-                    {renderItem(child)}
-                  </li>
-                ))}
-              </ol>
-            )}
-          </ReplyBranch>
-        </>
-      );
-    },
-    [
-      stableActivity,
-      anchoredAgents,
-      workPlaces,
+  const replyListPanel = useMemo(
+    () => ({
+      scroller,
+      minimized,
+      kept,
+      openRelays,
+      onRelayOpenChange: handleRelayOpenChange,
+      onOpenRelay: openRelayRow,
       toggleActivity,
       groupToggle,
-      session,
-      extensions,
-      scope,
-      snapshot.root,
-      soloConversation,
+      arrivalFor,
+      openViewLink,
+      selectedMessageId: messageId,
+      selectedHistoryRef: selectedBranchRef,
+      rowRef: (item: ThreadReplyItem) =>
+        item.row.id === messageId && !item.group
+          ? selectedBranchRef
+          : undefined,
       localOnly,
-      targetReply,
+      conversationKind,
+      lastMessageId: lastMessage?.id,
+      onReply:
+        snapshot.root && !soloConversation && !localOnly
+          ? targetReply
+          : undefined,
       getThreadRoot,
-      profiles,
-      agentPubkeys,
-      onOpenLink,
+      anchoredAgents,
+      workAnchorRows: workPlaces.rows,
+      onExpandDetails: localOnly ? undefined : expandDetails,
+      onAutoOpenDetails: localOnly ? undefined : openedDetails,
       canOpenLink,
+    }),
+    [
       minimized,
       kept,
       openRelays,
       handleRelayOpenChange,
       openRelayRow,
-      keepRowMounted,
-      expandDetails,
-      openedDetails,
-      detailsState,
-      lastMessage?.id,
-      conversationKind,
-      canSeekVideo,
-      handleMediaTime,
-      onOpenMediaReview,
-      rootId,
-      openRootMedia,
+      toggleActivity,
+      groupToggle,
+      arrivalFor,
+      openViewLink,
       messageId,
       selectedBranchRef,
-      controller,
-      openViewLink,
-      resolveName,
-      expanded,
+      localOnly,
+      conversationKind,
+      lastMessage?.id,
+      snapshot.root,
+      soloConversation,
+      targetReply,
+      getThreadRoot,
+      anchoredAgents,
+      workPlaces.rows,
+      expandDetails,
+      openedDetails,
+      canOpenLink,
     ],
   );
   const selectedParent = snapshot.replies.find((row) => row.id === replyParent);
@@ -3150,11 +3057,28 @@ function ThreadMessages({
     (!!composerRoot ||
       (!preview &&
         !soloConversation &&
+        !rootMissing &&
+        // A page of older replies reads only once the root has loaded: a root
+        // now absent was deleted, as a thread opened at a reply cannot say.
+        !(snapshot.readKind === "older" && !snapshot.root) &&
         !snapshot.recovering &&
         (snapshot.status === "idle" ||
           snapshot.status === "loading" ||
           snapshot.targetStatus === "loading")));
   replyBoxComing.current = composerExpected;
+  // The join receipt held focus when approval removed it: the reply box takes
+  // it, or the thread's history when none is expected (a guest, a deleted
+  // root, an archived channel). Read at removal, when the approved access is
+  // already this panel's.
+  const receiptHandoff = useRef({ active, channelId, composerExpected });
+  receiptHandoff.current = { active, channelId, composerExpected };
+  const handOffReceiptFocus = useCallback((receiptChannel: string) => {
+    const now = receiptHandoff.current;
+    // A thread retargeted to another channel places its own focus.
+    if (!now.active || receiptChannel !== now.channelId) return;
+    if (now.composerExpected) setReplyFocus((value) => value + 1);
+    else scroller.current?.focus({ preventScroll: true });
+  }, []);
   const composerHandle = composerView?.handle;
   useLayoutEffect(() => {
     composerHandle?.expect(composerExpected);
@@ -3308,7 +3232,7 @@ function ThreadMessages({
   const latestReply = newestReply(() => true);
   const latestPublic = newestReply((row) => row.audience !== "agents");
   return (
-    <MessageEditScope>
+    <MessageEditScope threadRootId={knownRoot}>
       {!body && !localOnly && (
         <Reading
           session={session}
@@ -3341,6 +3265,9 @@ function ThreadMessages({
         />
       )}
       {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && !localOnly && extensions?.messages && (
+        <WorkspacePluginRequests registry={extensions.messages} rows={rows} />
+      )}
       {body && unavailableNotice}
       {body && readStatus}
 
@@ -3368,9 +3295,13 @@ function ThreadMessages({
           data-positioning={positioning || undefined}
           data-trailing={trailing ? "" : undefined}
           onFocus={(event) => {
-            const focusedRow =
-              event.target.closest<HTMLElement>("[data-message-id]");
-            const id = focusedRow?.dataset.messageId;
+            // Keep the mark mounted so dismissing a focused preview can
+            // return focus to it even after a jump outside the viewport.
+            const focusedRow = event.target.closest<HTMLElement>(
+              "[data-message-id], [data-arrival-item]",
+            );
+            const id =
+              focusedRow?.dataset.messageId ?? focusedRow?.dataset.arrivalItem;
             setFocusedMessageId(id && kept.has(id) ? id : undefined);
             controller.setPortalFocus(
               focusedRow && id && !rowsRef.current?.contains(focusedRow)
@@ -3401,13 +3332,7 @@ function ThreadMessages({
             // Every key is reader intent, including one message selection takes.
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
-            const jump =
-              event.key === "Home" ||
-              event.key === "End" ||
-              (event.metaKey &&
-                (event.key === "ArrowUp" || event.key === "ArrowDown"));
-            if (jump) controller.prepareAbsoluteScroll();
-            else controller.flushPending(true);
+            const jump = prepareThreadScrollKey(event, controller);
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) {
@@ -3420,24 +3345,16 @@ function ThreadMessages({
               return;
             }
             if (
-              [
-                "ArrowUp",
-                "ArrowDown",
-                "PageUp",
-                "PageDown",
-                "Home",
-                "End",
-                " ",
-              ].includes(event.key)
-            ) {
-              if (!jump) controller.endJump();
-              keepReadingPosition();
-              if (
-                ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
-                (event.key === " " && event.shiftKey)
-              )
-                loadOlder();
-            }
+              handleThreadScrollKey(
+                event,
+                controller,
+                jump,
+                keepReadingPosition,
+              ) &&
+              (["ArrowUp", "PageUp", "Home"].includes(event.key) ||
+                (event.key === " " && event.shiftKey))
+            )
+              loadOlder();
           }}
           tabIndex={0}
         >
@@ -3567,7 +3484,7 @@ function ThreadMessages({
                           />
                         </div>
                       )}
-                    <ThreadVirtualReplyList
+                    <ThreadReplyList
                       controller={controller}
                       model={virtual.model}
                       byId={virtual.byId}
@@ -3576,11 +3493,26 @@ function ThreadMessages({
                       active={!!active}
                       commitOptions={commitOptions}
                       listRef={listRef}
-                      listClassName={styles.threadList}
-                      itemClassName={styles.replyItem}
-                      rowRef={rowRef}
                       onCommitted={handleVirtualCommit}
-                      renderUnit={renderItemContent}
+                      session={session}
+                      scope={scope}
+                      extensions={extensions}
+                      profiles={profiles}
+                      agentPubkeys={agentPubkeys}
+                      resolveName={resolveName}
+                      stableActivity={stableActivity}
+                      expanded={expanded}
+                      setExpanded={setExpanded}
+                      keepRowMounted={keepRowMounted}
+                      panel={replyListPanel}
+                      onOpenLink={onOpenLink}
+                      onOpenMediaReview={
+                        !localOnly && onOpenMediaReview && rootId
+                          ? openRootMedia
+                          : undefined
+                      }
+                      mediaTime={seekFor}
+                      detailsState={detailsState}
                     />
                     {!localOnly && !preview && !positioning && composerRoot && (
                       <AgentConnectionSetup
@@ -3703,6 +3635,8 @@ function ThreadMessages({
           lifecycle={session.channelLifecycle}
           joinable={channelAccess === "joinable"}
           onJoin={() => setJoining(true)}
+          onJoinEnded={() => setJoining(false)}
+          onReceiptRemoved={handOffReceiptFocus}
           onHeightChange={setJoinNoticeHeight}
         />
       )}
@@ -3828,10 +3762,14 @@ function HeldRoot({
   children: ReactNode;
 }) {
   // One tree either way, so revealing the root keeps its row and media.
+  // Stay block boxes when unheld: `display: contents` rebuilds the root row,
+  // and WebKit first lays out a rebuilt container-query row (`.message`) at
+  // its padding alone (16 px, shorter than the 32 px loading row). That clamps
+  // `scrollTop`, which reads as reader scrolling and drops bottom follow.
   return (
-    <div className={held ? styles.threadRootHeld : styles.threadRoot}>
+    <div className={held ? styles.threadRootHeld : undefined}>
       <div
-        className={held ? styles.threadRootPlaceholder : styles.threadRoot}
+        className={held ? styles.threadRootPlaceholder : undefined}
         data-thread-root=""
         data-held-root={held ? "" : undefined}
         inert={held}

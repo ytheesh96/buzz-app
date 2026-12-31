@@ -44,7 +44,9 @@ it("holds room for a message's earlier neighbours, so the hit stays put as they 
     readPage: vi.fn(
       () =>
         new Promise((resolve) => {
-          pages.push((events) => resolve({ events }));
+          pages.push((events) =>
+            resolve({ events, relayCount: events.length }),
+          );
         }),
     ),
     profiles: {
@@ -106,12 +108,25 @@ it("holds room for a message's earlier neighbours, so the hit stays put as they 
   await act(async () => {
     pages[2]?.([event("d", 2000, "later"), event("c", 1010, "after")]);
   });
+  // Then one read for the shown neighbours' edits.
+  await act(async () => {
+    pages[3]?.([
+      {
+        ...event("edit", 3000, "second, edited"),
+        kind: 40003,
+        tags: [
+          ["h", "channel"],
+          ["e", "b"],
+        ],
+      },
+    ]);
+  });
   // The neighbours take the slots' place: the hit is still third.
   expect(document.querySelector("[data-slot]")).toBeNull();
   expect(hitIndex()).toBe(2);
   expect(lines().map((line) => line.textContent)).toEqual([
     expect.stringContaining("first"),
-    expect.stringContaining("second"),
+    expect.stringContaining("second, edited"),
     expect.stringContaining("the hit"),
     expect.stringContaining("after"),
     expect.stringContaining("later"),
@@ -171,7 +186,7 @@ it("shows no later neighbours from a window cut off at a full page", async () =>
   });
   // The hour's page is full, so its earliest replies may not be the next
   // ones: the preview keeps the minute's whole answer instead.
-  expect(session.readPage).toHaveBeenCalledTimes(3);
+  expect(pages).toEqual([]);
   expect(
     [...document.querySelectorAll(".search-peek-line")].map(
       (line) => line.textContent,

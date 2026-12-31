@@ -1,12 +1,13 @@
 import { useSyncExternalStore } from "react";
 import type { PluginModule } from "../../plugins/api";
-import type { Agents } from "../../features/agents/service";
+import type { Agent, Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelayData } from "../../features/relay/service";
 import { ChartBarIcon } from "../../shared/design-system/icons";
-import { TodaySpend } from "./TodaySpend";
+import { agentTarget } from "../agents/routes";
+import { TodaySpend, TodaySpendRow } from "./TodaySpend";
 import { todayStore } from "./today";
-import { UsagePage } from "./UsagePage";
+import { scopeOf, UsagePage } from "./UsagePage";
 
 export const inject = [
   "settingsCards",
@@ -34,13 +35,34 @@ export const apply: PluginModule["apply"] = (ctx) => {
       kind: "settings",
       section: `${ctx.pluginOwner?.id ?? "buzz.usage"}/usage`,
     });
+  const openAgent = (agent: Agent) =>
+    void navigation.open({
+      ...agentTarget(agent.pubkey),
+      scope: scopeOf(agent),
+    });
   // Every composer shows it beside Send, a thread's too: an inline thread
   // covers its channel's. All read one store, so two in view always agree.
   ctx.conversation.registerTool({
     id: "today",
     title: "Today’s agent spend",
     placement: "send",
-    component: () => <TodaySpend store={today} openUsage={openUsage} />,
+    component: () => (
+      <TodaySpend
+        store={today}
+        agents={agents}
+        openAgent={openAgent}
+        openUsage={openUsage}
+      />
+    ),
+    menuComponent: ({ Row }) => (
+      <TodaySpendRow
+        store={today}
+        agents={agents}
+        openAgent={openAgent}
+        openUsage={openUsage}
+        Row={Row}
+      />
+    ),
   });
 };
 

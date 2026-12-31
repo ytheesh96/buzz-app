@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { usePanelShown } from "../../features/panels/pane-shown";
 import {
   ArrowSquareOutIcon,
   CaretDownIcon,
@@ -300,23 +301,37 @@ export function PullFiles({
   targetLines?: DiffLines | undefined;
 }) {
   const { repository, base, head, merged } = pull;
+  // A hidden tab or closed dock keeps this mounted and polling.
+  const waited = usePanelShown() && visible;
   const [result, setResult] = useState<string | Error>();
   const [retryable, setRetryable] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const loaded = useRef(false);
+  const readFailed = useRef(false);
   useEffect(() => {
+    if (loaded.current || (!waited && readFailed.current)) return;
     const controller = new AbortController();
-    diff({ repository, base, head, merged }, controller.signal).then(
+    // Hidden, it reads ahead without waiting, so it never makes room.
+    diff(
+      { repository, base, head, merged },
+      waited ? controller.signal : undefined,
+    ).then(
       (content) => {
-        if (!controller.signal.aborted) setResult(content);
+        if (!controller.signal.aborted) {
+          loaded.current = true;
+          readFailed.current = false;
+          setResult(content);
+        }
       },
       (failure) => {
         if (controller.signal.aborted) return;
+        readFailed.current = true;
         setResult(readable(failure));
         setRetryable(!(failure instanceof OutputTooLarge));
       },
     );
     return () => controller.abort();
-  }, [diff, repository, base, head, merged]);
+  }, [diff, repository, base, head, merged, waited]);
   const parts = useMemo(
     () =>
       typeof result === "string"

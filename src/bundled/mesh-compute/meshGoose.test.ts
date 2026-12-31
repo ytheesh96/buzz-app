@@ -213,3 +213,160 @@ it.each(["abort", "retire"])(
     }
   },
 );
+
+describe("limit stops", () => {
+  it("keeps partial prose text with a limit note instead of dropping it on max_tokens", async () => {
+    const fake = fakeSpawn({ hold: true });
+    const mesh = new MeshGoose({
+      spawn: fake.spawn,
+      serve: fake.serve,
+      resolveDirectory: async () => "/home/test",
+      current: async () => true,
+    });
+    const input = turn(new AbortController().signal);
+    const done = mesh.run(input);
+    try {
+      await vi.waitFor(() => expect(fake.processes[0]?.turns).toHaveLength(1));
+      const goose = fake.processes[0];
+      const active = goose?.turns[0];
+      if (!goose || !active) throw new Error("Missing Goose turn");
+      goose.update(active.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Partial answer" },
+      });
+      goose.update(active.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Response reached the model's output-token limit and may be incomplete.",
+        },
+        _meta: {
+          goose: {
+            outputTokenLimitReached: true,
+            fallbackContent: true,
+            outputTokenLimitKind: "partial",
+          },
+        },
+      });
+      active.finish("max_tokens");
+      await expect(done).resolves.toEqual({
+        text: "Partial answer\n\n(goose stopped after reaching its output token limit)",
+        answered: false,
+      });
+    } finally {
+      mesh.dispose();
+    }
+  });
+
+  it("keeps an already-sent Buzz reply instead of throwing on max_tokens", async () => {
+    const fake = fakeSpawn({ hold: true });
+    const mesh = new MeshGoose({
+      spawn: fake.spawn,
+      serve: fake.serve,
+      resolveDirectory: async () => "/home/test",
+      current: async () => true,
+    });
+    const input = turn(new AbortController().signal);
+    input.delivery = {
+      ...input.delivery,
+      agent: {
+        ...input.delivery.agent,
+        query: async () => [],
+        publish: async (event) => ({ ...event, id: "posted" }) as never,
+      },
+    };
+    const done = mesh.run(input);
+    try {
+      await vi.waitFor(() => expect(fake.processes[0]?.turns).toHaveLength(1));
+      const goose = fake.processes[0];
+      const active = goose?.turns[0];
+      if (!goose || !active) throw new Error("Missing Goose turn");
+      await goose.mcp(active.sessionId, "tools/call", {
+        name: "send",
+        arguments: { text: "Sent reply", audience: "everyone" },
+      });
+      active.finish("max_tokens");
+      await expect(done).resolves.toEqual({ text: "", answered: true });
+    } finally {
+      mesh.dispose();
+    }
+  });
+
+  it("still throws on an empty max_tokens stop or a non-limit failure with partial text", async () => {
+    const fake = fakeSpawn({ hold: true });
+    const mesh = new MeshGoose({
+      spawn: fake.spawn,
+      serve: fake.serve,
+      resolveDirectory: async () => "/home/test",
+      current: async () => true,
+    });
+    try {
+      const empty = mesh.run(turn(new AbortController().signal));
+      await vi.waitFor(() => expect(fake.processes[0]?.turns).toHaveLength(1));
+      const emptyGoose = fake.processes[0];
+      const emptyTurn = emptyGoose?.turns[0];
+      if (!emptyGoose || !emptyTurn) throw new Error("Missing Goose turn");
+      emptyGoose.update(emptyTurn.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Response stopped because the model reached its output-token limit.",
+        },
+        _meta: {
+          goose: {
+            outputTokenLimitReached: true,
+            fallbackContent: true,
+            outputTokenLimitKind: "empty",
+          },
+        },
+      });
+      emptyTurn.finish("max_tokens");
+      await expect(empty).rejects.toThrow(
+        "goose stopped after reaching its output token limit",
+      );
+
+      const reasoning = mesh.run(turn(new AbortController().signal));
+      await vi.waitFor(() => expect(fake.processes[1]?.turns).toHaveLength(1));
+      const reasoningGoose = fake.processes[1];
+      const reasoningTurn = reasoningGoose?.turns[0];
+      if (!reasoningGoose || !reasoningTurn)
+        throw new Error("Missing Goose turn");
+      reasoningGoose.update(reasoningTurn.sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "thinking through options" },
+      });
+      reasoningGoose.update(reasoningTurn.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Reasoning used the model's output-token budget before producing an answer.",
+        },
+        _meta: {
+          goose: {
+            outputTokenLimitReached: true,
+            fallbackContent: true,
+            outputTokenLimitKind: "reasoning",
+          },
+        },
+      });
+      reasoningTurn.finish("max_tokens");
+      await expect(reasoning).rejects.toThrow(
+        "goose stopped after reaching its output token limit",
+      );
+
+      const refused = mesh.run(turn(new AbortController().signal));
+      await vi.waitFor(() => expect(fake.processes[2]?.turns).toHaveLength(1));
+      const goose = fake.processes[2];
+      const active = goose?.turns[0];
+      if (!goose || !active) throw new Error("Missing Goose turn");
+      goose.update(active.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Half text before refusal" },
+      });
+      active.finish("refusal");
+      await expect(refused).rejects.toThrow("goose refused the request");
+    } finally {
+      mesh.dispose();
+    }
+  });
+});

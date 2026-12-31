@@ -150,6 +150,13 @@ test.describe("thread activity", () => {
     await expect(
       alpha.getByRole("img", { name: "Muted", exact: true }),
     ).toBeVisible();
+    // Channel mute keeps followed-thread needs-you cues until the thread is unfollowed.
+    await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(1);
+    await page.evaluate(async (rootId) => {
+      await window.fixtureRelay
+        .snapshot()
+        .session.unread.follow("alpha", rootId, false);
+    }, root.id);
     await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(0);
   });
 

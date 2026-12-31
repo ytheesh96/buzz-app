@@ -67,15 +67,23 @@ test.describe("menu placement lifetime", () => {
     let stars = ["alpha", "beta"];
     // Fake only the host decode response. No app hook or client state injection;
     // no account writes. The existing refresh/store subscription drives the UI.
-    await page.route("**/sidebar-preferences", async (route) => {
+    await page.route("**/sidebar-decode", async (route) => {
       requested();
       await held;
       await route.fulfill({
         json: {
-          sections: [{ id: "work", name: "Work", order: 0 }],
-          assignments: { beta: "work" },
-          starred: stars,
-          muted: [],
+          "channel-workspaces": {
+            version: 1,
+            sectionOrder: [],
+            sections: [{ id: "work", name: "Work", order: 0 }],
+            assignments: { beta: "work" },
+          },
+          "channel-stars": {
+            version: 1,
+            channels: Object.fromEntries(
+              stars.map((id) => [id, { starred: true, updatedAt: 1 }]),
+            ),
+          },
         },
       });
     });
@@ -89,7 +97,8 @@ test.describe("menu placement lifetime", () => {
         const animation = animate.apply(this, args);
         if (
           this.hasAttribute("inert") &&
-          this.firstElementChild?.matches("[data-channel-sidebar-row]")
+          this.matches("[data-card-row]") &&
+          this.querySelector("[data-channel-sidebar-row]")
         ) {
           held.push(animation);
           queueMicrotask(() => {
@@ -141,7 +150,7 @@ test.describe("menu placement lifetime", () => {
     } finally {
       release();
       await exits.evaluate((state) => state.release());
-      await page.unroute("**/sidebar-preferences");
+      await page.unroute("**/sidebar-decode");
     }
   });
 });

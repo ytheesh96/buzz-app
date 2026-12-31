@@ -51,6 +51,7 @@ import {
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
 import { readClipboardImage, writeClipboardText } from "../../shared/clipboard";
+import { RequestedReceipt } from "../../shared/RequestedReceipt";
 import {
   AddressedAgentsContext,
   ToolbarAgentsContext,
@@ -86,7 +87,12 @@ import {
   messageEditDraft,
   messageEditText,
 } from "./message-edit";
-import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
+import {
+  MEDIA_TARGET_TAG,
+  type ChannelMessage,
+  type ChannelSummary,
+} from "../relay/contracts";
+import { channelAt } from "../relay/list-index";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
 import { useFileDrop } from "./use-file-drop";
@@ -95,6 +101,14 @@ import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { AvatarStackCount } from "../../shared/design-system/ui/AvatarStack";
+import {
+  MenuItem,
+  MenuPopup,
+  MenuRoot,
+  MenuTrailing,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
@@ -163,7 +177,7 @@ import {
 } from "./background-upload";
 import { BackgroundUploadStatus } from "./BackgroundUploadStatus";
 import { splitPartition } from "../relay/partition";
-import { selectProfiles } from "../relay/profile-selection";
+import { useProfiles } from "../relay/react";
 import {
   attachmentMarkdown,
   imetaAttachments,
@@ -171,6 +185,7 @@ import {
   type UploadedAttachment,
 } from "../relay/attachments";
 import {
+  Fragment,
   useContext,
   useEffect,
   useCallback,
@@ -186,13 +201,9 @@ import {
 } from "react";
 import { fullSession, type ComposerSession } from "./composer-session";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
-import {
-  draftTokens,
-  messageTokenTags,
-  signMessageTokens,
-} from "./message-tokens";
+import { signMessageTokens } from "./message-tokens";
+import { draftChips, draftReferences } from "./draft-message";
 import { chipLabel } from "./composer-token";
-import { teamMentionTags } from "../relay/team-mentions";
 import type { RelaySession } from "../relay/session";
 import {
   conflictDraftKey,
@@ -212,7 +223,7 @@ import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
 import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
-  draftTeams,
+  hasDraftContent,
   withoutSpans,
   legacyFollowupDraft,
   MAX_DRAFT_GIFS,
@@ -232,15 +243,38 @@ import {
 import { useShowingDraft } from "./draft-places";
 import { normalizeName } from "../search/person-match";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
-import { ComposerTools } from "../conversation/ComposerTools";
+import {
+  attachOrder,
+  byOrder,
+  ComposerTools,
+  formattingOrder,
+  useComposerToolOrder,
+} from "../conversation/ComposerTools";
+import {
+  type ComposerNotice,
+  ComposerNoticeContext,
+} from "../conversation/composer-notice";
 import { ComposerLinkDialog } from "./ComposerLinkDialog";
 import { ComposerLinkMenu } from "./ComposerLinkMenu";
 import { ComposerFormattingTools } from "./ComposerFormattingTools";
+import {
+  AttachRow,
+  ComposerToolMenu,
+  FormattingRow,
+  InstalledToolRows,
+} from "./ComposerToolMenu";
+import { PluginDialogFocus } from "../plugin-ui/dialog-focus";
+import { useInstalledTools } from "./useInstalledTools";
+import { type FoldSlot, useToolbarFold } from "./useToolbarFold";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
 import { currentTeam } from "../agents/current-team";
 import { visibleTeams } from "../agents/visible-teams";
-import { ComposerModels, type DraftPicks } from "./ComposerModels";
+import {
+  ComposerModelsControl,
+  type DraftPicks,
+  useComposerModels,
+} from "./ComposerModels";
 import type { MentionPicks } from "../relay/messages";
 import type {
   ConversationExtensions,
@@ -280,7 +314,7 @@ import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
-import { heldBySendGate } from "./outgoing-message";
+import { heldBySendGate, requestOutgoingTitle } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   carryHeldDraft,
@@ -309,6 +343,8 @@ const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
 const noSubscription = () => () => {};
 const noAgents: readonly string[] = [];
 const cannotOpen = () => false;
+const writableChannel = (channel: ChannelSummary | undefined) =>
+  !!channel && !channel.readOnly && !channel.archived;
 
 type DraftSaveResult = "saved" | "changed" | "failed";
 type FlushDraft = () => DraftSaveResult | undefined;
@@ -470,6 +506,14 @@ function recoveryFor(session: ComposerSession) {
   return recovery;
 }
 
+/** The message a composer's first tags come from. */
+export type ComposerSeed = Pick<ChannelMessage, "id" | "mentions"> & {
+  standIn?: true;
+  latest?: Pick<ChannelMessage, "mentions"> | undefined;
+  /** Whom the reply answers is not known yet, as while the viewer's latest
+   * message is looked up: the seed tags no one for now, which is not final. */
+  awaited?: true;
+};
 export type MessageComposerProps = {
   extensions?: ConversationExtensions | undefined;
   scope: string;
@@ -520,10 +564,9 @@ export type MessageComposerProps = {
   /** The viewer's latest message in this thread, once the thread has loaded.
    * An empty thread composer starts with the agents it notified (see
    * seedMentions); other composers read their own channel window. `standIn`
-   * marks a seed that isn't the viewer's message: the only agent writing here. */
-  threadSeed?:
-    | (Pick<ChannelMessage, "id" | "mentions"> & { standIn?: true })
-    | undefined;
+   * marks a seed that isn't the viewer's message, but whoever the reply answers;
+   * `latest` is then the viewer's message, if any. */
+  threadSeed?: ComposerSeed | undefined;
   replyParentId?: string | undefined;
   /** Bind a timecoded reply to the selected gallery attachment. */
   mediaTargetUrl?: string | undefined;
@@ -554,6 +597,9 @@ export type MessageComposerProps = {
     unsaved?: ((held: boolean) => void) | undefined;
     /** Hears each edit, whether or not saving it succeeded. */
     onDraftChange?: ((draft: MentionDraft) => void) | undefined;
+    /** Hears the draft a composer opens with, when it has content: a saved,
+     * recovered or initial one. `onDraftChange` doesn't report it. */
+    onDraftRestore?: ((draft: MentionDraft) => void) | undefined;
     /** False when the host's own button submits: Enter still does. */
     sendButton?: false;
     /** Below the composer's own limit when the host's payload is smaller. */
@@ -845,11 +891,7 @@ function Composer({
   const listed =
     session.channels?.get || soloConversation ? session.channels : undefined;
   const channels = () => (listed?.list() ?? noChannels).channels;
-  const writable = useListedChannel(
-    listed,
-    channelId,
-    (channel) => !!channel && !channel.readOnly && !channel.archived,
-  );
+  const writable = useListedChannel(listed, channelId, writableChannel);
   const readOnly = !submission && !!session.channels?.get && !writable;
   const { cached, readingOnly } = useComposerWrites(
     session,
@@ -1193,12 +1235,22 @@ function Composer({
     const applied = seedEvidenceSettled(session, source)
       ? seedKey(source)
       : undefined;
-    const seed = seedMentions(session, source);
+    const seed = seedMentions(session, source, replyParentId);
     return seed.recipients.length
       ? { value: seed, applied, automatic: true }
       : { value: saved, applied, automatic: false };
   });
   const [value, updateDraft] = useState(initial.value);
+  // Effects run again when a hidden <Activity> is shown, but `initial` is then
+  // older than the draft, so report it only once.
+  const restoreReported = useRef(false);
+  const reportRestored = useEffectEvent(() => {
+    if (restoreReported.current) return;
+    restoreReported.current = true;
+    if (hasDraftContent(initial.value))
+      submission?.onDraftRestore?.(initial.value);
+  });
+  useEffect(() => reportRestored(), []);
   // The seed applied, or settled by the user's edit, for this draft key and
   // message, and whether content the user put in has closed seeding, each
   // until the composer is shown again.
@@ -1208,6 +1260,25 @@ function Composer({
   const automaticTag = useRef<string | undefined>(
     initial.automatic ? JSON.stringify(initial.value) : undefined,
   );
+  const seedTarget = useRef(replyParentId);
+  // The agents whose seeded tag the viewer removed, by reply target ("" for
+  // the thread's own box): that target's seed does not tag them again,
+  // whatever was seeded in between. It lasts until a send, until the composer
+  // is shown again, or, for a message, until Reply is chosen on it again.
+  const seedDeclined = useRef(new Map<string, Set<string>>());
+  // Set once Buzz itself swapped the tags it seeded in a draft the viewer
+  // typed in, even for no one: a later target may tag again. `pending` while
+  // that target's seed was not final. The viewer removing a seeded tag ends it.
+  const seedSwapped = useRef<{ pending: boolean } | undefined>(undefined);
+  // While Buzz swaps its own tags: "shown" when only a draft loaded here asked
+  // for it, so the swap shows without being saved over the other window's.
+  const swapping = useRef<"saved" | "shown" | false>(false);
+  // The draft such an unsaved swap left on screen, and what the editor
+  // reported for it. It holds only while that very draft is the one shown:
+  // every reset, send or load puts another in its place.
+  const shownSwap = useRef<
+    { draft: MentionDraft; emitted: string } | undefined
+  >(undefined);
   const chatCards = value.chatCards;
   const gifs = value.gifs;
   const editorDraft = useMemo(() => {
@@ -1676,13 +1747,43 @@ function Composer({
       if (permitted.current) input.current?.focus();
     },
   );
-  const bringing = useBringAgents(session, agents, channelId, () => {
-    if (permitted.current) input.current?.focus();
-  });
+  // NIP-MA: agents whose addition the channel's membership authority has yet
+  // to decide. The message goes out anyway; this is the receipt that says so.
+  // Kept by public key, so two agents who share a name stay apart; the name
+  // is only what the receipt shows.
+  const [requestedNames, setRequestedNames] = useState<{
+    channelId: string;
+    people: readonly { pubkey: string; name: string }[];
+  }>();
+  // One receipt per send: every step of it adds to the same people.
+  const noteRequested = (
+    people: readonly { pubkey: string; name: string }[],
+    confirmed: readonly string[] = [],
+  ) =>
+    setRequestedNames((current) => {
+      const merged = new Map(
+        [...(current?.channelId === channelId ? current.people : []), ...people]
+          .filter((person) => !confirmed.includes(person.pubkey))
+          .map((person) => [person.pubkey, person]),
+      );
+      return merged.size
+        ? { channelId, people: [...merged.values()] }
+        : undefined;
+    });
+  const bringing = useBringAgents(
+    session,
+    agents,
+    channelId,
+    () => {
+      if (permitted.current) input.current?.focus();
+    },
+    noteRequested,
+  );
   const outside = useOutsideMentions({
     session,
     channelId,
     channelName,
+    onRequested: noteRequested,
     recipients: value.recipients,
     sending: sending || admitting,
     focusComposer: () => {
@@ -3439,13 +3540,48 @@ function Composer({
     setError(undefined);
     return true;
   }
+  /** Swaps the tags Buzz seeded for `next`, tag by tag: the viewer's tags
+   * stay, even one for the same person. */
+  function swapSeeded(next: readonly MentionRecipient[], shown = false) {
+    if (
+      !permitted.current ||
+      editingDisabled ||
+      editing.target ||
+      !outbox?.supports(9) ||
+      !input.current?.isConnected ||
+      input.current.disabled ||
+      input.current.readOnly
+    )
+      return false;
+    const admitted = admits();
+    const wanted = next.filter((person) => admitted(person.pubkey));
+    // Already as asked: the editor, its undo history and an open suggestion
+    // are left alone, however often a seed that is not final asks again.
+    const tags = (list: readonly MentionRecipient[]) =>
+      list
+        .filter((item) => item.seeded)
+        .map((item) => `${item.pubkey} ${item.seededFor ?? ""}`)
+        .sort()
+        .join();
+    if (
+      wanted.every((item) => item.seeded) &&
+      tags(wanted) === tags(valueRef.current.recipients)
+    )
+      return true;
+    swapping.current = shown ? "shown" : "saved";
+    try {
+      if (!input.current.replaceSeeded(wanted.map(editorMention))) return false;
+    } finally {
+      swapping.current = false;
+    }
+    completion.invalidate();
+    return true;
+  }
   function draftMention(recipient: MentionRecipient): MentionRecipient {
-    return {
-      ...editorMention(recipient),
-      ...(recipientSet && seeding.current && !recipient.quiet
-        ? { automatic: true }
-        : {}),
-    };
+    const mention = editorMention(recipient);
+    if (!recipientSet || !seeding.current || recipient.quiet) return mention;
+    const { seeded: _seeded, seededFor: _seededFor, ...person } = mention;
+    return { ...person, automatic: true };
   }
   function replaceRecipientsIfEmpty(recipients: readonly MentionRecipient[]) {
     const current = valueRef.current;
@@ -3670,16 +3806,17 @@ function Composer({
         .catch(() => {});
   }, [session.profiles, latestTags]);
   const recipientSetRecipients = (
-    latest: (Pick<ChannelMessage, "mentions"> & { standIn?: true }) | undefined,
+    latest: Omit<ComposerSeed, "id"> | undefined,
     remember: boolean,
   ) => {
     if (!recipientSet) return [];
     const members = mentionChannel(session, channelId)?.members ?? [];
     const admitted = admits();
+    const own = latest?.standIn ? latest.latest : latest;
     const candidates = (
       recipientSet.kind === "latest-message"
-        ? latest && !latest.standIn && remember
-          ? seedMentions(session, latest).recipients
+        ? own && remember
+          ? seedMentions(session, own).recipients
           : []
         : recipientSet.recipients
     ).filter(({ pubkey }) => members.includes(pubkey) && admitted(pubkey));
@@ -3702,7 +3839,14 @@ function Composer({
       const key = routedKey(agents);
       seededRoute.current = key;
       if (routedKey(routed) !== key)
-        setRouted(agents.map((agent) => ({ ...agent, automatic: true })));
+        setRouted(
+          agents.map(
+            ({ seeded: _seeded, seededFor: _seededFor, ...agent }) => ({
+              ...agent,
+              automatic: true,
+            }),
+          ),
+        );
     };
     const suggested = () =>
       recipientSetRecipients(seedSource ?? awaitedLatest, rememberAgentHistory);
@@ -3866,6 +4010,8 @@ function Composer({
       automaticTag.current = undefined;
       pluginTag.current = undefined;
       autoTagged.current = undefined;
+      // The seed the default stood in for tags again.
+      seedApplied.current = undefined;
       return;
     }
     // A plugin's untouched prefill follows its later answers while shown, and
@@ -3881,6 +4027,7 @@ function Composer({
         automaticTag.current = undefined;
         pluginTag.current = undefined;
         autoTagged.current = undefined;
+        seedApplied.current = undefined;
         return;
       }
       const kept =
@@ -3962,6 +4109,16 @@ function Composer({
       }
     }
   });
+  // Choosing Reply on a message asks for its tag afresh, though the viewer
+  // removed it there before. Cancelling back to the thread's box does not.
+  // A subthread's own box replies to its root, which is no chosen message.
+  const chosenTarget =
+    replyParentId && (!sourceRootId || replyParentId !== threadRootId)
+      ? replyParentId
+      : undefined;
+  useEffect(() => {
+    if (chosenTarget) seedDeclined.current.delete(chosenTarget);
+  }, [chosenTarget]);
   // The seed's message or the evidence classifying its agents may arrive
   // after mount (the window or thread page lands; mentioned profiles are
   // ensured on open; the library is idle until a chooser runs), and each send
@@ -3977,31 +4134,149 @@ function Composer({
     if (!presented) {
       seedApplied.current = undefined;
       seedClosed.current = false;
+      seedDeclined.current.clear();
       return;
     }
-    if (conflict || editing.target || completion.composing.current) return;
-    if (recipientSet || recipientSetActive.current) return;
+    // A message being edited, sent or scheduled, keeps its own recipients.
+    if (
+      conflict ||
+      editing.target ||
+      replacingRef.current ||
+      completion.composing.current
+    )
+      return;
+    // A set decides whom an untouched box tags. It leaves a typed draft alone,
+    // so a new reply target still withdraws what Buzz tagged there before it.
+    const setActive = !!recipientSet || recipientSetActive.current;
     // Content the user put in, unlike this effect's own prefill, closes the
     // seed until the composer is shown again, even once it is cleared.
     const automatic =
       automaticTag.current !== undefined &&
       automaticTag.current === JSON.stringify(valueRef.current);
+    if (setActive && (routing || automatic || untouchedDraft(valueRef.current)))
+      return;
+    const withdrawPrefill = () => {
+      if (!automatic || !valueRef.current.recipients.length) return;
+      const empty = mentionDraft("");
+      valueRef.current = empty;
+      updateDraft(empty);
+      input.current?.reset(empty);
+      automaticTag.current = undefined;
+    };
     // Alone with agents, the toolbar holds them, never the text: a prefill
     // made before that was known is withdrawn.
-    if (routing) {
-      if (automatic && valueRef.current.recipients.length) {
-        const empty = mentionDraft("");
-        valueRef.current = empty;
-        updateDraft(empty);
-        input.current?.reset(empty);
-        automaticTag.current = undefined;
+    if (routing) return withdrawPrefill();
+    // The target the draft's seeded tags were added for travels on them, so a
+    // draft restored for another target is seen as one; without them, or on
+    // tags saved before that, this composer's last target stands in.
+    const seededTags = valueRef.current.recipients.filter(
+      (item) => item.seeded,
+    );
+    // Any one of them added for another target counts, as one an undo
+    // brought back beside this target's own.
+    const tagged = seededTags.filter((item) => item.seededFor !== undefined);
+    const retargeted = tagged.length
+      ? tagged.some((item) => (item.seededFor || undefined) !== replyParentId)
+      : seedTarget.current !== replyParentId;
+    // A page or plugin default stands in for the seed, whatever the target.
+    const seedAwaited = !seedSource && !seedMention;
+    // An agent whose tag the viewer removed is left out of that seed, in a
+    // typed draft or an untouched box alike: the seed's other agents are still
+    // tagged, and what Buzz tagged for another target still goes.
+    const declined = seedDeclined.current.get(replyParentId ?? "");
+    const seedFound = (source: Pick<ChannelMessage, "mentions">) =>
+      seedMentions(
+        session,
+        declined?.size
+          ? {
+              mentions: source.mentions.filter(
+                (pubkey) => !declined.has(pubkey),
+              ),
+            }
+          : source,
+        replyParentId,
+      );
+    // With every agent it names declined, a seed has no one left to wait for.
+    const seedFinal = (source: Pick<ChannelMessage, "mentions">) =>
+      seedEvidenceSettled(session, source) ||
+      (!!declined?.size &&
+        source.mentions.every((pubkey) => declined.has(pubkey)));
+    const typed = !untouchedDraft(valueRef.current) && !automatic;
+    // A file is the viewer's content too: a new target swaps under it.
+    if (typed || attachments.items.length > 0) {
+      if (typed && !setActive) seedClosed.current = true;
+      // The viewer's text stays, and so do the tags they picked and a page
+      // default's own. A new reply target still answers someone else, so the
+      // tags Buzz put in itself are swapped for that target's.
+      const stays = (item: MentionRecipient) =>
+        !item.seeded || item.pubkey === seedMention?.pubkey;
+      const recipients = valueRef.current.recipients;
+      const stale = recipients.filter((item) => !stays(item));
+      // Nothing of Buzz's is in the draft, and Buzz took nothing out: there
+      // is nothing to swap, and a tag the viewer removed stays removed.
+      const following = stale.length > 0 || !!seedSwapped.current;
+      // A swap for a seed that was not final, as before the agents load, is
+      // made again as the seed settles.
+      const retry = !retargeted && !!seedSwapped.current?.pending;
+      // A swap that can't happen yet, as while a send is pending, is tried
+      // again: the target counts as seen only once its swap is settled.
+      if ((!retargeted && !retry) || submission || !following)
+        seedTarget.current = replyParentId;
+      else if (!sendPending) {
+        // With no seed yet, no one is known to be tagged for this target. A
+        // set decides whom to add: only an agent already tagged stays.
+        const next = (
+          seedSource ? seedFound(seedSource).recipients : []
+        ).filter(
+          (item) =>
+            !recipients.some(
+              (other) => stays(other) && other.pubkey === item.pubkey,
+            ) &&
+            (!setActive || stale.some((other) => other.pubkey === item.pubkey)),
+        );
+        // Another window may hold this draft under its own reply target. A
+        // swap that only a draft loaded here asks for shows this window's tag
+        // and is sent, but is saved only once the viewer edits here or moves
+        // the target: saved, the two windows would rewrite each other's draft.
+        const loaded = !edited.current && seedTarget.current === replyParentId;
+        if (
+          swapSeeded(
+            [
+              ...recipients
+                .filter((item) => item.seeded && stays(item))
+                .map((item) => ({ ...item, seededFor: replyParentId ?? "" })),
+              ...next,
+            ],
+            loaded,
+          )
+        ) {
+          seedTarget.current = replyParentId;
+          seedSwapped.current = {
+            pending:
+              !seedSource || !!threadSeed?.awaited || !seedFinal(seedSource),
+          };
+        }
       }
       return;
     }
-    if (!untouchedDraft(valueRef.current) && !automatic) {
-      seedClosed.current = true;
-      return;
+    // A box with nothing of the viewer's in it starts over: Buzz's earlier swap
+    // is forgotten, and choosing a target asks for its tag, even in a box
+    // typed in and cleared.
+    seedSwapped.current = undefined;
+    // A tag for another target, as one an undo brought back, is replaced too.
+    if (retargeted) {
+      seedClosed.current = false;
+      seedApplied.current = undefined;
     }
+    // The last target's tag goes at once, though this one's seed, as while the
+    // thread is loading, may come later or never. Going back to that target
+    // tags again. A pending send keeps its draft, so this waits for it.
+    if (retargeted && seedAwaited) {
+      if (submission || sendPending || accepted) return;
+      withdrawPrefill();
+      seedApplied.current = undefined;
+    }
+    seedTarget.current = replyParentId;
     if (
       seedClosed.current ||
       !seedSource ||
@@ -4022,10 +4297,12 @@ function Composer({
     // now and is replaced as names resolve, final once the evidence settles.
     // An empty seed waits for settled evidence before ending a prefilled
     // chain; settled, it ends one whether the message tagged people or no one.
-    const seed = seedMentions(session, seedSource);
-    const settled = seedEvidenceSettled(session, seedSource);
+    const seed = seedFound(seedSource);
+    const settled = seedFinal(seedSource);
     if (settled) seedApplied.current = key;
-    if (!seed.recipients.length && !settled) return;
+    // A message that tagged no one has nothing to wait for.
+    if (!seed.recipients.length && !settled && seedSource.mentions.length)
+      return;
     if (JSON.stringify(seed) === JSON.stringify(valueRef.current)) return;
     valueRef.current = seed;
     updateDraft(seed);
@@ -4042,9 +4319,7 @@ function Composer({
    * default if there is one; otherwise the latest message's agents, with
    * Remember mentioned agents on. `latest` is that message, read from the
    * window. */
-  const autoTags = (
-    latest: (Pick<ChannelMessage, "mentions"> & { standIn?: true }) | undefined,
-  ) => {
+  const autoTags = (latest: Omit<ComposerSeed, "id"> | undefined) => {
     if (routing) return;
     if (recipientSet)
       return taggedKey(
@@ -4162,6 +4437,7 @@ function Composer({
         throw new Error("Tag an agent to send.");
     }
     const missing = recipients.filter((key) => !channel.members?.includes(key));
+    let asked: readonly string[] = [];
     if (missing.length) {
       if (
         missing.some(
@@ -4174,15 +4450,37 @@ function Composer({
         throw new Error(
           "Tag a person already in this chat or one of your available agents.",
         );
-      await session.channelWrites.addAgents(
-        channelId,
-        missing,
-        currentAdmission,
-      );
+      const named = (keys: readonly string[]) =>
+        keys.map((key) => ({
+          pubkey: key,
+          name:
+            valueRef.current.recipients.find((person) => person.pubkey === key)
+              ?.name ?? key,
+        }));
+      try {
+        asked = await session.channelWrites.addAgents(
+          channelId,
+          missing,
+          currentAdmission,
+        );
+      } catch (error) {
+        // A later agent's refusal must not hide an earlier request the
+        // relay already stored.
+        const stored = (error as { requested?: readonly string[] } | null)
+          ?.requested;
+        if (stored?.length) noteRequested(named(stored));
+        throw error;
+      }
       if (!currentAdmission())
         throw new Error("The session changed. Review its channel and retry.");
+      // NIP-MA: they are not members until the authority applies it, so the
+      // message names them without notifying them, and says so.
+      if (asked.length) noteRequested(named(asked));
     }
-    return { recipients, references };
+    return {
+      recipients: recipients.filter((key) => !asked.includes(key)),
+      references: [...references, ...asked],
+    };
   }
   async function send(human = false, at?: number) {
     const broadcast = canBroadcast && alsoSendToChannel;
@@ -4461,6 +4759,7 @@ function Composer({
     let retiredByOwner = false;
     const attempt = new AbortController();
     sendAttempt.current = attempt;
+    setRequestedNames(undefined);
     const captured = valueRef.current;
     if (broadcast) setAlsoSendToChannel(false);
     const explicit =
@@ -4511,10 +4810,7 @@ function Composer({
     let releaseAdded = () => {};
     let handedOff = false;
     try {
-      const tokens = draftTokens(captured);
-      messageTokenTags(tokens);
-      const teams = draftTeams(captured);
-      teamMentionTags(teams);
+      const { tokens, teams } = draftChips(captured);
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {
@@ -4721,6 +5017,9 @@ function Composer({
             permitted.current;
           // The owner's agents from their other communities join first.
           let added: readonly string[] = [];
+          // Asked of the membership authority in bring: named in this send, not
+          // admitted again.
+          let broughtRequested: readonly string[] = [];
           const elsewhere = new Map(
             (agents?.joinable() ?? []).map((agent) => [agent.pubkey, agent]),
           );
@@ -4750,12 +5049,15 @@ function Composer({
               current,
             );
             if (brought === null) return;
-            added = brought;
+            added = brought.added;
+            broughtRequested = brought.requested;
+            references = broughtRequested;
           }
           const missing = named.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
-              !added.includes(person.pubkey),
+              !added.includes(person.pubkey) &&
+              !broughtRequested.includes(person.pubkey),
           );
           if (missing.length) {
             // The draft carries the decision: the viewer's own agents and
@@ -4768,37 +5070,32 @@ function Composer({
               attempt.signal,
               current,
             );
-            references = decision.references;
+            references = [...broughtRequested, ...decision.references];
             announceAdded = decision.announce;
             releaseAdded = decision.release;
           }
           recipients = recipients.filter((key) => !references.includes(key));
         }
       }
-      // A quiet name is a reference, unless the message also tags them: a
-      // key in both lists is addressed (mentions README §8).
-      references = [
-        ...new Set([
-          ...references,
-          ...quietNamed
-            .map((person) => person.pubkey)
-            .filter((key) => !recipients.includes(key)),
-        ]),
-      ];
-      if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
-      attempt.signal.throwIfAborted();
-      if (sendingFiles().some((item) => item.status === "error")) return;
-      if (
-        valueRef.current !== captured ||
-        !sameAttachmentSelection(sendingFiles(), capturedAttachments)
-      )
-        return;
-      const preparedRevision = viewRevision(scope, draftKey);
-      if (preparedRevision !== savedRevision) {
+      // A quiet name is a reference, unless the message also tags them
+      // (mentions README §8).
+      references = draftReferences(captured, recipients, references);
+      const draftReady = () => {
+        attempt.signal.throwIfAborted();
+        if (sendingFiles().some((item) => item.status === "error"))
+          return false;
+        if (
+          valueRef.current !== captured ||
+          !sameAttachmentSelection(sendingFiles(), capturedAttachments)
+        )
+          return false;
+        const preparedRevision = viewRevision(scope, draftKey);
+        if (preparedRevision === savedRevision) return true;
         diagnose("send-prepare-conflict", savedRevision, preparedRevision);
         reportConflict();
-        return;
-      }
+        return false;
+      };
+      if (!draftReady()) return;
       const content =
         threadRootId && mediaTimeSeconds !== undefined
           ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
@@ -4809,7 +5106,7 @@ function Composer({
       // Alone with agents, the toolbar keeps the agents; the next draft starts empty.
       const next = routing
         ? mentionDraft("")
-        : rememberedMentions(session, captured, recipients);
+        : rememberedMentions(session, captured, recipients, replyParentId);
       // Only agents this message still addresses are asked for a model or effort.
       const addressedNow = sessionTargets(recipients);
       const sentPicks: MentionPicks = Object.fromEntries(
@@ -4842,6 +5139,21 @@ function Composer({
         }
         if (!current()) return;
       }
+      const threadTitle =
+        !threadRootId && !captured.forward && !replaced && host
+          ? requestOutgoingTitle(
+              extensions?.outgoingTitlePolicies,
+              host,
+              channelId,
+              recipients,
+            )
+          : undefined;
+      // A contribution can synchronously change drafts or permissions.
+      if (
+        threadTitle !== undefined &&
+        (!draftReady() || !writableChannel(channelAt(channels(), channelId)))
+      )
+        return;
       // Every prompt passed, so this message goes out to who was declined.
       oldAgents.decline(declinedImports);
       // The reader keeps the reply this draft is aimed at beside the draft. A
@@ -4918,6 +5230,7 @@ function Composer({
                 uploaded,
                 references,
                 sentPicks,
+                ...(threadTitle ? [true] : []),
               );
           if (replaced)
             return main.scheduledSends
@@ -5051,7 +5364,7 @@ function Composer({
               ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
               ...(broadcast ? [true] : []),
             )
-          : references.length || tuned
+          : references.length || tuned || threadTitle
             ? sender.messages.send(
                 channelId,
                 content,
@@ -5059,7 +5372,8 @@ function Composer({
                 uploaded,
                 undefined,
                 references,
-                ...(tuned ? [sentPicks] : []),
+                ...(tuned || threadTitle ? [sentPicks] : []),
+                ...(threadTitle ? [true] : []),
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }
@@ -5105,6 +5419,7 @@ function Composer({
                   ? { parentId: replyParentId }
                   : {}),
                 ...(broadcast ? { broadcast: true } : {}),
+                ...(threadTitle ? { threadTitle: true } : {}),
                 text: content,
                 recipients,
                 references,
@@ -5365,6 +5680,9 @@ function Composer({
       // addresses no one is tagged for it again.
       autoTagged.current =
         pluginDefault && !followUp.recipients.length ? undefined : draftKey;
+      // What the viewer removed was for the message sent: the next starts
+      // over. Saving a scheduled edit sent nothing of the draft's.
+      if (!replaced) seedDeclined.current.clear();
       adoptPrefill(followUp);
       if (id) onSend?.(id);
       if (replaced) {
@@ -5476,7 +5794,7 @@ function Composer({
      * another agent left to address the draft, tagged or picked, is
      * unchecked, which also drops its tag; anywhere else, or for a
      * reference, the tag alone goes. */
-    removeMention: (pubkey: string) => {
+    removeMention: (pubkey: string, stay?: boolean) => {
       const others = (person: MentionRecipient) => person.pubkey !== pubkey;
       const person =
         routing && (addressed.some(others) || routed.some(others))
@@ -5484,8 +5802,14 @@ function Composer({
           : undefined;
       if (person) audience?.toggle(person);
       else input.current?.removeRecipient(pubkey);
-      // The removed avatar took focus with it; typing resumes in the draft.
+      // The removed avatar took focus with it; typing resumes in the draft,
+      // unless the list it was removed from stays open. A list that closes
+      // as its row leaves can drop focus a frame later, so look again then.
+      if (stay) return;
       input.current?.focus();
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) input.current?.focus();
+      });
     },
     removeQuiet: (start: number) => {
       input.current?.removeQuiet(start);
@@ -5566,6 +5890,209 @@ function Composer({
     (a, b) => a === b,
   );
   const attachDisabled = editingDisabled || !!editing.target || replyHeld;
+  // Model and effort resolve here, whether the control shows on the toolbar,
+  // in its menu or not at all (formatting open), so what is sent never
+  // depends on where the control is drawn.
+  const models = useComposerModels({
+    profiles: session.profiles,
+    media: session.media,
+    pubkeys: addressedKeys,
+    value: picks,
+    resettable: stickyPicks,
+    explicitOnly: !!submission && stickyPicks,
+    onChange: changePicks,
+    onResolved: (next, error) => {
+      resolvedPicks.current =
+        next === undefined
+          ? undefined
+          : {
+              source: picksSnapshot,
+              pubkeys: addressedKeys,
+              value: next,
+              error,
+            };
+    },
+    startsThread,
+    place: sessionPlace,
+    enabled:
+      active &&
+      !editing.target &&
+      (!submission || ownSoloConversation) &&
+      !!addressedKeys.length,
+  });
+  // The toolbar keeps to one row. Short of room its controls leave for a
+  // menu one at a time from the end of the row, the row's order being their
+  // priority; then a single agent's pill drops its name before the first
+  // tool leaves, and with four or more tagged people the faces go down to
+  // one and a count. It holds while a recording, schedule's picker or a popup
+  // opened from the menu is open.
+  const toolbarRow = useRef<HTMLDivElement>(null);
+  const [schedulePicker, setSchedulePicker] = useState(false);
+  const [menuHolds, setMenuHolds] = useState(0);
+  const holdFold = useCallback(() => {
+    let held = true;
+    setMenuHolds((count) => count + 1);
+    return () => {
+      if (!held) return;
+      held = false;
+      // Let the closing popup hand focus back to More tools first. If
+      // the row then unfolds, the toolbar can return focus to the draft.
+      queueMicrotask(() => setMenuHolds((count) => count - 1));
+    };
+  }, []);
+  // Four or more tagged people add a last step, down to one face and a count.
+  const facesShown = severalAddressed
+    ? new Set(stableAddressed.map((item) => item.pubkey)).size
+    : !routing
+      ? new Set(selectedRecipients.map((item) => item.pubkey)).size
+      : 0;
+  const scheduled =
+    (!editing.target && !replacing && schedulingSession?.scheduledSends) ||
+    undefined;
+  // A failed control's message, so its retry takes back only that.
+  const controlError = useRef<string>(undefined);
+  const controlNotice = useMemo<ComposerNotice>(
+    () => ({
+      show(message) {
+        controlError.current = message;
+        setError(message);
+      },
+      clear() {
+        const shown = controlError.current;
+        controlError.current = undefined;
+        if (shown !== undefined)
+          setError((now) => (now === shown ? undefined : now));
+      },
+    }),
+    [],
+  );
+  const project = !editing.target && trailingTool && (
+    <ComposerNoticeContext value={controlNotice}>
+      {trailingTool}
+    </ComposerNoticeContext>
+  );
+  const hasProject = !!project;
+  const rowTools = useComposerToolOrder(extensions?.tools);
+  const sendTools = useComposerToolOrder(extensions?.tools, "send");
+  const installedTools = useMemo(
+    () =>
+      new Set(
+        [...rowTools, ...sendTools]
+          .filter((tool) => tool.installed)
+          .map((tool) => tool.key),
+      ),
+    [rowTools, sendTools],
+  );
+  const {
+    out: toolsInUse,
+    rows: toolButtons,
+    press: pressTool,
+    dialogFocus,
+    focusToolbar,
+  } = useInstalledTools(toolbarRow, installedTools.size > 0, input);
+  const foldSlots = useMemo(() => {
+    // The row's own order, left to right, past the recipients.
+    const row = [
+      ...rowTools.filter(
+        (tool) => tool.folds && !toolsInUse.includes(tool.key),
+      ),
+      ...(canAttach ? [{ key: "attach", order: attachOrder }] : []),
+      ...(!markdownAsTyped
+        ? [{ key: "formatting", order: formattingOrder }]
+        : []),
+    ]
+      .sort(byOrder)
+      .map((item) => item.key);
+    const order = [
+      ...row,
+      ...(scheduled ? ["schedule"] : []),
+      ...(models.shown ? ["model"] : []),
+      ...(hasProject ? ["workspace"] : []),
+      ...(!editing.target
+        ? sendTools
+            .filter((tool) => tool.folds && !toolsInUse.includes(tool.key))
+            .map((tool) => tool.key)
+        : []),
+    ].reverse();
+    const slots: FoldSlot[] = order.map((id) => ({ id, kind: "control" }));
+    // The pill compacts just before the first tool would leave.
+    slots.splice(Math.max(0, slots.length - 1), 0, {
+      id: "compact",
+      kind: "step",
+    });
+    if (facesShown > 3) slots.push({ id: "faces", kind: "step" });
+    return slots;
+  }, [
+    rowTools,
+    sendTools,
+    toolsInUse,
+    canAttach,
+    markdownAsTyped,
+    scheduled,
+    models.shown,
+    hasProject,
+    editing.target,
+    facesShown,
+  ]);
+  const [menuRows, setMenuRows] = useState<HTMLDivElement | null>(null);
+  const { hidden, wraps: toolbarWraps } = useToolbarFold(
+    toolbarRow,
+    foldSlots,
+    voice.capturing || schedulePicker || menuHolds > 0,
+    (folded) => focusToolbar(folded.size > 0),
+    menuRows,
+    toolsInUse.length > 0,
+    toolButtons,
+  );
+  const folded = foldSlots.some(
+    (slot) => slot.kind === "control" && hidden.has(slot.id),
+  );
+  const compact = hidden.has("compact");
+  const facesFloor = hidden.has("faces");
+  const foldSlot = useCallback(
+    (id: string, node: ReactNode) => {
+      const parked = hidden.has(id) && !toolsInUse.includes(id);
+      const installed = installedTools.has(id);
+      return (
+        <span
+          className={styles.foldSlot}
+          data-fold-slot={id}
+          data-installed-tool={installed ? "" : undefined}
+          data-fold-out={toolsInUse.includes(id) ? "" : undefined}
+          data-fold-parked={parked ? "" : undefined}
+          inert={parked || undefined}
+        >
+          {installed ? (
+            <PluginDialogFocus value={() => dialogFocus(id)}>
+              {node}
+            </PluginDialogFocus>
+          ) : (
+            node
+          )}
+        </span>
+      );
+    },
+    [installedTools, toolsInUse, hidden, dialogFocus],
+  );
+  const menuSlot = useCallback(
+    (id: string, node: ReactNode) => (
+      <span className={styles.foldSlot} data-fold-row={id}>
+        {node}
+      </span>
+    ),
+    [],
+  );
+  const installedRow = useCallback(
+    (id: string, title: string) =>
+      !toolsInUse.includes(id) && (
+        <InstalledToolRows
+          title={title}
+          buttons={toolButtons.get(id) ?? []}
+          press={(button) => pressTool(id, button)}
+        />
+      ),
+    [toolsInUse, toolButtons, pressTool],
+  );
   const renderLeadingTools = useCallback(
     (tools: ReactNode) => (
       <>
@@ -5583,6 +6110,8 @@ function Composer({
               mentions={stableNamedPubkeys}
               disabled={editingDisabled}
               remove={leadingCommands.removeMention}
+              floor={facesFloor}
+              countedElsewhere
             />
           )}
           {tools}
@@ -5593,35 +6122,25 @@ function Composer({
               mentions
               disabled={editingDisabled}
               remove={leadingCommands.removeMention}
+              floor={facesFloor}
             />
           )}
         </div>
+        {/* The chooser the attach button and its menu row open. */}
         {canAttach && (
-          <>
-            <input
-              ref={picker}
-              type="file"
-              multiple
-              hidden
-              aria-label="Choose attachments"
-              onChange={(event) => {
-                leadingCommands.attach(
-                  Array.from(event.currentTarget.files ?? []),
-                );
-                event.currentTarget.value = "";
-              }}
-            />
-            <IconButton
-              hint="familiar"
-              size="sm"
-              type="button"
-              aria-label="Attach files"
-              title="Attach files"
-              disabled={attachDisabled}
-              onClick={() => picker.current?.click()}
-              icon={<PaperclipIcon size={16} />}
-            />
-          </>
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            aria-label="Choose attachments"
+            onChange={(event) => {
+              leadingCommands.attach(
+                Array.from(event.currentTarget.files ?? []),
+              );
+              event.currentTarget.value = "";
+            }}
+          />
         )}
       </>
     ),
@@ -5635,9 +6154,41 @@ function Composer({
       editingDisabled,
       leadingCommands,
       canAttach,
-      attachDisabled,
+      facesFloor,
     ],
   );
+  const attachButton = canAttach && !hidden.has("attach") && (
+    <IconButton
+      hint="familiar"
+      size="sm"
+      type="button"
+      aria-label="Attach files"
+      title="Attach files"
+      disabled={attachDisabled}
+      onClick={() => picker.current?.click()}
+      icon={<PaperclipIcon size={16} />}
+    />
+  );
+  // What every composer tool gets, on the toolbar or as a menu row.
+  const toolProps = {
+    ...(canAttach && !editing.target && !replyHeld
+      ? { capture: voiceCommands.capture }
+      : {}),
+    session,
+    scope,
+    channelId,
+    threadRootId,
+    disabled: editingDisabled,
+    inviteAgents: agentChoices && !editing.target,
+    recipients,
+    audience: audience && {
+      ...audience,
+      overflow: severalAddressed
+        ? facesShown - recipientFaces(facesShown, facesFloor)
+        : 0,
+    },
+    ...toolCommands,
+  };
   const disclosure =
     !editing.target && forwarded.disclosure ? (
       <ForwardDisclosure
@@ -5691,6 +6242,17 @@ function Composer({
         )}
       <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
         {active && !editing.target && !submission ? outside.strip : null}
+        {/* In the page before its text arrives, so the status is announced;
+            only while a send can produce it, so an idle composer has none. */}
+        {active &&
+        !editing.target &&
+        (sending || admitting || requestedNames) ? (
+          <RequestedReceipt className="px-3 pb-1">
+            {requestedNames?.channelId === channelId
+              ? `Addition requested for ${requestedNames.people.map((person) => person.name).join(", ")}.`
+              : undefined}
+          </RequestedReceipt>
+        ) : null}
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
@@ -6183,6 +6745,21 @@ function Composer({
                     automaticTag.current === JSON.stringify(next)
                   )
                     return;
+                  // Or a swap Buzz showed without saving: that is no edit. A
+                  // replay changes nothing, so that draft is still the one on
+                  // screen. A message being edited is never it, and leaves it
+                  // for the draft that comes back when the edit closes.
+                  const editingMessage =
+                    !!editing.target || !!replacingRef.current;
+                  if (
+                    !swapping.current &&
+                    !editingMessage &&
+                    shownSwap.current?.draft === valueRef.current &&
+                    shownSwap.current.emitted === JSON.stringify(next)
+                  )
+                    return;
+                  const shown = swapping.current === "shown";
+                  if (!editingMessage) shownSwap.current = undefined;
                   setPasteTooLong(false);
                   // A clear back to the agents Buzz tags here is this
                   // composer's own prefill again, as after a send: nothing is
@@ -6211,12 +6788,58 @@ function Composer({
                     // shown again, while a newer message of the viewer's, sent
                     // elsewhere, still seeds.
                     if (seedSource) seedApplied.current = seedKey(seedSource);
+                    // A seeded tag the viewer took out is declined: its seed
+                    // does not tag again, nor does a later target. Putting it
+                    // back, as by undo, accepts the seed again.
+                    // Each is filed under the target its tag was added for,
+                    // which a pending send or an undo may have left behind.
+                    // A scheduled message's text is not the draft's.
+                    if (!swapping.current && !replacingRef.current) {
+                      const seeded = (draft: MentionDraft) =>
+                        new Map(
+                          draft.recipients.flatMap((item) =>
+                            item.seeded
+                              ? [
+                                  [
+                                    `${item.seededFor ?? replyParentId ?? ""} ${item.pubkey}`,
+                                    item,
+                                  ] as const,
+                                ]
+                              : [],
+                          ),
+                        );
+                      const before = seeded(valueRef.current);
+                      const after = seeded(next);
+                      const declined = (item: MentionRecipient) => {
+                        const key = item.seededFor ?? replyParentId ?? "";
+                        const found = seedDeclined.current.get(key);
+                        if (found) return found;
+                        const made = new Set<string>();
+                        seedDeclined.current.set(key, made);
+                        return made;
+                      };
+                      for (const [tag, item] of before)
+                        if (!after.has(tag)) {
+                          declined(item).add(item.pubkey);
+                          seedSwapped.current = undefined;
+                        }
+                      for (const [tag, item] of after)
+                        if (!before.has(tag))
+                          declined(item).delete(item.pubkey);
+                    }
                     automaticTag.current = undefined;
-                    viewerEdited.current = draftKey;
+                    // A swap only a loaded draft asked for is no edit of the
+                    // viewer's: it is not saved, and nobody is typing.
+                    if (!shown) viewerEdited.current = draftKey;
                   }
-                  saveDraft(next, "editor");
+                  saveDraft(next, shown ? "prefill" : "editor");
+                  if (shown)
+                    shownSwap.current = {
+                      draft: valueRef.current,
+                      emitted: JSON.stringify(next),
+                    };
                   completion.observe(true);
-                  if (textChanged && next.text.trim()) notifyTyping();
+                  if (!shown && textChanged && next.text.trim()) notifyTyping();
                 }}
                 onFormatsChange={setActiveFormats}
                 onEditLink={setLinkEdit}
@@ -6437,143 +7060,226 @@ function Composer({
             </div>
           )}
           {voice.element}
-          <div className={styles.composerActions} hidden={voice.capturing}>
+          {canBroadcast && submission?.sendButton !== false && (
+            <div className={styles.composerBroadcast} hidden={voice.capturing}>
+              <Checkbox
+                variant="toolbar"
+                size="sm"
+                label="Also send to channel"
+                checked={alsoSendToChannel}
+                disabled={editingDisabled || sendPending}
+                onCheckedChange={setAlsoSendToChannel}
+              />
+            </div>
+          )}
+          <div
+            ref={toolbarRow}
+            className={styles.composerActions}
+            data-composer-toolbar=""
+            data-wraps={toolbarWraps || undefined}
+            hidden={voice.capturing}
+          >
             <div className={styles.composerToolRow}>
               {active && (
                 <ComposerFormattingTools
                   formatting={!markdownAsTyped}
                   disabled={editingDisabled}
-                  singleRow={chatPresentation || !!trailingTool}
-                  // Schedule follows the formatting toggle, then conversation
-                  // controls (Berd's project).
-                  trailing={
-                    !editing.target ? (
+                  folded={hidden.has("formatting")}
+                  // Schedule follows the tools, then the conversation's
+                  // settings: the model and the workspace. The menu's button
+                  // ends them once anything has left for it.
+                  trailing={(formatting) => {
+                    const schedule = (anchor?: Element | null) =>
+                      scheduled && (
+                        <ScheduleSend
+                          {...(anchor !== undefined
+                            ? { submenu: { anchor } }
+                            : {})}
+                          onPickerChange={setSchedulePicker}
+                          scheduled={scheduled}
+                          channelId={channelId}
+                          {...(threadRootId
+                            ? { rootId: sourceRootId ?? threadRootId }
+                            : {})}
+                          disabled={
+                            disabled ||
+                            replyHeld ||
+                            (stickyPicks &&
+                              (pickReadPending || pickReadFailed)) ||
+                            untagged ||
+                            compacting ||
+                            !!accepted ||
+                            conflict ||
+                            sendPending ||
+                            admitting ||
+                            sending ||
+                            attachments.blocked ||
+                            pendingImagePastes > 0 ||
+                            (!draft.trim() &&
+                              !chatCards?.length &&
+                              !attachments.items.length &&
+                              !gifs?.length)
+                          }
+                          onSchedule={(at) => void send(true, at)}
+                        />
+                      );
+                    // It stays mounted while hidden, so a reset that
+                    // removes it can hand focus back to the draft.
+                    const modelControl = (
+                      <ComposerModelsControl
+                        models={models}
+                        disabled={
+                          editingDisabled || pickReadFailed || !picksLoaded
+                        }
+                        focusAfterPickerRemoval={() => input.current?.focus()}
+                        onRetryInventory={() =>
+                          void session.agentChoices.refresh()
+                        }
+                      />
+                    );
+                    const attachRow = canAttach && hidden.has("attach") && (
+                      <AttachRow
+                        disabled={attachDisabled}
+                        open={() => picker.current?.click()}
+                      />
+                    );
+                    const formattingRow = formatting && (
+                      <FormattingRow formatting={formatting} />
+                    );
+                    return (
                       <>
-                        {!replacing && schedulingSession?.scheduledSends && (
-                          <ScheduleSend
-                            scheduled={schedulingSession.scheduledSends}
-                            channelId={channelId}
-                            {...(threadRootId
-                              ? { rootId: sourceRootId ?? threadRootId }
-                              : {})}
-                            disabled={
-                              disabled ||
-                              replyHeld ||
-                              (stickyPicks &&
-                                (pickReadPending || pickReadFailed)) ||
-                              untagged ||
-                              compacting ||
-                              !!accepted ||
-                              conflict ||
-                              sendPending ||
-                              admitting ||
-                              sending ||
-                              attachments.blocked ||
-                              pendingImagePastes > 0 ||
-                              (!draft.trim() &&
-                                !chatCards?.length &&
-                                !attachments.items.length &&
-                                !gifs?.length)
+                        {!hidden.has("schedule") &&
+                          foldSlot("schedule", schedule())}
+                        {!hidden.has("model") &&
+                          foldSlot("model", modelControl)}
+                        {!hidden.has("workspace") &&
+                          foldSlot("workspace", project)}
+                        {folded && (
+                          <ComposerToolMenu
+                            hold={holdFold}
+                            rowsRef={setMenuRows}
+                            returnFocus={formatting?.returnFocus}
+                            tools={(anchor) => (
+                              <>
+                                {extensions ? (
+                                  <ComposerTools
+                                    registry={extensions.tools}
+                                    menu
+                                    hidden={hidden}
+                                    slot={menuSlot}
+                                    installedRow={installedRow}
+                                    host={[
+                                      {
+                                        key: "attach",
+                                        order: attachOrder,
+                                        node:
+                                          attachRow &&
+                                          menuSlot("attach", attachRow),
+                                      },
+                                      {
+                                        key: "formatting",
+                                        order: formattingOrder,
+                                        node:
+                                          formattingRow &&
+                                          menuSlot("formatting", formattingRow),
+                                      },
+                                    ]}
+                                    {...toolProps}
+                                  />
+                                ) : (
+                                  <>
+                                    {attachRow && menuSlot("attach", attachRow)}
+                                    {formattingRow &&
+                                      menuSlot("formatting", formattingRow)}
+                                  </>
+                                )}
+                                {hidden.has("schedule") &&
+                                  menuSlot("schedule", schedule(anchor))}
+                              </>
+                            )}
+                            settings={
+                              <>
+                                {hidden.has("model") &&
+                                  menuSlot("model", modelControl)}
+                                {hidden.has("workspace") &&
+                                  menuSlot("workspace", project)}
+                              </>
                             }
-                            onSchedule={(at) => void send(true, at)}
+                            // Tools beside Send show only for a new message.
+                            {...(extensions &&
+                              !editing.target && {
+                                sendRows: (
+                                  <ComposerTools
+                                    registry={extensions.tools}
+                                    placement="send"
+                                    menu
+                                    hidden={hidden}
+                                    slot={menuSlot}
+                                    installedRow={installedRow}
+                                    {...toolProps}
+                                  />
+                                ),
+                              })}
                           />
                         )}
-                        {trailingTool}
                       </>
-                    ) : undefined
-                  }
+                    );
+                  }}
                   activeFormats={activeFormats}
                   toggleFormat={(format) => input.current?.toggleFormat(format)}
+                  focusDraft={() => input.current?.focus()}
                   editLink={() => {
                     const edit = input.current?.editLink();
                     if (edit) setLinkEdit(edit);
                   }}
                 >
-                  {extensions ? (
-                    <ComposerTools
-                      registry={extensions.tools}
-                      {...(canAttach && !editing.target && !replyHeld
-                        ? { capture: voiceCommands.capture }
-                        : {})}
-                      renderLeading={renderLeadingTools}
-                      session={session}
-                      scope={scope}
-                      channelId={channelId}
-                      threadRootId={threadRootId}
-                      disabled={editingDisabled}
-                      inviteAgents={agentChoices && !editing.target}
-                      recipients={recipients}
-                      audience={audience}
-                      {...toolCommands}
-                    />
-                  ) : (
-                    renderLeadingTools(null)
-                  )}
+                  {(toggle) => {
+                    // Attach and formatting sit among the tools by order.
+                    const own = [
+                      {
+                        key: "attach",
+                        order: attachOrder,
+                        node: attachButton && foldSlot("attach", attachButton),
+                      },
+                      {
+                        key: "formatting",
+                        order: formattingOrder,
+                        node: toggle && foldSlot("formatting", toggle),
+                      },
+                    ];
+                    return extensions ? (
+                      <ComposerTools
+                        registry={extensions.tools}
+                        renderLeading={renderLeadingTools}
+                        hidden={hidden}
+                        compact={compact}
+                        host={own}
+                        slot={foldSlot}
+                        {...toolProps}
+                      />
+                    ) : (
+                      <>
+                        {renderLeadingTools(null)}
+                        {own.map((item) => (
+                          <Fragment key={item.key}>{item.node}</Fragment>
+                        ))}
+                      </>
+                    );
+                  }}
                 </ComposerFormattingTools>
               )}
-              {active &&
-                !editing.target &&
-                (!submission || ownSoloConversation) &&
-                !!addressedKeys.length && (
-                  <ComposerModels
-                    profiles={session.profiles}
-                    media={session.media}
-                    pubkeys={addressedKeys}
-                    value={picks}
-                    disabled={editingDisabled || pickReadFailed || !picksLoaded}
-                    resettable={stickyPicks}
-                    explicitOnly={!!submission && stickyPicks}
-                    onChange={changePicks}
-                    focusAfterPickerRemoval={() => input.current?.focus()}
-                    onResolved={(next, error) => {
-                      resolvedPicks.current =
-                        next === undefined
-                          ? undefined
-                          : {
-                              source: picksSnapshot,
-                              pubkeys: addressedKeys,
-                              value: next,
-                              error,
-                            };
-                    }}
-                    onRetryInventory={() => void session.agentChoices.refresh()}
-                    startsThread={startsThread}
-                    place={sessionPlace}
-                  />
-                )}
               {active && !editing.target && extensions && (
                 <ComposerTools
                   registry={extensions.tools}
                   placement="send"
-                  {...(canAttach && !replyHeld
-                    ? { capture: voiceCommands.capture }
-                    : {})}
-                  session={session}
-                  scope={scope}
-                  channelId={channelId}
-                  threadRootId={threadRootId}
-                  disabled={editingDisabled}
-                  inviteAgents={agentChoices && !editing.target}
-                  recipients={recipients}
-                  audience={audience}
-                  {...toolCommands}
+                  hidden={hidden}
+                  compact={compact}
+                  slot={foldSlot}
+                  {...toolProps}
                 />
               )}
               {submission?.sendButton !== false && (
-                <div
-                  className={styles.composerSendGroup}
-                  data-thread-broadcast={canBroadcast || undefined}
-                >
-                  {canBroadcast && (
-                    <Checkbox
-                      variant="toolbar"
-                      size="sm"
-                      label="Also send to channel"
-                      checked={alsoSendToChannel}
-                      disabled={editingDisabled || sendPending}
-                      onCheckedChange={setAlsoSendToChannel}
-                    />
-                  )}
+                <div className={styles.composerSendGroup}>
                   <IconButton
                     variant={
                       draft.trim() ||
@@ -6869,6 +7575,14 @@ function ComposerContext({ children }: { children: ReactNode }) {
   );
 }
 
+/** How many tagged people show as faces: up to three, two once there are
+ * more so the count never hides just one, and one at the toolbar's last
+ * fold step, which only exists once there's a count. */
+function recipientFaces(count: number, floor: boolean) {
+  if (count <= 3) return count;
+  return floor ? 1 : 2;
+}
+
 /** Presentation stays host-owned even when the optional mention tool is disabled. */
 function RecipientAvatars({
   session,
@@ -6876,6 +7590,8 @@ function RecipientAvatars({
   mentions,
   disabled,
   remove,
+  floor,
+  countedElsewhere = false,
 }: {
   session: ComposerSession | RelaySession;
   recipients: readonly MentionRecipient[];
@@ -6883,9 +7599,18 @@ function RecipientAvatars({
    * of them, or these keys. */
   mentions: boolean | readonly string[];
   disabled: boolean;
-  remove(pubkey: string): void;
+  /** With `stay`, focus stays where the caller puts it. */
+  remove(pubkey: string, stay?: boolean): void;
+  /** At the toolbar's last fold step, one face before the count. */
+  floor: boolean;
+  /** Who's left out is counted elsewhere, such as in Solo's agents button;
+   * otherwise a count after the faces opens a list of everyone. */
+  countedElsewhere?: boolean;
 }) {
   const reduceMotion = useReducedMotion();
+  const [listOpen, setListOpen] = useState(false);
+  /** The row focus moves to once a removed row has left the open list. */
+  const refocus = useRef<HTMLElement | null>(null);
   const enter = useCallback(
     (node: HTMLButtonElement | null) => {
       if (
@@ -6907,19 +7632,29 @@ function RecipientAvatars({
     ...new Map(recipients.map((item) => [item.pubkey, item])).values(),
   ];
   // Only the chips' own profiles: others arriving must not redraw the bar.
-  const key = unique.map((item) => item.pubkey).join(":");
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, key ? key.split(":") : []),
-    [session.profiles, key],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
+  const profiles = useProfiles(
+    session.profiles,
+    unique.map((item) => item.pubkey),
+    { ensure: false },
   );
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const mentioned = (pubkey: string) =>
     typeof mentions === "boolean" ? mentions : mentions.includes(pubkey);
+  const shown = recipientFaces(unique.length, floor);
+  const hidden = unique.length - shown;
+  // The list closes itself once everyone fits as faces again.
+  if (listOpen && !hidden) setListOpen(false);
+  const shape = (pubkey: string) =>
+    agentPubkeys.has(pubkey) ? ("squircle" as const) : ("circle" as const);
+  const artwork = (recipient: MentionRecipient) => (
+    <Avatar
+      alt=""
+      fallback={recipient.name}
+      src={avatarMedia(profiles.get(recipient.pubkey)?.picture, session.media)}
+      size="small"
+      shape={shape(recipient.pubkey)}
+    />
+  );
   return (
     <section
       className={styles.mentionRecipients}
@@ -6929,8 +7664,7 @@ function RecipientAvatars({
           : "Sending to"
       }
     >
-      {unique.map((recipient) => {
-        const profile = profiles.get(recipient.pubkey);
+      {unique.slice(0, shown).map((recipient) => {
         const mention = mentioned(recipient.pubkey);
         return (
           <IconButton
@@ -6954,15 +7688,7 @@ function RecipientAvatars({
                 }
                 aria-hidden="true"
               >
-                <Avatar
-                  alt=""
-                  fallback={recipient.name}
-                  src={avatarMedia(profile?.picture, session.media)}
-                  size="small"
-                  shape={
-                    agentPubkeys.has(recipient.pubkey) ? "squircle" : "circle"
-                  }
-                />
+                {artwork(recipient)}
                 <span className={styles.mentionRecipientRemove}>
                   <XIcon size={16} />
                 </span>
@@ -6971,6 +7697,67 @@ function RecipientAvatars({
           />
         );
       })}
+      {hidden > 0 && !countedElsewhere && (
+        <MenuRoot
+          open={listOpen}
+          onOpenChange={(open, details) => {
+            // The removed row takes focus out with it; the list stays.
+            if (!open && details.reason === "focus-out" && refocus.current) {
+              details.cancel();
+              return;
+            }
+            setListOpen(open);
+          }}
+        >
+          <MenuTrigger
+            disabled={disabled}
+            render={
+              <IconButton
+                type="button"
+                size="toolbar"
+                data-mention-recipient="more"
+                title={`${hidden} more ${hidden === 1 ? "person" : "people"} tagged`}
+                aria-label={`${hidden} more ${hidden === 1 ? "person" : "people"} tagged`}
+                icon={<AvatarStackCount count={hidden} size="small" />}
+              />
+            }
+          />
+          <MenuPopup side="top" align="start">
+            {unique.map((recipient) => (
+              <MenuItem
+                key={recipient.pubkey}
+                closeOnClick={false}
+                aria-label={`Remove ${mentioned(recipient.pubkey) ? "mention" : "agent"} ${recipient.name}`}
+                onClick={(event) => {
+                  // Removing one who leaves the rest fitting as faces closes
+                  // the list, and typing resumes in the draft; otherwise the
+                  // list stays open with focus on the next row.
+                  const left = unique.length - 1;
+                  if (left - recipientFaces(left, floor) <= 0) {
+                    remove(recipient.pubkey);
+                    return;
+                  }
+                  const row = event.currentTarget;
+                  refocus.current = (row.nextElementSibling ??
+                    row.previousElementSibling) as HTMLElement | null;
+                  remove(recipient.pubkey, true);
+                  requestAnimationFrame(() => {
+                    const next = refocus.current;
+                    refocus.current = null;
+                    if (next?.isConnected) next.focus();
+                  });
+                }}
+              >
+                {artwork(recipient)}
+                {recipient.name}
+                <MenuTrailing>
+                  <XIcon size={16} aria-hidden="true" />
+                </MenuTrailing>
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </MenuRoot>
+      )}
     </section>
   );
 }

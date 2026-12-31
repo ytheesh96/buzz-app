@@ -1045,31 +1045,43 @@
     color: inherit;
   }
 
-  /* A card in content that opens one destination: the panel surface with a
-     hairline edge and no lift, so it reads as its own object without
-     competing with the messages around it. */
+  /* The panel surface and a hairline edge separate a card from nearby
+     messages. Only a card that opens one destination reacts to hover. */
   .buzz-content-card {
-    --content-card-inner-radius: calc(var(--radius-container) - var(--space-2));
+    --content-card-inset: var(--space-2);
+    --content-card-inner-radius: calc(
+      var(--radius-container) -
+      var(--content-card-inset)
+    );
     display: block;
     box-sizing: border-box;
     width: 24rem;
     max-width: 100%;
-    padding: var(--space-2);
+    padding: var(--content-card-inset);
     border: 1px solid var(--border-standard);
     border-radius: var(--radius-container);
     background: var(--surface-panel);
     color: var(--text-standard);
+  }
+  section.buzz-content-card {
+    --content-card-inset: var(--space-3);
+    width: fit-content;
+  }
+  a.buzz-content-card {
     text-decoration: none;
     cursor: pointer;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .buzz-content-card:hover {
+    a.buzz-content-card:hover {
       background: var(--affordance-subtle-hover);
     }
   }
 
-  html[data-keyboard-navigation] .buzz-content-card:focus-visible {
+  html[data-keyboard-navigation] a.buzz-content-card:focus-visible,
+  html[data-keyboard-navigation]
+    section.buzz-content-card
+    a:not([data-buzz-ui]):focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
@@ -2953,6 +2965,10 @@
     transition: var(--navigation-item-transition);
   }
 
+  .navigation-item:is([data-disabled], :disabled) {
+    cursor: default;
+  }
+
   .navigation-item[data-spring-loaded] {
     --navigation-item-transition: color 0s, background-color 0s;
   }
@@ -3529,6 +3545,18 @@
     flex: 0 0 auto;
     color: var(--text-subtle);
   }
+  /* A value on a submenu row sits beside its arrow, so values line up. */
+  .buzz-menu-trailing + .buzz-menu-submenu-arrow {
+    margin-inline-start: 0;
+  }
+  /* A current choice gives way first, then the label. */
+  .buzz-menu-trailing[data-value] {
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .buzz-menu-group-label {
     padding: var(--space-2) var(--space-3) var(--space-1);
     color: var(--text-subtle);
@@ -3607,6 +3635,12 @@
   }
   .buzz-popover-popup[data-padding="list"] .navigation-item {
     border-radius: var(--floating-inner-radius);
+  }
+  /* A list popover's rows are actions, so an unavailable one reads like an
+     unavailable menu item. */
+  .buzz-popover-popup[data-padding="list"]
+  .navigation-item[data-variant="row"]:is([data-disabled], :disabled) {
+    --navigation-item-text: var(--text-unavailable);
   }
   /* A fit list sizes from its rows, so its rows can't size from it: a
      percentage width there is circular, and WebKit keeps a wider earlier

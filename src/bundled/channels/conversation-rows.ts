@@ -1,7 +1,7 @@
 /** The sidebar's navigation landmark, which scopes every scan below. */
 export const CONVERSATION_LIST_LABEL = "Subscribed channels";
 /** What a row carries while it needs you (see `needsYou` in the relay inbox):
- * a DM, a mention of you or a reply in a thread you follow, unmuted. Ordinary
+ * an unmuted DM, a mention of you, or a reply in a thread you follow. Ordinary
  * channel backlog is not among them; it only makes the row bold. */
 export const NEEDS_YOU = "[data-channel-needs-you]";
 

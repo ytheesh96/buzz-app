@@ -1,4 +1,8 @@
 import { useContext, useRef } from "react";
+import {
+  InlinePanelScope,
+  useInlinePanelTitle,
+} from "../panels/PanelWorkspace";
 import { behindModal } from "../../shared/design-system/overlayLayer";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import {
@@ -41,6 +45,7 @@ function Layer({ open }: { open: OpenLayer }) {
       ? document.activeElement
       : null,
   );
+  const { label, namePanel } = useInlinePanelTitle(open.target);
   const scroll = useRef<HTMLElement>(null);
   if (!address || !view) return null;
   // The layer reads at once, and draws once its thread's reply box is there.
@@ -93,29 +98,33 @@ function Layer({ open }: { open: OpenLayer }) {
     );
   const drawn = address.renderPanel(open);
   if (!drawn || waiting) return null;
+  const title = label ?? drawn.title;
+  const content = (
+    <InlinePanelScope title={namePanel}>{drawn.content}</InlinePanelScope>
+  );
   return host ? (
     <ComposerSheet
       open
       onOpenChange={onOpenChange}
       host={host}
-      title={drawn.title}
+      title={title}
       readerKey={open.target}
       openingTrigger={drawn.openingTrigger}
       readerOnly
       onMoveToTab={drawn.moveToSidePanel}
     >
-      {drawn.content}
+      {content}
     </ComposerSheet>
   ) : (
     <Dialog
       key={open.target}
       open
       onOpenChange={onOpenChange}
-      title={drawn.title}
+      title={title}
       size="wide"
       visit
     >
-      {drawn.content}
+      {content}
     </Dialog>
   );
 }

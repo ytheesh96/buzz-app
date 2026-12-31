@@ -194,12 +194,17 @@ export function useOpenTranscript<T>(
       tabs.activate(tabs.owner, title(shown.row));
     request.done();
   }, [opening, pending]);
+  // Once shown, since a tab open on another row takes its title only then.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per row shown; a later rename must not select it.
+  useEffect(() => {
+    if (tabs && shown?.place === place)
+      tabs.activate(tabs.owner, title(shown.row));
+  }, [shown]);
   return {
     open: shown?.place === place ? shown.row : undefined,
     show(row: T) {
       setWaiting(undefined);
       setShown({ place, row });
-      tabs?.activate(tabs.owner, title(row));
     },
     back(options?: { keepOwner?: boolean }) {
       if (tabs && close && shown?.initial && !options?.keepOwner) close();

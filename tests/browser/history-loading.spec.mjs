@@ -38,20 +38,13 @@ tall(
       ),
     ).toHaveCount(0);
     await history(page).hover();
-    // Distance from the bottom: rows above that measure taller raise
-    // scrollTop by their growth while the reader's row stays put.
-    const fromBottom = () =>
-      history(page).evaluate((e) => e.scrollHeight - e.scrollTop);
+    // Let each wheel gesture complete and settle Virtua's deferred row-resize
+    // jump before sending the next one: reading scrollHeight - scrollTop while
+    // a resize hold is pending can inflate the baseline above the post-wheel
+    // offset, and flushing that hold mid-wheel interrupts Linux WebKit's scroll.
     for (let i = 0; i < 100 && !app.pending.length; i++) {
-      const before = await fromBottom();
-      await page.mouse.wheel(0, -450);
-      // Each wheel step must land (scroll moves or the older page is
-      // requested) before the next one.
-      await expect
-        .poll(
-          async () => app.pending.length > 0 || (await fromBottom()) > before,
-        )
-        .toBe(true);
+      if ((await history(page).evaluate((e) => e.scrollTop)) < 4) break;
+      await wheel(page, -450);
       if (
         await history(page)
           .getByRole("button", { name: "Loading older…", exact: true })
@@ -1116,3 +1109,61 @@ test("cancelled navigation keeps relay reads usable in the same document", async
     sessions,
   );
 });
+
+// A second author, whose face a gutter mark makes room for.
+const peers = test.extend({ markdownMessages: true });
+peers(
+  "a reader resting above a growing last message is not scrolled when a row above a gutter mark leaves the mounted rows",
+  async ({ page, app }) => {
+    const events = [];
+    const post = (content, title, sign = app.signPeer) =>
+      events.push(
+        sign({
+          kind: 9,
+          created_at: 1700000100 + events.length,
+          tags: [["h", "alpha"], ...(title ? [["thread-title", "1"]] : [])],
+          content,
+        }),
+      );
+    for (let n = 0; n < 60; n++) {
+      // A mark between two messages of one author sits right below the first
+      // one's face, and makes room for it.
+      const sign = n % 2 ? app.sign : app.signPeer;
+      post(`Message ${n}`, false, sign);
+      post(`First topic ${n}`, true, sign);
+      post(`Second topic ${n}`, true, sign);
+      post(`Reply ${n}`, false, sign);
+    }
+    post("An answer that grows.", false, app.sign);
+    const last = events.at(-1);
+    app.histories.set("primary/alpha", events);
+    await open(page, app);
+    await history(page).hover();
+    await wheel(page, -600);
+    const moves = await history(page).evaluateHandle((element) => {
+      const moves = { count: 0 };
+      element.addEventListener("scroll", () => moves.count++);
+      return moves;
+    });
+    // Move the mounted rows' top edge a few pixels at a time, past a row
+    // above a mark: the mark's room once depended on whether that row was
+    // mounted.
+    const answer = (step) =>
+      `An answer that grows.${" Another sentence arrives.".repeat(step * 4)}`;
+    for (let step = 1; step <= 30; step++) {
+      await wheel(page, -5);
+      const before = await moves.evaluate((moves) => moves.count);
+      app.edit(
+        "primary",
+        "alpha",
+        { ...last, created_at: last.created_at + step },
+        answer(step),
+      );
+      await frames(page, 8);
+      expect(await moves.evaluate((moves) => moves.count)).toBe(before);
+    }
+    // The edits did arrive: the answer shows its last text.
+    await page.getByRole("button", { name: "Jump to latest" }).click();
+    await expect(history(page).getByText(answer(30))).toBeVisible();
+  },
+);

@@ -144,6 +144,7 @@ export function Restrictions({ communityHost }: { communityHost: string }) {
               <Button
                 ref={proceed}
                 variant="prominent"
+                disabled={!canMutate}
                 onClick={() => lift(lifting)}
               >
                 {lifting.kind === "ban" ? "Lift ban" : "Clear timeout"}

@@ -623,6 +623,12 @@ it.each([
   expect(() => parseGitPluginSource({ ...gitSource, commit })).toThrow();
 });
 
+it("rejects a reference containing whitespace", () => {
+  expect(() =>
+    parseGitPluginSource({ ...gitSource, reference: " refs/pull/42/head" }),
+  ).toThrow();
+});
+
 it("rejects non-string plugin folders and commits", () => {
   expect(() => parseGitPluginSource({ ...gitSource, path: 1 })).toThrow();
   expect(() => parseGitPluginSource({ ...gitSource, commit: 1 })).toThrow();

@@ -1,14 +1,8 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CanvasHistoryPage } from "../../features/channel-templates/capability";
 import type { RelayEvent } from "../../features/relay/events";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfiles } from "../../features/relay/react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -31,6 +25,7 @@ export function CanvasRevisionMenu({
   profiles,
   media,
   disabled,
+  readOnly,
   read,
   onSelect,
 }: {
@@ -38,6 +33,7 @@ export function CanvasRevisionMenu({
   profiles: ProfileQueries;
   media?: Parameters<typeof avatarMedia>[1] | undefined;
   disabled: boolean;
+  readOnly: boolean;
   read(): Promise<CanvasHistoryPage>;
   onSelect(
     request: Promise<CanvasHistoryPage> | undefined,
@@ -49,26 +45,13 @@ export function CanvasRevisionMenu({
   const [request, setRequest] = useState<Promise<CanvasHistoryPage>>();
   const [page, setPage] = useState<CanvasHistoryPage>();
   const [failed, setFailed] = useState(false);
-  const keys = [
-    ...new Set(
-      [head, ...(page?.revisions ?? [])].flatMap((event) =>
-        event ? [event.pubkey] : [],
-      ),
+  const people = useProfiles(
+    profiles,
+    [head, ...(page?.revisions ?? [])].flatMap((event) =>
+      event ? [event.pubkey] : [],
     ),
-  ].join(":");
-  const ids = useMemo(() => (keys ? keys.split(":") : []), [keys]);
-  const selection = useMemo(
-    () => selectProfiles(profiles, ids),
-    [profiles, ids],
+    { reloadOnPurge: !readOnly },
   );
-  const people = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
-  useEffect(() => {
-    if (ids.length) void profiles.ensure(ids, "background").catch(() => {});
-  }, [profiles, ids]);
   useEffect(() => {
     let current = true;
     void request?.then(

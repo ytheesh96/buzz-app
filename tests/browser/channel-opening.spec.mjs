@@ -52,7 +52,7 @@ test("cold opening bypasses held DM labels; warm switching paints without a head
   // host decoder, not a reader slot; demand and all production owners stay real.
   const preferences = Promise.withResolvers();
   let preferencesPending = false;
-  await page.route("**/sidebar-preferences", async (route) => {
+  await page.route("**/sidebar-decode", async (route) => {
     preferencesPending = true;
     await preferences.promise;
     await route.fallback();
@@ -86,8 +86,7 @@ test("cold opening bypasses held DM labels; warm switching paints without a head
     expect(app.report.profileHolds.some((held) => held.pending)).toBe(true);
     await expect.poll(() => preferencesPending).toBe(true);
     const decoded = page.waitForResponse(
-      (response) =>
-        response.url().endsWith("/sidebar-preferences") && response.ok(),
+      (response) => response.url().endsWith("/sidebar-decode") && response.ok(),
     );
     preferences.resolve();
     await decoded;

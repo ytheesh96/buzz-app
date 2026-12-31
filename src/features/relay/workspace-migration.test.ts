@@ -10,8 +10,6 @@ import {
 import { createRelaySession } from "./session";
 import { importWorkspaceFallback } from "./sidebar-registers";
 import {
-  decodeLegacyWorkspaceEnvelope,
-  encodeLegacyWorkspaceEnvelope,
   projectWorkspaceGroups,
   workspaceBaseRecord,
   expandWorkspaceRecord,
@@ -167,20 +165,17 @@ it.each([
       "dms",
     ];
     expect(workspaceSectionOrder(legacy)).toEqual(expected);
-    const hostLegacy = decodeLegacyWorkspaceEnvelope(
-      encodeLegacyWorkspaceEnvelope(legacy),
-    );
-    const base = workspaceBaseRecord(hostLegacy);
+    const base = workspaceBaseRecord(legacy);
     const sectionId = legacy.sections[0]?.id;
     const edited = sectionId
       ? editSidebarAssignment(base, 0, { channelId: channel, sectionId })
       : base;
-    const saved = workspacePayloadForSigning(edited, hostLegacy, base);
+    const saved = workspacePayloadForSigning(edited, legacy, base);
     // The first save keeps the order worked out from the legacy records.
     expect(saved.sectionOrder).toEqual(legacy.sectionOrder ?? []);
     const readback = importWorkspaceFallback(
       expandWorkspaceRecord(saved),
-      hostLegacy,
+      legacy,
     );
     expect(workspaceSectionOrder(projectWorkspaceGroups(readback))).toEqual(
       expected,
@@ -190,15 +185,14 @@ it.each([
 
 it("accepts a legacy order without Starred and restores it at the top", () => {
   // The derived order is used as saved, never split around Starred again.
-  const legacy = decodeLegacyWorkspaceEnvelope({
-    version: 1,
+  const legacy: SidebarGroups = {
     sections: [
       { id: "notes", name: "Notes", order: 0 },
       { id: "release", name: "Release", order: 1 },
     ],
     assignments: {},
     sectionOrder: ["solo", "group:notes", "group:release"],
-  });
+  };
   const base = workspaceBaseRecord(legacy);
   const order = [
     "pages",

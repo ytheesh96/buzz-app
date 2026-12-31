@@ -80,6 +80,8 @@ export type ReadSyncSnapshot = Readonly<{
 }>;
 export type ReadMutationResult = Readonly<{
   operationId: string;
+  /** The saved journal's revision, for a single save. */
+  revision?: number;
   durability: "saved";
   sync: "pending" | "local-only";
   /** Conditional device-local inverse; coverage depends on `undoScope`.
@@ -776,6 +778,7 @@ export function createReadState({
     armUpkeep();
     if (changed) emit();
   }
+  let openedRevision = Number.POSITIVE_INFINITY;
   const ready = queue(async () => {
     try {
       await save(
@@ -787,6 +790,7 @@ export function createReadState({
         }),
         false,
       );
+      if (journal) openedRevision = journal.revision;
       if (!closed)
         health({
           status:
@@ -1539,6 +1543,7 @@ export function createReadState({
         );
         return {
           operationId: `${saved.slot}:${saved.revision}`,
+          revision: saved.revision,
           durability: "saved",
           sync:
             capability === "frontier-sync" && synced ? "pending" : "local-only",
@@ -2084,6 +2089,8 @@ export function createReadState({
     unreadSet: (key: string) =>
       ownValue(journal?.state.overrides, key)?.set ?? 0,
     revision: () => journal?.revision ?? 0,
+    /** The revision this window loaded: anything saved since is newer. */
+    openedRevision: () => openedRevision,
     /** `revision`, less quiet saves from any window: they change no unread
      * state, so a reader's entry evidence outlives them. */
     intentRevision: () => (journal?.revision ?? 0) - (journal?.quiet ?? 0),
@@ -2163,6 +2170,156 @@ export function createReadState({
       undoOptions?: LocalUnreadUndo,
     ) =>
       mutate(key, undefined, false, valid, keys, fence, undefined, undoOptions),
+    /** One save for an explicit read of several channels with nothing unread
+     * loaded here, each through its own `timestamp`. Like a single channel's
+     * read, it clears the reminders under each channel's `keys` (the channel
+     * and what is held of it), even where the read position stays put. A
+     * channel whose `valid` or fence fails inside the save is left out and
+     * named in `stale`. No `result` when nothing changed. */
+    readChannels: (
+      channels: readonly {
+        channelId: string;
+        timestamp: number;
+        keys: readonly string[];
+        valid: Validity;
+        fence: LocalUnreadFence;
+      }[],
+    ): Promise<{ result?: ReadMutationResult; stale: readonly string[] }> =>
+      queue(async () => {
+        await ready;
+        if (!journal)
+          throw new Error("Saved read state unavailable; retry storage first");
+        if (capability !== "frontier-sync")
+          throw new Error("Read-state sync unsupported by this host");
+        let stale: string[] = [];
+        let synced = false;
+        try {
+          const checked = await Promise.all(
+            channels.map(async ({ valid, fence, ...channel }) => ({
+              ...channel,
+              valid: await capturedValidity(valid, fence),
+            })),
+          );
+          const saved = await save((current) => {
+            const live = checked.filter(({ valid }) => valid(current));
+            stale = checked
+              .filter((channel) => !live.includes(channel))
+              .map(({ channelId }) => channelId);
+            if (
+              live.some(
+                ({ channelId, timestamp }) =>
+                  !contextId(channelId) || !uint32(timestamp),
+              )
+            )
+              throw new Error("Invalid read frontier");
+            const before = localState(current, now());
+            const frontiers: Record<string, number> = {};
+            for (const { channelId, timestamp } of live)
+              if (
+                (effectiveFrontier(before, channelId, channelId) ?? -1) <
+                timestamp
+              )
+                frontiers[channelId] = timestamp;
+            const advanced = Object.keys(frontiers);
+            const revision = current.revision + 1;
+            const recent = { ...current.recent };
+            for (const key of advanced) recent[key] = revision;
+            const kept = advanced.length
+              ? retainMarks(
+                  current,
+                  [current.state, { frontiers, overrides: {} }],
+                  recent,
+                )
+              : {
+                  state: current.state,
+                  recent,
+                  reserve: current.reserve ?? {},
+                  homes: current.homes ?? {},
+                  floor: current.floor ?? 0,
+                };
+            const localUnread = { ...current.localUnread };
+            let cleared = false;
+            for (const key of live.flatMap(({ keys }) => keys))
+              if (ownValue(localUnread, key) !== undefined) {
+                delete localUnread[key];
+                cleared = true;
+              }
+            const own = advanceOwn(current.own, frontiers, true);
+            // One computed state picks the channels still marked unread;
+            // their clears are stamped together.
+            const next = {
+              ...current,
+              state: kept.state,
+              reserve: kept.reserve,
+              own,
+            };
+            const after = advanced.length ? localState(next, now()) : before;
+            const clock = unreadClock(current, now());
+            const marked = live
+              .map(({ channelId }) => channelId)
+              .filter((id) =>
+                unreadActive(
+                  ownValue(kept.state.overrides, id),
+                  ownValue(after.frontiers, id),
+                  clock,
+                ),
+              );
+            if (!advanced.length && !cleared && !marked.length)
+              throw new ObservationExpired();
+            blockedClear = current.unread?.blockedClear;
+            blockedKeys = current.unread?.blockedKeys ?? [];
+            capacityKeys = current.unread?.capacityKeys ?? [];
+            const [first] = marked;
+            const groups =
+              first !== undefined && changeGroups(next, first, false, marked);
+            if (groups) kept.state = groups;
+            const unreadJournal =
+              current.unread &&
+              withBlockedClear(
+                current.unread,
+                blockedClear,
+                blockedKeys,
+                capacityKeys,
+              );
+            synced = advanced.length > 0 || !!groups;
+            return {
+              ...current,
+              revision,
+              state: kept.state,
+              recent: kept.recent,
+              reserve: kept.reserve,
+              homes: kept.homes,
+              floor: kept.floor,
+              own,
+              localUnread,
+              localCovers: keptCovers({ ...current.localCovers }, localUnread),
+              ...(unreadJournal ? { unread: unreadJournal } : {}),
+              capturedUndoVersions: invalidateCapturedUndoVersions(
+                current.capturedUndoVersions,
+                advanced,
+              ),
+              acceptedRevision:
+                !synced && current.acceptedRevision === current.revision
+                  ? revision
+                  : current.acceptedRevision,
+            };
+          });
+          health({ status: "pending", error: undefined });
+          if (synced) schedule();
+          return {
+            result: {
+              operationId: `${saved.slot}:${saved.revision}`,
+              durability: "saved" as const,
+              sync: synced ? ("pending" as const) : ("local-only" as const),
+            },
+            stale,
+          };
+        } catch (error) {
+          if (error instanceof ObservationExpired) return { stale };
+          health({ status: "error", error: errorText(error) });
+          throw error;
+        }
+      }),
     /** Atomic explicit subtree read; local-only hosts clear intent without
      * fabricating frontiers. A `quiet` save (a row's `seen:` marks) reads
      * nothing, so it is counted apart from unread intent (`intentRevision`). */
@@ -2210,6 +2367,16 @@ export function createReadState({
           const capturedActionId = captureUndo ? newSlotId() : undefined;
           let capturedUndoTracked = false;
           let captured: CapturedReadUndo | undefined;
+          let synced = false;
+          const clearGroupKeys = quiet
+            ? []
+            : [
+                ...new Set([
+                  ...messages.map(({ key }) => key),
+                  ...(clearForce ? [clearForce] : []),
+                  ...clearLocalKeys,
+                ]),
+              ].filter(channelContext);
           const saved = await save((current) => {
             if (!currentValid(current)) throw new ObservationExpired();
             if (
@@ -2393,6 +2560,33 @@ export function createReadState({
                 ),
               };
             }
+            const own = advanceOwn(current.own, frontiers, options.explicit);
+            let groups: ReadState | undefined;
+            if (clearGroupKeys.length) {
+              blockedClear = current.unread?.blockedClear;
+              blockedKeys = current.unread?.blockedKeys ?? [];
+              capacityKeys = current.unread?.capacityKeys ?? [];
+              const [firstKey, ...restKeys] = clearGroupKeys;
+              if (firstKey !== undefined) {
+                groups = changeGroups(
+                  { ...current, state: kept.state, reserve: kept.reserve, own },
+                  firstKey,
+                  false,
+                  restKeys,
+                );
+                if (groups) kept.state = groups;
+              }
+            }
+            const unreadJournal =
+              clearGroupKeys.length && current.unread
+                ? withBlockedClear(
+                    current.unread,
+                    blockedClear,
+                    blockedKeys,
+                    capacityKeys,
+                  )
+                : undefined;
+            synced = Object.keys(frontiers).length > 0 || !!groups;
             return {
               ...current,
               revision,
@@ -2401,13 +2595,15 @@ export function createReadState({
               reserve: kept.reserve,
               homes: kept.homes,
               floor: kept.floor,
-              own: advanceOwn(current.own, frontiers, options.explicit),
+              own,
               localUnread,
+              localCovers: keptCovers(current.localCovers ?? {}, localUnread),
+              ...(unreadJournal ? { unread: unreadJournal } : {}),
               capturedUndoVersions: undoVersionUpdate.versions,
               ...(token && { capturedReadUndo: token }),
               ...(quiet && { quiet: (current.quiet ?? 0) + 1 }),
               acceptedRevision:
-                Object.keys(frontiers).length && !token
+                synced && !token
                   ? current.acceptedRevision
                   : current.acceptedRevision === current.revision
                     ? revision
@@ -2426,9 +2622,7 @@ export function createReadState({
             );
           }
           const publishable =
-            capability === "frontier-sync" &&
-            messages.length > 0 &&
-            !captureUndo;
+            capability === "frontier-sync" && synced && !captureUndo;
           health({
             status:
               saved.pending || saved.revision > saved.acceptedRevision

@@ -8,13 +8,16 @@ use buzz_agent_controller::LegacyHumanError;
 use buzz_credential_store as credentials;
 use nostr::{
     event::Event,
-    key::{Keys, SecretKey as NostrSecretKey},
+    key::{PublicKey as NostrPublicKey, SecretKey as NostrSecretKey},
     nips::nip44,
 };
 use secp256k1::{schnorr, Keypair, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
+};
 use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, String>;
@@ -26,12 +29,13 @@ const MALFORMED: &str = "Saved identity is malformed; nothing was changed. Keep 
 #[cfg(not(test))]
 const AMBIGUOUS: &str = "More than one saved identity matches in secure storage, so Buzz can't tell which to use; nothing was changed. Remove the extra Buzz entries with your keyring app, then retry.";
 
-// Batch-local conversation keys avoid repeating ECDH for every self-encrypted slot.
+const MAX_CONVERSATION_KEYS: usize = 256;
+
 // Callers enforce their encoded-payload budget before reaching this helper.
-fn decrypt_with_conversation(
-    conversation: &nip44::v2::ConversationKey,
-    content: &str,
-) -> Result<String> {
+pub(crate) fn decrypt_with_conversation(conversation: &[u8; 32], content: &str) -> Result<String> {
+    if content.is_empty() || content.starts_with('#') {
+        return Err("Invalid encrypted record".into());
+    }
     let payload = STANDARD
         .decode(content)
         .map_err(|_| "Invalid encrypted record")?;
@@ -39,9 +43,20 @@ fn decrypt_with_conversation(
     if payload.first() != Some(&2) {
         return Err("Invalid encrypted record".into());
     }
-    let bytes = nip44::v2::decrypt_to_bytes(conversation, &payload)
+    let conversation = nip44::v2::ConversationKey::new(*conversation);
+    let bytes = nip44::v2::decrypt_to_bytes(&conversation, &payload)
         .map_err(|_| "Invalid encrypted record")?;
     String::from_utf8(bytes).map_err(|_| "Invalid encrypted record".into())
+}
+
+fn encrypt_with_conversation(conversation: &[u8; 32], plaintext: &str) -> Result<String> {
+    let mut nonce = Zeroizing::new([0u8; 32]);
+    getrandom::fill(nonce.as_mut()).map_err(|_| "Could not encrypt record")?;
+    let conversation = nip44::v2::ConversationKey::new(*conversation);
+    let payload =
+        nip44::v2::encrypt_to_bytes_with_nonce(&conversation, plaintext.as_bytes(), *nonce)
+            .map_err(|_| "Could not encrypt record")?;
+    Ok(STANDARD.encode(payload))
 }
 
 // No Debug/Serialize: only deliberate export may return the secret to the main UI.
@@ -368,7 +383,7 @@ enum State {
     #[default]
     Unread,
     Missing,
-    Ready(Key),
+    Ready(Arc<Key>),
     /// Signing out: the key is dropped and nothing reads, saves or uses one
     /// again until Buzz restarts.
     Closed,
@@ -391,7 +406,7 @@ impl Identity {
                 None => State::Missing,
                 Some(bytes) => {
                     let text = std::str::from_utf8(&bytes).map_err(|_| MALFORMED)?;
-                    State::Ready(Key::parse(text).map_err(|_| MALFORMED)?)
+                    State::Ready(Arc::new(Key::parse(text).map_err(|_| MALFORMED)?))
                 }
             };
         }
@@ -412,7 +427,7 @@ impl Identity {
         let viewer = key.viewer()?;
         let nsec = Zeroizing::new(key.nsec()?);
         self.store.add(nsec.as_bytes())?;
-        self.state = State::Ready(key); // Commit in memory only after secure persistence.
+        self.state = State::Ready(Arc::new(key)); // Commit in memory only after secure persistence.
         self.legacy = None;
         Ok(viewer)
     }
@@ -477,7 +492,7 @@ impl Identity {
         }
         let nsec = Zeroizing::new(key.nsec()?);
         self.store.add(nsec.as_bytes())?;
-        self.state = State::Ready(key);
+        self.state = State::Ready(Arc::new(key));
         self.legacy = None;
         Ok(viewer)
     }
@@ -1076,7 +1091,10 @@ enum View {
     #[default]
     Unread,
     Missing,
-    Ready(String),
+    Ready {
+        viewer: String,
+        key: Arc<Key>,
+    },
     Closed,
 }
 impl View {
@@ -1084,7 +1102,10 @@ impl View {
         match state {
             State::Unread => Self::Unread,
             State::Missing => Self::Missing,
-            State::Ready(key) => key.viewer().map_or(Self::Unread, Self::Ready),
+            State::Ready(key) => key.viewer().map_or(Self::Unread, |viewer| Self::Ready {
+                viewer,
+                key: Arc::clone(key),
+            }),
             State::Closed => Self::Closed,
         }
     }
@@ -1093,30 +1114,134 @@ impl View {
 /// Sign-out can fence new work without waiting for a signature in progress.
 struct Admission {
     view: View,
+    generation: u64,
     preparing: bool,
 }
 
-/// The signing state, then its view. Every change to the state publishes the
-/// view while still holding the state's lock, so the view never goes back to
-/// an older state; readers of the view never take the state's lock.
+type ConversationKey = Arc<Zeroizing<[u8; 32]>>;
+
+struct CachedConversation {
+    key: ConversationKey,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ConversationCache {
+    generation: u64,
+    viewer: String,
+    clock: u64,
+    entries: HashMap<String, CachedConversation>,
+}
+
+impl ConversationCache {
+    fn clear(&mut self, generation: u64) {
+        self.generation = generation;
+        self.viewer.clear();
+        self.clock = 0;
+        self.entries.clear();
+    }
+
+    fn get(&mut self, generation: u64, viewer: &str, peer: &str) -> Option<ConversationKey> {
+        if self.generation != generation || self.viewer != viewer {
+            return None;
+        }
+        let entry = self.entries.get_mut(peer)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.last_used = self.clock;
+        Some(Arc::clone(&entry.key))
+    }
+
+    fn insert(
+        &mut self,
+        generation: u64,
+        viewer: &str,
+        peer: String,
+        conversation: ConversationKey,
+    ) {
+        if self.generation != generation || self.viewer != viewer {
+            self.clear(generation);
+            self.viewer = viewer.to_owned();
+        }
+        if !self.entries.contains_key(&peer) && self.entries.len() >= MAX_CONVERSATION_KEYS {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(peer_key, _)| peer_key.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(
+            peer,
+            CachedConversation {
+                key: conversation,
+                last_used: self.clock,
+            },
+        );
+    }
+}
+
+/// Lock order is strictly `self.0 -> self.1 -> self.2`. Every change to the
+/// signing state publishes the read snapshot and clears stale derived keys while
+/// holding the snapshot write lock.
 #[derive(Clone)]
-pub struct IdentityHost(Arc<Mutex<Identity>>, Arc<Mutex<Admission>>);
+pub struct IdentityHost(
+    Arc<Mutex<Identity>>,
+    Arc<RwLock<Admission>>,
+    Arc<Mutex<ConversationCache>>,
+);
 impl IdentityHost {
     fn new(identity: Identity) -> Self {
         let admission = Admission {
             view: View::of(&identity.state),
+            generation: 0,
             preparing: false,
         };
         Self(
             Arc::new(Mutex::new(identity)),
-            Arc::new(Mutex::new(admission)),
+            Arc::new(RwLock::new(admission)),
+            Arc::new(Mutex::new(ConversationCache::default())),
         )
     }
     fn publish(&self, identity: &Identity) {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).view = View::of(&identity.state);
+        let mut admission = self.1.write().unwrap_or_else(|e| e.into_inner());
+        if matches!(admission.view, View::Closed) {
+            self.2
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear(admission.generation);
+            return;
+        }
+        let next = View::of(&identity.state);
+        let changed = match (&admission.view, &next) {
+            (View::Ready { viewer: before, .. }, View::Ready { viewer: after, .. }) => {
+                before != after
+            }
+            (View::Unread, View::Unread)
+            | (View::Missing, View::Missing)
+            | (View::Closed, View::Closed) => false,
+            _ => true,
+        };
+        if changed {
+            admission.generation = admission.generation.wrapping_add(1);
+            self.2
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear(admission.generation);
+        }
+        admission.view = next;
     }
-    fn admit(&self) -> Result<std::sync::MutexGuard<'_, Admission>> {
-        let admission = self.1.lock().map_err(|_| "Identity is unavailable")?;
+    fn admit_read(&self) -> Result<RwLockReadGuard<'_, Admission>> {
+        let admission = self.1.read().map_err(|_| "Identity is unavailable")?;
+        if admission.preparing {
+            return Err(SIGNING_OUT.into());
+        }
+        Ok(admission)
+    }
+    fn admit_write(&self) -> Result<RwLockWriteGuard<'_, Admission>> {
+        let admission = self.1.write().map_err(|_| "Identity is unavailable")?;
         if admission.preparing {
             return Err(SIGNING_OUT.into());
         }
@@ -1124,7 +1249,47 @@ impl IdentityHost {
     }
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        Self::fixture_in(State::Ready(Key::new(Zeroizing::new([1; 32]))))
+        Self::fixture_with_secret([1; 32])
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_with_secret(secret: [u8; 32]) -> Self {
+        Self::fixture_in(State::Ready(Arc::new(Key::new(Zeroizing::new(secret)))))
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_unread() -> (Self, String) {
+        struct StaticStore(Zeroizing<Vec<u8>>);
+        impl Store for StaticStore {
+            fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+                Ok(Some(self.0.clone()))
+            }
+            fn add(&self, _: &[u8]) -> Result<()> {
+                Err("Static fixture store is read-only".into())
+            }
+            fn legacy(&self) -> std::result::Result<Zeroizing<String>, LegacyHumanError> {
+                Err(LegacyHumanError {
+                    message: "Static fixture store has no legacy key".into(),
+                    transient: false,
+                })
+            }
+            fn delete(&self) -> Result<()> {
+                Ok(())
+            }
+            fn previous(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+                Ok(None)
+            }
+            fn delete_previous(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let key = Key::new(Zeroizing::new([1; 32]));
+        let viewer = key.viewer().unwrap();
+        let nsec = Zeroizing::new(key.nsec().unwrap().into_bytes());
+        let host = Self::new(Identity {
+            state: State::Unread,
+            store: Box::new(StaticStore(nsec)),
+            legacy: None,
+        });
+        (host, viewer)
     }
     /// No saved key, or a key that cannot be read (a signing-out host refuses every read).
     #[cfg(test)]
@@ -1142,6 +1307,15 @@ impl IdentityHost {
             store: Box::new(OsStore),
             legacy: None,
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn rotate_key_for_test(&self, secret: [u8; 32]) -> String {
+        let mut identity = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Arc::new(Key::new(Zeroizing::new(secret)));
+        let viewer = key.viewer().unwrap();
+        identity.state = State::Ready(key);
+        self.publish(&identity);
+        viewer
     }
 
     /// Holds this identity's lock on another thread until the returned
@@ -1165,8 +1339,126 @@ impl IdentityHost {
         Arc::strong_count(&self.0)
     }
 
+    pub(crate) fn cached_viewer(&self) -> Option<Result<Option<String>>> {
+        let admission = match self.1.read() {
+            Ok(guard) => guard,
+            Err(_) => return Some(Err("Identity is unavailable".into())),
+        };
+        if admission.preparing {
+            return Some(Err(SIGNING_OUT.into()));
+        }
+        match &admission.view {
+            View::Ready { viewer, .. } => Some(Ok(Some(viewer.clone()))),
+            View::Missing => Some(Ok(None)),
+            View::Closed => Some(Err(SIGNING_OUT.into())),
+            View::Unread => None,
+        }
+    }
+
+    pub(crate) fn matches_cached_viewer(&self, expected: &str) -> Option<Result<bool>> {
+        let admission = match self.1.read() {
+            Ok(guard) => guard,
+            Err(_) => return Some(Err("Identity is unavailable".into())),
+        };
+        if admission.preparing {
+            return Some(Err(SIGNING_OUT.into()));
+        }
+        match &admission.view {
+            View::Ready { viewer, .. } => Some(Ok(viewer == expected)),
+            View::Missing => Some(Err("Set up your identity first".into())),
+            View::Closed => Some(Err(SIGNING_OUT.into())),
+            View::Unread => None,
+        }
+    }
+
+    pub(crate) fn is_generation_current(&self, generation: u64) -> bool {
+        self.1.read().is_ok_and(|admission| {
+            !admission.preparing
+                && admission.generation == generation
+                && matches!(admission.view, View::Ready { .. })
+        })
+    }
+
+    fn cached_key_snapshot(&self) -> Option<Result<(Arc<Key>, String, u64)>> {
+        let admission = match self.1.read() {
+            Ok(guard) => guard,
+            Err(_) => return Some(Err("Identity is unavailable".into())),
+        };
+        if admission.preparing {
+            return Some(Err(SIGNING_OUT.into()));
+        }
+        match &admission.view {
+            View::Ready { viewer, key } => {
+                Some(Ok((Arc::clone(key), viewer.clone(), admission.generation)))
+            }
+            View::Missing => Some(Err("Set up your identity first".into())),
+            View::Closed => Some(Err(SIGNING_OUT.into())),
+            View::Unread => None,
+        }
+    }
+
+    async fn key_snapshot(&self) -> Result<(Arc<Key>, String, u64)> {
+        if let Some(snapshot) = self.cached_key_snapshot() {
+            return snapshot;
+        }
+        with_identity(self.clone(), |identity| {
+            identity.restore()?;
+            match &identity.state {
+                State::Ready(_) => Ok(()),
+                _ => Err("Set up your identity first".into()),
+            }
+        })
+        .await?;
+        self.cached_key_snapshot()
+            .unwrap_or_else(|| Err("Set up your identity first".into()))
+    }
+
+    fn conversation_key_for(
+        &self,
+        key: &Key,
+        viewer: &str,
+        generation: u64,
+        peer: &str,
+    ) -> Result<Arc<Zeroizing<[u8; 32]>>> {
+        if !self.is_generation_current(generation) {
+            return Err(SIGNING_OUT.into());
+        }
+        if let Some(cached) = self
+            .2
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(generation, viewer, peer)
+        {
+            return Ok(cached);
+        }
+        let secret = NostrSecretKey::from_slice(key.0.as_ref()).map_err(|_| INVALID)?;
+        let peer_public = NostrPublicKey::from_hex(peer).map_err(|_| "Invalid peer public key")?;
+        let derived_key = nip44::v2::ConversationKey::derive(&secret, &peer_public)
+            .map_err(|_| "Could not derive conversation key")?;
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        bytes.copy_from_slice(derived_key.as_bytes());
+        let derived = Arc::new(bytes);
+        let admission = self.1.read().map_err(|_| "Identity is unavailable")?;
+        if admission.preparing
+            || admission.generation != generation
+            || !matches!(admission.view, View::Ready { .. })
+        {
+            return Err(SIGNING_OUT.into());
+        }
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            generation,
+            viewer,
+            peer.to_owned(),
+            Arc::clone(&derived),
+        );
+        Ok(derived)
+    }
+
     /// The saved key's public key, or `None` when secure storage confirms none.
     pub(crate) async fn saved_viewer(&self) -> Result<Option<String>> {
+        if let Some(result) = self.cached_viewer() {
+            return result;
+        }
         with_identity(self.clone(), Identity::restore).await
     }
     pub(crate) async fn viewer(&self) -> Result<String> {
@@ -1186,7 +1478,7 @@ impl IdentityHost {
             .0
             .try_lock()
             .map_err(|_| "Managed save identity is busy")?;
-        let _admission = self.admit()?;
+        let _admission = self.admit_read()?;
         match &identity.state {
             State::Ready(key) if key.viewer()? == expected => commit(),
             _ => Err("Managed save identity is unavailable or changed".into()),
@@ -1214,16 +1506,32 @@ impl IdentityHost {
         .await
     }
 
+    async fn run_with_key_snapshot<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&Self, Arc<Key>, String, u64) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (key, viewer, generation) = self.key_snapshot().await?;
+        let host = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !host.is_generation_current(generation) {
+                return Err(SIGNING_OUT.into());
+            }
+            let result = action(&host, key, viewer, generation);
+            if !host.is_generation_current(generation) {
+                return Err(SIGNING_OUT.into());
+            }
+            result
+        })
+        .await
+        .map_err(|_| "Identity operation could not complete")?
+    }
+
     /// Only verified, self-authored sidebar coordinates may cross the decrypt boundary.
     pub(crate) async fn decode_sidebar(
         &self,
         events: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             if events.len() > 5
                 || serde_json::to_vec(&events)
                     .map_err(|_| "Invalid sidebar records")?
@@ -1232,13 +1540,15 @@ impl IdentityHost {
             {
                 return Err("Invalid sidebar records".into());
             }
-            let secret = NostrSecretKey::from_slice(key.0.as_ref())
-                .map_err(|_| "Invalid sidebar records")?;
-            let public = Keys::new(secret.clone()).public_key();
-            let conversation = nip44::v2::ConversationKey::derive(&secret, &public)
+            let public = NostrPublicKey::from_hex(&viewer).map_err(|_| "Invalid sidebar record")?;
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
                 .map_err(|_| "Invalid sidebar record")?;
             let mut decoded = serde_json::Map::new();
             for raw in events {
+                if !host.is_generation_current(generation) {
+                    return Err(SIGNING_OUT.into());
+                }
                 let tags = raw["tags"].as_array().ok_or("Invalid sidebar record")?;
                 let coordinates: Vec<_> = tags.iter().filter(|tag| tag[0] == "d").collect();
                 let coordinate = coordinates
@@ -1303,15 +1613,11 @@ impl IdentityHost {
         if plaintext.len() > 128 * 1024 {
             return Err("Sidebar plaintext budget exceeded".into());
         }
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
-            let secret = NostrSecretKey::from_slice(key.0.as_ref())
-                .map_err(|_| "Invalid sidebar payload")?;
-            let public = Keys::new(secret.clone()).public_key();
-            let content = nip44::encrypt(&secret, &public, &plaintext, nip44::Version::V2)
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
+                .map_err(|_| "Could not encrypt sidebar preferences")?;
+            let content = encrypt_with_conversation(&conversation, &plaintext)
                 .map_err(|_| "Could not encrypt sidebar preferences")?;
             key.sign_bounded(
                 EventTemplate {
@@ -1329,18 +1635,30 @@ impl IdentityHost {
         .await
     }
 
-    // Only host-owned purpose-bound operations may use this closure. Never expose the
-    // secret, or a general decrypt/sign command, to the webview.
+    /// Only host-owned purpose-bound operations may use this closure. Never expose the
+    /// secret, or a general decrypt/sign command, to the webview. The closure runs
+    /// without the identity lock (so `close()` does not wait for it), must have no
+    /// side effects, and has its result dropped on sign-out or key rotation.
     pub(crate) async fn with_key<T: Send + 'static>(
         &self,
         action: impl FnOnce(&[u8; 32], &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            match &identity.state {
-                State::Ready(key) => action(&key.0, &key.viewer()?),
-                _ => Err("Set up your identity first".into()),
-            }
+        self.run_with_key_snapshot(move |_host, key, viewer, _generation| action(&key.0, &viewer))
+            .await
+    }
+
+    pub(crate) async fn with_conversations<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&ConversationResolver, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
+            let resolver = ConversationResolver {
+                host: host.clone(),
+                key,
+                viewer: viewer.clone(),
+                generation,
+            };
+            action(&resolver, &viewer)
         })
         .await
     }
@@ -1350,11 +1668,7 @@ impl IdentityHost {
         &self,
         events: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             if events.len() > 16
                 || serde_json::to_vec(&events)
                     .map_err(|_| "Read-state decode capacity exceeded")?
@@ -1363,13 +1677,16 @@ impl IdentityHost {
             {
                 return Err("Read-state decode capacity exceeded".into());
             }
-            let secret = NostrSecretKey::from_slice(key.0.as_ref())
-                .map_err(|_| "Invalid read-state event")?;
-            let public = Keys::new(secret.clone()).public_key();
-            let conversation = nip44::v2::ConversationKey::derive(&secret, &public)
+            let public =
+                NostrPublicKey::from_hex(&viewer).map_err(|_| "Invalid read-state event")?;
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
                 .map_err(|_| "Invalid read-state event")?;
             let mut result = Vec::new();
             for raw in events {
+                if !host.is_generation_current(generation) {
+                    return Err(SIGNING_OUT.into());
+                }
                 if serde_json::to_vec(&raw)
                     .map_err(|_| "Invalid read-state event")?
                     .len()
@@ -1422,11 +1739,7 @@ impl IdentityHost {
         created_at: u64,
         blob: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| "System clock is unavailable")?
@@ -1443,16 +1756,11 @@ impl IdentityHost {
             if plaintext.len() > 40 * 1024 {
                 return Err("Read-state publication capacity exceeded".into());
             }
-            let secret = NostrSecretKey::from_slice(key.0.as_ref())
-                .map_err(|_| "Invalid read-state signing intent")?;
-            let public = Keys::new(secret.clone()).public_key();
-            let content = nostr::nips::nip44::encrypt(
-                &secret,
-                &public,
-                plaintext,
-                nostr::nips::nip44::Version::V2,
-            )
-            .map_err(|_| "Read-state signing failed")?;
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
+                .map_err(|_| "Read-state signing failed")?;
+            let content = encrypt_with_conversation(&conversation, &plaintext)
+                .map_err(|_| "Read-state signing failed")?;
             key.sign(EventTemplate {
                 created_at,
                 kind: 30078,
@@ -1472,11 +1780,7 @@ impl IdentityHost {
         &self,
         events: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             if events.len() > 16
                 || serde_json::to_vec(&events)
                     .map_err(|_| "Thread-follows decode capacity exceeded")?
@@ -1485,13 +1789,16 @@ impl IdentityHost {
             {
                 return Err("Thread-follows decode capacity exceeded".into());
             }
-            let secret = NostrSecretKey::from_slice(key.0.as_ref())
-                .map_err(|_| "Invalid thread-follows event")?;
-            let public = Keys::new(secret.clone()).public_key();
-            let conversation = nip44::v2::ConversationKey::derive(&secret, &public)
+            let public =
+                NostrPublicKey::from_hex(&viewer).map_err(|_| "Invalid thread-follows event")?;
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
                 .map_err(|_| "Invalid thread-follows event")?;
             let mut result = Vec::new();
             for raw in events {
+                if !host.is_generation_current(generation) {
+                    return Err(SIGNING_OUT.into());
+                }
                 if serde_json::to_vec(&raw)
                     .map_err(|_| "Invalid thread-follows event")?
                     .len()
@@ -1560,11 +1867,7 @@ impl IdentityHost {
         payload: serde_json::Value,
         clock: fn() -> Result<u64>,
     ) -> Result<serde_json::Value> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let now = clock()?;
             if !valid_follow_coordinate(&format!("thread-follows:{slot}"))
                 || created_at > u32::MAX as u64
@@ -1578,16 +1881,11 @@ impl IdentityHost {
             if plaintext.len() > 40 * 1024 {
                 return Err("Thread-follows publication capacity exceeded".into());
             }
-            let secret = NostrSecretKey::from_slice(key.0.as_ref())
-                .map_err(|_| "Invalid thread-follows signing intent")?;
-            let public = Keys::new(secret.clone()).public_key();
-            let content = nostr::nips::nip44::encrypt(
-                &secret,
-                &public,
-                plaintext,
-                nostr::nips::nip44::Version::V2,
-            )
-            .map_err(|_| "Thread-follows signing failed")?;
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
+                .map_err(|_| "Thread-follows signing failed")?;
+            let content = encrypt_with_conversation(&conversation, &plaintext)
+                .map_err(|_| "Thread-follows signing failed")?;
             key.sign(EventTemplate {
                 created_at,
                 kind: 30078,
@@ -1677,10 +1975,35 @@ impl IdentityHost {
         .await
     }
 }
+pub(crate) struct ConversationResolver {
+    host: IdentityHost,
+    key: Arc<Key>,
+    viewer: String,
+    generation: u64,
+}
+
+impl ConversationResolver {
+    pub(crate) fn conversation_key(&self, peer: &str) -> Result<Arc<Zeroizing<[u8; 32]>>> {
+        self.host
+            .conversation_key_for(&self.key, &self.viewer, self.generation, peer)
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.host.is_generation_current(self.generation)
+    }
+}
+
 impl IdentityHost {
-    /// Close signing for the rest of this process. Taken under the same lock
-    /// every operation holds while it runs, so jobs already queued refuse too.
     pub(crate) fn close(&self) {
+        {
+            let mut admission = self.1.write().unwrap_or_else(|e| e.into_inner());
+            admission.view = View::Closed;
+            admission.generation = admission.generation.wrapping_add(1);
+            self.2
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear(admission.generation);
+        }
         let mut identity = self.0.lock().unwrap_or_else(|e| e.into_inner());
         identity.close();
         self.publish(&identity);
@@ -1690,8 +2013,10 @@ impl IdentityHost {
     /// only accept Missing with the signer idle. Never wait on that prompt.
     pub(crate) fn prepare_sign_out(&self) -> Result<(Option<String>, SignOutFence)> {
         let signer = self.0.try_lock();
-        let mut admission = self.admit()?;
-        if self.0.is_poisoned() || (signer.is_err() && !matches!(admission.view, View::Ready(_))) {
+        let mut admission = self.admit_write()?;
+        if self.0.is_poisoned()
+            || (signer.is_err() && !matches!(admission.view, View::Ready { .. }))
+        {
             return Err("Identity is unavailable".into());
         }
         admission.preparing = true;
@@ -1703,9 +2028,9 @@ impl IdentityHost {
     /// an identity operation: `None` only when storage already confirmed no
     /// key. Unread, closed or poisoned is unknown, an error.
     pub(crate) fn current_viewer(&self) -> Result<Option<String>> {
-        let admission = self.1.lock().map_err(|_| "Identity is unavailable")?;
+        let admission = self.1.read().map_err(|_| "Identity is unavailable")?;
         match &admission.view {
-            View::Ready(viewer) => Ok(Some(viewer.clone())),
+            View::Ready { viewer, .. } => Ok(Some(viewer.clone())),
             View::Missing => Ok(None),
             View::Unread | View::Closed => Err("Identity is unavailable".into()),
         }
@@ -1714,10 +2039,10 @@ impl IdentityHost {
 const SIGNING_OUT: &str = "Buzz is signing out";
 
 /// Blocks new identity operations from owner capture through commit or withdrawal.
-pub(crate) struct SignOutFence(Arc<Mutex<Admission>>);
+pub(crate) struct SignOutFence(Arc<RwLock<Admission>>);
 impl Drop for SignOutFence {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
+        self.0.write().unwrap_or_else(|e| e.into_inner()).preparing = false;
     }
 }
 
@@ -1741,7 +2066,7 @@ async fn with_identity<T: Send + 'static>(
             .map_err(|_| "Identity is unavailable; restart the app")?;
         // Hold only the signer during the job. The published view stays
         // available to readers and sign-out throughout a signature.
-        drop(host.admit()?);
+        drop(host.admit_read()?);
         // Published on every exit: an action can change the state, then fail.
         let result = action(&mut identity);
         host.publish(&identity);
@@ -1951,23 +2276,15 @@ impl IdentityHost {
 
     /// Only recipe plaintext may cross this boundary. Never export arbitrary decrypt.
     pub(crate) async fn kit_cipher(&self, ciphertext: String, encrypt: bool) -> Result<String> {
-        with_identity(self.clone(), move |identity| {
-            identity.restore()?;
-            let State::Ready(key) = &identity.state else {
-                return Err("Set up your identity first".into());
-            };
-            let secret = NostrSecretKey::from_slice(key.0.as_ref()).map_err(|_| INVALID)?;
-            let public = Keys::new(secret.clone()).public_key();
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
+            let conversation = host
+                .conversation_key_for(&key, &viewer, generation, &viewer)
+                .map_err(|_| "Invalid channel recipe")?;
             if encrypt {
-                nostr::nips::nip44::encrypt(
-                    &secret,
-                    &public,
-                    &ciphertext,
-                    nostr::nips::nip44::Version::V2,
-                )
-                .map_err(|_| "Invalid channel recipe".into())
+                encrypt_with_conversation(&conversation, &ciphertext)
+                    .map_err(|_| "Invalid channel recipe".into())
             } else {
-                nostr::nips::nip44::decrypt(&secret, &public, &ciphertext)
+                decrypt_with_conversation(&conversation, &ciphertext)
                     .map_err(|_| "Invalid channel recipe".into())
             }
         })

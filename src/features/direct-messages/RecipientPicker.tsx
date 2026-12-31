@@ -39,8 +39,11 @@ import {
 import type { VerifiedProfile } from "../relay/verified-profile";
 import { peopleRelationships } from "../profiles/relationships";
 import { useChipRemoval } from "./useChipRemoval";
+import { ProfilePeek } from "../profiles/ProfilePeek";
+import { profileTarget } from "../profiles/target";
 import styles from "./NewMessage.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
+import { usePresenceStatus } from "../presence/react";
 
 export type RecipientChannel = Readonly<{
   id: string;
@@ -75,6 +78,26 @@ function shortened(text: string) {
     : text;
 }
 
+export type RecipientWording = Readonly<{
+  /** The fieldset's accessible name. */
+  group: string;
+  /** The visible label before the field; empty when a form field labels it. */
+  label: string;
+  /** The text field's accessible name. */
+  field: string;
+  /** Follows the quoted text that matches no one. */
+  invalid: string;
+  /** Shown once the field holds as many people as it takes. */
+  limit(max: number): string;
+}>;
+const messageWording: RecipientWording = {
+  group: "Recipients",
+  label: "To:",
+  field: "Message recipients",
+  invalid: "is not a valid recipient",
+  limit: (max) => `You can message up to ${max} people at once.`,
+};
+
 export function RecipientPicker({
   session,
   scope,
@@ -85,6 +108,8 @@ export function RecipientPicker({
   initiallyOpen = true,
   searchOnly = false,
   maxRecipients = 8,
+  peopleOnly = false,
+  wording = messageWording,
   appearance = "header",
   channelOptions = noChannels,
   selectedChannel,
@@ -92,6 +117,7 @@ export function RecipientPicker({
   onChange,
   onComplete,
   onTyped,
+  onOpenProfile,
 }: {
   session: RelaySession;
   /** View-state partition whose DM visits and earlier choices rank people. */
@@ -106,15 +132,24 @@ export function RecipientPicker({
   /** Keep results closed until a search is typed. */
   searchOnly?: boolean;
   maxRecipients?: number;
+  /** Offer people only: no agents, even ones you control. */
+  peopleOnly?: boolean;
+  /** The field's words when it chooses people for something other than a
+   * message. */
+  wording?: RecipientWording;
   /** A panel's header row, or a filled control inside a dialog form. */
   appearance?: "header" | "field";
   channelOptions?: readonly RecipientChannel[];
   selectedChannel?: RecipientChannel | undefined;
   onChannelChange?(channel: RecipientChannel | undefined): void;
   onChange(people: Recipient[]): void;
-  onComplete(): void;
+  /** Forward Tab after choosing people. Without it, Tab moves focus on. */
+  onComplete?(): void;
   /** Whether the To field holds text that is not a recipient yet. */
   onTyped(typed: boolean): void;
+  /** With it, a chip's name previews that person's profile on hover and opens
+   * it on click. */
+  onOpenProfile?: ((target: string) => boolean) | undefined;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(initiallyOpen);
@@ -254,7 +289,9 @@ export function RecipientPicker({
         person.pubkey !== viewer &&
         !excludedPubkeys.includes(person.pubkey) &&
         !agentUnavailable(session, person.pubkey) &&
-        (!person.isAgent || controlled.has(person.pubkey)) &&
+        (!person.isAgent || (!peopleOnly && controlled.has(person.pubkey))) &&
+        (!peopleOnly ||
+          !agents.identities.some((agent) => agent.pubkey === person.pubkey)) &&
         !selected.some((item) => item.pubkey === person.pubkey),
     );
     const picked = usage.pick(
@@ -342,6 +379,8 @@ export function RecipientPicker({
     };
   }, [
     agents.selectable,
+    agents.identities,
+    peopleOnly,
     channels,
     profiles,
     directory.people,
@@ -499,7 +538,7 @@ export function RecipientPicker({
       discriminator={discriminator(person)}
       verified={verifiedDetail(person)}
       query={needle}
-      media={session.media}
+      session={session}
       position={index + 1}
       count={keys.length}
     />
@@ -526,7 +565,7 @@ export function RecipientPicker({
       }}
     >
       <fieldset
-        aria-label="Recipients"
+        aria-label={wording.group}
         className={styles.recipientHeader}
         data-appearance={appearance}
         ref={field}
@@ -543,7 +582,13 @@ export function RecipientPicker({
         <div
           ref={anchor}
           className={styles.toField}
-          onClick={focus}
+          onClick={(event) => {
+            // A chip's name opens its profile, not the field.
+            if (
+              !(event.target as Element).closest?.("[data-recipient-profile]")
+            )
+              focus();
+          }}
           onKeyDown={(event) => {
             // Escape closes an open list; otherwise it is the host's.
             if (event.key === "Escape" && visible) {
@@ -552,7 +597,7 @@ export function RecipientPicker({
             }
           }}
         >
-          <label htmlFor={id}>To:</label>
+          {wording.label && <label htmlFor={id}>{wording.label}</label>}
           {selectedChannel && (
             <span className={styles.chip}>
               <Button
@@ -600,7 +645,40 @@ export function RecipientPicker({
                   <XIcon size={12} aria-hidden="true" />
                 </span>
               </button>
-              <span className={styles.chipName}>{person.name}</span>
+              {onOpenProfile && profileTarget(person.pubkey) ? (
+                <ProfilePeek
+                  trigger={
+                    <button
+                      type="button"
+                      data-recipient-profile=""
+                      className={`${styles.chipName} ${styles.chipProfile}`}
+                    >
+                      {person.name}
+                    </button>
+                  }
+                  name={person.name}
+                  picture={avatarMedia(person.picture, session.media)}
+                  avatarSource={person.picture}
+                  pubkey={person.pubkey}
+                  agent={!!person.isAgent}
+                  session={session}
+                  channelId=""
+                  viewer={session.viewer}
+                  // The list stays open for the next person; a chip's card
+                  // shows over it.
+                  ownPopup={highlight.listId}
+                  // Beside the chip, the card would cover the next one.
+                  side="bottom"
+                  target={
+                    profileTarget(person.pubkey, {
+                      agent: !!person.isAgent,
+                    }) ?? ""
+                  }
+                  onOpen={onOpenProfile}
+                />
+              ) : (
+                <span className={styles.chipName}>{person.name}</span>
+              )}
               {discriminator(person) && (
                 <span className={styles.agent}>{discriminator(person)}</span>
               )}
@@ -614,7 +692,7 @@ export function RecipientPicker({
             id={id}
             ref={input}
             className={styles.toInput}
-            aria-label="Message recipients"
+            aria-label={wording.field}
             role="combobox"
             aria-expanded={visible}
             aria-controls={listed ? highlight.listId : undefined}
@@ -677,9 +755,11 @@ export function RecipientPicker({
                 !query.trim() &&
                 selected.length > 0
               ) {
-                event.preventDefault();
                 setOpen(false);
-                onComplete();
+                if (onComplete) {
+                  event.preventDefault();
+                  onComplete();
+                }
               } else if (atLimit) {
                 if (event.key === "Enter" && open) event.preventDefault();
               } else if (event.key === " " && !event.shiftKey) {
@@ -717,7 +797,7 @@ export function RecipientPicker({
             role="status"
             className="mt-1 text-body-sm text-danger"
           >
-            “{shortened(query.trim())}” is not a valid recipient
+            “{shortened(query.trim())}” {wording.invalid}
           </p>
         )}
         <Popover.Portal>
@@ -746,7 +826,7 @@ export function RecipientPicker({
                     ? "Remove this channel to choose another destination."
                     : maxRecipients === 1
                       ? "One person at a time. Remove them to choose someone else."
-                      : `You can message up to ${maxRecipients} people at once.`}
+                      : wording.limit(maxRecipients)}
                 </p>
               ) : (
                 <div
@@ -885,7 +965,8 @@ function optionKey(target: EventTarget | null) {
     : undefined;
 }
 
-/** Hover changes two rows; the other avatars and labels keep their render. */
+/** Hover changes two rows; the other avatars and labels keep their render.
+ * Presence subscribes per row, so only rows the list mounts watch. */
 const RecipientOption = memo(function RecipientOption({
   person,
   id,
@@ -893,7 +974,7 @@ const RecipientOption = memo(function RecipientOption({
   discriminator,
   verified,
   query,
-  media,
+  session,
   position,
   count,
 }: {
@@ -904,10 +985,12 @@ const RecipientOption = memo(function RecipientOption({
   /** The verified full name and handle, never an editable profile name. */
   verified: string | undefined;
   query: string;
-  media: RelaySession["media"];
+  session: RelaySession;
   position: number;
   count: number;
 }) {
+  const presence = usePresenceStatus(session.presence, person.pubkey);
+  const descriptionId = useId();
   return (
     <NavigationItem
       id={id}
@@ -917,6 +1000,9 @@ const RecipientOption = memo(function RecipientOption({
       aria-posinset={position}
       aria-setsize={count}
       aria-label={`${[person.name, discriminator].filter(Boolean).join(" ")}${verified ? `, ${verified}` : ""}${person.isAgent ? ", Agent" : ""}`}
+      // A description rather than the name, as in channel members: the name
+      // stays the identity while presence arrives and changes.
+      aria-describedby={presence === "unknown" ? undefined : descriptionId}
       tabIndex={-1}
       selected={active}
       aria-selected={active}
@@ -925,9 +1011,10 @@ const RecipientOption = memo(function RecipientOption({
         <Avatar
           alt=""
           fallback={person.name}
-          src={avatarMedia(person.picture, media)}
+          src={avatarMedia(person.picture, session.media)}
           size="default"
           shape={person.isAgent ? "squircle" : "circle"}
+          statusBadge={presence === "unknown" ? undefined : presence}
         />
       }
       label={
@@ -945,6 +1032,11 @@ const RecipientOption = memo(function RecipientOption({
             />
           </span>
           {verified && <small className={styles.agent}>{verified}</small>}
+          {presence !== "unknown" && (
+            <span className="sr-only" id={descriptionId}>
+              Presence: {presence}
+            </span>
+          )}
         </span>
       }
       trailing={

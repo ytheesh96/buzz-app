@@ -83,6 +83,16 @@ export type ActivityRow = Readonly<{
   preview: Readonly<{ id: string; pubkey: string; createdAt: number }> | null;
   unread: boolean;
   muted: boolean;
+  /** The message the relay lists the row as marked unread from. */
+  unreadFrom?: string | undefined;
+  /** The message you last read the row through; absent when the relay does not
+   * know it, as after a mark unread moved the position back. */
+  readThrough?: string | undefined;
+  /** Your read position: the relay arrival time, in whole seconds. */
+  readAt?: number | undefined;
+  /** The preview, when the relay lists the row as read past it. Kept by id: a
+   * live message's `at` is this device's time, not comparable to `readAt`. */
+  readPreview?: string | undefined;
 }>;
 /** Unread rows of each kind over the whole list; `mention` stops at 99. */
 export type ActivityTotals = Readonly<{
@@ -101,6 +111,9 @@ export type ActivityPage = Readonly<{
   next: string | null;
   marker: string | null;
   reset: boolean;
+  /** Every mention unread now, by id. Null when nothing changed; undefined
+   * when the relay sent none this client can read. */
+  unreadMentions?: readonly string[] | null | undefined;
 }>;
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -132,7 +145,7 @@ type Preview = NonNullable<ActivityRow["preview"]>;
 /** A row's preview: null when it has none, undefined when malformed. */
 function parsePreview(raw: unknown): Preview | null | undefined {
   if (raw === null) return null;
-  if (!record(raw) || !whole(raw.created_at)) return;
+  if (!record(raw) || !whole(raw.created_at) || raw.created_at > MAX_AT) return;
   if (!matches(raw.id, HEX) || !matches(raw.pubkey, HEX)) return;
   return Object.freeze({
     id: raw.id,
@@ -196,7 +209,25 @@ export function parseActivityRow(raw: unknown): ActivityRow | undefined {
   const preview = parsePreview(raw.preview);
   if (!identity || !status) return;
   if (preview === undefined) return;
-  return Object.freeze({ ...identity, at: raw.at, preview, ...status });
+  return Object.freeze({
+    ...identity,
+    at: raw.at,
+    preview,
+    ...status,
+    ...(matches(raw.unread_from, HEX) ? { unreadFrom: raw.unread_from } : {}),
+    ...(record(raw.read_through) && matches(raw.read_through.id, HEX)
+      ? { readThrough: raw.read_through.id }
+      : {}),
+    ...(record(raw.read_through) && Number.isSafeInteger(raw.read_through.at)
+      ? { readAt: raw.read_through.at as number }
+      : {}),
+    ...(preview &&
+    record(raw.read_through) &&
+    whole(raw.read_through.at) &&
+    raw.read_through.at > raw.at
+      ? { readPreview: preview.id }
+      : {}),
+  });
 }
 
 /** A row back in its wire shape, so a list kept across restarts is parsed
@@ -215,6 +246,10 @@ export function activityRowWire(row: ActivityRow) {
     },
     unread: row.unread,
     state: row.muted ? "muted" : "default",
+    ...(row.unreadFrom ? { unread_from: row.unreadFrom } : {}),
+    ...(row.readThrough || row.readAt !== undefined
+      ? { read_through: { id: row.readThrough ?? null, at: row.readAt } }
+      : {}),
   };
 }
 
@@ -288,6 +323,17 @@ function removedEntry(value: unknown): { kind: ActivityRowKind; id: string }[] {
   return [{ kind, id }];
 }
 
+/** `unread_mentions.ids`. The badge only refines its count with it, so an
+ * unreadable one is undefined rather than failing the list. */
+function parseUnreadMentions(raw: unknown): ActivityPage["unreadMentions"] {
+  if (raw === null) return null;
+  const ids = record(raw) ? raw.ids : undefined;
+  if (!Array.isArray(ids) || ids.length > ACTIVITY_PAGE_LIMIT) return;
+  return ids.every((id) => matches(id, HEX))
+    ? freezeArray([...new Set(ids)])
+    : undefined;
+}
+
 /** A relay page, or a saved list read back as one with `maxRows` its cap. */
 export function parseActivityPage(
   raw: unknown,
@@ -302,6 +348,7 @@ export function parseActivityPage(
     next: token(raw.next, CURSOR),
     marker: token(raw.marker, MARKER),
     reset: flag(raw.reset),
+    unreadMentions: parseUnreadMentions(raw.unread_mentions),
   });
 }
 
@@ -584,12 +631,15 @@ export function activityFailure(
 
 /** The query of one list read. */
 export function activityQuery(
-  read: Readonly<{ since: string } | { before?: string | undefined }>,
+  read: Readonly<
+    | { since: string }
+    | { before?: string | undefined; limit?: number | undefined }
+  >,
 ) {
   const query = new URLSearchParams();
   if ("since" in read) query.set("since", read.since);
   else {
-    query.set("limit", String(ACTIVITY_PAGE_LIMIT));
+    query.set("limit", String(read.limit ?? ACTIVITY_PAGE_LIMIT));
     if (read.before) query.set("before", read.before);
   }
   return `/me/activity?${query.toString()}`;

@@ -77,7 +77,7 @@ it("resolves a cold Doc link after roster discovery interrupts its first read", 
 it("resolves a bare Doc link from metadata without fetching the body", async () => {
   const f = await workspaceFixture({ artifactReadMode: "compact" });
   const doc = f.seed("Meeting notes", "Signed doc content");
-  const url = docUrl(doc, f.origin);
+  const url = docUrl(doc, f.origin, { edit: false });
   render(<ToastProvider>{docLinks(f)(url)}</ToastProvider>);
   expect(await screen.findByRole("link", { name: doc.title })).toHaveAttribute(
     "href",

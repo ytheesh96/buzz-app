@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import { act, render, renderHook, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { PanelWorkspace } from "../panels/PanelWorkspace";
+import { AgentConversations } from "./AgentConversations";
 import { useOpenedSession, useOpenTranscript } from "./OpenedConversation";
 
 type Row = { key: string; channelId: string; root?: string };
@@ -271,4 +275,69 @@ it("opens the transcript again for a new opening in the same conversation", () =
   rerender({ opening: 2 });
   expect(result.current.open).toBeUndefined();
   expect(settled.mock.calls).toEqual([[1], [2]]);
+});
+
+it("selects the transcript asked for while another, or its old name, is open behind the profile", async () => {
+  const user = userEvent.setup();
+  const profile = (name: string, opening: number) => {
+    const opened = { key: "a", channelId: "a", name };
+    return (
+      <PanelWorkspace
+        value="profile"
+        select={() => {}}
+        items={[
+          {
+            id: "profile",
+            label: "Profile",
+            content: (
+              <AgentConversations
+                harness="Harness"
+                conversation={{ channelId: "a" }}
+                initialTranscript={{ opening, done() {} }}
+                close={undefined}
+                opened={{ session: opened }}
+                rows={[opened, { key: "b", channelId: "b", name: "beta" }]}
+                status={() => undefined}
+                empty={null}
+                transcript={(row) => <p>Transcript of {row.name}</p>}
+              />
+            ),
+          },
+        ]}
+      />
+    );
+  };
+  const tab = (name: string | RegExp) => screen.getByRole("tab", { name });
+  const view = render(profile("alpha", 1));
+  expect(tab(/^alpha/)).toHaveAttribute("aria-selected", "true");
+  await user.click(tab("Profile"));
+  await user.click(
+    screen.getByRole("button", { name: /^View transcript: beta/ }),
+  );
+  expect(tab(/^beta/)).toHaveAttribute("aria-selected", "true");
+  expect(tab(/^beta/)).toHaveFocus();
+  // Asked for from outside the panel, over the one showing.
+  act(() => tab(/^beta/).blur());
+  view.rerender(profile("alpha", 2));
+  expect(tab(/^alpha/)).toHaveAttribute("aria-selected", "true");
+  expect(tab(/^alpha/)).toHaveFocus();
+  await user.click(tab("Profile"));
+  view.rerender(profile("renamed", 3));
+  expect(tab(/^renamed/)).toHaveAttribute("aria-selected", "true");
+  // Opened just as it is renamed. Later renames, even back to the name it was
+  // opened by, leave the reader where they are.
+  await user.click(
+    screen.getByRole("button", { name: "Close renamed · channel tab" }),
+  );
+  const opener = screen.getByRole("button", {
+    name: /^View transcript: renamed/,
+  });
+  act(() => {
+    opener.click();
+    view.rerender(profile("new", 3));
+  });
+  expect(tab(/^new/)).toHaveAttribute("aria-selected", "true");
+  await user.click(tab("Profile"));
+  view.rerender(profile("renamed", 3));
+  expect(tab(/^renamed/)).toHaveAttribute("aria-selected", "false");
 });

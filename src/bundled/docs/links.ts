@@ -22,9 +22,18 @@ export function communityOrigin(input: string) {
   return url.origin;
 }
 
+export type DocLinkOptions = Readonly<{ edit?: boolean }>;
+export type ParsedDocLink = Readonly<{
+  id: string;
+  channel: string;
+  community: string;
+  edit?: false;
+}>;
+
 export function docLink(
   address: { id: string; channel: string },
   community: string,
+  options?: DocLinkOptions,
 ) {
   if (!UUID.test(address.id) || !UUID.test(address.channel))
     throw new Error("Invalid doc address.");
@@ -35,15 +44,21 @@ export function docLink(
   url.searchParams.set("route.community", communityOrigin(community));
   url.searchParams.set("route.channel", address.channel);
   url.searchParams.set("route.id", address.id);
+  if (options?.edit === false) url.searchParams.set("route.edit", "false");
   return url.href;
 }
 
 /** An explicit working Doc address, distinct from the external plugin's routes. */
-export function docLinkAddress(params: Readonly<Record<string, string>>) {
-  const { id, channel, community, view } = params;
+export function docLinkAddress(
+  params: Readonly<Record<string, string>>,
+): ParsedDocLink | undefined {
+  const { id, channel, community, view, edit } = params;
+  const sorted = Object.keys(params).sort().join();
   if (
-    Object.keys(params).sort().join() !== "channel,community,id,view" ||
+    (sorted !== "channel,community,id,view" &&
+      sorted !== "channel,community,edit,id,view") ||
     view !== "doc" ||
+    (edit !== undefined && edit !== "true" && edit !== "false") ||
     !id ||
     !UUID.test(id) ||
     !channel ||
@@ -57,17 +72,17 @@ export function docLinkAddress(params: Readonly<Record<string, string>>) {
       id,
       channel,
       community: communityOrigin(community),
+      ...(edit === "false" ? { edit: false as const } : {}),
     };
   } catch {
     return;
   }
 }
 
-export function parseDocLink(
-  value: string,
-): { id: string; channel: string; community: string } | undefined {
+export function parseDocLink(value: string): ParsedDocLink | undefined {
   try {
     const url = new URL(value);
+    const paramKeys = [...url.searchParams.keys()].sort().join();
     if (
       !/^buzz:\/\/plugin\/?\?/i.test(value) ||
       url.protocol !== "buzz:" ||
@@ -77,8 +92,10 @@ export function parseDocLink(
       url.port ||
       url.hash ||
       (url.pathname !== "" && url.pathname !== "/") ||
-      [...url.searchParams.keys()].sort().join() !==
-        "id,page,route.channel,route.community,route.id,route.view" ||
+      (paramKeys !==
+        "id,page,route.channel,route.community,route.id,route.view" &&
+        paramKeys !==
+          "id,page,route.channel,route.community,route.edit,route.id,route.view") ||
       ![PLUGIN_ID, LEGACY_PLUGIN_ID].includes(
         url.searchParams.get("id") ?? "",
       ) ||

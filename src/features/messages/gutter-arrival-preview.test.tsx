@@ -22,7 +22,9 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Contribution } from "../../plugins/contributions";
-import { SubtaskIcon } from "../../shared/design-system/icons";
+import { FlagIcon } from "../../shared/design-system/icons";
+import { mentionPolicy } from "../../bundled/agents/mention-policy";
+import type { Agent, AgentsSnapshot } from "../agents/types";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 import type {
   ConversationExtensions,
@@ -217,7 +219,7 @@ function HarnessView({
             revision: "one",
             title: "Task",
             matches: (row) => row.content.startsWith("Task:"),
-            badge: SubtaskIcon,
+            badge: FlagIcon,
             open: (message) => {
               onMarkActivated?.(message);
               if (!message.content.startsWith("Task:")) return false;
@@ -772,6 +774,74 @@ it("leaves an ineligible card full size and falls back through a failed title, b
   expect(screen.queryByText("Flag file")).toBeNull();
 });
 
+it("keeps a minimized mention expanded only for its author while both switches are on", () => {
+  let agent = { pubkey: "nova", owner: VIEWER } as Agent;
+  const listeners = new Set<() => void>();
+  const source = {
+    snapshot: (): AgentsSnapshot => ({
+      status: "ready",
+      agents: [agent],
+      running: [],
+      interrupted: [],
+      teams: [],
+    }),
+    find: (key: string) => (key === agent.pubkey ? agent : undefined),
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const policy = mentionPolicy(source);
+  const options = {
+    additions: { minimizationPolicies: contribution(policy) },
+    gutterMode: false,
+    initialRows: [
+      makeMessage("request", {
+        authorId: VIEWER,
+        mentions: ["other", "nova"],
+        threadTitle: true,
+        content: "Review the plan",
+      }),
+    ],
+  };
+  const title = () =>
+    screen.queryByRole("button", { name: /Thread by .*Review the plan/ });
+  const owner = createHarness(options);
+  expect(title()).toBeVisible();
+  const update = (changes: Partial<Agent>) => {
+    agent = { ...agent, ...changes };
+    act(() => {
+      for (const notify of listeners) notify();
+    });
+  };
+  const change = (minimizeMentions: boolean, keepExpandedForOwner: boolean) =>
+    update({ sharedChannels: { minimizeMentions, keepExpandedForOwner } });
+  const refresh = vi.fn();
+  const off = policy.subscribe(refresh);
+  update({ name: "Nova" });
+  expect(refresh).not.toHaveBeenCalled();
+  change(true, false);
+  expect(title()).toBeVisible();
+  change(true, true);
+  expect(title()).toBeNull();
+  expect(screen.getByText("Review the plan")).toBeVisible();
+  refresh.mockClear();
+  update({ name: "Renamed" });
+  change(true, true);
+  expect(refresh).not.toHaveBeenCalled();
+  off();
+  update({ owner: PEER });
+  expect(title()).toBeVisible();
+  update({ owner: VIEWER });
+  expect(title()).toBeNull();
+  change(false, true);
+  expect(title()).toBeVisible();
+  change(true, true);
+  owner.view.unmount();
+  createHarness({ ...options, viewer: PEER });
+  expect(title()).toBeVisible();
+});
+
 it("classifies short single-line titles as full and longer, multi-line, or attachment titles as bounded previews", () => {
   const short = describeArrivalPreview(
     makeMessage("m1", {
@@ -797,7 +867,6 @@ it("classifies short single-line titles as full and longer, multi-line, or attac
   const multiline = describeArrivalPreview(
     makeMessage("m4", {
       threadTitle: true,
-      threadTitleFromEdit: true,
       content: "Design review summary\nSecond line carries supporting details.",
     }),
   );

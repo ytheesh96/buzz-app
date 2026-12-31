@@ -1,5 +1,9 @@
 import { test, expect } from "./fixture.mjs";
-import { clickSidebarHeadingAction, newChat } from "./navigation.mjs";
+import {
+  clickSidebarHeadingAction,
+  newChat,
+  routeSidebarSign,
+} from "./navigation.mjs";
 
 const chat = "33333333-3333-4333-8333-333333333333";
 test.use({
@@ -107,12 +111,20 @@ test("workspace settings rename preserves filing in ordinary and composed headin
     await settings
       .getByRole("textbox", { name: /^Instructions/ })
       .fill("Keep the workspace context");
+    let stopRenameFailure;
     if (!composed)
-      await page.route("**/sidebar-section-rename", (route) => {
-        app.report.sidebarPreferenceFailures ??= [];
-        app.report.sidebarPreferenceFailures.push(route.request().url());
-        return route.fulfill({ status: 502, json: { error: "Rename failed" } });
-      });
+      stopRenameFailure = await routeSidebarSign(
+        page,
+        "channel-workspaces",
+        (route) => {
+          app.report.sidebarPreferenceFailures ??= [];
+          app.report.sidebarPreferenceFailures.push(route.request().url());
+          return route.fulfill({
+            status: 502,
+            json: { error: "Rename failed" },
+          });
+        },
+      );
     await settings
       .getByRole("button", { name: "Save changes", exact: true })
       .click();
@@ -122,7 +134,7 @@ test("workspace settings rename preserves filing in ordinary and composed headin
       await expect(
         settings.getByRole("textbox", { name: /^Instructions/ }),
       ).toHaveValue("Keep the workspace context");
-      await page.unroute("**/sidebar-section-rename");
+      await stopRenameFailure();
       await page.clock.setFixedTime(createdAt + 1000);
       await settings
         .getByRole("button", { name: "Save changes", exact: true })

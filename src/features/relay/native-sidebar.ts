@@ -19,7 +19,6 @@ import {
   validSidebarSort,
   validSidebarFilter,
 } from "./sidebar-edits";
-import { invoke } from "@tauri-apps/api/core";
 import { eventDto, type RelayEvent } from "./events";
 import {
   projectSidebarPreferences,
@@ -32,6 +31,7 @@ import {
   expandWorkspaceRecord,
   workspacePayloadForSigning,
   type SidebarAssignmentIntent,
+  type SidebarCoordinate,
   type SidebarGroups,
   type SidebarSectionEdit,
   type SidebarSortMode,
@@ -39,19 +39,35 @@ import {
 } from "./sidebar-preferences";
 import type { ReadTransport } from "./transport";
 
-const coordinates = [
-  "channel-sections",
-  WORKSPACE_COORDINATE,
-  "channel-stars",
-  "channel-mutes",
-  "channel-sort",
-  "channel-filter",
-  WORKSPACE_SORT_COORDINATE,
-  WORKSPACE_FILTER_COORDINATE,
-  "main-agent",
-] as const;
-type Coordinate = (typeof coordinates)[number];
+type Coordinate = SidebarCoordinate;
 type Head = { payload: Record<string, unknown>; createdAt: number };
+export type SidebarSigner = Readonly<{
+  decode(
+    events: readonly RelayEvent[],
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>>;
+  sign(
+    coordinate: SidebarCoordinate,
+    payload: Record<string, unknown>,
+    createdAt: number,
+    signal: AbortSignal,
+  ): Promise<RelayEvent>;
+}>;
+/** Serialize whole-record read-modify-write saves across same-origin tabs/windows. */
+function serializeSidebarMutation<T>(
+  key: string,
+  signal: AbortSignal,
+  run: () => Promise<T>,
+): Promise<T> {
+  cancelled(signal);
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  return locks
+    ? locks.request(key, { signal }, () => {
+        cancelled(signal);
+        return run();
+      })
+    : run();
+}
 const empty = (coordinate: Coordinate): Record<string, unknown> =>
   coordinate === "main-agent"
     ? { version: 1, agent: null }
@@ -77,21 +93,33 @@ const cancelled = (signal: AbortSignal) => signal.throwIfAborted();
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 
-export function nativeSidebar(transport: ReadTransport) {
+export function sidebarHost(
+  transport: Pick<
+    ReadTransport,
+    "viewer" | "query" | "writer" | "scope" | "relayHttpUrl"
+  >,
+  signer: SidebarSigner,
+) {
   const viewer = transport.viewer;
   const writer = transport.writer;
-  // Session store serializes its writers. A separate session or device can still race
-  // this whole-record read/replace; readback verifies the requested intent only.
+  const lockScope = `buzz-sidebar-preferences:${viewer}:${transport.scope ?? transport.relayHttpUrl ?? ""}`;
+  // Same-origin tabs/windows serialize per coordinate via Web Locks.
+  // A separate device (or non-Web-Locks context) can still race this whole-record
+  // read/replace; readback verifies the requested intent only.
+  async function decodeRaw(events: readonly RelayEvent[], signal: AbortSignal) {
+    cancelled(signal);
+    const raw = await signer.decode(events, signal);
+    cancelled(signal);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      throw new Error("Invalid sidebar record");
+    return raw;
+  }
   async function decode(
     events: readonly RelayEvent[],
     signal: AbortSignal,
     legacy?: SidebarGroups,
   ) {
-    cancelled(signal);
-    const raw = await invoke<Record<string, unknown>>("relay_decode_sidebar", {
-      events,
-    });
-    cancelled(signal);
+    const raw = await decodeRaw(events, signal);
     if (raw[WORKSPACE_COORDINATE] !== undefined) {
       const workspaces = importWorkspaceFallback(
         expandWorkspaceRecord(raw[WORKSPACE_COORDINATE]),
@@ -141,14 +169,11 @@ export function nativeSidebar(transport: ReadTransport) {
     );
     cancelled(signal);
     if (!events.length) return { payload: empty(coordinate), createdAt: 0 };
-    const raw = await invoke<Record<string, unknown>>("relay_decode_sidebar", {
-      events,
-    });
-    cancelled(signal);
+    const raw = await decodeRaw(events, signal);
     const payload = raw[coordinate];
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       throw new Error("Invalid sidebar record");
-    // The Rust decoder checks signature, author, coordinate and plaintext budget.
+    // The host decoder checks signature, author, coordinate and plaintext budget.
     const value = payload as Record<string, unknown>;
     if (coordinate === "main-agent") mainAgent(value);
     else project(coordinate, value);
@@ -208,50 +233,60 @@ export function nativeSidebar(transport: ReadTransport) {
     conflict: string,
     legacy?: SidebarGroups,
   ): Promise<T> {
-    const current = await head(coordinate, signal);
-    const fallback =
-      coordinate === WORKSPACE_SORT_COORDINATE
-        ? "channel-sort"
-        : coordinate === WORKSPACE_FILTER_COORDINATE
-          ? "channel-filter"
-          : undefined;
-    const base =
-      fallback && !current.createdAt ? await head(fallback, signal) : current;
-    const withLegacy = (head: Head) => {
-      if (coordinate !== WORKSPACE_COORDINATE) return head.payload;
-      if (head.createdAt) return importWorkspaceFallback(head.payload, legacy);
-      if (!legacy)
-        throw new Error("Saved workspaces are unavailable. Try again.");
-      return workspaceBaseRecord(legacy);
-    };
-    const payload = withLegacy(base);
-    const draft = prepare(payload, base.createdAt);
-    const unchanged =
-      same(payload, draft.next) && (current.createdAt > 0 || !draft.record);
-    if (unchanged) return draft.result;
-    // Reject unsupported/over-budget writes at the existing projection boundary.
-    if (coordinate === "main-agent") mainAgent(draft.next);
-    else project(coordinate, draft.next);
-    const next =
-      coordinate === WORKSPACE_COORDINATE
-        ? workspacePayloadForSigning(draft.next, legacy, payload)
-        : draft.next;
-    if (new TextEncoder().encode(JSON.stringify(next)).length > 128 * 1024)
-      throw new Error("Sidebar plaintext budget exceeded");
-    const event = eventDto(
-      await invoke<unknown>("relay_sign_sidebar", {
-        coordinate,
-        payload: next,
-        createdAt: Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1),
-      }),
+    return serializeSidebarMutation(
+      `${lockScope}:${coordinate}`,
+      signal,
+      async () => {
+        const current = await head(coordinate, signal);
+        const fallback =
+          coordinate === WORKSPACE_SORT_COORDINATE
+            ? "channel-sort"
+            : coordinate === WORKSPACE_FILTER_COORDINATE
+              ? "channel-filter"
+              : undefined;
+        const base =
+          fallback && !current.createdAt
+            ? await head(fallback, signal)
+            : current;
+        const withLegacy = (head: Head) => {
+          if (coordinate !== WORKSPACE_COORDINATE) return head.payload;
+          if (head.createdAt)
+            return importWorkspaceFallback(head.payload, legacy);
+          if (!legacy)
+            throw new Error("Saved workspaces are unavailable. Try again.");
+          return workspaceBaseRecord(legacy);
+        };
+        const payload = withLegacy(base);
+        const draft = prepare(payload, base.createdAt);
+        const unchanged =
+          same(payload, draft.next) && (current.createdAt > 0 || !draft.record);
+        if (unchanged) return draft.result;
+        // Reject unsupported/over-budget writes at the existing projection boundary.
+        if (coordinate === "main-agent") mainAgent(draft.next);
+        else project(coordinate, draft.next);
+        const next =
+          coordinate === WORKSPACE_COORDINATE
+            ? workspacePayloadForSigning(draft.next, legacy, payload)
+            : draft.next;
+        if (new TextEncoder().encode(JSON.stringify(next)).length > 128 * 1024)
+          throw new Error("Sidebar plaintext budget exceeded");
+        const event = eventDto(
+          await signer.sign(
+            coordinate,
+            next,
+            Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1),
+            signal,
+          ),
+        );
+        cancelled(signal);
+        if (!writer) throw new Error("Relay writer is unavailable");
+        await writer.publish(event, signal);
+        const confirmed = await head(coordinate, signal);
+        const value = withLegacy(confirmed);
+        if (!confirms(value)) throw new Error(conflict);
+        return prepare(value, confirmed.createdAt).result;
+      },
     );
-    cancelled(signal);
-    if (!writer) throw new Error("Native relay writer is unavailable");
-    await writer.publish(event, signal);
-    const confirmed = await head(coordinate, signal);
-    const value = withLegacy(confirmed);
-    if (!confirms(value)) throw new Error(conflict);
-    return prepare(value, confirmed.createdAt).result;
   }
   return {
     decodeSidebarPreferences: decode,

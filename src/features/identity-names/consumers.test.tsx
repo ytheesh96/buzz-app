@@ -144,7 +144,9 @@ function fixture() {
       subscribeActivity: (_id: string, listener: () => void) =>
         subscribe(listener),
       inbox: () => noInbox,
+      rowInbox: () => noInbox,
       subscribeInbox: subscribe,
+      subscribeRowInbox: subscribe,
     },
     sidebarPreferences: { snapshot: () => ({ status: "ready" }), subscribe },
     typing: { snapshot: () => publicTyping, subscribe },

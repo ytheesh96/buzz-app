@@ -1,4 +1,5 @@
 /** Owner-view NIP-AE snapshot from a purpose-bound key-owning host. */
+import { readBoundedText } from "../relay/read-bounded-text.ts";
 import { retryRead } from "../relay/read-retry.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
 /** Budgets of the development broker's single memory query. */
@@ -60,25 +61,11 @@ export function memorySlug(slug: unknown): slug is string {
   );
 }
 /** Bound bytes before parsing ciphertext or plaintext responses. */
-export async function memoryResponseText(response: Response): Promise<string> {
-  if (!response.body) throw new Error("Memory response missing");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0,
-    text = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > MEMORY_WIRE_BYTES)
-        throw new Error("Memory response exceeds budget");
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+export function memoryResponseText(response: Response): Promise<string> {
+  return readBoundedText(response, MEMORY_WIRE_BYTES, {
+    missing: "Memory response missing",
+    tooLarge: "Memory response exceeds budget",
+  });
 }
 
 /** An entry's share of a listing's text budget. */

@@ -22,10 +22,10 @@ import type {
 } from "../../features/agents/MemoryPanel";
 import type { CommunityReader } from "../../features/communities/service";
 import { agentSections } from "../../features/agents/tabs";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import {
   AgentSaveState,
-  DiscardChanges,
   useAgentSaveReports,
   useAgentSaveState,
 } from "../../features/agents/AgentSaveButton";

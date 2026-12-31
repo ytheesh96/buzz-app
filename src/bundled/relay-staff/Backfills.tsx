@@ -71,7 +71,7 @@ const NOT_IN_BUILD = "This relay's build does not include this backfill";
  * relay's recorded outcome.
  */
 export function Backfills() {
-  const { context, canMutate } = useSession();
+  const { context } = useSession();
   const [list, reload] = useRead({ route: "listBackfills" }, [context]);
   const write = useWrite<Control>("backfills", () => reload());
   const [starting, setStarting] = useState<string | null>(null);
@@ -126,38 +126,35 @@ export function Backfills() {
               <ul className="flex flex-col gap-4">
                 {backfills.map((backfill) => (
                   <Backfill key={backfill.id} backfill={backfill}>
-                    {canMutate &&
-                      actions(backfill).map((action) => {
-                        const missing =
-                          NEEDS_BUILD.has(action) && !backfill.inBuild;
-                        const loading =
-                          write.busy &&
-                          write.frozen?.id === backfill.id &&
-                          write.frozen.action === action;
-                        return (
-                          <Button
-                            key={action}
-                            size="sm"
-                            variant={
-                              action === "start" ? "prominent" : "subtle"
-                            }
-                            aria-label={`${LABELS[action]} ${backfill.id}`}
-                            title={missing ? NOT_IN_BUILD : undefined}
-                            // The loading button keeps focus; a missing one
-                            // stays focusable so its tooltip can open.
-                            disabled={(locked && !loading) || missing}
-                            focusableWhenDisabled={missing || undefined}
-                            loading={loading}
-                            onClick={() =>
-                              action === "start"
-                                ? setStarting(backfill.id)
-                                : run(backfill.id, action)
-                            }
-                          >
-                            {LABELS[action]}
-                          </Button>
-                        );
-                      })}
+                    {actions(backfill).map((action) => {
+                      const missing =
+                        NEEDS_BUILD.has(action) && !backfill.inBuild;
+                      const loading =
+                        write.busy &&
+                        write.frozen?.id === backfill.id &&
+                        write.frozen.action === action;
+                      return (
+                        <Button
+                          key={action}
+                          size="sm"
+                          variant={action === "start" ? "prominent" : "subtle"}
+                          aria-label={`${LABELS[action]} ${backfill.id}`}
+                          title={missing ? NOT_IN_BUILD : undefined}
+                          // The loading button keeps focus; a missing one
+                          // stays focusable so its tooltip can open.
+                          disabled={(locked && !loading) || missing}
+                          focusableWhenDisabled={missing || undefined}
+                          loading={loading}
+                          onClick={() =>
+                            action === "start"
+                              ? setStarting(backfill.id)
+                              : run(backfill.id, action)
+                          }
+                        >
+                          {LABELS[action]}
+                        </Button>
+                      );
+                    })}
                   </Backfill>
                 ))}
               </ul>

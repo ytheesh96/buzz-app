@@ -1,5 +1,6 @@
 import { ReadError } from "../relay/errors.ts";
 import { readApiFailure } from "../relay/http-admission.ts";
+import { readBoundedText } from "../relay/read-bounded-text.ts";
 import type { WorkflowHost } from "./host.ts";
 import { record, runsPath } from "./protocol.ts";
 
@@ -26,25 +27,11 @@ export function workflowRunsPath(body: unknown): string {
 }
 
 /** Stream-bound before parsing. Never include upstream text in an error/log. */
-export async function workflowReadText(response: Response): Promise<string> {
-  if (!response.body) throw new Error("Workflow response body missing");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0,
-    text = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > WORKFLOW_READ_BYTES)
-        throw new Error("Workflow response exceeds the size limit");
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+export function workflowReadText(response: Response): Promise<string> {
+  return readBoundedText(response, WORKFLOW_READ_BYTES, {
+    missing: "Workflow response body missing",
+    tooLarge: "Workflow response exceeds the size limit",
+  });
 }
 
 /** Adapters supply authentication/admission; the capability validates domain rows. */

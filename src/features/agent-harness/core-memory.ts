@@ -1,5 +1,6 @@
 // An agent's memory as the harness plugins read it and show it to their
 // agents, through the reads of the agent's community.
+import { abortable } from "../../shared/abortable";
 import type { AgentReads, MemoryListing } from "../agents/reads";
 
 /** How long a shared read may take; each caller can stop waiting sooner. It
@@ -128,6 +129,32 @@ export async function recentNotesSection(
   return body ? `<recent-notes>\n${body}\n</recent-notes>` : "";
 }
 
+/** The recent-notes section, or undefined when either date could not be read. */
+export async function recentNotesSectionResult(
+  read: (slug: string) => Promise<MemoryListing>,
+  now = new Date(),
+): Promise<string | undefined> {
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const notes = await Promise.all(
+    [yesterday, now].map(async (day) => {
+      const slug = `mem/notes/${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+      try {
+        const listing = await read(slug);
+        const entry = listing.entries.find((item) => item.slug === slug);
+        if (!entry && listing.partial) return undefined;
+        const body = entry?.body.trim();
+        return body ? `<note slug="${slug}">\n${tail(body)}\n</note>` : "";
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  if (notes.some((note) => note === undefined)) return undefined;
+  const body = notes.filter(Boolean).join("\n");
+  return body ? `<recent-notes>\n${body}\n</recent-notes>` : "";
+}
+
 const pad = (value: number) => String(value).padStart(2, "0");
 
 /** The last `NOTE_LIMIT` bytes of `text`, cut where a character starts. */
@@ -137,15 +164,4 @@ function tail(text: string) {
   let start = bytes.length - NOTE_LIMIT;
   while (((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1;
   return `[older part of this note left out]\n${new TextDecoder().decode(bytes.subarray(start))}`;
-}
-
-/** Stops waiting when `signal` aborts, even if the read itself does not. */
-export function abortable<T>(promise: Promise<T>, signal: AbortSignal) {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void promise
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
 }

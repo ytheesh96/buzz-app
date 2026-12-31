@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -934,6 +934,8 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
             "../../../src/bundled/changesets/manifest.json"
         ))
         .expect("changesets manifest"),
+        serde_json::from_str(include_str!("../../../src/bundled/groups/manifest.json"))
+            .expect("groups manifest"),
     ];
     manifests.extend(org_plugins().into_iter().map(|plugin| plugin.manifest));
     manifests
@@ -964,6 +966,7 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.scheduled"
             | "buzz.repos"
             | "buzz.agents"
+            | "buzz.groups"
             | "buzz.claude-code"
             | "buzz.codex"
             | "buzz.goose"
@@ -2870,37 +2873,7 @@ fn effective_grants(mut grants: HostGrants) -> HostGrants {
     grants
 }
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().ok_or("Missing parent directory")?;
-    fs::create_dir_all(parent).map_err(err)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
-    temp.write_all(bytes).map_err(err)?;
-    temp.as_file().sync_all().map_err(err)?;
-    publish(temp, path)?;
-    #[cfg(unix)]
-    File::open(parent).map_err(err)?.sync_all().map_err(err)?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn publish(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
-    temp.persist(path).map(drop).map_err(err)
-}
-
-/// A credential target keeps `registry.json` open to pin the file it checked, and
-/// Windows refuses tempfile's plain replace while any handle is open. The standard
-/// library's rename falls back to a POSIX-semantics replace, which leaves such a
-/// handle on the old file, and still refuses a read-only destination.
-#[cfg(windows)]
-fn publish(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
-    // `keep` makes it an ordinary file, as `persist` would, and ends tempfile's own
-    // cleanup, so a failed rename removes the temporary name here. A failed `keep`
-    // hands the file back to tempfile, which removes it.
-    let (file, temp_path) = temp.keep().map_err(err)?;
-    drop(file);
-    fs::rename(&temp_path, path).map_err(|error| {
-        let _ = fs::remove_file(&temp_path);
-        err(error)
-    })
+    buzz_fs::atomic_write(path, bytes).map_err(err)
 }
 
 #[cfg(test)]

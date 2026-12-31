@@ -13,6 +13,14 @@ export type MentionRecipient = Readonly<{
   name: string;
   /** A recipient selected in the editor. Automatic and legacy spans omit it. */
   explicit?: true;
+  /** Buzz put this tag in itself, from the thread or the viewer's history. A
+   * recipient set's suggestion is `automatic` instead, never both: it is saved and
+   * sent differently. */
+  seeded?: true;
+  /** The reply target a `seeded` tag was added for: the message Reply was
+   * chosen on, or "" for the thread's own reply box. A tag saved before this
+   * was recorded has none. */
+  seededFor?: string;
   /** The chooser offered this recipient as an agent. */
   agent?: true;
   /** Typed with `@.`: the message names them without notifying them, as a
@@ -47,13 +55,18 @@ export function editorMention({
   name,
   agent,
   quiet,
+  seeded,
+  seededFor,
 }: MentionRecipient): MentionRecipient {
+  const buzz = seeded === true && !humanMentionSelection;
   return {
     pubkey,
     name,
     ...(humanMentionSelection ? { explicit: true } : {}),
     ...(agent === true ? { agent } : {}),
     ...(quiet === true ? { quiet } : {}),
+    ...(buzz ? { seeded } : {}),
+    ...(buzz && typeof seededFor === "string" ? { seededFor } : {}),
   };
 }
 
@@ -201,7 +214,18 @@ export function mentionDraft(value: unknown): MentionDraft {
     recipients: safe
       .slice(0, 32)
       .map(
-        ({ pubkey, name, team, start, end, explicit, agent, automatic }) => ({
+        ({
+          pubkey,
+          name,
+          team,
+          start,
+          end,
+          explicit,
+          agent,
+          automatic,
+          seeded,
+          seededFor,
+        }) => ({
           pubkey,
           name,
           ...(team === undefined ? {} : { team }),
@@ -210,6 +234,12 @@ export function mentionDraft(value: unknown): MentionDraft {
           ...(explicit === true ? { explicit } : {}),
           ...(agent === true ? { agent } : {}),
           ...(automatic === true ? { automatic } : {}),
+          ...(seeded === true && automatic !== true ? { seeded } : {}),
+          ...(seeded === true &&
+          automatic !== true &&
+          typeof seededFor === "string"
+            ? { seededFor }
+            : {}),
         }),
       ),
     ...(named.length
@@ -238,6 +268,34 @@ export function hasDraftContent(value: MentionDraft, files = 0): boolean {
     !!value.gifs?.length ||
     (!!value.text.trim() && !legacyFollowupDraft(value))
   );
+}
+/** One draft with everything in both: `first`, then `second`, unless one's
+ * text only continues the other's. */
+export function joinDrafts(
+  first: MentionDraft,
+  second: MentionDraft,
+): MentionDraft {
+  const document = (draft: MentionDraft) =>
+    readComposerDocument(draft, [...draft.recipients, ...(draft.quiet ?? [])]);
+  const start = document(first);
+  const joined = second.text.startsWith(first.text)
+    ? second
+    : first.text.startsWith(second.text)
+      ? first
+      : projectComposerDocument(
+          start.copy(start.content.append(document(second).content)),
+        ).draft;
+  const forward = second.forward ?? first.forward;
+  const chatCards = [
+    ...new Set([...(first.chatCards ?? []), ...(second.chatCards ?? [])]),
+  ];
+  const gifs = [...new Set([...(first.gifs ?? []), ...(second.gifs ?? [])])];
+  return {
+    ...joined,
+    ...(forward ? { forward } : {}),
+    ...(chatCards.length ? { chatCards } : {}),
+    ...(gifs.length ? { gifs } : {}),
+  };
 }
 /** A remembered-agent follow-up that a release through preview.177.1 saved
  * as the draft: selected recipients and nothing else, without the editor
@@ -294,6 +352,7 @@ export function addressingOnly(value: MentionDraft): boolean {
  * Whoever a set suggested stays suggested, unless the viewer tagged them too. */
 export function followupDraft(
   recipients: readonly MentionRecipient[],
+  target = "",
 ): MentionDraft {
   const next: MentionDraft = { text: "", recipients: [] };
   const spans: DraftRecipient[] = [];
@@ -311,7 +370,10 @@ export function followupDraft(
       name,
       start,
       end: next.text.length - 1,
-      ...(automatic ? { automatic } : {}),
+      // Every seeded tag is made here, so each records its reply target.
+      ...(automatic
+        ? { automatic }
+        : { seeded: true as const, seededFor: target }),
     });
   }
   return mentionDraft({ text: next.text, recipients: spans });

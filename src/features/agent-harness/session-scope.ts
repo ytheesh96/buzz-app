@@ -1,3 +1,4 @@
+import { abortable } from "../../shared/abortable";
 import type { SessionControls } from "./session-control";
 import type { AgentKey } from "../agents/membership";
 import type { AgentStore } from "../agents/store";
@@ -144,19 +145,4 @@ export async function communityTurn<T>(
     changed();
   });
   return abortable(done, lifetime);
-}
-
-/** Release the caller on cancellation; the work retains its ordering barrier. */
-export function abortable<T>(
-  work: Promise<T>,
-  signal: AbortSignal,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-    void work
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
 }

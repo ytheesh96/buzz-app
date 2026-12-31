@@ -1109,7 +1109,9 @@ describe("Add to Buzz", () => {
         ),
       );
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.getByRole("status").textContent).toContain(text);
+      expect(
+        screen.getByRole("status", { name: "Not added" }).textContent,
+      ).toContain(text);
     }
   });
 

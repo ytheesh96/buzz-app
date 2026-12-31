@@ -515,22 +515,52 @@ it("removes both counts and previews when unread markers disappear", async () =>
 });
 
 it.each([
-  { name: "channel mention", dm: false, solo: false, thread: false },
-  { name: "DM", dm: true, solo: false, thread: false },
-  { name: "Solo message", dm: false, solo: true, thread: false },
-  { name: "thread reply", dm: false, solo: false, thread: true },
-  { name: "Solo thread reply", dm: false, solo: true, thread: true },
-  { name: "manual unread", dm: false, solo: false, thread: false },
+  {
+    name: "channel mention",
+    dm: false,
+    solo: false,
+    thread: false,
+    keepsMuted: true,
+  },
+  { name: "DM", dm: true, solo: false, thread: false, keepsMuted: false },
+  {
+    name: "Solo message",
+    dm: false,
+    solo: true,
+    thread: false,
+    keepsMuted: false,
+  },
+  {
+    name: "thread reply",
+    dm: false,
+    solo: false,
+    thread: true,
+    keepsMuted: true,
+  },
+  {
+    name: "Solo thread reply",
+    dm: false,
+    solo: true,
+    thread: true,
+    keepsMuted: true,
+  },
+  {
+    name: "manual unread",
+    dm: false,
+    solo: true,
+    thread: false,
+    keepsMuted: false,
+  },
 ])(
-  "excludes a muted $name from edge cues and restores it on unmute",
-  async ({ name, dm, solo, thread }) => {
+  "edge cues under mute for $name (keepsMuted=$keepsMuted)",
+  async ({ name, dm, solo, thread, keepsMuted }) => {
     const owner = createRelaySession(null);
     const base = owner.session;
     const target = { kind: "channel" as const, channelId: "muted" };
+    const manual = name === "manual unread";
     const snapshot = {
       ...base.unread.snapshot(target),
-      manual:
-        name === "manual unread" ? ("local-only" as const) : ("none" as const),
+      manual: manual ? ("local-only" as const) : ("none" as const),
       observedCount: thread ? 0 : 2,
       attentionCount: thread ? 0 : 1,
     };
@@ -550,11 +580,55 @@ it.each([
           ]
         : [],
     };
+    const mentionItem = {
+      channelId: "muted",
+      target: { kind: "message" as const, channelId: "muted", messageId: "m1" },
+      thread: false,
+      mentioned: true,
+      unreadCount: 1,
+      manual: false,
+    } as InboxItem;
+    const inboxItem = (
+      dm
+        ? {
+            channelId: "muted",
+            target: { kind: "channel" as const, channelId: "muted" },
+            thread: false,
+            unreadCount: 1,
+            manual: false,
+          }
+        : thread
+          ? {
+              channelId: "muted",
+              target: {
+                kind: "thread" as const,
+                channelId: "muted",
+                rootId: "root",
+              },
+              thread: true,
+              unreadCount: 1,
+              manual: false,
+            }
+          : name === "channel mention"
+            ? { ...mentionItem, mention: mentionItem }
+            : {
+                channelId: "muted",
+                target: {
+                  kind: "message" as const,
+                  channelId: "muted",
+                  messageId: "s1",
+                },
+                thread: false,
+                timeline: true as const,
+                unreadCount: manual ? 0 : 1,
+                manual,
+              }
+    ) as InboxItem;
     // Activity counts this conversation, so it waits on you.
     const inbox = {
       status: "ready" as const,
       freshness: "observed" as const,
-      items: [{ channelId: "muted", unreadCount: 1 } as InboxItem],
+      items: [inboxItem],
     };
     let muted = false;
     const listeners = new Set<() => void>();
@@ -565,6 +639,7 @@ it.each([
         snapshot: () => snapshot,
         activity: () => activity,
         inbox: () => inbox,
+        rowInbox: () => inbox,
       },
       sidebarPreferences: {
         ...base.sidebarPreferences,
@@ -614,10 +689,17 @@ it.each([
         for (const listener of listeners) listener();
       });
       await measure();
-      expect(
-        screen.getByRole("button", { name: "1 unread conversation below" }),
-      ).toBeInTheDocument();
-      expect(needs()).toBeNull();
+      if (keepsMuted) {
+        expect(
+          screen.getByRole("button", { name: "2 unread conversations below" }),
+        ).toBeInTheDocument();
+        expect(needs()).not.toBeNull();
+      } else {
+        expect(
+          screen.getByRole("button", { name: "1 unread conversation below" }),
+        ).toBeInTheDocument();
+        expect(needs()).toBeNull();
+      }
       expect(session.unread.snapshot(target)).toBe(snapshot);
       expect(session.unread.activity("muted")).toBe(activity);
       await act(async () => {

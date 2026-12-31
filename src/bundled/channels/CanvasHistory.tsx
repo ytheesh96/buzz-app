@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import type {
   CanvasHistoryCursor,
@@ -18,8 +17,7 @@ import {
 } from "../../features/channel-templates/model";
 import type { RelayEvent } from "../../features/relay/events";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
-import { useProfileGeneration } from "../../features/relay/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfiles } from "../../features/relay/react";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -88,24 +86,11 @@ export function CanvasHistory({
     .sort()
     .join(":");
   const ids = useMemo(() => [...new Set(keys ? keys.split(":") : [])], [keys]);
-  const selection = useMemo(() => selectProfiles(queries, ids), [queries, ids]);
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
-  const labels = publicKeyLabels(ids);
   // History stays mounted read-only after the channel is lost. Its loaded
   // authors may be known only from that channel, so a purge while it is
   // read-only must not read them back.
-  const purges = useProfileGeneration(queries);
-  const writableGeneration = useRef(purges);
-  if (!readOnly) writableGeneration.current = purges;
-  const profileGeneration = writableGeneration.current;
-  useEffect(() => {
-    void profileGeneration;
-    void queries.ensure(ids, "background").catch(() => {});
-  }, [queries, ids, profileGeneration]);
+  const profiles = useProfiles(queries, ids, { reloadOnPurge: !readOnly });
+  const labels = publicKeyLabels(ids);
   const load = useCallback(
     async (
       cursor?: CanvasHistoryCursor,

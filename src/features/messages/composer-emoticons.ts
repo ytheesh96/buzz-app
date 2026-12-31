@@ -150,6 +150,8 @@ export function composerEmoticon(
   const start = source.source(from),
     stop = source.source(to);
   if (stop - start !== face.length) return;
+  // Enter can send with the caret between the 3 and 0 in "<30".
+  if (/\S/.test(source.draft.text[stop] ?? "")) return;
   const markdown = composerMarkdownContext(state.doc, source).text;
   // An odd backtick may still open inline code once its closer is typed.
   const line = markdown.slice(markdown.lastIndexOf("\n", start - 1) + 1, start);

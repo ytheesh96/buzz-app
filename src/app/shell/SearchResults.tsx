@@ -2229,8 +2229,8 @@ export function SearchResults({
   // Other unread conversations lead an empty search, so Enter opens the
   // first, unless turned off: DMs, then mentions of you, then threads you're
   // in, then the rest, each most recent first. Muted ones stay quiet, as in
-  // the app's unread indicator, except for a mention of you or a message
-  // marked unread, which keeps its own tier.
+  // the app's unread indicator, except for a mention of you, a followed
+  // thread, or a message marked unread, which keeps its own tier.
   const unreadFirst = useUnreadFirstPreference().enabled;
   const unreadIds = useUnreadChannelIds(
     session.unread,
@@ -2250,6 +2250,7 @@ export function SearchResults({
     unreadIds.has(id) &&
     (!muted.includes(id) ||
       !!reasons.get(id)?.mention ||
+      !!reasons.get(id)?.thread ||
       !!reasons.get(id)?.marked);
   const tier = ({ id, channelType }: ChannelSummary) =>
     channelType === "dm"

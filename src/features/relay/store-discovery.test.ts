@@ -81,7 +81,7 @@ afterEach(() => {
 });
 function setup(
   options: ChannelStoreOptions = {},
-  relayInfo: { channelIdentity?: true } = {},
+  relayInfo: { channelIdentity?: true; groups?: true } = {},
 ) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   let receive!: (events: readonly RelayEvent[]) => void;
@@ -2084,6 +2084,81 @@ it("finds one creator's labeled channels oldest first and admits only relay-prov
   ).rejects.toThrow(/creator/);
 });
 
+it("offers no group lookup when the relay does not advertise groups", () => {
+  expect(setup().channels.findGroups).toBeUndefined();
+});
+
+it("finds the community's groups oldest first without listing them", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = (n: number) =>
+    `40000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const group = (n: number, created: string, author: typeof relay = relay) =>
+    metadata(author, id(n), `group ${n}`, 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+      ["created_at", created],
+    ]);
+  const page = [
+    group(1, "200"),
+    group(2, "100"),
+    // A label that only looks like the type, and metadata signed by someone
+    // else, are both dropped.
+    metadata(relay, id(3), "labeled", 1_700_000_000, [
+      ["public"],
+      ["t", "stream"],
+      ["t", "group"],
+    ]),
+    group(4, "50", keypair()),
+  ];
+  const done = h.channels.findGroups?.();
+  assert.exists(done);
+  const request = await h.next(39000);
+  expect(request.filters).toEqual([
+    { kinds: [39000], authors: [relay.pubkey], "#t": ["group"], limit: 100 },
+  ]);
+  request.respond(page);
+  // Anyone may see who is in a group, so the found groups' rosters are read.
+  const rosters = await h.next(39002);
+  expect(rosters.filters).toEqual([
+    {
+      kinds: [39002],
+      authors: [relay.pubkey],
+      "#t": ["group"],
+      "#d": [id(1), id(2)],
+      limit: 2,
+    },
+  ]);
+  const outsider = keypair().pubkey;
+  rosters.respond([
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      tags: [
+        ["d", id(1)],
+        ["t", "group"],
+        ["p", outsider, "", "owner"],
+      ],
+    }),
+  ]);
+  const resolve = await h.next(39000);
+  const ids = resolve.filters[0]?.["#d"] ?? [];
+  expect([...ids].sort()).toEqual([id(1), id(2)]);
+  resolve.respond(page.filter((event) => ids.includes(tag(event, "d") ?? "")));
+  const found = await done;
+  expect(found.map((channel) => channel.id)).toEqual([id(2), id(1)]);
+  expect(found[0]).toMatchObject({ channelType: "group", name: "group 2" });
+  expect(found[1]?.members).toEqual([outsider]);
+  // A group is a list of people, not a channel: it never reaches the sidebar.
+  const listed = h.channels.list();
+  expect(
+    listed.status === "ready" &&
+      listed.channels.some((channel) => ids.includes(channel.id)),
+  ).toBe(false);
+});
+
 it("finds a labeled system channel whose roster arrived before its metadata", async () => {
   const h = setup({}, { channelIdentity: true });
   h.channels.ensureList();
@@ -2173,4 +2248,434 @@ it("accepts only a directory page size that divides its budget", () => {
     publicDirectoryPage: 10,
     maxPublicDirectory: 20,
   }).dispose();
+});
+
+it("takes the viewer's group role from the fresh roster, not discovery", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  const id = "40000000-0000-4000-8000-000000000009";
+  const groupRoster = (role: string, created: number) =>
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      created_at: created,
+      tags: [
+        ["d", id],
+        ["t", "group"],
+        ["p", viewer.pubkey, "", role],
+      ],
+    });
+  const groupMetadata = metadata(relay, id, "Release", 1_700_000_000, [
+    ["public"],
+    ["t", "group"],
+    ["created_at", "100"],
+  ]);
+  // Discovery first sees the viewer as the group's owner.
+  (await h.next(39002)).respond([groupRoster("owner", 1_700_000_000)]);
+  for (;;) {
+    await vi.waitFor(() => expect(h.pending.length).toBeGreaterThan(0));
+    const request = h.pending.shift();
+    assert.exists(request);
+    if (request.filters[0]?.kinds?.[0] === 39000)
+      request.respond([groupMetadata]);
+    else request.respond([]);
+    if (h.channels.get?.(id)?.viewerRole === "owner") break;
+  }
+  const done = h.channels.findGroups?.();
+  assert.exists(done);
+  for (;;) {
+    await vi.waitFor(() => expect(h.pending.length).toBeGreaterThan(0));
+    const request = h.pending.shift();
+    assert.exists(request);
+    const kind = request.filters[0]?.kinds?.[0];
+    if (kind === 39002 && request.filters[0]?.["#t"])
+      // Since then, an owner made the viewer a plain member.
+      request.respond([groupRoster("member", 1_700_000_100)]);
+    else if (kind === 39000) request.respond([groupMetadata]);
+    else request.respond([]);
+    if (kind === 39002 && request.filters[0]?.["#t"]) break;
+  }
+  for (;;) {
+    const settled = await Promise.race([
+      done.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20)),
+    ]);
+    if (settled) break;
+    const request = h.pending.shift();
+    if (request?.filters[0]?.kinds?.[0] === 39000)
+      request.respond([groupMetadata]);
+    else request?.respond([]);
+  }
+  const [found] = await done;
+  expect(found?.members).toEqual([viewer.pubkey]);
+  expect(found?.viewerRole).toBe("member");
+});
+
+it("reads groups only into a ready channel list, starting discovery first", async () => {
+  const h = setup({}, { groups: true });
+  // Nothing has asked for the list yet: the lookup starts discovery, and a
+  // group it resolves must not commit a list that isn't ready.
+  const done = h.channels.findGroups?.();
+  assert.exists(done);
+  const first = await h.next(39002);
+  expect(first.filters[0]?.["#p"]).toEqual([viewer.pubkey]);
+  expect(h.channels.list().status).not.toBe("ready");
+  expect(h.pending).toHaveLength(0);
+  first.respond([]);
+  const groups = await h.next(39000);
+  expect(h.channels.list().status).toBe("ready");
+  expect(groups.filters[0]?.["#t"]).toEqual(["group"]);
+  groups.respond([]);
+  expect(await done).toEqual([]);
+});
+
+it("fails a group lookup with the channel list's error, without reading", async () => {
+  const h = setup({}, { groups: true });
+  const done = h.channels.findGroups?.();
+  assert.exists(done);
+  (await h.next(39002)).fail(new Error("Relay read failed (500)"));
+  await expect(done).rejects.toThrow();
+  expect(h.channels.list().status).toBe("error");
+  expect(h.pending).toHaveLength(0);
+});
+
+it("keeps the list's error when a group lookup lands after the pass failed", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  await h.rosters(1);
+  // The roster is applied, so the list is ready while its names still read.
+  await vi.waitFor(() => expect(h.channels.list().status).toBe("ready"));
+  const gid = "43000000-0000-4000-8000-000000000001";
+  const group = metadata(relay, gid, "group", 1_700_000_000, [
+    ["public"],
+    ["t", "group"],
+    ["created_at", "100"],
+  ]);
+  const done = h.channels.findGroups?.({ ids: [gid] });
+  assert.exists(done);
+  const take = async (match: (filter: Record<string, unknown>) => boolean) => {
+    await vi.waitFor(() =>
+      expect(h.pending.some((r) => match(r.filters[0] ?? {}))).toBe(true),
+    );
+    const at = h.pending.findIndex((r) => match(r.filters[0] ?? {}));
+    return h.pending.splice(at, 1)[0] as (typeof h.pending)[number];
+  };
+  const lookup = await take((f) => !!(f["#t"] as string[] | undefined));
+  (await take((f) => !f["#t"])).fail(new Error("Relay read failed (500)"));
+  await vi.waitFor(() => expect(h.channels.list().status).toBe("error"));
+  lookup.respond([group]);
+  (await take(() => true)).respond([]);
+  (await take(() => true)).respond([group]);
+  expect((await done).map((channel) => channel.id)).toEqual([gid]);
+  // The failed pass keeps its error, and with it the retry.
+  expect(h.channels.list()).toMatchObject({
+    status: "error",
+    error: expect.any(String),
+  });
+});
+
+it.each([undefined, "strong"] as const)(
+  "keeps the list's error when the creation read a label listing starts lands after the pass failed (consistency %s)",
+  async (consistency) => {
+    const h = setup({}, { channelIdentity: true });
+    h.channels.ensureList();
+    // A NIP-CL pass reads the viewer's system channels first.
+    (await h.next(39002)).respond([]);
+    await h.rosters(1);
+    await vi.waitFor(() => expect(h.channels.list().status).toBe("ready"));
+    const id = "43000000-0000-4000-8000-000000000002";
+    const creator = keypair().pubkey;
+    const stream = metadata(relay, id, "labeled", 1_700_000_000, [
+      ["public"],
+      ["t", "stream"],
+      ["t", "for-you"],
+      ["P", creator],
+    ]);
+    const done = h.channels.findLabeled?.(
+      { creator, label: "for-you" },
+      consistency && { consistency },
+    );
+    assert.exists(done);
+    const take = async (
+      match: (filter: Record<string, unknown>) => boolean,
+    ) => {
+      await vi.waitFor(() =>
+        expect(h.pending.some((r) => match(r.filters[0] ?? {}))).toBe(true),
+      );
+      const at = h.pending.findIndex((r) => match(r.filters[0] ?? {}));
+      return h.pending.splice(at, 1)[0] as (typeof h.pending)[number];
+    };
+    const lookup = await take((f) => !!f["#P"]);
+    (await take((f) => !f["#P"])).fail(new Error("Relay read failed (500)"));
+    await vi.waitFor(() => expect(h.channels.list().status).toBe("error"));
+    lookup.respond([stream]);
+    (await take((f) => !!f["#d"])).respond([stream]);
+    const creations = await take((f) => (f.kinds as number[]).includes(9007));
+    expect(h.channels.list().status).toBe("error");
+    creations.respond([]);
+    expect((await done).map((channel) => channel.id)).toEqual([id]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.channels.list()).toMatchObject({
+      status: "error",
+      error: expect.any(String),
+    });
+  },
+);
+
+it("reads one group by its exact id, and reads found rosters ten at a time", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = (n: number) =>
+    `41000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const group = (n: number) =>
+    metadata(relay, id(n), `group ${n}`, 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+      ["created_at", String(100 + n)],
+    ]);
+  // A direct link names one group: read it by id, not the first page.
+  const one = h.channels.findGroups?.({ ids: [id(7)] });
+  assert.exists(one);
+  const exact = await h.next(39000);
+  expect(exact.filters).toEqual([
+    {
+      kinds: [39000],
+      authors: [relay.pubkey],
+      "#t": ["group"],
+      "#d": [id(7)],
+      limit: 1,
+    },
+  ]);
+  exact.respond([group(7)]);
+  (await h.next(39002)).respond([]);
+  (await h.next(39000)).respond([group(7)]);
+  expect((await one).map((channel) => channel.id)).toEqual([id(7)]);
+  // A page of twelve reads its rosters in two small side-by-side reads.
+  const all = h.channels.findGroups?.();
+  assert.exists(all);
+  const page = Array.from({ length: 12 }, (_, n) => group(n));
+  (await h.next(39000)).respond(page);
+  const first = await h.next(39002);
+  const second = await h.next(39002);
+  expect(first.filters[0]?.["#d"]).toEqual(
+    page.slice(0, 10).map((event) => tag(event, "d")),
+  );
+  expect(second.filters[0]?.["#d"]).toEqual(
+    page.slice(10).map((event) => tag(event, "d")),
+  );
+  first.respond([]);
+  second.respond([]);
+  for (;;) {
+    const settled = await Promise.race([
+      all.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20)),
+    ]);
+    if (settled) break;
+    const request = h.pending.shift();
+    const ids = request?.filters[0]?.["#d"] ?? [];
+    request?.respond(
+      page.filter((event) => ids.includes(tag(event, "d") ?? "")),
+    );
+  }
+  expect(await all).toHaveLength(12);
+});
+
+it("pages the community's groups past the first 100 with the relay's cursor, and resolves past 128", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = (n: number) =>
+    `43000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  // Newest first, as the relay answers.
+  const group = (n: number) =>
+    metadata(relay, id(n), `group ${n}`, 1_700_000_200 - n, [
+      ["public"],
+      ["t", "group"],
+      ["created_at", String(1000 - n)],
+    ]);
+  const groups = Array.from({ length: 130 }, (_, n) => group(n));
+  const all = h.channels.findGroups?.();
+  assert.exists(all);
+  (await h.next(39000)).respond(groups.slice(0, 100));
+  const next = await h.next(39000);
+  const last = groups[99];
+  assert.exists(last);
+  expect(next.filters).toEqual([
+    {
+      kinds: [39000],
+      authors: [relay.pubkey],
+      "#t": ["group"],
+      limit: 100,
+      until: last.created_at,
+      before_id: last.id,
+    },
+  ]);
+  next.respond(groups.slice(100));
+  for (;;) {
+    const settled = await Promise.race([
+      all.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20)),
+    ]);
+    if (settled) break;
+    const request = h.pending.shift();
+    const ids = request?.filters[0]?.["#d"] ?? [];
+    request?.respond(
+      request.filters[0]?.kinds?.includes(39002)
+        ? []
+        : groups.filter((event) => ids.includes(tag(event, "d") ?? "")),
+    );
+  }
+  const found = await all;
+  expect(found).toHaveLength(130);
+  expect(found.some((channel) => channel.id === id(129))).toBe(true);
+});
+
+it("reads group rosters a few at a time, and keeps the other groups' counts when one read fails", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = (n: number) =>
+    `aa440000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const groups = Array.from({ length: 60 }, (_, n) =>
+    metadata(relay, id(n), `group ${n}`, 1_700_000_200 - n, [
+      ["public"],
+      ["t", "group"],
+    ]),
+  );
+  const roster = (group: string) =>
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      tags: [
+        ["d", group],
+        ["t", "group"],
+        ["p", viewer.pubkey, "", "member"],
+      ],
+    });
+  const all = h.channels.findGroups?.();
+  assert.exists(all);
+  (await h.next(39000)).respond(groups);
+  let rosterReads = 0;
+  let mostAtOnce = 0;
+  let failed: readonly string[] = [];
+  for (;;) {
+    const settled = await Promise.race([
+      all.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20)),
+    ]);
+    if (settled) break;
+    const requests = h.pending.splice(0);
+    mostAtOnce = Math.max(
+      mostAtOnce,
+      requests.filter((r) => r.filters[0]?.kinds?.includes(39002)).length,
+    );
+    for (const request of requests) {
+      const ids = request.filters[0]?.["#d"] ?? [];
+      if (!request.filters[0]?.kinds?.includes(39002)) {
+        request.respond(
+          groups.filter((event) => ids.includes(tag(event, "d") ?? "")),
+        );
+      } else if (rosterReads++ === 2) {
+        failed = ids;
+        request.fail(new Error("Relay read failed (500)"));
+      } else request.respond(ids.map(roster));
+    }
+  }
+  const found = await all;
+  expect(rosterReads).toBe(6);
+  expect(mostAtOnce).toBe(4);
+  expect(failed).toHaveLength(10);
+  expect(found).toHaveLength(60);
+  for (const channel of found)
+    expect(channel.members).toEqual(
+      failed.includes(channel.id) ? undefined : [viewer.pubkey],
+    );
+});
+
+it("fails the group listing when every roster read fails", async () => {
+  const h = setup({}, { groups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = "aa450000-0000-4000-8000-000000000001";
+  const all = h.channels.findGroups?.();
+  assert.exists(all);
+  const result = all.then(
+    () => "listed",
+    (error: Error) => error.message,
+  );
+  (await h.next(39000)).respond([
+    metadata(relay, id, "Design", 1_700_000_000, [["public"], ["t", "group"]]),
+  ]);
+  (await h.next(39002)).fail(new Error("Relay read failed (500)"));
+  expect(await result).toBe("Relay read failed (500)");
+});
+
+it("keeps the channel list and its known groups when a group scan fails, but not a lost one", async () => {
+  const h = setup({}, { channelIdentity: true, groups: true });
+  const id = "42000000-0000-4000-8000-000000000001";
+  const groupRoster = signed(relay, {
+    kind: 39002,
+    content: "",
+    tags: [
+      ["d", id],
+      ["t", "group"],
+      ["p", viewer.pubkey, "", "member"],
+    ],
+  });
+  const groupMetadata = metadata(relay, id, "Design", 1_700_000_000, [
+    ["public"],
+    ["t", "group"],
+  ]);
+  let failGroups = false;
+  let removed = false;
+  const answer = (request: (typeof h.pending)[number]) => {
+    const filter = request.filters[0];
+    if (filter?.kinds?.[0] === 39000) return request.respond([groupMetadata]);
+    if (filter?.["#t"]?.[0] === "group") {
+      if (failGroups) return request.fail(new Error("Relay read failed (500)"));
+      return request.respond(removed ? [] : [groupRoster]);
+    }
+    if (filter?.["#d"]?.includes(id))
+      return request.respond(removed ? [] : [groupRoster]);
+    request.respond([]);
+  };
+  const drain = async () => {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!h.pending.length) return;
+      while (h.pending.length) {
+        const request = h.pending.shift();
+        if (request) answer(request);
+      }
+    }
+  };
+  h.channels.ensureList();
+  await drain();
+  expect(h.channels.list().status).toBe("ready");
+  expect(h.channels.get?.(id)?.channelType).toBe("group");
+  // Groups are optional: the ordinary pass goes on, and a scan that failed
+  // proves no group lost.
+  failGroups = true;
+  h.channels.refreshList?.();
+  await drain();
+  expect(h.channels.list().status).toBe("ready");
+  expect(h.channels.get?.(id)?.channelType).toBe("group");
+  expect(h.channels.get?.(id)?.viewerRole).toBe("member");
+  // A pass that omits the group proves it lost, and a later failed scan
+  // doesn't bring it back as joined.
+  failGroups = false;
+  removed = true;
+  h.channels.refreshList?.();
+  await drain();
+  expect(h.channels.get?.(id)?.viewerRole).toBeUndefined();
+  failGroups = true;
+  h.channels.refreshList?.();
+  await drain();
+  expect(h.channels.list().status).toBe("ready");
+  expect(h.channels.get?.(id)?.viewerRole).toBeUndefined();
 });

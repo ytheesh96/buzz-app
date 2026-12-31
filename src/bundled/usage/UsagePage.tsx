@@ -13,9 +13,14 @@ import type {
   SessionUsage,
 } from "../../features/agents/service";
 import { relayOrigin } from "../../features/communities/destination";
+import { PROCESS_LIMIT } from "../../features/host/service";
 import { ownerUsage } from "../../features/agents/owner-view";
-import { ownerReads } from "../../features/agents/reads";
-import { usageCacheGeneration } from "../../features/agents/session-usage";
+import { followChannels, ownerReads } from "../../features/agents/reads";
+import {
+  type UsageCache,
+  usageCache,
+  usageCacheGeneration,
+} from "../../features/agents/session-usage";
 import type { Navigation } from "../../features/navigation/controller";
 import {
   ArrowDownIcon,
@@ -38,6 +43,7 @@ import styles from "./Usage.module.css";
 import { DailyCostChart, type Series } from "./DailyCostChart";
 import { amount, cost, count, percent } from "./format";
 import { loadPrices } from "./pricing";
+import { loadSummary, saveSummary, summarize, type Summary } from "./saved";
 import {
   type AgentUsage,
   dayCount,
@@ -69,6 +75,9 @@ const OLDEST_DAYS = 365;
 /** How long after a failed read it is tried once more, before it is reported:
  * a read can fail while the computer is busy, as when the app starts. */
 const RETRY_MS = 500;
+/** The least time between screen updates while agents are read: a harness can
+ * report many times a second, and each update sums every session again. */
+const UPDATE_MS = 250;
 /** The chart's series colors. */
 const SERIES = 4;
 const ALL = "all";
@@ -167,6 +176,8 @@ type Load = Readonly<{
   widening?: ReadonlySet<string> | undefined;
   /** Whether the price data failed to load, so costs are not estimated. */
   unpriced: boolean;
+  /** When the last read of every agent ended. */
+  at?: number | undefined;
 }>;
 /** Each membership's own: the same agent in another community reads apart. */
 const keyOf = (agent: Agent) => `${agent.key}:${agent.type}`;
@@ -175,7 +186,7 @@ const readKey = (agent: Agent) =>
   JSON.stringify([keyOf(agent), agent.name, agent.config]);
 
 /** Where an agent's own things open: as its owner, in its community. */
-const scopeOf = (agent: Agent) => ({
+export const scopeOf = (agent: Agent) => ({
   viewer: agent.owner,
   communityOrigin: relayOrigin(agent.relay),
 });
@@ -207,9 +218,10 @@ const keptFor = (scope: string | undefined) => {
 /** Reads each agent's sessions from its type, from `from`, again when the
  * agents or `reload` change, and for agents not yet read from that far back
  * when `from` moves earlier; earlier results stay shown meanwhile. Each
- * agent's read is shown as it finishes, merged over what earlier ones found,
- * so a slow harness holds up only its own agents; an agent that cannot be
- * read keeps what was found before. */
+ * agent's read is shown as it finishes, and what it has so far as its type
+ * gives it, merged over what earlier ones found, so a slow harness holds up
+ * only its own agents; an agent that cannot be read keeps what was found
+ * before. */
 function useUsage(
   agents: Agents,
   keys: string,
@@ -219,8 +231,25 @@ function useUsage(
 ) {
   const [store] = useState(() => keptFor(scope));
   const [load, setShown] = useState(store.load);
-  const setLoad = (next: (current: Load | undefined) => Load | undefined) =>
-    setShown((current) => (store.load = next(current)));
+  const published = useRef(0);
+  const waiting = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const publish = () => {
+    clearTimeout(waiting.current);
+    waiting.current = undefined;
+    published.current = Date.now();
+    setShown(store.load);
+  };
+  /** Keeps what `next` gives at once, and shows it with whatever else arrives
+   * within `UPDATE_MS` of the last update, or right away when `now`. */
+  const setLoad = (
+    next: (current: Load | undefined) => Load | undefined,
+    now = false,
+  ) => {
+    store.load = next(store.load);
+    const wait = published.current + UPDATE_MS - Date.now();
+    if (now || wait <= 0) publish();
+    else waiting.current ??= setTimeout(publish, wait);
+  };
   const asked = useRef<{ keys: string; reload: number }>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh reads the same agents again.
   useEffect(() => {
@@ -238,8 +267,10 @@ function useUsage(
         fresh || (store.covered.get(readKey(agent)) ?? Infinity) > from,
     );
     if (!fresh && !targets.length) {
-      setLoad((current) =>
-        current?.pending.length ? { ...current, pending: [] } : current,
+      setLoad(
+        (current) =>
+          current?.pending.length ? { ...current, pending: [] } : current,
+        true,
       );
       return;
     }
@@ -264,13 +295,49 @@ function useUsage(
           failed: current.failed.filter((agent) => here.has(keyOf(agent))),
           pending: targets,
           widening,
+          // Until these reads end, this isn't a finished result to save.
+          at: undefined,
         },
+      true,
     );
     // Without price data, estimates show as unknown rates rather than wrong.
     const prices = loadPrices().then(
       () => false,
       () => true,
     );
+    const withRead = (
+      current: Load | undefined,
+      agent: Agent,
+      sessions?: readonly SessionUsage[],
+    ) =>
+      present.flatMap((target) => {
+        const kept = current?.usage.find(
+          (entry) => keyOf(entry.agent) === keyOf(target),
+        );
+        if (keyOf(target) !== keyOf(agent) || !sessions)
+          return kept ? [kept] : [];
+        return [
+          {
+            agent: target,
+            harness: target.type,
+            sessions: merge(kept?.sessions ?? [], sessions),
+          },
+        ];
+      });
+    // What a read under way has so far: its agent stays pending.
+    const show = (agent: Agent, sessions: readonly SessionUsage[]) =>
+      prices.then((unpriced) => {
+        if (controller.signal.aborted || !pending.has(keyOf(agent))) return;
+        setLoad((current) => ({
+          failed: [],
+          reasons: new Map(),
+          pending: present.filter((target) => pending.has(keyOf(target))),
+          widening,
+          unpriced,
+          ...current,
+          usage: withRead(current, agent, sessions),
+        }));
+      });
     const settle = (
       agent: Agent,
       sessions?: readonly SessionUsage[],
@@ -290,35 +357,27 @@ function useUsage(
           readKey(agent),
           Math.min(store.covered.get(readKey(agent)) ?? Infinity, from),
         );
-        setLoad((current) => ({
-          usage: present.flatMap((target) => {
-            const kept = current?.usage.find(
-              (entry) => keyOf(entry.agent) === keyOf(target),
-            );
-            if (keyOf(target) !== key || !sessions) return kept ? [kept] : [];
-            return [
-              {
-                agent: target,
-                harness: target.type,
-                sessions: merge(kept?.sessions ?? [], sessions),
-              },
-            ];
+        setLoad(
+          (current) => ({
+            usage: withRead(current, agent, sessions),
+            // Earlier failures stay named until every read ends, so the Try
+            // again that started them stays put.
+            failed: present.filter(
+              (target) =>
+                failed.has(keyOf(target)) ||
+                ((pending.size > 0 || !read.has(keyOf(target))) &&
+                  !!current?.failed.some(
+                    (agent) => keyOf(agent) === keyOf(target),
+                  )),
+            ),
+            reasons: new Map([...(current?.reasons ?? []), ...failed]),
+            pending: present.filter((target) => pending.has(keyOf(target))),
+            widening,
+            unpriced,
+            at: pending.size ? current?.at : Date.now(),
           }),
-          // Earlier failures stay named until every read ends, so the Try
-          // again that started them stays put.
-          failed: present.filter(
-            (target) =>
-              failed.has(keyOf(target)) ||
-              ((pending.size > 0 || !read.has(keyOf(target))) &&
-                !!current?.failed.some(
-                  (agent) => keyOf(agent) === keyOf(target),
-                )),
-          ),
-          reasons: new Map([...(current?.reasons ?? []), ...failed]),
-          pending: present.filter((target) => pending.has(keyOf(target))),
-          widening,
-          unpriced,
-        }));
+          !pending.size,
+        );
       });
     };
     // Nothing to read, as while the agents load: what was shown stays.
@@ -332,22 +391,27 @@ function useUsage(
             pending: [],
             unpriced: false,
           },
+        true,
       );
     const attempt = (agent: Agent, retry: boolean) => {
       const read = types.find((type) => type.key === agent.type)?.usage;
+      const owned = (sessions: readonly SessionUsage[]) =>
+        ownerUsage(
+          sessions,
+          agents.conversationReads?.(agent.key) ??
+            ownerReads(agents.relay(agent.key), agent.pubkey),
+        );
       (read
-        ? read(agent, { since: from, signal: controller.signal })
+        ? read(agent, {
+            since: from,
+            signal: controller.signal,
+            // The page is open on these, so a start may stop an idle chat.
+            waiting: true,
+            partial: (sessions) => void show(agent, owned(sessions)),
+          })
         : Promise.reject(new Error("No usage"))
       ).then(
-        (sessions) =>
-          settle(
-            agent,
-            ownerUsage(
-              sessions,
-              agents.conversationReads?.(agent.key) ??
-                ownerReads(agents.relay(agent.key), agent.pubkey),
-            ),
-          ),
+        (sessions) => settle(agent, owned(sessions)),
         (error: unknown) => {
           if (controller.signal.aborted) return;
           if (!read || !retry) return settle(agent, undefined, error);
@@ -361,9 +425,97 @@ function useUsage(
       );
     };
     for (const agent of targets) attempt(agent, true);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(waiting.current);
+      waiting.current = undefined;
+    };
   }, [agents, keys, reload, from]);
-  return load;
+  return { load, covered: store.covered };
+}
+
+/** The last saved results for `key`, in the usage cache of `agent`'s community
+ * and viewer, and `fresh` results saved there for the next time. */
+function useSaved(
+  agent: Agent | undefined,
+  key: string,
+  /** A cache taken before the reads it keeps: one cleared since writes
+   * nothing. */
+  taken: string,
+  fresh: Readonly<{ summary: Summary; complete: boolean }> | undefined,
+) {
+  const relay = agent?.relay;
+  const owner = agent?.owner;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `taken` takes it again for new reads.
+  const cache = useMemo(
+    () => (relay && owner ? usageCache({ relay, owner }) : undefined),
+    [relay, owner, taken],
+  );
+  // Another community's cache is another cache: its results don't show here.
+  const [found, setFound] = useState<{
+    cache: UsageCache;
+    key: string;
+    summary: Summary | undefined;
+  }>();
+  useEffect(() => {
+    if (!cache) return;
+    let left = false;
+    void loadSummary(cache, key).then(
+      (summary) => {
+        if (!left) setFound({ cache, key, summary });
+      },
+      // A cache that can't be read shows nothing, and isn't taken for empty:
+      // nothing is saved over what it may hold.
+      () => {},
+    );
+    return () => {
+      left = true;
+    };
+  }, [cache, key]);
+  const current =
+    found && found.cache === cache && found.key === key ? found : undefined;
+  const written = useRef("");
+  useEffect(() => {
+    if (!cache || !current || !fresh) return;
+    // Results missing a failed agent don't replace ones saved before.
+    if (!fresh.complete && current.summary) return;
+    const version = `${key} ${fresh.summary.savedAt}`;
+    if (written.current === version) return;
+    written.current = version;
+    saveSummary(cache, key, fresh.summary);
+    setFound({ cache, key, summary: fresh.summary });
+  }, [cache, current, fresh, key]);
+  return current?.summary;
+}
+
+/** `now` with each one of `before` still there in its old place, and new ones
+ * in the places left, then at the end. */
+function keepPlaces(before: readonly string[], now: readonly string[]) {
+  const here = new Set(now);
+  const held = new Set(before);
+  const fresh = now.filter((id) => !held.has(id));
+  const kept = before.flatMap((id) =>
+    here.has(id) ? [id] : fresh.splice(0, 1),
+  );
+  return [...kept, ...fresh];
+}
+
+/** `items` in the order given, or, while `hold`, each staying where it was. */
+function useHeld<T>(
+  items: readonly T[],
+  idOf: (item: T) => string,
+  hold: boolean,
+): T[] {
+  const before = useRef<readonly string[]>([]);
+  const byId = new Map(items.map((item) => [idOf(item), item]));
+  const ids = hold
+    ? keepPlaces(before.current, [...byId.keys()])
+    : [...byId.keys()];
+  before.current = ids;
+  return ids.flatMap((id) => {
+    const item = byId.get(id);
+    return item === undefined ? [] : [item];
+  });
 }
 
 /** A day of a custom period: what is typed stays as typed until it is a day
@@ -463,7 +615,7 @@ export function UsagePage({
       harnesses.some((type) => type.key === agent.type),
   );
   const keys = targets.map(readKey).join("\n");
-  const load = useUsage(
+  const { load, covered } = useUsage(
     agents,
     snapshot.status === "ready" ? keys : "",
     reload,
@@ -522,17 +674,13 @@ export function UsagePage({
       (harnessFilter === ALL || agent.type === harnessFilter);
     const failed = load.failed.filter(included);
     const reading = load.pending.filter(included);
-    const unseen = reading.filter(
-      (agent) =>
-        !load.usage.some((entry) => keyOf(entry.agent) === keyOf(agent)),
-    );
     return {
       reading,
-      // Agents not yet read, with nothing read before to show meanwhile.
-      unseen,
-      // And those whose earlier read falls short of the period.
+      // Agents not yet read, or whose earlier read falls short of the period.
       missing: reading.filter(
-        (agent) => unseen.includes(agent) || load.widening?.has(keyOf(agent)),
+        (agent) =>
+          load.widening?.has(keyOf(agent)) ||
+          !load.usage.some((entry) => keyOf(entry.agent) === keyOf(agent)),
       ),
       result: stats(
         load.usage.filter((entry) => included(entry.agent)),
@@ -541,9 +689,11 @@ export function UsagePage({
         readable,
       ),
       unread: failed.length > 0,
+      // Some of the agents shown failed, and none of them had anything read.
+      nothing:
+        failed.length > 0 && !load.usage.some((entry) => included(entry.agent)),
     };
   }, [load, agentFilter, harnessFilter, period, types, today]);
-  const result = shown?.result;
   const loading = !load || load.pending.length > 0;
   const refresh = useRef<HTMLButtonElement>(null);
   const retrying = useRef(false);
@@ -562,27 +712,109 @@ export function UsagePage({
 
   const reading = shown?.reading ?? [];
   const missing = shown?.missing ?? [];
+  const savedKey = JSON.stringify([
+    range,
+    ...(range === "custom" ? [filters.from, filters.to] : []),
+    agentFilter,
+    harnessFilter,
+  ]);
+  // Only results of a finished read that reaches back far enough are saved.
+  const fresh = useMemo(() => {
+    if (!load?.at || load.pending.length || load.unpriced || !shown) return;
+    const from = since(period);
+    const short = targets.some(
+      (agent) => !((covered.get(readKey(agent)) ?? Infinity) <= from),
+    );
+    // Nor are reads that all failed, which would save nothing as nothing spent.
+    if (short || !targets.length || shown.nothing) return;
+    return {
+      summary: summarize(shown.result, period, load.at),
+      complete: !shown.unread,
+    };
+  }, [load, shown, period, targets, covered]);
+  const saved = useSaved(
+    targets[0],
+    savedKey,
+    `${reload} ${since(period)}`,
+    fresh,
+  );
+  // Saved results stand in until every agent is read again, or when none
+  // could be.
+  // An empty one says nothing a read can't, and would pass for a new one.
+  const stale =
+    saved?.result.sessions &&
+    // Yesterday's "Today" is not today's.
+    (range !== "1" || saved.period.start === period.start) &&
+    (!load || missing.length > 0 || shown?.nothing)
+      ? saved
+      : undefined;
+  // A saved session keeps its title and link only while the owner can still
+  // read its channel, which the community's channel list tells.
+  const [, relisted] = useState(0);
+  const readsOf = (agent: Agent) =>
+    agents.conversationReads?.(agent.key) ??
+    ownerReads(agents.relay(agent.key), agent.pubkey);
+  const showingSaved = !!stale;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `readsOf` reads through `agents`.
+  useEffect(() => {
+    if (!showingSaved) return;
+    const changed = () => relisted((count) => count + 1);
+    const stops = targets.map((agent) =>
+      followChannels(
+        () => readsOf(agent),
+        (listener) =>
+          agents.relay(agent.key)?.subscribe(listener) ?? (() => {}),
+        changed,
+      ),
+    );
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [agents, targets, showingSaved]);
+  const result = stale
+    ? {
+        ...stale.result,
+        costliest: stale.result.costliest.map((entry) => ({
+          ...entry,
+          session: ownerUsage(
+            [entry.session],
+            readsOf(entry.agent),
+          )[0] as SessionUsage,
+        })),
+      }
+    : (shown?.result ??
+      // Filters already shown stay, though nothing has been read since.
+      (load ? undefined : stats([], period, new Set())));
   // Totals wait for every agent; after a moment, what was read shows, with
   // the totals marked as still coming.
   const partial = missing.length > 0;
   const waited = useLasted(partial);
   // A result kept from the last visit shows at once.
   const [revealed, setRevealed] = useState(() => (load?.usage.length ?? 0) > 0);
-  const ready = !!result && (!partial || waited || revealed);
-  // Once shown, the dashboard stays while later reads run.
+  // With nothing read yet, there are no totals to show even in part.
+  const ready =
+    !!shown &&
+    (!partial ||
+      (!!(load?.usage.length || load?.failed.length) && (waited || revealed)));
+  // Once shown, the dashboard and its filters stay while later reads run.
   useEffect(() => {
-    if (ready) setRevealed(true);
-  }, [ready]);
+    if (ready || stale) setRevealed(true);
+  }, [ready, stale]);
   const total = targets.filter(
     (agent) =>
       (agentFilter === ALL || agent.pubkey === agentFilter) &&
       (harnessFilter === ALL || agent.type === harnessFilter),
   ).length;
   const failed = load?.failed ?? [];
+  // Said once when every failed read gave it.
+  const reasons = new Set(
+    failed.map((agent) => load?.reasons.get(keyOf(agent))),
+  );
+  const shared = reasons.size === 1 ? [...reasons][0] : undefined;
   const reason =
-    failed.length === 1 && failed[0]
-      ? load?.reasons.get(keyOf(failed[0]))
-      : undefined;
+    shared === PROCESS_LIMIT
+      ? "Buzz is running as many programs as it can"
+      : shared;
   const failure =
     failed.length || load?.unpriced ? (
       <p className={styles.notice} role="status">
@@ -631,7 +863,10 @@ export function UsagePage({
         description={snapshot.error || "Try again in a moment."}
       />
     );
-  else if (snapshot.status !== "ready" || (targets.length && !ready))
+  else if (
+    snapshot.status !== "ready" ||
+    (targets.length && !ready && !stale && !(revealed && result))
+  )
     body = <p className={styles.status}>Reading your agents’ sessions…</p>;
   else if (!targets.length || !result)
     body = (
@@ -661,7 +896,8 @@ export function UsagePage({
         days={days}
         {...describe(range, period)}
         result={result}
-        unread={shown?.unread ?? false}
+        blank={!ready && !stale}
+        unread={!stale && (shown?.unread ?? false)}
         series={
           harnessFilter === ALL
             ? series
@@ -760,8 +996,22 @@ export function UsagePage({
           </div>
         }
         notice={failure}
-        progress={partial ? { done: total - reading.length, total } : undefined}
-        waiting={shown?.unseen ?? []}
+        progress={
+          partial && !stale
+            ? { done: total - reading.length, total }
+            : undefined
+        }
+        waiting={stale ? [] : missing}
+        updating={!stale && reading.length > 0}
+        saved={
+          stale && {
+            at: stale.savedAt,
+            done: load ? total - reading.length : 0,
+            total,
+            reading: loading,
+          }
+        }
+        order={targets.map(keyOf)}
       />
     );
 
@@ -825,6 +1075,7 @@ function Dashboard({
   during,
   before: previous,
   result,
+  blank,
   unread,
   series,
   colorOf,
@@ -834,6 +1085,9 @@ function Dashboard({
   notice,
   progress,
   waiting,
+  updating,
+  saved,
+  order,
 }: {
   days: number;
   /** The period, as its heading names it. */
@@ -843,6 +1097,8 @@ function Dashboard({
   /** The period before it, of as many days. */
   before: string;
   result: ReturnType<typeof stats>;
+  /** Whether there is nothing to show yet for the filters chosen. */
+  blank: boolean;
   /** Whether a read of an agent shown failed. */
   unread: boolean;
   series: readonly Series[];
@@ -851,11 +1107,20 @@ function Dashboard({
   open: Navigation["open"];
   filters: ReactNode;
   notice: ReactNode;
-  /** While agents with nothing to show yet are read: how many are done. The
-   * totals wait for them; the chart and each agent read show meanwhile. */
+  /** While agents are read for the period: how many are done. Everything shown
+   * meanwhile is what was read so far, and says so. */
   progress: { done: number; total: number } | undefined;
-  /** The agents still read, with nothing to show yet. */
+  /** The agents still read for the period: their costs may yet rise. */
   waiting: readonly Agent[];
+  /** Whether agents are being read, so rows keep their places. */
+  updating: boolean;
+  /** When the results shown are saved ones: from when, and how far the read
+   * replacing them is. */
+  saved:
+    | { at: number; done: number; total: number; reading: boolean }
+    | undefined;
+  /** The agents' `keyOf`, in the order rows first take while reading. */
+  order: readonly string[];
 }) {
   const top = result.agents[0];
   const spent = result.cost.value ?? 0;
@@ -869,13 +1134,36 @@ function Dashboard({
     ...result.agents.map((entry) => entry.cost.value ?? 0),
     0,
   );
+  const unfinished = new Set(waiting.map(keyOf));
+  const listed = new Set(result.agents.map((entry) => keyOf(entry.agent)));
+  const unlisted = waiting.filter((agent) => !listed.has(keyOf(agent)));
+  const rows = [
+    ...result.agents.map((entry) => ({ agent: entry.agent, entry })),
+    ...unlisted.map((agent) => ({ agent, entry: undefined })),
+  ];
+  const place = (row: (typeof rows)[number]) => order.indexOf(keyOf(row.agent));
+  const agentRows = useHeld(
+    updating ? [...rows].sort((a, b) => place(a) - place(b)) : rows,
+    (row) => keyOf(row.agent),
+    updating,
+  );
+  const costliest = useHeld(
+    result.costliest,
+    ({ agent, session }) => `${agent.pubkey}:${session.id}`,
+    updating,
+  );
+  const left = progress
+    ? `${count(progress.total - progress.done, "agent")} left`
+    : "";
   const harnessCount = new Set(result.agents.map((entry) => entry.harness))
     .size;
   return (
     <div className={styles.body}>
       {filters}
       {notice}
-      {!result.sessions && !progress && unread ? (
+      {blank ? (
+        <p className={styles.status}>Reading your agents’ sessions…</p>
+      ) : !result.sessions && !progress && unread ? (
         <EmptyState
           icon={<ChartBarIcon size="1.5rem" />}
           title="No sessions read"
@@ -889,6 +1177,14 @@ function Dashboard({
         />
       ) : (
         <>
+          {saved && (
+            <p className={styles.summary} role="status">
+              {saved.reading && "Updating… "}
+              Showing results saved {savedDate(saved.at)}.
+              {saved.reading &&
+                ` ${saved.done} of ${saved.total} agents read so far.`}
+            </p>
+          )}
           {progress ? (
             <p className={styles.summary} role="status">
               Reading your agents’ sessions: {progress.done} of {progress.total}{" "}
@@ -931,13 +1227,13 @@ function Dashboard({
             </p>
           )}
           <section className={styles.hero} aria-label="Estimated cost">
-            <p className={styles.label}>Estimated cost · {label}</p>
-            <p className={styles.heroValue}>
-              {progress ? "—" : amount(result.cost, cost)}
+            <p className={styles.label}>
+              Estimated cost{progress && " so far"} · {label}
             </p>
+            <p className={styles.heroValue}>{amount(result.cost, cost)}</p>
             <p className={styles.meta}>
               {progress ? (
-                <span>Waiting for every agent</span>
+                <span>Partial total: {left}</span>
               ) : change === undefined ? null : Math.abs(change) < 0.005 ? (
                 <span>No change from {previous}</span>
               ) : (
@@ -965,10 +1261,10 @@ function Dashboard({
           <div className={styles.tiles}>
             <Tile
               label="Tokens"
-              value={progress ? "—" : amount(result.tokens, count)}
+              value={amount(result.tokens, count)}
               detail={
                 progress
-                  ? "Reading…"
+                  ? `So far: ${left}`
                   : partly(
                       result.tokens,
                       `${amount(result.output, count)} output`,
@@ -977,14 +1273,10 @@ function Dashboard({
             />
             <Tile
               label="Cache hit rate"
-              value={
-                !progress && result.cacheHit
-                  ? amount(result.cacheHit, percent)
-                  : "—"
-              }
+              value={result.cacheHit ? amount(result.cacheHit, percent) : "—"}
               detail={
                 progress
-                  ? "Reading…"
+                  ? `So far: ${left}`
                   : result.cacheHit?.partial
                     ? "Of the prompts with cache counts"
                     : "Prompt tokens read from cache"
@@ -992,10 +1284,10 @@ function Dashboard({
             />
             <Tile
               label="Sessions"
-              value={progress ? "—" : String(result.sessions)}
+              value={String(result.sessions)}
               detail={
                 progress
-                  ? "Reading…"
+                  ? `So far: ${left}`
                   : `By ${count(result.agents.length, "agent")}`
               }
             />
@@ -1016,135 +1308,137 @@ function Dashboard({
           <div className={styles.columns}>
             <section className={styles.section}>
               <InlineHeader title="By agent" />
-              <ul className={styles.list}>
-                {result.agents.map((entry) => (
-                  <li key={entry.agent.pubkey}>
-                    <NavigationItem
-                      icon={
-                        <Avatar
-                          src={entry.agent.picture}
-                          alt=""
-                          fallback={entry.agent.name}
-                          size="small"
-                        />
-                      }
-                      label={
-                        <span className={styles.agentText}>
-                          <span className={styles.name}>
-                            {entry.agent.name}
+              <ul className={styles.list} aria-label="By agent">
+                {agentRows.map(({ agent, entry }) =>
+                  entry ? (
+                    <li key={entry.agent.pubkey}>
+                      <NavigationItem
+                        icon={
+                          <Avatar
+                            src={entry.agent.picture}
+                            alt=""
+                            fallback={entry.agent.name}
+                            size="small"
+                          />
+                        }
+                        label={
+                          <span className={styles.agentText}>
+                            <span className={styles.name}>
+                              {entry.agent.name}
+                            </span>
+                            <span className={styles.label}>
+                              {[
+                                titleOf(entry.harness),
+                                unfinished.has(keyOf(entry.agent))
+                                  ? "Reading…"
+                                  : entry.model && modelName(entry.model),
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                            <span className={styles.track} aria-hidden="true">
+                              <span
+                                className={styles.bar}
+                                style={{
+                                  inlineSize: `${maxAgent ? ((entry.cost.value ?? 0) / maxAgent) * 100 : 0}%`,
+                                  background: colorOf(entry.harness),
+                                }}
+                              />
+                            </span>
                           </span>
-                          <span className={styles.label}>
-                            {[
-                              titleOf(entry.harness),
-                              entry.model && modelName(entry.model),
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </span>
-                          <span className={styles.track} aria-hidden="true">
-                            <span
-                              className={styles.bar}
-                              style={{
-                                inlineSize: `${maxAgent ? ((entry.cost.value ?? 0) / maxAgent) * 100 : 0}%`,
-                                background: colorOf(entry.harness),
-                              }}
-                            />
-                          </span>
+                        }
+                        trailing={<Amount total={entry.cost} />}
+                        aria-label={`${entry.agent.name}, ${titleOf(entry.harness)}, ${costLabel(entry.cost)}${unfinished.has(keyOf(entry.agent)) ? " so far" : ""}. Open in Agents`}
+                        onClick={() =>
+                          void open({
+                            ...agentTarget(entry.agent.pubkey),
+                            scope: scopeOf(entry.agent),
+                          })
+                        }
+                      />
+                    </li>
+                  ) : (
+                    <li key={agent.pubkey} className={styles.agentRow}>
+                      <Avatar
+                        src={agent.picture}
+                        alt=""
+                        fallback={agent.name}
+                        size="small"
+                      />
+                      <div className={styles.agentText}>
+                        <span className={styles.name}>{agent.name}</span>
+                        <span className={styles.label}>
+                          {titleOf(agent.type)} · Reading…
                         </span>
-                      }
-                      trailing={<Amount total={entry.cost} />}
-                      aria-label={`${entry.agent.name}, ${titleOf(entry.harness)}, ${costLabel(entry.cost)}. Open in Agents`}
-                      onClick={() =>
-                        void open({
-                          ...agentTarget(entry.agent.pubkey),
-                          scope: scopeOf(entry.agent),
-                        })
-                      }
-                    />
-                  </li>
-                ))}
-                {waiting.map((agent) => (
-                  <li key={agent.pubkey} className={styles.agentRow}>
-                    <Avatar
-                      src={agent.picture}
-                      alt=""
-                      fallback={agent.name}
-                      size="small"
-                    />
-                    <div className={styles.agentText}>
-                      <span className={styles.name}>{agent.name}</span>
-                      <span className={styles.label}>
-                        {titleOf(agent.type)} · Reading…
-                      </span>
-                      <span className={styles.track} aria-hidden="true" />
-                    </div>
-                    <span className={styles.value}>—</span>
-                  </li>
-                ))}
+                        <span className={styles.track} aria-hidden="true" />
+                      </div>
+                      <span className={styles.value}>—</span>
+                    </li>
+                  ),
+                )}
               </ul>
             </section>
             <section className={styles.section}>
-              <InlineHeader title="Costliest sessions" />
-              {progress ? (
-                <p className={styles.label}>Shown once every agent is read.</p>
-              ) : (
-                <ul className={styles.list}>
-                  {result.costliest.map(({ agent, session, cost: total }) => {
-                    const channelId = session.channelId;
-                    // A watch's or timer's turn has no conversation to open.
-                    const name =
-                      session.title ??
-                      (channelId ? "Untitled session" : "No conversation");
-                    const label = (
-                      <span className={styles.sessionText}>
-                        <span className={styles.name}>{name}</span>
-                        <span className={styles.label}>
-                          {[
-                            agent.name,
-                            new Date(session.lastAt).toLocaleDateString(
-                              undefined,
-                              { month: "short", day: "numeric" },
-                            ),
-                            session.gaps.length > 0 && "partly read",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
+              <InlineHeader
+                title="Costliest sessions"
+                {...(progress && { subtitle: `So far: ${left}` })}
+              />
+              <ul className={styles.list}>
+                {costliest.map(({ agent, session, cost: total }) => {
+                  const channelId = session.channelId;
+                  // A watch's or timer's turn has no conversation to open.
+                  const name =
+                    session.title ??
+                    (channelId ? "Untitled session" : "No conversation");
+                  const label = (
+                    <span className={styles.sessionText}>
+                      <span className={styles.name}>{name}</span>
+                      <span className={styles.label}>
+                        {[
+                          agent.name,
+                          new Date(session.lastAt).toLocaleDateString(
+                            undefined,
+                            { month: "short", day: "numeric" },
+                          ),
+                          session.gaps.length > 0 && "partly read",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
-                    );
-                    return (
-                      <li key={`${agent.pubkey}:${session.id}`}>
-                        {channelId ? (
-                          <NavigationItem
-                            label={label}
-                            trailing={<Amount total={total} />}
-                            aria-label={`${name}, ${agent.name}, ${costLabel(total)}. Open conversation`}
-                            onClick={() =>
-                              void open({
-                                version: 1,
-                                kind: "conversation",
-                                scope: scopeOf(agent),
-                                channelId,
-                                ...(session.root
-                                  ? {
-                                      messageId: session.root,
-                                      threadRootId: session.root,
-                                    }
-                                  : {}),
-                              })
-                            }
-                          />
-                        ) : (
-                          <div className={styles.staticRow}>
-                            {label}
-                            <Amount total={total} />
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+                    </span>
+                  );
+                  return (
+                    <li key={`${agent.pubkey}:${session.id}`}>
+                      {channelId ? (
+                        <NavigationItem
+                          label={label}
+                          trailing={<Amount total={total} />}
+                          aria-label={`${name}, ${agent.name}, ${costLabel(total)}. Open conversation`}
+                          onClick={() =>
+                            void open({
+                              version: 1,
+                              kind: "conversation",
+                              scope: scopeOf(agent),
+                              channelId,
+                              ...(session.root
+                                ? {
+                                    messageId: session.root,
+                                    threadRootId: session.root,
+                                  }
+                                : {}),
+                            })
+                          }
+                        />
+                      ) : (
+                        <div className={styles.staticRow}>
+                          {label}
+                          <Amount total={total} />
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             </section>
           </div>
           {!progress && result.routines.length > 0 && (
@@ -1184,6 +1478,14 @@ function Dashboard({
     </div>
   );
 }
+
+const savedDate = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 const partly = (total: Total, text: string) =>
   total.partial ? `${text} · partial` : text;

@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG } from "./config";
+import { approve, DEFAULT_CONFIG, launch } from "./config";
+import { settingsProblem } from "../../features/agents/agent-config";
 import { launchKey, modelCache, picks } from "./models";
 import { pickFor, threadIn } from "./runtime";
 import { localSessions } from "./sessions";
-import { syncedSettings, withSyncedSettings } from "./settings";
+import {
+  syncedSettings,
+  syncedSettingsSchema,
+  withSyncedSettings,
+} from "./settings";
 
 afterEach(() => localStorage.clear());
 
@@ -109,6 +114,33 @@ describe("synced settings", () => {
       model: "m",
       scope: "channel",
       command: "cursor-agent",
+    });
+  });
+
+  it("starts an agent whose synced preset only a newer build lists, keeping the id", async () => {
+    const future = {
+      preset: "from-a-newer-build",
+      model: "m",
+      scope: "thread",
+    };
+    expect(settingsProblem(syncedSettingsSchema, future)).toBeUndefined();
+    expect(
+      settingsProblem(syncedSettingsSchema, { ...future, scope: "galaxy" }),
+    ).toBeDefined();
+    const local = await approve({
+      ...DEFAULT_CONFIG,
+      command: "agy",
+      args: ["acp"],
+      workspace: "~/work",
+    });
+    const merged = withSyncedSettings(local, future);
+    expect(await launch(merged)).toMatchObject({
+      launch: { command: "agy", args: ["acp"] },
+    });
+    // A model-only save here publishes the newer build's id unchanged.
+    expect(syncedSettings({ ...merged, model: "n" })).toMatchObject({
+      preset: "from-a-newer-build",
+      model: "n",
     });
   });
 });

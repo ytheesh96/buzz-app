@@ -3,7 +3,6 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -22,11 +21,7 @@ import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { Reminder, Reminders } from "../../features/relay/reminders";
 import type { Navigation } from "../../features/navigation/controller";
-import {
-  useChannelRoster,
-  useProfileGeneration,
-} from "../../features/relay/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useChannelRoster, useProfiles } from "../../features/relay/react";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { messagePreview } from "../../features/notifications/content";
 import { formatPublicKey } from "../../shared/identity/public-key";
@@ -345,17 +340,11 @@ function ReminderSections({
     };
   }, [restoreCompletionFocus]);
   const all = groups.flatMap((group) => group.reminders);
-  const authorKey = [
-    ...new Set(all.flatMap((item) => item.target?.authorPubkey || [])),
-  ]
-    .sort()
-    .join(":");
-  const authorIds = useMemo(
-    () => (authorKey ? authorKey.split(":") : []),
-    [authorKey],
-  );
   const { channels } = useChannelRoster(session.channels);
-  const profiles = useProfiles(session, authorIds);
+  const profiles = useProfiles(
+    session.profiles,
+    all.flatMap((item) => item.target?.authorPubkey || []),
+  );
   const name = useIdentityNames(session.names);
   const notify = useToastNotification();
   const dismissToast = useToastDismiss();
@@ -647,25 +636,6 @@ function emptyCopy(
     description:
       "Save a message with the bookmark that appears when you hover it, or from its menu.",
   };
-}
-
-function useProfiles(session: RelaySession, ids: readonly string[]) {
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, ids),
-    [session, ids],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
-  const profileGeneration = useProfileGeneration(session.profiles);
-  useEffect(() => {
-    void profileGeneration;
-    if (ids.length)
-      void session.profiles.ensure(ids, "background").catch(() => {});
-  }, [session, ids, profileGeneration]);
-  return profiles;
 }
 
 function ReminderRow({

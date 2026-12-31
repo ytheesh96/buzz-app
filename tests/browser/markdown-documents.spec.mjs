@@ -169,3 +169,42 @@ test("document screens wire hover and keyboard code-block copy in each host", as
     .toEqual([LONG_CODE_TEXT]);
   expect(errors.unexplained()).toEqual([]);
 });
+
+for (const kind of ["ordinary", "details"]) {
+  test(`folding brings the opening of the ${kind} preview back into view`, async ({
+    page,
+    browserName,
+  }) => {
+    const preview = `**Opening** ${"More words ".repeat(240)}[End](https://example.org)`;
+    await page.goto(
+      `${url}?${new URLSearchParams({ preview, width: "320" })}&${kind}`,
+    );
+    const card = page.locator('[data-screen="preview"]');
+    const more = card.getByRole("button", { name: "Show more" });
+    await more.focus();
+    await page.keyboard.press(
+      browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab",
+    );
+    await expect(card.getByRole("link", { name: "End" })).toBeFocused();
+    await card.getByRole("button", { name: "Show less" }).click();
+    await expect(more).toBeInViewport();
+    await expect(card.getByText("Opening")).toBeInViewport();
+  });
+
+  test(`the last column of a short wide ${kind} preview is reachable without expanding`, async ({
+    page,
+  }) => {
+    const preview = `|${"Column|".repeat(12)}\n|${"---|".repeat(12)}\n|${"Cell|".repeat(11)}Last|`;
+    await page.goto(
+      `${url}?${new URLSearchParams({ preview, width: "320" })}&${kind}`,
+    );
+    const card = page.locator('[data-screen="preview"]');
+    await expect(card.getByRole("table")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveCount(0);
+    const last = card.getByRole("cell", { name: "Last" });
+    await expect(last).not.toBeInViewport();
+    await card.getByRole("table").hover();
+    await page.mouse.wheel(1000, 0);
+    await expect(last).toBeInViewport();
+  });
+}

@@ -25,7 +25,7 @@ export function RelayStaff({
   const access = useSyncExternalStore(staff.subscribe, () =>
     context ? staff.access(context) : null,
   );
-  // Settings has usually probed already; this covers an entry opened without it.
+  // Settings has usually checked already; this covers an entry opened without it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by identity, host and relay
   useEffect(() => {
     if (context && active()) void staff.probe(context);
@@ -72,8 +72,8 @@ function Authorized({
   const context = staff.context();
   // biome-ignore lint/correctness/useExhaustiveDependencies: the panel is keyed by identity, host and relay; only the role changes here
   const session = useMemo(
-    () => context && createSession(staff, context, access.probe),
-    [staff, access.probe],
+    () => context && createSession(staff, context, access.role),
+    [staff, access.role],
   );
   if (!session) return null;
   return (
@@ -90,8 +90,7 @@ function AccessStatus({ access }: { access: Access | null }) {
         <CircleNotchIcon className="animate-spin" /> Checking your access…
       </p>
     );
-  const { role, authMode } = access.probe;
-  if (authMode === "disabled")
+  if (access.role === null)
     return (
       <p
         className="flex items-center gap-2 text-body-sm text-warning"
@@ -106,7 +105,7 @@ function AccessStatus({ access }: { access: Access | null }) {
       className="flex items-center gap-2 text-body-sm text-success"
       role="status"
     >
-      <CheckCircleIcon /> Connected as {role ?? "staff"}
+      <CheckCircleIcon /> Connected as {access.role}
     </p>
   );
 }

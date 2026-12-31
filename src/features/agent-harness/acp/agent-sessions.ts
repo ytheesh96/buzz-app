@@ -8,6 +8,7 @@
 // Sessions live as long as the app does; only when each conversation last used
 // one is saved, so its sessions stay listed after they close.
 import { absoluteWorkspace } from "../../../bundled/codex/config";
+import { abortable } from "../../../shared/abortable";
 import type { SessionAction } from "../../agents/service";
 import { offers } from "./options";
 import type { AcpProcess } from "./process";
@@ -2074,22 +2075,6 @@ export async function absolute(
  * prompt it ran on, which also holds core memory. */
 const savedContext = (claim: Claim<unknown>) =>
   `${claim.pinned.context}.${claim.prompt ?? ""}`;
-
-/** `work`, or a rejection with `signal`'s reason once it aborts. */
-export function abortable<T>(
-  work: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return work;
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    signal.addEventListener("abort", abort, { once: true });
-    work
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
-}
 
 const noop = () => {};
 

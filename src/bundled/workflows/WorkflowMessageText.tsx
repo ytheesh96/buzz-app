@@ -15,8 +15,7 @@ import {
   profileRosterRoom,
 } from "../../features/relay/budget";
 import type { ChannelSummary } from "../../features/relay/contracts";
-import { useProfileGeneration } from "../../features/relay/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfileGeneration, useProfiles } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { avatarMedia } from "../../shared/avatar-source";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -59,15 +58,7 @@ export function useWorkflowMentionMembers(
   channel: Pick<ChannelSummary, "id" | "members"> | undefined,
 ): readonly WorkflowMentionMember[] {
   const ids = channel?.members ?? none;
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, ids),
-    [session, ids],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, ids, { ensure: false });
   const generation = useProfileGeneration(session.profiles);
   // Evictions also count cancelled reads, so a shrink asks again for this roster.
   const readEvictions = () => session.profiles.evictions?.() ?? 0;

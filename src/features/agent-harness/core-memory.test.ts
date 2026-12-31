@@ -6,6 +6,7 @@ import {
   coreMemorySection,
   coreOf,
   recentNotesSection,
+  recentNotesSectionResult,
 } from "./core-memory";
 
 const agent = "a".repeat(64);
@@ -205,6 +206,21 @@ it("adds nothing for a missing, blank or unread note", async () => {
       return listing([{ ...core, slug, body: "Today." }]);
     }, now),
   ).toContain('<note slug="mem/notes/2026-10-30">\nToday.\n</note>');
+});
+
+it("distinguishes unread recent notes from a successful empty read", async () => {
+  const now = new Date(2026, 9, 30, 12);
+  await expect(
+    recentNotesSectionResult(async () => {
+      throw new Error("read failed");
+    }, now),
+  ).resolves.toBeUndefined();
+  await expect(
+    recentNotesSectionResult(async () => listing([], true), now),
+  ).resolves.toBeUndefined();
+  await expect(
+    recentNotesSectionResult(async () => listing([]), now),
+  ).resolves.toBe("");
 });
 
 it("keeps the newest part of a long note, cut where a character starts", async () => {

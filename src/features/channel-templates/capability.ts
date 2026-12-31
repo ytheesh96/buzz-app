@@ -1,5 +1,6 @@
 import type { RelayReader } from "../relay/reader";
-import { isTransientFailure } from "../relay/errors";
+import { isTransientFailure, readErrorKind } from "../relay/errors";
+import { isSignInRefusal } from "../relay/recovery";
 import type { EventData, RelayEvent, ReadFilter } from "../relay/events";
 import type { Outbox, LocalEvents, OutgoingEvent } from "../relay/outbox";
 import type { ChannelKitHost } from "./host";
@@ -46,9 +47,18 @@ type Snapshot = {
   status: "idle" | "loading" | "ready" | "error" | "unavailable";
   entries: readonly KitEntry[];
   error?: string | undefined;
-  /** Set with an error that a later retry can fix; see isTransientFailure. */
+  /** Set by a failure that a later retry can fix (see isTransientFailure), and
+   * kept with its error while one runs, until a read settles it. */
   transient?: true | undefined;
 };
+class CatalogLimitError extends Error {}
+/** What a failed catalog read costs the person, never the host's own text. */
+const catalogError = (error: unknown) =>
+  error instanceof CatalogLimitError
+    ? "You have too many saved workspace defaults and teams to load."
+    : readErrorKind(error) === "denied" || isSignInRefusal(error)
+      ? "This community refused access to your workspace defaults and saved teams."
+      : "Your workspace defaults and saved teams couldn’t load.";
 /** Session-owned reads and narrow recipe operations; the existing outbox owns delivery. */
 export function createChannelKit({
   host,
@@ -132,8 +142,7 @@ export function createChannelKit({
       update({
         ...state,
         status: "loading",
-        error: undefined,
-        transient: undefined,
+        ...(!state.transient && { error: undefined }),
       });
     pending = (async () => {
       try {
@@ -145,10 +154,7 @@ export function createChannelKit({
             limit: 500,
           },
         ]);
-        if (events.length >= 500)
-          throw new Error(
-            "Recipe catalog reached its read limit; no partial catalog will be used",
-          );
+        if (events.length >= 500) throw new CatalogLimitError();
         const heads = new Map<string, RelayEvent>();
         for (const event of events) {
           const d = event.tags.find((t) => t[0] === "d")?.[1];
@@ -201,13 +207,17 @@ export function createChannelKit({
         );
         if (generation === epoch) update({ status: "ready", entries: current });
       } catch (error) {
-        if (!signal.aborted && generation === epoch)
+        if (!signal.aborted && generation === epoch) {
+          const transient = isTransientFailure(error) || undefined;
+          if (!transient)
+            console.warn("Workspace defaults and teams did not load", error);
           update({
             ...state,
             status: "error",
-            error: error instanceof Error ? error.message : String(error),
-            transient: isTransientFailure(error) || undefined,
+            error: catalogError(error),
+            transient,
           });
+        }
       } finally {
         if (generation === epoch) pending = undefined;
       }

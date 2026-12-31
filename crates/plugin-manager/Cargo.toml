@@ -24,6 +24,7 @@ crc32fast = "1"
 bech32 = "0.12"
 base64 = "0.23"
 getrandom = "0.4"
+buzz-fs = { path = "../fs" }
 buzz-credential-store = { path = "../credential-store" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }

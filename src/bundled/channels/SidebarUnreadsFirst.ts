@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
-import { needsYouChannels } from "../../features/relay/inbox";
+import { mutedNeedsYou, needsYouChannels } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 import {
   readView,
@@ -79,18 +79,24 @@ export function unreadsFirst<T>(
 }
 
 /**
- * Unmuted conversations that need you (see `needsYou`). The one you open keeps
- * its place until you leave it: reading it doesn't pull it out from under you,
- * and a message arriving in it doesn't pull it to the top.
+ * Conversations that need you (see `needsYou`), including muted channels with
+ * unread followed threads or direct mentions. The one you open keeps its place
+ * until you leave it: reading it doesn't pull it out from under you, and a
+ * message arriving in it doesn't pull it to the top.
  */
 export function useWaitingChannels(
   unread: RelaySession["unread"],
   muted: readonly string[] | undefined,
   open: string | undefined,
 ) {
-  const held = useRef<{ open: string | undefined; held: boolean }>({
+  const held = useRef<{
+    open: string | undefined;
+    held: boolean;
+    muted: boolean;
+  }>({
     open: undefined,
     held: false,
+    muted: false,
   });
   const cache = useRef<{
     inbox: ReturnType<RelaySession["unread"]["inbox"]> | undefined;
@@ -104,26 +110,40 @@ export function useWaitingChannels(
     set: EMPTY_SET,
   });
   const getSnapshot = useCallback(() => {
-    const inbox = unread.inbox();
+    const inbox = unread.rowInbox();
     const prev = cache.current;
     if (prev.inbox === inbox && prev.muted === muted && prev.open === open) {
       return prev.set;
     }
     const raw = needsYouChannels(inbox);
+    const quiet = muted?.length ? new Set(muted) : undefined;
+    const next = new Set<string>();
+    for (const id of raw) if (!quiet?.has(id)) next.add(id);
+    if (quiet)
+      for (const id of quiet)
+        if (mutedNeedsYou(inbox, id).waiting) next.add(id);
     let waiting: Set<string> | ReadonlySet<string>;
     if (
-      !raw.size &&
+      !next.size &&
       !(open && held.current.open === open && held.current.held)
     ) {
-      if (held.current.open !== open) held.current = { open, held: false };
+      if (held.current.open !== open)
+        held.current = { open, held: false, muted: false };
       waiting = EMPTY_SET;
     } else {
-      const quiet = muted?.length ? new Set(muted) : undefined;
-      const next = new Set<string>();
-      for (const id of raw) if (!quiet?.has(id)) next.add(id);
+      const openMuted = !!open && !!quiet?.has(open);
       if (held.current.open !== open)
-        held.current = { open, held: !!open && next.has(open) };
-      if (open && held.current.held && !quiet?.has(open)) next.add(open);
+        held.current = {
+          open,
+          held: !!open && next.has(open),
+          muted: openMuted,
+        };
+      if (
+        open &&
+        held.current.held &&
+        (!openMuted || held.current.muted || next.has(open))
+      )
+        next.add(open);
       else if (open) next.delete(open);
       waiting = next.size ? next : EMPTY_SET;
     }
@@ -131,5 +151,9 @@ export function useWaitingChannels(
     cache.current = { inbox, muted, open, set: stable };
     return stable;
   }, [unread, muted, open]);
-  return useSyncExternalStore(unread.subscribeInbox, getSnapshot, getSnapshot);
+  return useSyncExternalStore(
+    unread.subscribeRowInbox,
+    getSnapshot,
+    getSnapshot,
+  );
 }

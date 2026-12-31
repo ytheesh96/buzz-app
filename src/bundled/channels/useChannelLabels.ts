@@ -1,10 +1,9 @@
 import { useIdentityNames } from "../../features/identity-names/react";
 import type { IdentityNameView } from "../../features/identity-names/service";
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
-import { selectProfiles } from "../../features/relay/profile-selection";
-import { useProfileGeneration } from "../../features/relay/react";
+import { useProfileGeneration, useProfiles } from "../../features/relay/react";
 import {
   dmNamedParticipants,
   dmUnnamedAgents,
@@ -39,15 +38,7 @@ export function useChannelLabels(
   const ids = useMemo(() => (key ? key.split(":") : []), [key]);
   // This inventory includes offscreen rows and must not pin the whole base.
   // The directory already protects a bounded set of DM partners.
-  const selection = useMemo(
-    () => selectProfiles(queries, ids, { retain: false }),
-    [queries, ids],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(queries, ids, { ensure: false, retain: false });
   // Enrich once per participant or channel-list change and after a purge.
   // Don't refill offscreen labels on each eviction: another view may need
   // that cache room. Background enrichment also skips known absences.

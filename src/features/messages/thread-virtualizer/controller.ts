@@ -47,6 +47,8 @@ export type ThreadScrollControllerOptions = {
   onLanded?: (() => void) | undefined;
   /** Optional callback after a ResizeObserver delivery reconciles geometry. */
   onResize?: (() => void) | undefined;
+  /** Whether scrolling near the end automatically follows incoming replies. Defaults to true. */
+  followBottom?: boolean | undefined;
 };
 
 export type ThreadCommitOptions = Readonly<{
@@ -100,6 +102,7 @@ export class ThreadScrollController {
     | undefined;
   private readonly onLanded: (() => void) | undefined;
   private readonly onResize: (() => void) | undefined;
+  private readonly followBottom: boolean;
 
   private frame: ThreadVirtualFrame = EMPTY_FRAME;
   private listeners = new Set<() => void>();
@@ -137,6 +140,7 @@ export class ThreadScrollController {
   private publishFrame = 0;
   private inTask = false;
   private unreadSettling = false;
+  private tallPlacements = 0;
   private _positioned = false;
   private _landed = false;
 
@@ -147,6 +151,7 @@ export class ThreadScrollController {
     this.tallLatest = options.tallLatest;
     this.onLanded = options.onLanded;
     this.onResize = options.onResize;
+    this.followBottom = options.followBottom ?? true;
   }
 
   getSnapshot = (): ThreadVirtualFrame => this.frame;
@@ -506,11 +511,17 @@ export class ThreadScrollController {
   };
 
   /**
-   * Re-pins a thread that was already following at the bottom without raising
-   * navigation intent (e.g., when a reply-hold release remounts the composer).
+   * Returns a re-pin for a thread that was following at the bottom, without
+   * raising navigation intent (e.g., when a reply-hold release remounts the
+   * composer). It does nothing once tall latest details have shown from their
+   * start since this call: `tallLatest` reports them only once.
    */
-  repinBottom = (): void => {
-    this.enterFollowing(false);
+  repinner = (): (() => void) => {
+    const placements = this.tallPlacements;
+    return () => {
+      this.flushPending(false);
+      if (this.tallPlacements === placements) this.enterFollowing(false);
+    };
   };
 
   jumpToLatest = (): void => {
@@ -528,7 +539,7 @@ export class ThreadScrollController {
    */
   scrollToOwner(
     ownerId: string,
-    desiredTop = 0,
+    desiredTop: number | "nearest" = 0,
     leavePositioning = false,
   ): boolean {
     this.flushPending(false);
@@ -545,9 +556,17 @@ export class ThreadScrollController {
     this.onNavigate?.();
     const keepPositioning = !leavePositioning && this.mode === "positioning";
     this.navigate(keepPositioning ? "positioning" : "reading");
+    const ownerStart = this.origin + this.layout.start(idx);
+    const currentTop = this.legal();
     const target = Math.max(
       0,
-      this.origin + this.layout.start(idx) - desiredTop,
+      desiredTop === "nearest"
+        ? ownerStart >= currentTop + el.clientHeight
+          ? ownerStart - el.clientHeight
+          : ownerStart + this.layout.size(idx) <= currentTop
+            ? ownerStart + this.layout.size(idx)
+            : currentTop
+        : ownerStart - desiredTop,
     );
     this.writeScroll("instant", target);
     this.positioningTargetId = keepPositioning ? resolvedId : undefined;
@@ -836,6 +855,7 @@ export class ThreadScrollController {
     if (!row) return false;
     const box = row.getBoundingClientRect();
     if (box.height <= pane.clientHeight) return false;
+    this.tallPlacements++;
     this.mode = "reading";
     this.unreadSettling = false;
     this.flushShift();
@@ -929,7 +949,7 @@ export class ThreadScrollController {
     }
     // Pure proximity (< 80 px): a following reader stays following regardless
     // of direction; a reading reader scrolling down into < 80 px enters follow.
-    if (delta > 0) {
+    if (delta > 0 && this.followBottom) {
       this.mode = "following";
     }
     if (this.mode === "following") {

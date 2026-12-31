@@ -40,7 +40,7 @@ const configBacked = (operator: OperatorDto) =>
   operator.sources.some((source) => source !== "db");
 
 export function Operators() {
-  const { context, staff, canMutate } = useSession();
+  const { context, staff } = useSession();
   const [list, reload] = useRead({ route: "listOperators" }, [context]);
   const [input, setInput] = useState("");
   const [role, setRole] = useState<StaffRole>("moderator");
@@ -79,42 +79,38 @@ export function Operators() {
     <Loaded read={list} onRetry={reload}>
       {(operators) => (
         <div className="flex flex-col gap-4">
-          {canMutate && (
-            <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
-              <p className="text-caption font-medium text-secondary">
-                Add staff
-              </p>
-              <div className="flex items-end gap-2">
-                <Field
-                  label="Public key"
-                  error={secret ? SECRET_KEY_WARNING : undefined}
-                >
-                  <Input
-                    placeholder="npub or 64-hex public key"
-                    value={input}
-                    disabled={busy}
-                    onChange={(event) => setInput(event.target.value)}
-                  />
-                </Field>
-                <Select
-                  label="Role"
-                  variant="compact"
-                  value={role}
-                  groups={ROLES}
+          <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
+            <p className="text-caption font-medium text-secondary">Add staff</p>
+            <div className="flex items-end gap-2">
+              <Field
+                label="Public key"
+                error={secret ? SECRET_KEY_WARNING : undefined}
+              >
+                <Input
+                  placeholder="npub or 64-hex public key"
+                  value={input}
                   disabled={busy}
-                  onValueChange={(value) => setRole(value as StaffRole)}
+                  onChange={(event) => setInput(event.target.value)}
                 />
-                <Button
-                  size="sm"
-                  loading={working !== null && working === pubkey}
-                  disabled={!pubkey || busy}
-                  onClick={() => add(operators)}
-                >
-                  Add
-                </Button>
-              </div>
+              </Field>
+              <Select
+                label="Role"
+                variant="compact"
+                value={role}
+                groups={ROLES}
+                disabled={busy}
+                onValueChange={(value) => setRole(value as StaffRole)}
+              />
+              <Button
+                size="sm"
+                loading={working !== null && working === pubkey}
+                disabled={!pubkey || busy}
+                onClick={() => add(operators)}
+              >
+                Add
+              </Button>
             </div>
-          )}
+          </div>
           {error && (
             <p className="text-body-sm text-danger" role="alert">
               {error}
@@ -149,7 +145,7 @@ export function Operators() {
                           .map((source) => SOURCES[source])
                           .join(", ")}
                       </span>
-                      {fixed || !canMutate ? (
+                      {fixed ? (
                         <span className="text-caption">
                           {operator.effectiveRole}
                         </span>
@@ -170,21 +166,19 @@ export function Operators() {
                           }
                         />
                       )}
-                      {canMutate && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={fixed || busy}
-                          title={
-                            fixed
-                              ? "Set in relay configuration; cannot be removed here"
-                              : undefined
-                          }
-                          onClick={() => setRemoving(operator)}
-                        >
-                          Remove
-                        </Button>
-                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={fixed || busy}
+                        title={
+                          fixed
+                            ? "Set in relay configuration; cannot be removed here"
+                            : undefined
+                        }
+                        onClick={() => setRemoving(operator)}
+                      >
+                        Remove
+                      </Button>
                     </li>
                   );
                 })}

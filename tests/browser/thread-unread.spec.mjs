@@ -243,9 +243,9 @@ test.describe("mentioned reply priority", () => {
       .click();
     await expect(panel).toBeVisible();
     await page.clock.runFor(1000);
-    // Collapse Alpha's pane around its selected thread, then leave the channel.
+    // Close Alpha's pane and its selected thread, then leave the channel.
     await page
-      .getByRole("button", { name: "Toggle tab pane", exact: true })
+      .getByRole("button", { name: "Close all tabs in side pane", exact: true })
       .click();
     await page.locator("button[data-channel-id=beta]").click();
     await expect(
@@ -1091,6 +1091,52 @@ test("channel bottom quiets ordinary replies newer than the latest top-level mes
   await expect(button).toHaveAccessibleName(/Observed unread replies/);
 });
 
+test("opening a channel clears its sidebar dot while its thread stays unread in the timeline and Activity", async ({
+  page,
+  app,
+}) => {
+  await open(page, app, { cold: true });
+  const alpha = page.locator('button[data-channel-id="alpha"]');
+  const row = alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]");
+  const dot = row.locator("[data-channel-needs-you]");
+  const root = app.histories
+    .get("primary/alpha")
+    .find((event) => event.content === "Thread root 1");
+  await page.locator('button[data-channel-id="beta"]').click();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+  ).toBeVisible();
+  await expect(dot).toHaveCount(0);
+  app.append(
+    "primary",
+    "alpha",
+    "Reply while away",
+    true,
+    false,
+    root.id,
+    undefined,
+    undefined,
+    root.created_at + 60,
+  );
+  await expect(dot).toBeVisible();
+
+  await alpha.click();
+  await expect(dot).toHaveCount(0);
+  await expect(
+    page
+      .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+      .getByRole("button", { name: /^View thread:/ }),
+  ).toHaveAccessibleName(/Observed unread replies/);
+  await openPage(page, "Activity");
+  await expect(
+    page
+      .getByRole("list", { name: "Activity", exact: true })
+      .getByRole("listitem")
+      .filter({ hasText: "Reply while away" })
+      .getByRole("img", { name: "Unread" }),
+  ).toBeVisible();
+});
+
 // Real tab restoration and browser focus must hand an explicit channel visit
 // to its already-visible thread; a mounted panel alone is not reading evidence.
 for (const { paneOpen, width } of [
@@ -1098,7 +1144,7 @@ for (const { paneOpen, width } of [
   { paneOpen: true, width: 1280 },
   { paneOpen: false, width: 1440 },
 ])
-  test(`returning to a channel ${paneOpen ? "reads it and its already-open thread" : "leaves its hidden thread unread"} at ${width}px`, async ({
+  test(`returning to a channel ${paneOpen ? "reads it and its already-open thread" : "leaves its closed thread unread"} at ${width}px`, async ({
     page,
     app,
   }) => {
@@ -1143,7 +1189,10 @@ for (const { paneOpen, width } of [
     await page.clock.runFor(1000);
     if (!paneOpen)
       await page
-        .getByRole("button", { name: "Toggle tab pane", exact: true })
+        .getByRole("button", {
+          name: "Close all tabs in side pane",
+          exact: true,
+        })
         .click();
     await beta.click();
     await expect(

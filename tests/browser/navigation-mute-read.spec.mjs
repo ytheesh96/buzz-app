@@ -1,8 +1,11 @@
-import { clickSidebarHeadingAction, openPage } from "./navigation.mjs";
+import {
+  clickSidebarHeadingAction,
+  openPage,
+  routeSidebarSign,
+} from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { holdReadingFocus, readJournal } from "./reading.mjs";
-import { animationsSettled } from "./animations.mjs";
 
 // Browser-only boundary: real shared-menu focus/dismissal, production broker,
 // IndexedDB reload and app-global preference startup. Policy matrices live in Vitest.
@@ -17,7 +20,7 @@ test.use({
 test("channel menu mute/read persist without selecting the row; failed mute remains retryable", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await page.addInitScript(() => {
     localStorage.setItem("buzz-appearance.v1", "dark");
   });
@@ -68,7 +71,6 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   await expect(
     sidebar.getByRole("button", { name: /More options/ }),
   ).toHaveCount(0);
-  await captureActions(page, menu, testInfo.outputPath("mute-read-menu.png"));
   let release, started;
   const gate = new Promise((resolve) => {
     release = resolve;
@@ -76,17 +78,21 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   const requested = new Promise((resolve) => {
     started = resolve;
   });
-  await page.route("**/sidebar-mute", async (route) => {
-    started();
-    await gate;
-    app.report.sidebarMuteFailures ??= [];
-    app.report.sidebarMuteFailures.push(route.request().url());
-    await route.fulfill({
-      status: 502,
-      contentType: "application/json",
-      body: JSON.stringify({ error: "Fixture mute failure" }),
-    });
-  });
+  const stopMuteFailure = await routeSidebarSign(
+    page,
+    "channel-mutes",
+    async (route) => {
+      started();
+      await gate;
+      app.report.sidebarMuteFailures ??= [];
+      app.report.sidebarMuteFailures.push(route.request().url());
+      await route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Fixture mute failure" }),
+      });
+    },
+  );
   try {
     await menu.getByRole("menuitem", { name: "Mute", exact: true }).click();
     await requested;
@@ -118,7 +124,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
     menu.getByRole("menuitem", { name: "Mute", exact: true }),
   ).toBeEnabled();
   await page.keyboard.press("Escape");
-  await page.unroute("**/sidebar-mute");
+  await stopMuteFailure();
   // Session-owned retry UI remains usable from an app page.
   await openPage(page, "Workflows");
   await expect(
@@ -192,7 +198,6 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   await expect(
     menu.getByRole("menuitem", { name: "Mark as read", exact: true }),
   ).toHaveCount(0);
-  await captureActions(page, menu, testInfo.outputPath("mark-unread-menu.png"));
   await markUnread.click();
   await expect(menu).toHaveCount(0);
   await expect(beta).toBeFocused();
@@ -203,7 +208,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   await expect(alpha).toHaveAttribute("aria-current", "page");
   // Cold preferences can relocate the row while a read-state transaction waits
   // on startup. Control both responses so focus restoration crosses that remount.
-  const preferences = holdResponse(page, "**/sidebar-preferences");
+  const preferences = holdResponse(page, "**/sidebar-decode");
   const reads = holdResponse(page, "**/read-state-decode");
   await Promise.all([preferences.ready, reads.ready]);
   try {
@@ -232,7 +237,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   } finally {
     preferences.release();
     reads.release();
-    await page.unroute("**/sidebar-preferences");
+    await page.unroute("**/sidebar-decode");
     await page.unroute("**/read-state-decode");
   }
   await expect(localMark).toHaveCount(0);
@@ -241,11 +246,29 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   expect(await alphaUnread()).toBe(true);
   await page.keyboard.press("Shift+F10");
   await expect(markUnread).toBeVisible();
-  const unmute = holdResponse(page, "**/sidebar-mute");
-  await unmute.ready;
+  let releaseUnmute, startUnmute, finishUnmute;
+  const unmuteGate = new Promise((resolve) => {
+    releaseUnmute = resolve;
+  });
+  const unmuteStarted = new Promise((resolve) => {
+    startUnmute = resolve;
+  });
+  const unmuteContinued = new Promise((resolve) => {
+    finishUnmute = resolve;
+  });
+  const stopUnmuteHold = await routeSidebarSign(
+    page,
+    "channel-mutes",
+    async (route) => {
+      startUnmute();
+      await unmuteGate;
+      await route.continue();
+      finishUnmute();
+    },
+  );
   try {
     await menu.getByRole("menuitem", { name: "Unmute", exact: true }).click();
-    await unmute.started;
+    await unmuteStarted;
     await expect(menu).toHaveCount(0);
     await expect(beta).toBeFocused();
     await page.keyboard.press("Shift+F10");
@@ -254,7 +277,9 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
     ).toBeEnabled();
     await page.keyboard.press("Escape");
   } finally {
-    unmute.release();
+    releaseUnmute();
+    await unmuteContinued;
+    await stopUnmuteHold();
   }
   await expect
     .poll(() => app.report.sidebarPublications.at(-1))
@@ -335,26 +360,6 @@ function holdResponse(page, pattern) {
     await route.continue();
   });
   return { ready, started: requested, release: () => release() };
-}
-
-// Capture the real built app menu, without unrelated conversation content.
-async function captureActions(page, menu, path) {
-  // Page screenshots do not wait for the menu's entrance transition to finish.
-  await animationsSettled(menu, { subtree: true });
-  const first = await menu.getByRole("menuitem").first().boundingBox();
-  const last = await menu
-    .getByRole("menuitem", { name: /^Mark as (read|unread)$/ })
-    .boundingBox();
-  if (!first || !last) throw new Error("Read/mute actions are not laid out");
-  await page.screenshot({
-    path,
-    clip: {
-      x: first.x - 4,
-      y: first.y - 4,
-      width: first.width + 8,
-      height: last.y + last.height - first.y + 8,
-    },
-  });
 }
 
 // Real pointer-down activates CSS :active; DOM click() skips that state.

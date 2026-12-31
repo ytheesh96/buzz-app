@@ -21,6 +21,48 @@ import type {
 } from "./types";
 
 const EMPTY_PINS: ReadonlySet<string> = new Set();
+const THREAD_SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+]);
+
+/**
+ * Prepares the virtualizer before keyboard scrolling on a thread scroller.
+ * Returns `true` when the key is an absolute jump (`Home`, `End`, `⌘↑`, `⌘↓`).
+ */
+export function prepareThreadScrollKey(
+  event: Pick<KeyboardEvent, "key" | "metaKey">,
+  controller: ThreadScrollController,
+): boolean {
+  const jump =
+    event.key === "Home" ||
+    event.key === "End" ||
+    (event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown"));
+  if (jump) controller.prepareAbsoluteScroll();
+  else controller.flushPending(true);
+  return jump;
+}
+
+/**
+ * Records reader input for a keyboard scroll key when message selection did
+ * not consume the event. Returns `true` if the key scrolls the thread.
+ */
+export function handleThreadScrollKey(
+  event: Pick<KeyboardEvent, "key">,
+  controller: ThreadScrollController,
+  jump: boolean,
+  onInput: () => void = () => controller.onReaderInput(),
+): boolean {
+  if (!THREAD_SCROLL_KEYS.has(event.key)) return false;
+  if (!jump) controller.endJump();
+  onInput();
+  return true;
+}
 
 /**
  * Reference-counted mount pins for virtualized reply rows (playing or lent-out
@@ -73,6 +115,7 @@ export type UseThreadVirtualizerOptions = {
   tallLatest?: ((pane: HTMLElement) => HTMLElement | undefined) | undefined;
   onLanded?: (() => void) | undefined;
   onResize?: (() => void) | undefined;
+  followBottom?: boolean | undefined;
 };
 
 export type ThreadVirtualizerHandle = {
@@ -80,6 +123,9 @@ export type ThreadVirtualizerHandle = {
   model: ThreadLayoutModel;
   byId: ReadonlyMap<string, ThreadReplyItem>;
   totalCount: number;
+  mountedTick: number;
+  waitForOwner: (id: string) => void;
+  notifyCommitted: () => void;
 };
 
 function hasSelectableRow(item: ThreadReplyItem): boolean {
@@ -112,19 +158,35 @@ export function useThreadVirtualizer({
   tallLatest,
   onLanded,
   onResize,
+  followBottom,
 }: UseThreadVirtualizerOptions): ThreadVirtualizerHandle {
   const callbacks = useRef({ onNavigate, tallLatest, onLanded, onResize });
   callbacks.current = { onNavigate, tallLatest, onLanded, onResize };
+  const ownerOfRef = useRef(projection.ownerOf);
+  ownerOfRef.current = projection.ownerOf;
+  const waitingForMount = useRef(new Set<string>());
+  const [mountedTick, bumpMountedTick] = useState(0);
+  const wasLaidOut = useRef(false);
 
   const [controller] = useState(() => {
     const layout = new ThreadGeometry();
     return new ThreadScrollController({
       layout,
       beforePaint: flushSync,
+      followBottom,
       onNavigate: () => callbacks.current.onNavigate?.(),
       tallLatest: (pane) => callbacks.current.tallLatest?.(pane),
       onLanded: () => callbacks.current.onLanded?.(),
-      onResize: () => callbacks.current.onResize?.(),
+      onResize: () => {
+        const pane = scroller.current;
+        const laidOut = !!pane && pane.clientWidth > 0 && pane.clientHeight > 0;
+        const revealed = !wasLaidOut.current && laidOut;
+        wasLaidOut.current = laidOut;
+        if (revealed && waitingForMount.current.size > 0) {
+          bumpMountedTick((value) => value + 1);
+        }
+        callbacks.current.onResize?.();
+      },
     });
   });
 
@@ -147,12 +209,29 @@ export function useThreadVirtualizer({
     [projection],
   );
 
+  const waitForOwner = useCallback((id: string) => {
+    waitingForMount.current.add(ownerOfRef.current.get(id) ?? id);
+  }, []);
+
+  const notifyCommitted = useCallback(() => {
+    if (waitingForMount.current.size === 0) return;
+    let ready = false;
+    for (const ownerId of waitingForMount.current) {
+      if (controller.ownerNode(ownerId) || !byId.has(ownerId)) {
+        waitingForMount.current.delete(ownerId);
+        ready = true;
+      }
+    }
+    if (ready) bumpMountedTick((value) => value + 1);
+  }, [controller, byId]);
+
   useLayoutEffect(() => {
     if (!attached) return;
     const pane = scroller.current;
     const rows = rowsRef.current;
     const list = listRef.current;
     if (!pane || !rows || !list) return;
+    wasLaidOut.current = pane.clientWidth > 0 && pane.clientHeight > 0;
     return controller.attach(pane, rows, list, endRef.current);
   }, [controller, scroller, rowsRef, listRef, endRef, attached]);
 
@@ -161,6 +240,9 @@ export function useThreadVirtualizer({
     model,
     byId,
     totalCount: projection.items.length,
+    mountedTick,
+    waitForOwner,
+    notifyCommitted,
   };
 }
 

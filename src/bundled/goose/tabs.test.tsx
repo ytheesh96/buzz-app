@@ -402,6 +402,7 @@ it("saves a key on Enter in Settings, and only an absolute or ~/ workspace", asy
         provider: "anthropic",
         workspace: "~/projects/goose",
       }),
+      { base: {} },
     ),
   );
 });
@@ -446,6 +447,7 @@ it("saves a thinking level goose lists for the model, and marks one it does not"
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ effort: "high" }),
+      { base: {} },
     ),
   );
 
@@ -1034,7 +1036,7 @@ it("lists the agent's saved conversations and reads one's transcript by id, with
   expect(
     await screen.findByText("Hi from goose", { selector: "summary span" }),
   ).toBeInTheDocument();
-  await user.click(screen.getByText("Request", { selector: "summary span" }));
+  await user.click(screen.getByText("<context>", { selector: "summary span" }));
   expect(
     await screen.findByText(/@Gander what's up\?/, { selector: "p" }),
   ).toBeVisible();
@@ -1177,8 +1179,8 @@ it("lists conversations by channel name, with running and standalone sessions, o
   const items = () =>
     screen.getAllByRole("listitem").map((item) => item.textContent);
   await waitFor(() => expect(items()).toHaveLength(5));
-  expect(screen.getByText("general · channel")).toBeInTheDocument();
-  expect(screen.getByText("running · channel")).toBeInTheDocument();
+  expect(screen.getByTitle("general · channel")).toBeInTheDocument();
+  expect(screen.getByTitle("running · channel")).toBeInTheDocument();
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "View transcript: timer/t" }));
@@ -1331,10 +1333,16 @@ it("keeps a standalone run listed past a full page of saved conversations", () =
       at,
       sessions: [`c${at}`],
     })),
-    ids: [{ id: "timer1", at: 0, title: "Gander · timer/nightly" }],
+    ids: [
+      { id: "timer1", at: 0, title: "Gander · timer/nightly" },
+      { id: "timer2", at: 0, title: "" },
+    ],
   });
   expect(
     screen.getByRole("button", { name: "View transcript: timer/nightly" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "View transcript: Untitled session" }),
   ).toBeInTheDocument();
 });
 
@@ -2088,11 +2096,14 @@ describe("Recommended", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     // Its own model settings go with it, so none contradicts the candidate.
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({
-        ...DEFAULT_CONFIG,
-        instructions: "Be brief.",
-        preset: "recommended",
-      }),
+      expect(save).toHaveBeenCalledWith(
+        {
+          ...DEFAULT_CONFIG,
+          instructions: "Be brief.",
+          preset: "recommended",
+        },
+        { base: {} },
+      ),
     );
   });
 
@@ -2289,5 +2300,6 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
   await user.click(submit);
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ model: "", effort: "" }),
+    { base: {} },
   );
 });

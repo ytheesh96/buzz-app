@@ -17,8 +17,12 @@ import { pubkeyOf } from "../../features/agents/membership";
 import { type AgentReads, ownerReads } from "../../features/agents/reads";
 import { localOwed, localSessions } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import type { RelayEvent } from "../../features/relay/events";
+import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
+import {
+  createLocalAgentActivity,
+  type WorkOutcome,
+} from "../../features/agents/local-activity";
 
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
   ...(await importOriginal<
@@ -111,11 +115,14 @@ function setup(
     gone = [],
     viewer = alice,
     ownListing,
+    ownDm = false,
   }: {
     /** Who the community session is signed in as. */
     viewer?: string;
     /** The memory of the agent connected as itself, through its own reads. */
     ownListing?: AgentReads["memoryListing"];
+    /** The channel is a DM that only the agent is in. */
+    ownDm?: boolean;
     /** Folders that no longer exist. */
     gone?: readonly string[];
     /** Agent storage, which desktop keeps apart from `storage`. */
@@ -155,17 +162,18 @@ function setup(
         return () => listeners.delete(listener);
       },
       list: () => ({
-        ...(loading ? { status: "loading" } : {}),
-        channels: loading
-          ? []
-          : [
-              {
-                id: channel,
-                name: "general",
-                channelType: solo ? "solo" : dm ? "dm" : "stream",
-                members: [],
-              },
-            ],
+        ...(loading ? { status: "loading" } : ownDm ? { status: "ready" } : {}),
+        channels:
+          loading || ownDm
+            ? []
+            : [
+                {
+                  id: channel,
+                  name: "general",
+                  channelType: solo ? "solo" : dm ? "dm" : "stream",
+                  members: [],
+                },
+              ],
       }),
     },
     relayAuthor: "relay-author",
@@ -236,8 +244,20 @@ function setup(
     storage,
     agentStore,
     (key) => {
-      const reads = ownListing && ownerReads(relay, pubkeyOf(key));
-      return reads && { ...reads, memoryListing: ownListing };
+      const reads =
+        ownListing || ownDm ? ownerReads(relay, pubkeyOf(key)) : undefined;
+      return (
+        reads && {
+          ...reads,
+          ...(ownListing ? { memoryListing: ownListing } : {}),
+          ...(ownDm
+            ? {
+                channel: async () => ({ dm: true, members: [] }),
+                channelLabel: () => ({ name: "", channelType: "dm" }),
+              }
+            : {}),
+        }
+      );
     },
   );
   const published: { content: string; tags: string[][] }[] = [];
@@ -328,6 +348,20 @@ async function reported(
     });
   });
 }
+
+/** A relay read that answers only what its filters ask for. */
+const honouring =
+  (seen: RelayEvent[]) =>
+  async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
+    seen.filter((event) =>
+      filters.some((f) =>
+        f.ids
+          ? f.ids.includes(event.id)
+          : f["#e"]
+            ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
+            : true,
+      ),
+    );
 
 describe("AcpRuntime", () => {
   it("runs an owner's mention in the confirmed harness, with Buzz tools over HTTP MCP", async () => {
@@ -994,6 +1028,51 @@ describe("AcpRuntime", () => {
     );
   });
 
+  it("shows a DM that only the agent is in as one conversation", async () => {
+    const config = await confirmed();
+    const earlier = { ...message("1", "Ship it on Friday"), created_at: 1 };
+    const { fake, deliver, sync } = setup(
+      {},
+      { ownDm: true, read: async () => [earlier] },
+    );
+    sync(config);
+    await deliver(message("2", "@Opal when?"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    expect(fake.harnesses[0]?.turns[0]?.text).toContain("Ship it on Friday");
+  });
+
+  it("fills a deleted message's place in the prompt with an older one", async () => {
+    const config = await confirmed();
+    const earlier = Array.from({ length: 13 }, (_, i) => ({
+      ...message(String(i + 10), `Note ${i + 1}.`),
+      created_at: i + 1,
+    }));
+    const deletion = {
+      ...message("98", ""),
+      kind: 5,
+      tags: [
+        ["h", channel],
+        ["e", earlier[12]?.id ?? ""],
+      ],
+    };
+    const { fake, deliver, sync } = setup(
+      {},
+      {
+        dm: true,
+        read: async ([filter]) =>
+          (filter as Partial<ReadFilter>).kinds?.includes(5)
+            ? [deletion]
+            : earlier,
+      },
+    );
+    sync(config);
+    await deliver(message("99", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const prompt = fake.harnesses[0]?.turns[0]?.text;
+    expect(prompt).toContain('"Note 1."');
+    expect(prompt).not.toContain('"Note 13."');
+  });
+
   it("runs an addressed wake in its thread, with its own prompt", async () => {
     const config = await confirmed();
     const { fake, runtime, sync, workingUntil } = setup();
@@ -1050,7 +1129,7 @@ describe("AcpRuntime", () => {
     );
     const { fake, sync, deliver } = setup(
       { hold: true },
-      { read: async () => [a, aLater, b, bDone, bFix] },
+      { read: honouring([a, aLater, b, bDone, bFix]) },
     );
     sync(config);
     const resume = (event: RelayEvent) =>
@@ -1624,20 +1703,6 @@ describe("AcpRuntime", () => {
       ...event,
       tags: [...event.tags, ["e", root.repeat(64).slice(0, 64), "", "reply"]],
     });
-    /** A relay that honours id, thread and channel filters over `seen`. */
-    const honouring =
-      (seen: RelayEvent[]) =>
-      async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
-        seen.filter((event) =>
-          filters.some((f) =>
-            f.ids
-              ? f.ids.includes(event.id)
-              : f["#e"]
-                ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
-                : true,
-          ),
-        );
-
     it("keeps a thread-scoped session to its own thread's messages", async () => {
       const config = await confirmed({ scope: "thread" });
       const b = under("1", at(message("3", "@Opal late b"), 90));
@@ -1876,6 +1941,7 @@ describe("AcpRuntime", () => {
     );
     const [row] = runtime.conversations(self);
     expect(row?.replayable).toBe(true);
+    expect(runtime.readableRows(self, row ? [row] : [])).toEqual([row]);
     const before = fake.harnesses.length;
     await runtime.transcript(
       self,
@@ -2119,6 +2185,27 @@ describe("AcpRuntime", () => {
     }
   });
 
+  it.each([
+    ["claude-x", [["buzz:model-unavailable", "claude-x"]]],
+    // Not its owner's pick, so it may be anything the harness said.
+    ["SENTINEL", []],
+  ])("tags a failed reply with only its own model (%s)", async (id, tags) => {
+    const config = await confirmed({ model: "claude-x" });
+    const { runtime, deliver, sync, published, workingUntil } = setup({
+      promptError: {
+        code: -32603,
+        message: `The model \`${id}\` does not exist`,
+      },
+    });
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await reported(runtime, workingUntil);
+    expect(published).toHaveLength(1);
+    expect(
+      published[0]?.tags.filter(([name]) => name === "buzz:model-unavailable"),
+    ).toEqual(tags);
+  });
+
   it("retires an agent once its sessions and processes have stopped", async () => {
     const config = await confirmed();
     const { fake, deliver, sync, runtime } = setup({
@@ -2140,6 +2227,33 @@ describe("AcpRuntime", () => {
     await retiring;
     expect(await joined).toBe(true);
     expect(runtime.sessions(self)).toEqual([]);
+  });
+
+  it("shows a conversation only while the owner can read its channel", async () => {
+    const { runtime, storage, sync, listed } = setup(
+      {
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+        replay: [
+          {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Ship it on Friday" },
+          },
+        ],
+      },
+      { listing: true },
+    );
+    sync(await confirmed());
+    localSessions(storage, self).set(channel, { at: 1, id: "old" });
+    const read = () =>
+      runtime.transcript(self, channel, new AbortController().signal);
+    const rows = runtime.conversations(self);
+    expect(rows).toHaveLength(1);
+    expect(runtime.readableRows(self, rows)).toEqual([]);
+    expect((await read())?.turns).toEqual([]);
+    listed();
+    // The same cached list, checked again.
+    expect(runtime.readableRows(self, rows)).toEqual(rows);
+    expect(JSON.stringify(await read())).toContain("Ship it on Friday");
   });
 
   it("names a replayed request's author as the community knows them", async () => {
@@ -2188,5 +2302,342 @@ describe("AcpRuntime", () => {
     await vi.waitFor(() =>
       expect(harness?.sent("session/cancel")).toHaveLength(1),
     );
+  });
+
+  it("posts a channel-scoped limit failure only under the thread that hit it, in either order", async () => {
+    const config = await confirmed({ scope: "channel" });
+    const { fake, deliver, published, sync, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    const rootOf = (post: (typeof published)[number]) =>
+      post.tags.find((tag) => tag[0] === "e" && tag[3] === "root")?.[1] ??
+      post.tags.find((tag) => tag[0] === "e")?.[1];
+
+    // Order 1: A hits max_tokens, queued B sends final: true and ends normally.
+    const first = message("1", "@Opal first");
+    const second = message("2", "@Opal second");
+    await deliver(first, config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    await deliver(second, config).run;
+    const harness = fake.harnesses[0];
+    harness?.turns[0]?.finish("max_tokens");
+    await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
+    const secondTurn = harness?.turns[1];
+    if (!harness || !secondTurn) throw new Error("Missing second turn");
+    await harness.mcp(secondTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "second done", audience: "everyone", final: true },
+    });
+    secondTurn.finish("end_turn");
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+      answered: true,
+    });
+
+    // Order 2: A ends normally without final, queued B sends final: true then hits max_turn_requests.
+    const third = message("3", "@Opal third");
+    const fourth = message("4", "@Opal fourth");
+    await deliver(third, config).run;
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(3));
+    await deliver(fourth, config).run;
+    const thirdTurn = harness.turns[2];
+    if (!thirdTurn) throw new Error("Missing third turn");
+    await harness.mcp(thirdTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "third done", audience: "everyone" },
+    });
+    thirdTurn.finish("end_turn");
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(4));
+    const fourthTurn = harness.turns[3];
+    if (!fourthTurn) throw new Error("Missing fourth turn");
+    await harness.mcp(fourthTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "fourth done", audience: "everyone", final: true },
+    });
+    fourthTurn.finish("max_turn_requests");
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+    await expect(workingUntil.mock.calls[3]?.[0]).resolves.toEqual({
+      ok: true,
+      answered: true,
+    });
+
+    // Order 3: A ends normally without final, queued B hits max_turn_requests without final.
+    const fifth = message("5", "@Opal fifth");
+    const sixth = message("6", "@Opal sixth");
+    await deliver(fifth, config).run;
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(5));
+    await deliver(sixth, config).run;
+    harness.turns[4]?.finish("end_turn");
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(6));
+    harness.turns[5]?.finish("max_turn_requests");
+    await expect(workingUntil.mock.calls[4]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+    await expect(workingUntil.mock.calls[5]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its turn limit",
+      limitStop: true,
+    });
+
+    await vi.waitFor(() => expect(published).toHaveLength(5));
+    expect(published.map((post) => [rootOf(post), post.content])).toEqual([
+      [first.id, FAILED],
+      [second.id, "second done"],
+      [third.id, "third done"],
+      [fourth.id, "fourth done"],
+      [sixth.id, FAILED],
+    ]);
+  });
+
+  it("retains a limit stop's activity error and Retry when a same-thread follow-up starts", async () => {
+    const config = await confirmed();
+    const { fake, deliver, published, sync, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    const local = createLocalAgentActivity();
+    const scope = `https://acp.example:${alice}`;
+    const first = message("1", "@Opal first");
+    const followup: RelayEvent = {
+      ...message("2", "@Opal followup"),
+      tags: [
+        ["h", channel],
+        ["p", self],
+        ["e", first.id, "", "reply"],
+      ],
+    };
+    const track = (event: RelayEvent, retry?: () => void) => {
+      const work = local.begin(
+        {
+          scope,
+          agent: self,
+          channelId: channel,
+          messageId: event.id,
+          threadRootId: first.id,
+          sourceRootId: first.id,
+          thread: true,
+        },
+        retry,
+      );
+      return deliver(event, config, undefined, {
+        step: work.step,
+        acknowledged: () => work.acknowledged(),
+        superseded: work.supersede,
+        workingUntil: (done) => {
+          const settled = Promise.resolve(done);
+          workingUntil(settled);
+          void settled.then((result) =>
+            work.finish((result ?? { ok: true }) as WorkOutcome),
+          );
+        },
+      });
+    };
+
+    const runFirst = () => track(first, () => void runFirst());
+    await runFirst().run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    await track(followup).run;
+
+    const harness = fake.harnesses[0];
+    harness?.turns[0]?.finish("max_tokens");
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
+    // First's real LocalAgentActivity row keeps its error and Retry after followup starts.
+    const firstRow = () =>
+      local.reader.work().find((row) => row.messageId === first.id);
+    expect(firstRow()).toMatchObject({
+      state: "error",
+      error: "OpenCode stopped after reaching its output token limit",
+      retryable: true,
+    });
+
+    const secondTurn = harness?.turns[1];
+    if (!harness || !secondTurn) throw new Error("Missing second turn");
+    await harness.mcp(secondTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "followup done", audience: "everyone", final: true },
+    });
+    secondTurn.finish("end_turn");
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+      answered: true,
+    });
+    expect(firstRow()).toMatchObject({
+      state: "error",
+      error: "OpenCode stopped after reaching its output token limit",
+      retryable: true,
+    });
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+    expect(published.map((post) => post.content)).toEqual([
+      FAILED,
+      "followup done",
+    ]);
+
+    // Triggering Retry on the retained activity row actually resends the first request.
+    local.reader.retry?.({ scope, agent: self, messageId: first.id });
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(3));
+    harness.turns[2]?.finish("end_turn");
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+    expect(firstRow()).toMatchObject({ state: "done" });
+  });
+
+  it("preserves an earlier signed-out error and retires the process when a queued prompt hits a limit", async () => {
+    const config = await confirmed({ scope: "channel" });
+    const { fake, deliver, published, sync, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    await deliver(message("1", "@Opal first"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    await deliver(message("2", "@Opal second"), config).run;
+
+    const firstHarness = fake.harnesses[0];
+    firstHarness?.turns[0]?.fail(-32000, "Sign in first");
+    await vi.waitFor(() => expect(firstHarness?.turns).toHaveLength(2));
+    firstHarness?.turns[1]?.finish("max_tokens");
+
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: false,
+      error: "Sign in first",
+      code: -32000,
+    });
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+    expect(
+      published
+        .map((post) => post.content)
+        .sort()
+        .join(),
+    ).toContain("Sign in to OpenCode");
+
+    // The next request launches a fresh harness instead of reusing the signed-out one.
+    await deliver(message("3", "@Opal third"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses).toHaveLength(2));
+    fake.harnesses[1]?.turns[0]?.finish("end_turn");
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+  });
+
+  it("deduplicates automatic resume after max_tokens while allowing explicit retry without replaying context", async () => {
+    const config = await confirmed({ scope: "channel" });
+    const earlier = message("1", "background note");
+    const req = message("2", "@Opal answer this");
+    const storage = memoryStorage();
+    const { fake, deliver, sync, workingUntil } = setup(
+      {
+        hold: true,
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      },
+      { read: async () => [earlier, req], storage },
+    );
+    sync(config);
+
+    await deliver(req, config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const firstHarness = fake.harnesses[0];
+    expect(firstHarness?.turns[0]?.text).toContain("background note");
+    firstHarness?.turns[0]?.finish("max_tokens");
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: false,
+      limitStop: true,
+    });
+
+    // Live automatic resume on the original runtime (where `limited` holds req) still deduplicates.
+    await deliver(req, config, undefined, {
+      trigger: { type: "mention", event: req, resumed: true },
+    }).run;
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+      undelivered: true,
+    });
+    expect(firstHarness?.turns).toHaveLength(1);
+
+    // Automatic resume after a restart loads the persisted session and skips the already-ingested request.
+    const reloaded = setup(
+      {
+        hold: true,
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      },
+      { read: async () => [earlier, req], storage },
+    );
+    reloaded.sync(config);
+    await reloaded.deliver(req, config, undefined, {
+      trigger: { type: "mention", event: req, resumed: true },
+    }).run;
+    await expect(reloaded.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: true,
+      undelivered: true,
+    });
+    expect(reloaded.fake.harnesses[0]?.turns ?? []).toHaveLength(0);
+    expect(localSessions(storage, self).get(channel)?.id).toBeTruthy();
+
+    // Explicit Retry (not resumed) on the restarted runtime runs without replaying earlier context.
+    await reloaded.deliver(req, config).run;
+    await vi.waitFor(() =>
+      expect(reloaded.fake.harnesses[0]?.turns).toHaveLength(1),
+    );
+    expect(reloaded.fake.harnesses[0]?.turns[0]?.text).toContain(
+      "@Opal answer this",
+    );
+    expect(reloaded.fake.harnesses[0]?.turns[0]?.text).not.toContain(
+      "background note",
+    );
+
+    // If the app restarts while that Retry is in flight, automatic resume on a
+    // fresh runtime still runs the reopened request without replaying context.
+    const resumedRetry = setup(
+      {
+        hold: true,
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      },
+      { read: async () => [earlier, req], storage },
+    );
+    resumedRetry.sync(config);
+    await resumedRetry.deliver(req, config, undefined, {
+      trigger: { type: "mention", event: req, resumed: true },
+    }).run;
+    await vi.waitFor(() =>
+      expect(resumedRetry.fake.harnesses[0]?.turns).toHaveLength(1),
+    );
+    expect(resumedRetry.fake.harnesses[0]?.turns[0]?.text).toContain(
+      "@Opal answer this",
+    );
+    expect(resumedRetry.fake.harnesses[0]?.turns[0]?.text).not.toContain(
+      "background note",
+    );
+    resumedRetry.fake.harnesses[0]?.turns[0]?.finish("end_turn");
+    await expect(resumedRetry.workingUntil.mock.calls[0]?.[0]).resolves.toEqual(
+      { ok: true },
+    );
+
+    // Once the retry succeeds, the request is covered again.
+    await resumedRetry.deliver(req, config).run;
+    await expect(resumedRetry.workingUntil.mock.calls[1]?.[0]).resolves.toEqual(
+      {
+        ok: true,
+        undelivered: true,
+      },
+    );
+    expect(resumedRetry.fake.harnesses[0]?.turns).toHaveLength(1);
+    reloaded.fake.harnesses[0]?.turns[0]?.finish("cancelled");
   });
 });

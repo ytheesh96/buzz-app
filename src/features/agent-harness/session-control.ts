@@ -1,5 +1,5 @@
 import type { Delivery, TurnResult, SessionAction } from "../agents/service";
-import { abortable } from "./session-scope";
+import { abortable } from "../../shared/abortable";
 
 /** A compact/reset owns its conversation until it ends. Deliveries wait for
  * that boundary; interruption cancels this operation, never a later turn. */

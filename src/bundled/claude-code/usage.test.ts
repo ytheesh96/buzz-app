@@ -9,12 +9,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionUsage } from "../../features/agents/service";
-import { withRevision } from "../../features/agents/session-usage";
+import {
+  onUsageReport,
+  withRevision,
+} from "../../features/agents/session-usage";
 import { manifestProcesses } from "./claude-testing";
-import { readUsage, sessionUsage } from "./usage";
+import { readUsage, reportRequest, sessionUsage } from "./usage";
 
 // A line larger than this is left unread; small enough for test files.
 vi.mock("../../buzz-mcp/app-client", async (original) => ({
@@ -138,6 +143,34 @@ it("observes each streamed request once, with its subagents, unknown counts left
       },
     ],
   });
+});
+
+it("reports a running request without the output count it does not know yet", () => {
+  const reported = vi.fn();
+  const stop = onUsageReport(reported);
+  reportRequest(agent, {
+    type: "assistant",
+    request_id: "req-1",
+    message: {
+      id: "msg-1",
+      model: "claude-opus-5-5",
+      usage: {
+        input_tokens: 2,
+        cache_creation_input_tokens: 40,
+        cache_read_input_tokens: 900,
+        output_tokens: 5,
+      },
+    },
+  });
+  stop();
+  expect(reported).toHaveBeenCalledExactlyOnceWith(
+    agent,
+    expect.objectContaining({
+      requestId: "req-1",
+      model: "claude-opus-5-5",
+      tokens: { input: 2, cacheRead: 900, cacheWrite: 40 },
+    }),
+  );
 });
 
 it("reports what it could not read as the snapshot's gaps", () => {
@@ -362,10 +395,8 @@ async function readLarge(text: string) {
   const host = desktop(home);
   const sessions = await readUsage(
     reading(host, async (path) => {
-      const file = await host.native.readFile(path);
-      if (file.length > 1 << 20)
+      if (path.endsWith("agent-big.jsonl"))
         throw new Error(`${path} is larger than 50 MB`);
-      return file;
     }),
     "~/.buzz",
     agent,
@@ -443,8 +474,8 @@ it("reports a too-large transcript gone before its pages are read", async () => 
   const host = desktop(home);
   const [session] = await readUsage(
     reading(host, async (path) => {
-      if (!path.includes("/subagents/")) return host.native.readFile(path);
-      rmSync(big);
+      if (!path.includes("/subagents/")) return;
+      rmSync(big, { force: true });
       throw new Error(`${path} is larger than 50 MB`);
     }),
     "~/.buzz",
@@ -577,11 +608,15 @@ function growingTranscript() {
     expect(found).toEqual(whole ? [await withRevision(whole)] : []);
     return found[0];
   };
-  return { host, write, read };
+  /** How many times the file was read from its start. */
+  const wholeReads = () =>
+    host.native.readVerifiedPage.mock.calls.filter(([, , start]) => !start)
+      .length;
+  return { host, wholeReads, write, read };
 }
 
 it("reads a growing transcript on from where it stopped, and whole again once rewritten", async () => {
-  const { host, write, read } = growingTranscript();
+  const { wholeReads, write, read } = growingTranscript();
   const opening = `${threadPrompt()}\n${JSON.stringify({
     type: "user",
     timestamp: at(500),
@@ -605,7 +640,7 @@ it("reads a growing transcript on from where it stopped, and whole again once re
     ),
   );
   const grown = await read();
-  expect(host.native.readFile).toHaveBeenCalledTimes(1);
+  expect(wholeReads()).toBe(1);
   expect(inputs(grown)).toEqual([5, 3]);
   expect(grown?.gaps).toEqual(["1 transcript line unreadable"]);
   // Rewritten shorter, then rewritten as long with other usage before where
@@ -621,7 +656,7 @@ it("reads a growing transcript on from where it stopped, and whole again once re
     ),
   );
   expect(inputs(await read())).toEqual([8, 2]);
-  expect(host.native.readFile).toHaveBeenCalledTimes(3);
+  expect(wholeReads()).toBe(3);
 
   // A replacement can preserve both ends of the old prefix and still rewrite
   // usage in the middle before it appends more data.
@@ -641,11 +676,264 @@ it("reads a growing transcript on from where it stopped, and whole again once re
     renameSync(`${path}.replacement`, path);
   });
   expect(inputs(await read())).toEqual([8, 7]);
-  expect(host.native.readFile).toHaveBeenCalledTimes(5);
+  expect(wholeReads()).toBe(5);
+});
+
+it("anchors a checkpoint in one pass over the whole-file limit, tails incrementally, and recovers from edits", async () => {
+  const { host, write, read } = growingTranscript();
+  const baseReadFile = host.native.readFile.getMockImplementation();
+  const baseVerified = host.native.readVerifiedPage.getMockImplementation();
+  if (!baseReadFile || !baseVerified) throw new Error("missing mocks");
+  const wholeLimit = 12 << 20;
+  host.native.readFile.mockImplementation(async (path: string) => {
+    const file = await baseReadFile(path);
+    if (file.length > wholeLimit)
+      throw new Error(`${path} is larger than 50 MB`);
+    return file;
+  });
+
+  const verifiedStarts: number[] = [];
+  host.native.readVerifiedPage.mockImplementation(
+    (path, cwd, start, end, hash) => {
+      verifiedStarts.push(start);
+      return baseVerified(path, cwd, start, end, hash);
+    },
+  );
+
+  // Build a >12 MiB transcript (over mocked READ_LIMIT) spanning multiple
+  // unverified pages with multi-byte UTF-8 and a half-written final line.
+  const pad = `${JSON.stringify({ type: "padding", text: "é".repeat(512 << 10) })}\n`;
+  const opening = `${threadPrompt()}\n${reply(1000, "m1", usage(1, 2))}\n`;
+  const middle = `${reply(2000, "m2", usage(3, 4))}\n`;
+  const half = reply(3000, "m3", usage(5, 6));
+  const initial = `${opening}${pad.repeat(7)}${middle}${pad.repeat(7)}${half.slice(0, 40)}`;
+  write((path) => writeFileSync(path, initial));
+
+  // Cold read over coldLimit stops verified paging at page 0 and runs one
+  // unverified pass that saves a checkpoint without re-hashing later pages.
+  expect(inputs(await read())).toEqual([1, 3]);
+  expect(host.native.readPage).toHaveBeenCalled();
+  expect(verifiedStarts).toEqual([0]);
+  const checkpoint = Buffer.byteLength(initial) - 40;
+
+  // Finishing the partial line and appending reads only from the checkpoint.
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) =>
+    appendFileSync(
+      path,
+      `${half.slice(40)}\n${reply(4000, "m4", usage(7, 8))}\n`,
+    ),
+  );
+  expect(inputs(await read())).toEqual([1, 3, 5, 7]);
+  expect(verifiedStarts).toEqual([checkpoint]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // An append landing during the verified read retries the same page once
+  // and keeps the checkpoint without falling back to a full pass.
+  verifiedStarts.length = 0;
+  let injected = false;
+  host.native.readVerifiedPage.mockImplementation(
+    (path, cwd, start, end, hash) => {
+      verifiedStarts.push(start);
+      if (!injected) {
+        injected = true;
+        return Promise.reject(new Error("Transcript changed during its read"));
+      }
+      return baseVerified(path, cwd, start, end, hash);
+    },
+  );
+  const beforeMidRead = Buffer.byteLength(
+    `${initial}${half.slice(40)}\n${reply(4000, "m4", usage(7, 8))}\n`,
+  );
+  write((path) => appendFileSync(path, `${reply(4500, "m4b", usage(8, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 3, 5, 7, 8]);
+  expect(verifiedStarts).toEqual([beforeMidRead, beforeMidRead]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // Restore spy before checking middle edits and crossing the whole-file limit.
+  host.native.readVerifiedPage.mockImplementation(
+    (path, cwd, start, end, hash) => {
+      verifiedStarts.push(start);
+      return baseVerified(path, cwd, start, end, hash);
+    },
+  );
+
+  // Middle edit preserving size fails prefix verification, stops cold paging
+  // at page 0, re-reads in one pass, and re-anchors for incremental appends.
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const edited = `${opening}${pad.repeat(7)}${reply(2000, "m2", usage(9, 4))}\n${pad.repeat(7)}${half}\n${reply(4000, "m4", usage(7, 8))}\n${reply(4500, "m4b", usage(8, 1))}\n`;
+  write((path) => writeFileSync(path, edited));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(edited), 0]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(5000, "m5", usage(11, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(edited)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A multi-page append (>2 MiB) within the 16 MiB warm budget stays on
+  // verified tailing instead of triggering a full-file re-read.
+  const beforeMedium = Buffer.byteLength(
+    `${edited}${reply(5000, "m5", usage(11, 1))}\n`,
+  );
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const medium = `${pad.repeat(4)}${reply(6000, "m6", usage(13, 1))}\n`;
+  write((path) => appendFileSync(path, medium));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13]);
+  expect(verifiedStarts[0]).toBe(beforeMedium);
+  expect(verifiedStarts.length).toBeGreaterThan(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A single line over one 2 MiB page within the warm budget doubles the
+  // verified page size and finishes without falling back to a full pass.
+  const beforeLongLine = beforeMedium + Buffer.byteLength(medium);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const longAppend = `${padded(6500, "m6b", usage(14, 1), 3 << 20)}\n`;
+  write((path) => appendFileSync(path, longAppend));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14]);
+  expect(verifiedStarts).toEqual([beforeLongLine, beforeLongLine]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A burst exceeding the 16 MiB warm budget on a file over the whole-file
+  // limit stops verified tailing after one page and re-anchors in one pass.
+  const beforeBurst = beforeLongLine + Buffer.byteLength(longAppend);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const burst = `${pad.repeat(17)}${reply(6800, "m6c", usage(16, 1))}\n`;
+  write((path) => appendFileSync(path, burst));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14, 16]);
+  expect(verifiedStarts).toEqual([beforeBurst, 0]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(7000, "m7", usage(15, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14, 16, 15]);
+  expect(verifiedStarts).toEqual([beforeBurst + Buffer.byteLength(burst)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // Shrinking below the whole-file limit anchors via cold verified pages, and
+  // crossing back over with an ordinary append continues incrementally.
+  const nearLimit = `${opening}${pad.repeat(11)}${reply(8000, "m8", usage(19, 2))}\n`;
+  write((path) => writeFileSync(path, nearLimit));
+  expect(inputs(await read())).toEqual([1, 19]);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) =>
+    appendFileSync(path, `${pad}${reply(9000, "m9", usage(21, 2))}\n`),
+  );
+  expect(inputs(await read())).toEqual([1, 19, 21]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(nearLimit)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+});
+
+it("checkpoints past long lines (between page and read limits, and unreadable ones) and skips checkpointing past 256 MiB", async () => {
+  const { host, write, read } = growingTranscript();
+  const baseReadFile = host.native.readFile.getMockImplementation();
+  const baseVerified = host.native.readVerifiedPage.getMockImplementation();
+  const baseSize = host.native.size.getMockImplementation();
+  if (!baseReadFile || !baseVerified || !baseSize)
+    throw new Error("missing mocks");
+  const wholeLimit = 12 << 20;
+  host.native.readFile.mockImplementation(async (path: string) => {
+    const file = await baseReadFile(path);
+    if (file.length > wholeLimit)
+      throw new Error(`${path} is larger than 50 MB`);
+    return file;
+  });
+
+  // 1. A valid 10 MiB line (between 2 MiB page size and mocked 12 MiB
+  // READ_LIMIT) in a >12 MiB file is parsed in one pass and checkpointed so
+  // later appends stay incremental instead of repeating full scans.
+  const pad = `${JSON.stringify({ type: "padding", text: "x".repeat(1 << 20) })}\n`;
+  const longLine = [
+    threadPrompt(),
+    reply(1000, "m1", usage(1, 2)),
+    `${pad.repeat(3).trimEnd()}`,
+    padded(1600, "m2", usage(5, 6), 10 << 20, "é"),
+    reply(1700, "m3", usage(7, 8)),
+  ].join("\n");
+  write((path) => writeFileSync(path, `${longLine}\n`));
+  expect(inputs(await read())).toEqual([1, 5, 7]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  host.native.readPage.mockClear();
+  host.native.readVerifiedPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(1800, "m4", usage(9, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 5, 7, 9]);
+  expect(host.native.readVerifiedPage).toHaveBeenCalledTimes(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // 2. Appending a line over MAX_PAGE (32 MiB) and READ_LIMIT falls back to
+  // one pass, skips it as unreadable, and re-anchors so later appends stay fast.
+  host.native.readPage.mockClear();
+  write((path) =>
+    appendFileSync(
+      path,
+      `${padded(2000, "huge", usage(50, 50), 33 << 20)}\n${reply(3000, "m5", usage(6, 6))}\n`,
+    ),
+  );
+  const afterHuge = await readUsage(
+    host,
+    "~/.buzz",
+    agent,
+    [],
+    0,
+    new AbortController().signal,
+  );
+  expect(inputs(afterHuge[0])).toEqual([1, 5, 7, 9, 6]);
+  expect(afterHuge[0]?.gaps).toEqual(["1 transcript line unreadable"]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  host.native.readPage.mockClear();
+  host.native.readVerifiedPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(3100, "m6", usage(4, 2))}\n`));
+  const afterHugeTail = await readUsage(
+    host,
+    "~/.buzz",
+    agent,
+    [],
+    0,
+    new AbortController().signal,
+  );
+  expect(inputs(afterHugeTail[0])).toEqual([1, 5, 7, 9, 6, 4]);
+  expect(afterHugeTail[0]?.gaps).toEqual(["1 transcript line unreadable"]);
+  expect(host.native.readVerifiedPage).toHaveBeenCalledTimes(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // 3. Over the 256 MiB verified limit: reads cleanly without saving a
+  // checkpoint, so the next refresh does not try to resume from a saved offset.
+  host.native.size.mockResolvedValue(256 * 1024 * 1024 + 1);
+  host.native.readFile.mockRejectedValue(
+    new Error("file is larger than 50 MB"),
+  );
+  host.native.readVerifiedPage.mockRejectedValue(
+    new Error("Transcript size changed"),
+  );
+  write((path) =>
+    writeFileSync(
+      path,
+      `${threadPrompt()}\n${pad.repeat(2)}${reply(1000, "m1", usage(3, 3))}\n`,
+    ),
+  );
+  expect(inputs(await read())).toEqual([3]);
+  host.native.readVerifiedPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(2000, "m2", usage(4, 4))}\n`));
+  expect(inputs(await read())).toEqual([3, 4]);
+  expect(
+    host.native.readVerifiedPage.mock.calls.map(([, , start]) => start),
+  ).toEqual([0]);
 });
 
 it("reads a growing transcript on from its first prompt's start, not a later prompt's", async () => {
-  const { host, write, read } = growingTranscript();
+  const { wholeReads, write, read } = growingTranscript();
   // A first prompt without Buzz context.
   const prompt = JSON.stringify({
     type: "user",
@@ -660,7 +948,7 @@ it("reads a growing transcript on from its first prompt's start, not a later pro
   const later = `${threadPrompt()}\n${reply(2000, "m2", usage(3, 4))}\n`;
   write((path) => appendFileSync(path, later));
   expect(inputs(await read(["one"]))).toEqual([1, 3]);
-  expect(host.native.readFile).toHaveBeenCalledTimes(1);
+  expect(wholeReads()).toBe(1);
   expect(await read()).toBeUndefined();
 });
 
@@ -689,23 +977,7 @@ it("opens after a restart only the files changed since, and skips old ones", asy
     `${threadPrompt()}\n${reply(1000, "m0", usage(9, 9))}`,
     Date.now() - Date.UTC(2026, 8, 1),
   );
-  const store = new Map<
-    string,
-    Map<string, { stamp: string; value: unknown }>
-  >();
-  const cache = {
-    load: async <T>(harness: string, prefix: string) =>
-      new Map(
-        [...(store.get(harness) ?? [])]
-          .filter(([key]) => key.startsWith(prefix))
-          .map(([key, saved]) => [key, saved as { stamp: string; value: T }]),
-      ),
-    save: (harness: string, key: string, stamp: string, value: unknown) => {
-      const entries = store.get(harness) ?? new Map();
-      entries.set(key, { stamp, value });
-      store.set(harness, entries);
-    },
-  };
+  const cache = usageStore();
   const since = Date.UTC(2026, 9, 16);
   const run = async (reads: string[]) => {
     vi.resetModules();
@@ -777,26 +1049,11 @@ it("restores each community's cache once, after a read without one, and saves on
     join(project, "gone.jsonl"),
     `${threadPrompt()}\n${reply(1000, "m2", usage(3, 4))}`,
   );
-  const cacheOf = () => {
-    const entries = new Map<string, { stamp: string; value: unknown }>();
-    return {
-      entries,
-      load: async <T>(_harness: string, prefix: string) =>
-        new Map(
-          [...entries]
-            .filter(([key]) => key.startsWith(prefix))
-            .map(([key, saved]) => [key, saved as { stamp: string; value: T }]),
-        ),
-      save: (_harness: string, key: string, stamp: string, value: unknown) => {
-        entries.set(key, { stamp, value });
-      },
-    };
-  };
-  const ours = cacheOf();
-  const theirs = cacheOf();
+  const ours = usageStore();
+  const theirs = usageStore();
   let module = await import("./usage");
   let host = desktop(base);
-  const read = (cache?: ReturnType<typeof cacheOf>) =>
+  const read = (cache?: ReturnType<typeof usageStore>) =>
     module.readUsage(
       { ...host, ...(cache ? { usage: cache } : {}) },
       "~/.buzz",
@@ -812,7 +1069,7 @@ it("restores each community's cache once, after a read without one, and saves on
   module = await import("./usage");
   host = desktop(base);
   await read();
-  const ids = async (cache?: ReturnType<typeof cacheOf>) =>
+  const ids = async (cache?: ReturnType<typeof usageStore>) =>
     (await read(cache)).map((session) => session.id).sort();
   expect(await ids(ours)).toEqual(["gone", "one"]);
   const saved = new Map(ours.entries);
@@ -838,23 +1095,7 @@ it("restores once for agents read together after a restart, reading and saving n
     join(project, "gone.jsonl"),
     `${threadPrompt(other)}\n${reply(1000, "m2", usage(3, 4))}`,
   );
-  const entries = new Map<string, { stamp: string; value: unknown }>();
-  const cache = {
-    // As IndexedDB answers: later.
-    load: async <T>(_harness: string, prefix: string) => {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      return new Map(
-        [...entries]
-          .filter(([key]) => key.startsWith(prefix))
-          .map(([key, saved]) => [key, saved as { stamp: string; value: T }]),
-      );
-    },
-    save: vi.fn(
-      (_harness: string, key: string, stamp: string, value: unknown) => {
-        entries.set(key, { stamp, value });
-      },
-    ),
-  };
+  const cache = usageStore();
   const run = async (reads: string[]) => {
     vi.resetModules();
     const fresh = await import("./usage");
@@ -879,6 +1120,277 @@ it("restores once for agents read together after a restart, reading and saving n
   expect(cache.save).not.toHaveBeenCalled();
   expect(mine.map((session) => session.id)).toEqual(["one"]);
   expect(theirs.map((session) => session.id)).toEqual(["gone"]);
+});
+
+it("reads the files when its cache cannot be loaded, saving over none of it, and restores on the next read", async () => {
+  const base = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  home = base;
+  const project = join(base, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const write = (id: string, who: string) =>
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      `${threadPrompt(who)}\n${reply(1000, id, usage(1, 2))}`,
+    );
+  write("one", agent);
+  write("gone", agent);
+  // Another agent's, so this agent's reads never take its digest again.
+  write("theirs", other);
+  const cache = usageStore();
+  let module = await import("./usage");
+  let host = desktop(base);
+  const read = async (who = agent) =>
+    (
+      await module.readUsage(
+        { ...host, usage: cache },
+        "~/.buzz",
+        who,
+        [],
+        0,
+        new AbortController().signal,
+      )
+    )
+      .map((session) => session.id)
+      .sort();
+  await read();
+  await read(other);
+  rmSync(join(project, "gone.jsonl"));
+  const saved = new Map(cache.entries);
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base);
+  vi.spyOn(cache, "load").mockRejectedValueOnce(new Error("aborted"));
+  expect(await read()).toEqual(["one"]);
+  expect(cache.entries).toEqual(saved);
+  expect(await read()).toEqual(["gone", "one"]);
+});
+
+it("reads a file again when its saved digest cannot be loaded, and fails for one that is gone", async () => {
+  const base = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  home = base;
+  const project = join(base, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  for (const id of ["one", "gone"])
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      `${threadPrompt()}\n${reply(1000, id, usage(1, 2))}`,
+    );
+  const cache = usageStore();
+  let module = await import("./usage");
+  const reads: string[] = [];
+  let host = desktop(base);
+  const read = async () =>
+    (
+      await module.readUsage(
+        { ...host, usage: cache },
+        "~/.buzz",
+        agent,
+        [],
+        0,
+        new AbortController().signal,
+      )
+    )
+      .map((session) => session.id)
+      .sort();
+  await read();
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base, reads);
+  // The restore loads; each file's own digest does not.
+  const { load } = cache;
+  const unreadable = vi
+    .spyOn(cache, "load")
+    .mockImplementation((harness, prefix, pick) =>
+      prefix.endsWith(".jsonl")
+        ? Promise.reject(new Error("aborted"))
+        : load(harness, prefix, pick),
+    );
+  expect(await read()).toEqual(["gone", "one"]);
+  expect(reads.sort()).toEqual(["gone.jsonl", "one.jsonl"]);
+  rmSync(join(project, "gone.jsonl"));
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base);
+  await expect(read()).rejects.toThrow("aborted");
+  unreadable.mockRestore();
+  expect(await read()).toEqual(["gone", "one"]);
+});
+
+it("holds little of its transcripts at a time, however many and large", async () => {
+  home = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  const project = join(home, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const mib = `${JSON.stringify({ type: "padding", text: "x".repeat(1 << 20) })}\n`;
+  // Ones the app reads whole, and one too large for it.
+  const sizes = [6, 6, 6, 6, 15];
+  sizes.forEach((size, index) => {
+    writeFileSync(
+      join(project, `s${index}.jsonl`),
+      `${threadPrompt()}\n${reply(1000, `m${index}`, usage(index, 2))}\n${mib.repeat(size)}${reply(2000, `n${index}`, usage(index, 3))}\n`,
+    );
+  });
+  const { native } = desktop(home);
+  let held = 0;
+  let most = 0;
+  const counted =
+    <A extends unknown[], T>(
+      read: (...args: A) => Promise<T>,
+      bytes: (answer: T) => number,
+    ) =>
+    async (...args: A) => {
+      const answer = await read(...args);
+      held += bytes(answer);
+      most = Math.max(most, held);
+      // As long as a real read takes, so that others overlap it.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      held -= bytes(answer);
+      return answer;
+    };
+  const sessions = await readUsage(
+    {
+      native: {
+        ...native,
+        readFile: counted(
+          async (path: string) => {
+            const file = await native.readFile(path);
+            if (file.length > 12 << 20)
+              throw new Error(`${path} is larger than 50 MB`);
+            return file;
+          },
+          (file) => file.length,
+        ),
+        readPage: counted(native.readPage, (page) => page.length),
+        readVerifiedPage: counted(
+          native.readVerifiedPage,
+          (page) => page.bytes.length,
+        ),
+      },
+    },
+    "~/.buzz",
+    agent,
+    [],
+    0,
+    new AbortController().signal,
+  );
+  expect(sessions.map(inputs).sort()).toEqual(
+    sizes.map((_, index) => [index, index]),
+  );
+  expect(most).toBeLessThanOrEqual(4 << 20);
+});
+
+it("holds the usage of earlier days only while a read wants it", async () => {
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  home = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  const project = join(home, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const today = Date.now() - HOUR;
+  const write = (id: string, at: number) => {
+    const path = join(project, `${id}.jsonl`);
+    writeFileSync(path, `${threadPrompt()}\n${reply(1000, id, usage(1, 2))}`);
+    utimesSync(path, new Date(at), new Date(at));
+  };
+  write("earlier", today - 48 * HOUR);
+  write("gone", today - 48 * HOUR);
+  write("now", today);
+  // Written by a session still going, before the time read since.
+  mkdirSync(join(project, "now/subagents"), { recursive: true });
+  write("now/subagents/agent-x", today - 48 * HOUR);
+  const store = usageStore();
+  let module = await import("./usage");
+  let host = desktop(home);
+  const read = (since: number) =>
+    module.readUsage(
+      { ...host, usage: store },
+      "~/.buzz",
+      agent,
+      [],
+      since,
+      new AbortController().signal,
+    );
+  // The first read's saves fail: what it read is still held.
+  const { save } = store;
+  store.save = vi.fn();
+  const all = await read(0);
+  expect(all.map(({ id }) => id).sort()).toEqual(["earlier", "gone", "now"]);
+  store.save = save;
+  rmSync(join(project, "gone.jsonl"));
+  await read(today - HOUR);
+  expect(await read(0)).toEqual(all);
+  write("gone", today - 48 * HOUR);
+
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(home);
+  await read(0);
+  // The process that saved them lets go of them too, and loads them again.
+  await read(today - HOUR);
+  const loads = vi.spyOn(store, "load");
+  await read(0);
+  expect(loads.mock.calls.map(([, key]) => basename(key)).sort()).toEqual([
+    "earlier.jsonl",
+    "gone.jsonl",
+  ]);
+  loads.mockRestore();
+  rmSync(join(project, "gone.jsonl"));
+
+  vi.resetModules();
+  module = await import("./usage");
+  const reads: string[] = [];
+  host = desktop(home, reads);
+  // What the store gives, watched for as long as something holds it.
+  const given: WeakRef<object>[] = [];
+  const { load } = store;
+  store.load = <T, P = T>(
+    harness: string,
+    prefix: string,
+    pick = (value: T) => value as unknown as P,
+  ) =>
+    load(harness, prefix, (value: T) => {
+      const { digest } = value as { digest?: object };
+      if (digest) given.push(new WeakRef(digest));
+      return pick(value);
+    });
+  const held = async () => {
+    // A weak reference holds its target until the turn it was made in ends.
+    await new Promise((resolve) => setTimeout(resolve));
+    collect();
+    return given.filter((digest) => digest.deref()).length;
+  };
+  await read(today - HOUR);
+  expect(given.length).toBeGreaterThan(0);
+  expect(await held()).toBe(2);
+  // Read again unchanged, it loads nothing: the session's older file is held.
+  const loaded = given.length;
+  await read(today - HOUR);
+  expect(given.length).toBe(loaded);
+  // A read from earlier finds all of it again, the deleted transcript's too.
+  const byId = (sessions: SessionUsage[]) =>
+    sessions.sort((a, b) => a.id.localeCompare(b.id));
+  expect(byId(await read(0))).toEqual(byId(all));
+  expect(reads).toEqual([]);
+  await read(today - HOUR);
+  expect(await held()).toBe(2);
+
+  // A load that fails once leaves the deleted transcript out of that read only.
+  const working = store.load;
+  let failed = 0;
+  store.load = async (harness, prefix, pick) => {
+    if (!prefix.endsWith("/gone.jsonl")) return working(harness, prefix, pick);
+    failed += 1;
+    return new Map();
+  };
+  expect((await read(0)).map(({ id }) => id)).not.toContain("gone");
+  expect(failed).toBe(1);
+  store.load = working;
+  expect(byId(await read(0))).toEqual(byId(all));
+
+  // A digest saved of the file at another time is not used.
+  await read(today - HOUR);
+  for (const [key, entry] of store.entries)
+    if (key.endsWith("/earlier.jsonl")) entry.stamp = "1";
+  expect(byId(await read(0))).toEqual(byId(all));
+  expect(reads).toContain("earlier.jsonl");
 });
 
 it("files a session under the agent its opening context names", async () => {
@@ -941,22 +1453,20 @@ it("starts no more reads once the read is stopped", async () => {
   });
   const controller = new AbortController();
   const read = readUsage(
-    reading(host, async (path) => {
-      const file = await host.native.readFile(path);
-      await held;
-      return file;
-    }),
+    reading(host, () => held),
     "~/.buzz",
     agent,
     [],
     0,
     controller.signal,
   );
-  await vi.waitFor(() => expect(reads).toHaveLength(8));
+  await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0));
+  const started = reads.length;
   controller.abort();
   release();
   await expect(read).rejects.toThrow();
-  expect(reads).toHaveLength(8);
+  expect(reads).toHaveLength(started);
+  expect(started).toBeLessThan(20);
 });
 
 it("starts no more subagent reads once the read is stopped", async () => {
@@ -984,9 +1494,7 @@ it("starts no more subagent reads once the read is stopped", async () => {
   const read = readUsage(
     // The session's own file reads at once; its subagents' are held.
     reading(host, async (path) => {
-      const file = await host.native.readFile(path);
       if (path.includes("/subagents/")) await held;
-      return file;
     }),
     "~/.buzz",
     agent,
@@ -1057,11 +1565,62 @@ function desktop(home: string, reads: string[] = []) {
   });
   return { native };
 }
-/** `host`, reading files with `readFile`. */
+/** A usage cache that answers later, with new copies, as IndexedDB does. */
+function usageStore() {
+  const entries = new Map<string, { stamp: string; value: unknown }>();
+  return {
+    entries,
+    async load<T, P = T>(
+      _harness: string,
+      prefix: string,
+      pick: (value: T) => P = (value) => value as unknown as P,
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return new Map(
+        [...entries]
+          .filter(([key]) => key.startsWith(prefix))
+          .map(([key, { stamp, value }]) => [
+            key,
+            { stamp, value: pick(structuredClone(value) as T) },
+          ]),
+      );
+    },
+    save: vi.fn(
+      (
+        _harness: string,
+        key: string,
+        stamp: string,
+        value: unknown,
+        written?: () => void,
+      ) => {
+        entries.set(key, { stamp, value: structuredClone(value) });
+        written?.();
+      },
+    ),
+  };
+}
+
+/** `host`, answering its reads of a file it can read whole once `ready`, or
+ * with its error. */
 const reading = (
   host: ReturnType<typeof desktop>,
-  readFile: (path: string) => Promise<Uint8Array>,
-) => ({ native: { ...host.native, readFile } });
+  ready: (path: string) => Promise<void>,
+) => {
+  const after =
+    <A extends [string, ...unknown[]], T>(read: (...args: A) => Promise<T>) =>
+    async (...args: A) => {
+      const answer = read(...args);
+      await ready(args[0]);
+      return answer;
+    };
+  return {
+    native: {
+      ...host.native,
+      readFile: after(host.native.readFile),
+      readVerifiedPage: after(host.native.readVerifiedPage),
+    },
+  };
+};
 
 it("counts a community lifetime first opened by an unaddressed wake", () => {
   const session = sessionUsage(

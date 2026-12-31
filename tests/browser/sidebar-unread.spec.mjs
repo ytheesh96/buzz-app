@@ -703,7 +703,7 @@ test("session changes discard the previous sidebar targets and manual unread alo
   await page.addInitScript(() => {
     AbortSignal.timeout = () => new AbortController().signal;
   });
-  await page.route("**/api/relay/secondary/sidebar-preferences", (route) => {
+  await page.route("**/api/relay/secondary/sidebar-decode", (route) => {
     const pending = held.then(() => route.continue());
     pendingRoutes.push(pending);
     return pending;
@@ -747,7 +747,7 @@ test("session changes discard the previous sidebar targets and manual unread alo
     // Completing delayed preferences must not replace the user's newer viewport.
     const refreshed = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/api/relay/secondary/sidebar-preferences") &&
+        response.url().endsWith("/api/relay/secondary/sidebar-decode") &&
         response.ok(),
     );
     release();
@@ -770,7 +770,7 @@ test("session changes discard the previous sidebar targets and manual unread alo
   } finally {
     release();
     await Promise.all(pendingRoutes);
-    await page.unroute("**/api/relay/secondary/sidebar-preferences");
+    await page.unroute("**/api/relay/secondary/sidebar-decode");
   }
 });
 

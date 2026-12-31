@@ -17,6 +17,9 @@
 //! delegate replaced), macOS behaves exactly as `main` and inline Play falls
 //! back. Linux keeps the URL-only page policy and has no `frame-src` allowlist
 //! because the `webkit2gtk` bindings do not expose the target frame.
+//!
+//! A navigation that touches a plugin's script frame has stricter rules, which
+//! `script_frame::navigation` decides before any of the above.
 
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::Manager;
@@ -37,6 +40,10 @@ pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
             .dev_url
             .as_ref()
             .filter(|_| tauri::is_dev());
+        // Without the delegate below nothing can tell who asked for this page.
+        if crate::script_frame::is_script_frame_url(url.as_str()) {
+            return false;
+        }
         if stays_in_app(url, development) {
             return true;
         }
@@ -47,8 +54,12 @@ pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
     });
     #[cfg(target_os = "macos")]
     let builder = builder.on_webview_ready(|webview| {
-        if let Err(error) = webview.with_webview(|platform| {
-            macos::install(&platform);
+        let main = webview.label() == "main";
+        if let Err(error) = webview.with_webview(move |platform| {
+            let guarded = macos::install(&platform);
+            if main {
+                crate::script_frame::allow_if_guarded(&platform, guarded);
+            }
         }) {
             eprintln!("Could not install app navigation guard: {error}");
         }
@@ -75,10 +86,12 @@ mod macos {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, ProtocolObject, Sel};
     use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
-    use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol};
+    use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSURLRequest};
     use objc2_web_kit::{
-        WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
+        WKFrameInfo, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
     };
+
+    use crate::script_frame;
 
     /// Unique address used as the Objective-C associated-object key storing the
     /// proxy on Wry's own navigation delegate.
@@ -126,6 +139,16 @@ mod macos {
                 action: &WKNavigationAction,
                 handler: &block2::Block<dyn Fn(WKNavigationActionPolicy)>,
             ) {
+                if let Some(allowed) = script_frame_policy(action) {
+                    let policy = if allowed {
+                        WKNavigationActionPolicy::Allow
+                    } else {
+                        eprintln!("Refused a navigation that touches a plugin script frame");
+                        WKNavigationActionPolicy::Cancel
+                    };
+                    handler.call((policy,));
+                    return;
+                }
                 // Match Wry's order: downloads and URL-less actions stay handled by Wry.
                 let should_download = unsafe {
                     action.respondsToSelector(sel!(shouldPerformDownload))
@@ -164,12 +187,49 @@ mod macos {
         }
     );
 
-    pub(super) fn install(platform: &tauri::webview::PlatformWebview) {
+    /// `script_frame::navigation` for this action, downloads included.
+    fn script_frame_policy(action: &WKNavigationAction) -> Option<bool> {
+        let address = |frame: &WKFrameInfo| unsafe {
+            // WebKit declares a frame's request nonnull but can leave it out, and
+            // gives a frame that has loaded nothing an empty address.
+            let request: Option<Retained<NSURLRequest>> = msg_send![frame, request];
+            request
+                .and_then(|request| request.URL())
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+                .filter(|url| !url.is_empty())
+        };
+        // SAFETY: these getters return the declared types, or nil.
+        let (source, target): (Option<Retained<WKFrameInfo>>, Option<Retained<WKFrameInfo>>) =
+            unsafe { (msg_send![action, sourceFrame], action.targetFrame()) };
+        let url = unsafe { action.request() }
+            .URL()
+            .and_then(|url| url.absoluteString())
+            .map(|url| url.to_string());
+        let source_url = source.as_deref().and_then(address);
+        let target_url = target.as_deref().and_then(address);
+        script_frame::navigation(
+            url.as_deref(),
+            source.as_deref().map(|frame| script_frame::Document {
+                url: source_url.as_deref(),
+                main: unsafe { frame.isMainFrame() },
+            }),
+            target.as_deref().map(|frame| script_frame::Document {
+                url: target_url.as_deref(),
+                main: unsafe { frame.isMainFrame() },
+            }),
+        )
+    }
+
+    /// Returns whether this module's delegate is in place.
+    pub(super) fn install(platform: &tauri::webview::PlatformWebview) -> bool {
         // SAFETY: Wry's macOS platform webview is a `WKWebView`.
         let webview = unsafe { &*platform.inner().cast::<WKWebView>() };
-        if !install_on_webview(webview) {
+        let installed = install_on_webview(webview);
+        if !installed {
             eprintln!("App navigation delegate could not wrap Wry's navigation delegate");
         }
+        installed
     }
 
     fn install_on_webview(webview: &WKWebView) -> bool {

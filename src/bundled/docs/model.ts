@@ -403,11 +403,20 @@ export async function saveDoc(
 export const docKey = (address: DocAddress) =>
   `${address.channel}:${address.id}`;
 
-export { docLink as docUrl, parseDocLink as parseDocUrl } from "./links";
-import { docLink as docUrl } from "./links";
+export {
+  docLink as docUrl,
+  parseDocLink as parseDocUrl,
+  type DocLinkOptions,
+  type ParsedDocLink,
+} from "./links";
+import { docLink as docUrl, type DocLinkOptions } from "./links";
 
-export const docMarkdownLink = (doc: Doc, community: string) =>
-  `[${doc.title.replace(/\s+/g, " ").replace(/[\\`*_[\]<>&~]/g, "\\$&")}](<${docUrl(doc, community)}>)`;
+export const docMarkdownLink = (
+  doc: Doc,
+  community: string,
+  options?: DocLinkOptions,
+) =>
+  `[${doc.title.replace(/\s+/g, " ").replace(/[\\`*_[\]<>&~]/g, "\\$&")}](<${docUrl(doc, community, options)}>)`;
 
 export async function readDocHistory(
   read: DocRead,

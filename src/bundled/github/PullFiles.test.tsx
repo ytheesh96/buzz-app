@@ -6,8 +6,15 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import { gitHubDiff, type GitHubDiff } from "./gh";
 import { PullFiles } from "./PullFiles";
+import { createPullStates } from "./pull-states";
 import { diffFileHash } from "./pull-diff-link";
 
 let resizeCallback: ResizeObserverCallback | undefined;
@@ -69,6 +76,122 @@ it("shows Kotlin syntax from a GitHub PR diff without losing its patch rows", as
   expect(rendered?.querySelectorAll("pre [data-line]").length).toBeGreaterThan(
     0,
   );
+});
+
+it("asks the host to make room for a diff only while Changes is visible", async () => {
+  let asked = false;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    asked = true;
+    return new Promise<never>(() => {});
+  });
+  const states = createPullStates(undefined, gitHubDiff({ spawn }));
+  const url = "https://github.com/example-org/sample/pull/1";
+  const diff: GitHubDiff = (pull, signal) => states.diff(url, pull, signal);
+  const props = {
+    url,
+    pull: { repository: "example-org/sample", base: "a", head: "b" },
+    diff,
+  };
+  const files = (visible: boolean, shown: boolean) => (
+    <PaneShownScope shown={shown}>
+      <PullFiles {...props} visible={visible} />
+    </PaneShownScope>
+  );
+  // Changes is not selected, then selected in a panel that is off screen.
+  const view = render(files(false, true));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Buzz is running as many programs",
+  );
+  await act(async () => view.rerender(files(true, false)));
+  expect(asked).toBe(false);
+
+  view.rerender(files(true, true));
+  await vi.waitFor(() => expect(asked).toBe(true));
+});
+
+it("keeps a loaded diff when Changes is hidden and shown again", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  // Any second read would replace the file with its failure.
+  const diff = vi
+    .fn()
+    .mockResolvedValueOnce(patch)
+    .mockRejectedValue(new Error("read again"));
+  const props = {
+    url: "https://github.com/example-org/sample/pull/1",
+    pull: { repository: "example-org/sample", base: "a", head: "b" },
+    diff,
+  };
+  const view = render(<PullFiles {...props} visible />);
+  expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
+  view.rerender(<PullFiles {...props} visible={false} />);
+  await act(async () => view.rerender(<PullFiles {...props} visible />));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("region", { name: "a.ts" })).toBeTruthy();
+});
+
+it("reads a new diff when the head changes after a loaded read", async () => {
+  const patch = (value: number) => `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = ${value};
+`;
+  const diff = vi.fn(async ({ head }: { head: string }) =>
+    patch(head === "first" ? 2 : 3),
+  );
+  const props = {
+    url: "https://github.com/example-org/sample/pull/1",
+    pull: { repository: "example-org/sample", base: "main", head: "first" },
+    diff,
+  };
+  const show = (head: string) => (
+    <div>
+      <PullFiles key={head} {...props} pull={{ ...props.pull, head }} visible />
+    </div>
+  );
+  const { container, rerender } = render(show("first"));
+  const diffText = () =>
+    container.querySelector("diffs-container")?.shadowRoot?.textContent ?? "";
+  await vi.waitFor(() => expect(diffText()).toContain("const a = 2;"));
+
+  rerender(show("second"));
+
+  await vi.waitFor(() => expect(diffText()).toContain("const a = 3;"));
+});
+
+it("tries again when a failed diff is shown again", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  let fail = true;
+  const diff = vi.fn(async () => {
+    if (fail) throw new Error("temporary failure");
+    return patch;
+  });
+  const props = {
+    url: "https://github.com/example-org/sample/pull/1",
+    pull: { repository: "example-org/sample", base: "a", head: "b" },
+    diff,
+  };
+  const view = render(<PullFiles {...props} visible />);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("temporary failure");
+  view.rerender(<PullFiles {...props} visible={false} />);
+  fail = false;
+  view.rerender(<PullFiles {...props} visible />);
+  expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
 });
 
 it("keeps scroll position across hidden tab toggles", async () => {

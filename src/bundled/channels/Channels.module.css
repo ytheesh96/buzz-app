@@ -98,11 +98,7 @@
 .workspaceAside[hidden] {
   display: none;
 }
-.conversation
-  :is(
-    [data-tab-pane-toggle],
-    [data-channel-panel-toggle]
-  )[aria-expanded="true"] {
+.conversation [data-channel-panel-toggle][aria-expanded="true"] {
   /* An open pane shares the selected tab fill, rather than a held press. */
   --interaction-pressed: var(--affordance-subtle);
 }
@@ -489,7 +485,8 @@
   white-space: nowrap;
 }
 /* Collapsed headings stand in for their hidden rows: bold for backlog or for
-   anything that needs you. Muted destinations stay quiet. */
+   anything that needs you. Muted backlog stays quiet, while muted rows that
+   need you (followed threads and direct mentions) still highlight. */
 .channelSection:has(
     > .sectionContent
       :is([data-channel-unread], [data-channel-needs-you]):not(
@@ -1063,6 +1060,19 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .indicatorLayer,
 .thinkingBadge {
   grid-area: 1 / 1;
+}
+
+/* A row's working pill or temporary clock sits before the unread dot, which
+   keeps the row's end so it stays put as either comes and goes. A tile has
+   room for one, so its indicators stack. */
+.indicatorRow {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+/* Only a drawn dot takes the gap; other unread states are spoken, not seen. */
+.indicatorRow > * + .indicatorLayer > .needsYouDot {
+  margin-inline-start: var(--space-2);
 }
 
 .indicatorLayer {

@@ -68,24 +68,6 @@ export function watchThreadMeasurements(
     for (const child of rowsContainer.children) {
       if (child instanceof HTMLElement && child !== list) {
         nextExtras.add(child);
-        // An unheld `<HeldRoot>` wraps the root row in `display: contents`
-        // boxes that generate no ResizeObserver box, so observe its direct
-        // children once revealed. Skip while `[data-held-root]` hides it.
-        const threadRoot = child.hasAttribute("data-thread-root")
-          ? child
-          : child.firstElementChild?.hasAttribute("data-thread-root")
-            ? child.firstElementChild
-            : null;
-        if (
-          threadRoot instanceof HTMLElement &&
-          !threadRoot.hasAttribute("data-held-root")
-        ) {
-          for (const rootChild of threadRoot.children) {
-            if (rootChild instanceof HTMLElement && rootChild !== list) {
-              nextExtras.add(rootChild);
-            }
-          }
-        }
       }
     }
     for (const child of pane.children) {

@@ -1,5 +1,10 @@
 import type { EventTemplate } from "nostr-tools";
-import { eventDto, type ReadFilter, type RelayEvent } from "./events";
+import {
+  eventDto,
+  signedAsRequested,
+  type ReadFilter,
+  type RelayEvent,
+} from "./events";
 import { PROFILE_CACHE_BASE } from "./budget";
 import type { RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
@@ -340,13 +345,7 @@ export function createUserStatuses(
         ],
       };
       const event = eventDto(await writer.sign(template, signal));
-      if (
-        event.pubkey !== viewer ||
-        event.kind !== template.kind ||
-        event.created_at !== template.created_at ||
-        event.content !== template.content ||
-        JSON.stringify(event.tags) !== JSON.stringify(template.tags)
-      )
+      if (!signedAsRequested(event, template, viewer))
         throw new Error("The signed status did not match your update.");
       signal.throwIfAborted();
       await writer.publish(event, signal);

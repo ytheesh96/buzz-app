@@ -373,6 +373,13 @@ export function DocumentEditor({
     if (sourceMode) onSourceChange?.(false);
     setLink((old) => old ?? input.current?.editLink() ?? undefined);
   }, [linkOpen, sourceMode, onSourceChange]);
+  const onLinkOpenChangeRef = useRef(onLinkOpenChange);
+  onLinkOpenChangeRef.current = onLinkOpenChange;
+  const leavingSource = sourceMode && !!onSourceChange;
+  useEffect(() => {
+    if (!linkOpen || link || leavingSource) return;
+    if (!input.current?.editLink()) onLinkOpenChangeRef.current(false);
+  }, [link, linkOpen, leavingSource]);
   const editLink = (edit?: ComposerLinkEdit) => {
     const next = edit ?? input.current?.editLink();
     if (!next) return;

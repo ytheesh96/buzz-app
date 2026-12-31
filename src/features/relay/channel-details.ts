@@ -4,7 +4,12 @@ import type { RelayReader } from "./reader";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import { retryRead } from "./read-retry";
 import type { RelayWriter } from "./transport";
-import type { RelayEvent } from "./events";
+import { signedAsRequested, type RelayEvent } from "./events";
+import {
+  currentStateFilters,
+  decidedFrom,
+  type HeldAnswer,
+} from "./held-answer";
 import { PublishRejected } from "./outbox";
 import { lifecycleChannelId } from "./channel-lifecycle-protocol";
 import {
@@ -17,7 +22,11 @@ import {
   type ChannelDetails,
   type ChannelDetailsDraft,
 } from "./channel-details-protocol";
-import { channelIdentityUnsupported } from "./channel-labels";
+import {
+  channelIdentity,
+  channelIdentityUnsupported,
+  mentionableGroupsUnsupported,
+} from "./channel-labels";
 import { SOLO_NAMED_LABEL, soloLabels } from "../solo/labels";
 
 export type DetailsAttempt = Readonly<{
@@ -29,6 +38,9 @@ type ChannelNames = Pick<ChannelQueries, "get" | "subscribeList">;
 
 export interface ChannelDetailsCapability {
   readonly available: boolean;
+  /** The relay advertises `buzz-mentionable-groups`: a group's handle and
+   * mentionable setting can change. */
+  readonly mentionableGroups?: boolean;
   load(id: string, signal?: AbortSignal): Promise<ChannelDetails>;
   /** Present when this capability's edit rule matches the summary's, so access
    * can show without a read. Absent, callers read details. */
@@ -50,6 +62,8 @@ export interface ChannelDetailsCapability {
 }
 const uncertain =
   "The change may have been saved. Check its status before trying again.";
+const superseded =
+  "This was changed again since. Open it again to see what it holds now.";
 
 function matchesDetails(details: ChannelDetails, draft: ChannelDetailsDraft) {
   return (
@@ -58,8 +72,41 @@ function matchesDetails(details: ChannelDetails, draft: ChannelDetailsDraft) {
     details.visibility === draft.visibility &&
     details.ttlSeconds === draft.ttlSeconds &&
     (draft.joinRole === undefined || details.joinRole === draft.joinRole) &&
+    (draft.handle === undefined || details.handle === draft.handle) &&
+    (draft.mentionable === undefined ||
+      !!details.mentionable === draft.mentionable) &&
     (draft.labels === undefined ||
       sameLabels(draft.labels, details.labels ?? []))
+  );
+}
+
+/** The readback shows every field the command changed from `against`, so
+ * an unrelated later edit doesn't leave it unconfirmable. */
+function matchesChanges(
+  details: ChannelDetails,
+  draft: ChannelDetailsDraft,
+  against: ChannelDetails,
+) {
+  const changed = <T>(next: T, before: T, now: T, same = Object.is) =>
+    same(next, before) || same(now, next);
+  return (
+    changed(draft.name, against.name, details.name) &&
+    changed(draft.description, against.description, details.description) &&
+    changed(draft.visibility, against.visibility, details.visibility) &&
+    changed(draft.ttlSeconds, against.ttlSeconds, details.ttlSeconds) &&
+    (draft.joinRole === undefined ||
+      changed(draft.joinRole, against.joinRole, details.joinRole)) &&
+    (draft.labels === undefined ||
+      changed(
+        draft.labels,
+        against.labels ?? [],
+        details.labels ?? [],
+        sameLabels,
+      )) &&
+    (draft.handle === undefined ||
+      changed(draft.handle, against.handle, details.handle)) &&
+    (draft.mentionable === undefined ||
+      changed(draft.mentionable, !!against.mentionable, !!details.mentionable))
   );
 }
 
@@ -91,8 +138,11 @@ export function createChannelDetails({
   reader,
   writer,
   labels = false,
+  mentionableGroups = false,
   viewer,
   relayAuthor,
+  rosterAuthors,
+  held,
   canAccess,
   acceptDiscovery,
 }: {
@@ -100,13 +150,42 @@ export function createChannelDetails({
   writer?: RelayWriter | undefined;
   /** The relay keeps channel labels (NIP-CL). Without it, label edits are refused. */
   labels?: boolean;
+  /** The relay advertises `buzz-mentionable-groups`. Without it, handle and
+   * mentionable edits are refused. */
+  mentionableGroups?: boolean;
   viewer: string;
   relayAuthor: string;
+  /** The keys whose kind:39002 can be a channel's roster (its membership
+   * authority under NIP-MA, else the relay; during a handoff the outgoing
+   * authority too, until the next one publishes), once the channel's chain has
+   * caught up with the relay. Rejects while it hasn't, or can't be settled:
+   * membership is then unknown, and the caller reports the change as
+   * unconfirmed, to retry. */
+  rosterAuthors?:
+    | ((id: string, signal?: AbortSignal) => Promise<readonly string[]>)
+    | undefined;
+  /** What discovery holds for a channel's roster, to decide from after a
+   * response was applied; without it the response itself decides. */
+  held?: HeldAnswer | undefined;
   canAccess(id: string): boolean;
   acceptDiscovery(events: readonly RelayEvent[]): void;
 }) {
   let closed = false;
   const attempts = new Map<string, DetailsAttempt>();
+  // The details each unconfirmed command was made against; a check confirms
+  // only what the command changed from them.
+  const againstOf = new WeakMap<DetailsAttempt, ChannelDetails>();
+  const unconfirmedAttempt = (
+    saving: DetailsAttempt,
+    against: ChannelDetails | undefined,
+  ) => {
+    const attempt: DetailsAttempt = Object.freeze({
+      ...saving,
+      status: "unconfirmed",
+    });
+    if (against) againstOf.set(attempt, against);
+    return attempt;
+  };
   const automaticSaves = new Map<string, Promise<void>>();
   const automaticRevisions = new Map<
     string,
@@ -176,36 +255,55 @@ export function createChannelDetails({
     if (!reader)
       throw new Error("Channel editing is unavailable on this connection.");
     assertAccess(id);
+    // One lookup: the read and its validation must name the same keys.
+    const authors = rosterAuthors
+      ? await rosterAuthors(id, signal)
+      : [relayAuthor];
     const events = await reader.read(
-      [39000, 39001, 39002].map((kind) => ({
-        kinds: [kind],
-        consistency: "strong" as const,
-        authors: [relayAuthor],
-        "#d": [id],
-        limit: 1,
-      })),
+      currentStateFilters(held, id, relayAuthor, authors),
       { signal, fresh: true, priority: "foreground" },
     );
     signal.throwIfAborted();
     assertAccess(id);
     if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
       throw new Error("Unexpected channel details response.");
-    return detailsSettings(events, id, viewer, relayAuthor);
+    const decided = decidedFrom(
+      held,
+      acceptDiscovery,
+      id,
+      authors,
+      relayAuthor,
+      events,
+    );
+    return detailsSettings(
+      decided.events,
+      id,
+      viewer,
+      relayAuthor,
+      decided.signer,
+    );
   }
   async function confirm(
     id: string,
     draft: ChannelDetailsDraft,
+    against: ChannelDetails | undefined,
     signal: AbortSignal,
   ) {
     const { details, metadata } = await read(id, signal);
     acceptDiscovery([metadata]);
     signal.throwIfAborted();
     assertAccess(id);
-    if (!matchesDetails(details, draft)) throw new Error(uncertain);
-    return { details, metadata };
+    if (
+      !(against
+        ? matchesChanges(details, draft, against)
+        : matchesDetails(details, draft))
+    )
+      return { details, metadata, matched: false as const };
+    return { details, metadata, matched: true as const };
   }
   const capability: ChannelDetailsCapability = Object.freeze({
     available: !!reader && !!writer,
+    mentionableGroups,
     localRename(id: string, name: string) {
       const rename = manualNames.get(id);
       return rename?.name === name ? rename.revision : undefined;
@@ -240,8 +338,24 @@ export function createChannelDetails({
           const attempt = attempts.get(id);
           if (attempt?.status !== "unconfirmed")
             throw new Error("No unconfirmed change to check.");
-          const { details } = await confirm(id, attempt.draft, signal);
+          const { details, matched } = await confirm(
+            id,
+            attempt.draft,
+            againstOf.get(attempt),
+            signal,
+          );
           if (attempts.get(id) !== attempt) return;
+          if (!matched) {
+            // Unchanged since the command: it may still arrive, so keep it.
+            const against = againstOf.get(attempt);
+            if (!against || details.version === against.version)
+              throw new Error(uncertain);
+            // Changed since, but not as asked: a later edit replaced it.
+            // Nothing is sent again; the next editor reads what's there now.
+            attempts.delete(id);
+            emit();
+            throw new Error(superseded);
+          }
           attempts.delete(id);
           emit();
           return details;
@@ -302,7 +416,15 @@ export function createChannelDetails({
         !sameLabels(draft.labels, base.labels ?? [])
       )
         throw channelIdentityUnsupported();
+      if (
+        !mentionableGroups &&
+        ((draft.handle !== undefined && draft.handle !== base.handle) ||
+          (draft.mentionable !== undefined &&
+            draft.mentionable !== !!base.mentionable))
+      )
+        throw mentionableGroupsUnsupported();
       let publicationStarted = false;
+      let against: ChannelDetails | undefined;
       let phase = "Could not verify current channel access";
       let releaseAutomatic!: () => void;
       if (automaticName)
@@ -351,6 +473,11 @@ export function createChannelDetails({
               base.version,
               !!manualRename && chosenName,
             );
+            // Only a group's edit confirms against what it changed: another
+            // channel's readback must still show the whole draft, as sharing a
+            // Solo chat relies on its access and labels being exactly that.
+            against =
+              channelIdentity(metadata).type === "group" ? current : undefined;
             if (
               current.version !== base.version &&
               matchesDetails(current, draft)
@@ -361,11 +488,7 @@ export function createChannelDetails({
             const signed = await writer.sign(structuredClone(template), signal);
             signal.throwIfAborted();
             if (
-              signed.pubkey !== viewer ||
-              signed.kind !== template.kind ||
-              signed.created_at !== template.created_at ||
-              signed.content !== template.content ||
-              JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+              !signedAsRequested(signed, template, viewer) ||
               getEventHash(signed) !== signed.id ||
               !verifyEvent(signed)
             )
@@ -379,7 +502,8 @@ export function createChannelDetails({
               rememberManualName(manualRename, id, current.name, draft.name);
             publicationStarted = true;
             await writer.publish(signed, signal);
-            const saved = await confirm(id, draft, signal);
+            const saved = await confirm(id, draft, against, signal);
+            if (!saved.matched) throw new Error(uncertain);
             if (
               automaticName &&
               onlyAutomaticNameChanged(metadata, saved.metadata)
@@ -400,11 +524,7 @@ export function createChannelDetails({
         attempts.delete(id);
       } catch (error) {
         if (publicationStarted && !(error instanceof PublishRejected)) {
-          if (!closed)
-            attempts.set(
-              id,
-              Object.freeze({ ...saving, status: "unconfirmed" }),
-            );
+          if (!closed) attempts.set(id, unconfirmedAttempt(saving, against));
           throw new Error(uncertain);
         }
         if (publicationStarted && manualRename && chosenName)

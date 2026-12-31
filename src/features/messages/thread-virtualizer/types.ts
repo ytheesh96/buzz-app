@@ -2,6 +2,7 @@ import type { ChannelMessage } from "../../relay/contracts";
 import type { RelayedRun } from "../activity-groups";
 import type {
   ActivityPresentation,
+  ActivityRowPresentation,
   activityPresentation,
 } from "../activity-presentation";
 import type { GutterRun } from "../message-grouping";
@@ -57,6 +58,8 @@ export type ThreadReplyItem = Readonly<{
   /** Structural estimate for unmeasured top-level units (undefined on nested children). */
   estimate: number;
   group: ActivityPresentation | RelayedRun | GutterRun | undefined;
+  /** Resolved container for `recordedActivity` on this row. */
+  activityContainer: ActivityRowPresentation["container"] | undefined;
   presentation: ReturnType<typeof activityPresentation>;
   requestRows: ReadonlyMap<string, ChannelMessage>;
   /** Populated when this row's branch is expanded. */

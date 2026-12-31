@@ -9,6 +9,7 @@ import {
   settleShellToggle,
   openSortMenu,
   closeMenus,
+  waitForSidebarSave,
 } from "./navigation.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
 import { animationsSettled } from "./animations.mjs";
@@ -53,7 +54,7 @@ appTest(
       options.getByRole("menuitemcheckbox", { name: "Beta first" }),
     ).toBeVisible();
     await animationsSettled(options, { subtree: true });
-    const saved = page.waitForResponse("**/sidebar-sort");
+    const saved = waitForSidebarSave(page, "channel-workspace-sort");
     await options.getByRole("menuitemradio", { name: "Reverse name" }).click();
     const response = await saved;
     expect(response.ok()).toBe(true);

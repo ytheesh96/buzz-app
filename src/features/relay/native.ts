@@ -107,7 +107,7 @@ import {
   type ReadTransport,
   type Signer,
 } from "./transport";
-import { nativeSidebar } from "./native-sidebar";
+import { sidebarHost } from "./native-sidebar";
 import { liveReplayLag } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
@@ -557,6 +557,12 @@ export async function connectNativeTransport(
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
+  const groups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-groups");
+  const mentionableGroups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-mentionable-groups");
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -930,32 +936,50 @@ export async function connectNativeTransport(
       let observerGeneration: number | null = null;
       let observerEpoch = 0;
       let listening = false;
+      let observerDelivery = Promise.resolve();
       const traffic = transport.subscribe?.({
         ...callbacks,
         state(snapshot) {
           const route = snapshot.routes.find((item) => item.id === "observer");
           const next =
             snapshot.status === "connected" && route?.status === "live";
-          if (listening && !next) observerEpoch++;
+          if (listening && !next) {
+            observerEpoch++;
+            observerDelivery = Promise.resolve();
+          }
           listening = next;
           callbacks.state(snapshot);
         },
         telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
-          void invoke("relay_agent_observer", { community: origin, event })
-            .then((value) => {
-              if (
-                active &&
-                listening &&
-                observerEpoch === epoch &&
-                observerGeneration === generation
-              )
-                callbacks.observer?.(observerFrame(value), generation, stale);
-            })
-            .catch(() => {
-              /* Invalid encrypted telemetry is not chat traffic. */
-            });
+          const decoded = invoke("relay_agent_observer", {
+            community: origin,
+            event,
+          }).then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          );
+          observerDelivery = observerDelivery.then(async () => {
+            const result = await decoded;
+            if (!result.ok) return;
+            if (
+              active &&
+              listening &&
+              observerEpoch === epoch &&
+              observerGeneration === generation
+            ) {
+              try {
+                callbacks.observer?.(
+                  observerFrame(result.value),
+                  generation,
+                  stale,
+                );
+              } catch {
+                /* Invalid encrypted telemetry is not chat traffic. */
+              }
+            }
+          });
         },
       });
       if (!traffic) throw new Error("Native relay stream is unavailable");
@@ -964,11 +988,13 @@ export async function connectNativeTransport(
         observe(generation) {
           observerEpoch++;
           observerGeneration = generation;
+          observerDelivery = Promise.resolve();
           traffic.observe?.(generation);
         },
         dispose() {
           active = false;
           observerEpoch++;
+          observerDelivery = Promise.resolve();
           traffic.dispose();
         },
       };
@@ -1059,7 +1085,18 @@ export async function connectNativeTransport(
       });
       return { repository, token };
     },
-    ...nativeSidebar(transport),
+    ...sidebarHost(transport, {
+      decode: (events) =>
+        invoke<Record<string, unknown>>("relay_decode_sidebar", { events }),
+      sign: async (coordinate, payload, createdAt) =>
+        eventDto(
+          await invoke<unknown>("relay_sign_sidebar", {
+            coordinate,
+            payload,
+            createdAt,
+          }),
+        ),
+    }),
     ...(scheduledSendLimits
       ? {
           scheduledSends: {
@@ -1208,6 +1245,9 @@ export async function connectNativeTransport(
     ...(readCommunity
       ? {
           async readStateSnapshot(signal: AbortSignal) {
+            const verifyEvents = transport.verifyStored;
+            if (!verifyEvents)
+              throw new Error("Read-state snapshot verifier unavailable");
             const response = await admitSignedRequest(
               origin,
               transport.viewer,
@@ -1229,6 +1269,8 @@ export async function connectNativeTransport(
               JSON.parse(await readSnapshotText(response)),
               transport.viewer,
               readCommunity,
+              (events, verifySignal) =>
+                verifyEvents.call(transport, events, verifySignal),
               signal,
             );
           },
@@ -1256,6 +1298,8 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
+    ...(groups ? { groups: true as const } : {}),
+    ...(mentionableGroups ? { mentionableGroups: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),

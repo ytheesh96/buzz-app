@@ -6,7 +6,7 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "../relay/events";
-import { createRelayReader } from "../relay/reader";
+import { createRelayReader, LARGE_READ_DEADLINE_MS } from "../relay/reader";
 import type { AgentReads } from "./reads";
 
 /** Each channel has a metadata and a roster event; reads cap at 500. */
@@ -193,6 +193,7 @@ export class AgentInbox {
       signal: AbortSignal.any([this.lifetime, signal]),
       priority: "background",
       fresh: true,
+      deadlineMs: LARGE_READ_DEADLINE_MS,
     });
     const ids = [
       ...new Set(

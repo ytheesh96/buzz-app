@@ -53,6 +53,9 @@ export type Project = {
   /** The digests read, which outlive their files: Claude Code deletes old
    * transcripts, not the usage they record. */
   kept: Map<string, Digest>;
+  /** The usage cache each file's digest was saved to, which holds the digests
+   * no read under way wants. */
+  saved: Map<string, UsageCache>;
   /** The usage caches already restored from. */
   restored: WeakMap<UsageCache, Promise<void>>;
 };
@@ -64,12 +67,14 @@ const cache = new WeakMap<ClaudeNative, Map<string, Project>>();
 
 const projectDir = (project: string) => `~/.claude/projects/${project}`;
 
-/** Saves what is known of the file at `path` to `caches`. */
+/** Saves what is known of the file at `path` to `caches`, each calling
+ * `written` once it did. */
 function save(
   state: Project,
   project: string,
   path: string,
   caches: Iterable<UsageCache>,
+  written?: () => void,
 ) {
   const stamp = state.files.get(path);
   if (stamp === undefined) return;
@@ -80,32 +85,77 @@ function save(
     ...(digest ? { digest } : {}),
   };
   for (const usage of caches)
-    usage.save(HARNESS, `${project}/${path}`, String(stamp), saved);
+    usage.save(HARNESS, `${project}/${path}`, String(stamp), saved, written);
 }
 
 /** Keeps the digest `pending` gives the file at `path`, unless the file
- * changed while it was read. */
+ * changed while it was read, and saves one that is not the `held` a cache
+ * already had. It is in `saved` only once written: its file may be gone when
+ * it is next read. */
 export function keep(
   state: Project,
   project: string,
   path: string,
   pending: Promise<Digest | undefined>,
+  held: Promise<Digest | undefined>,
   usage?: UsageCache,
 ) {
   void pending.then(
-    (digest) => {
+    async (digest) => {
+      const cached = await held;
       if (!digest || state.digests.get(path) !== pending) return;
       state.kept.set(path, digest);
-      if (usage) save(state, project, path, [usage]);
+      if (!usage || digest === cached) return;
+      save(state, project, path, [usage], () => {
+        if (state.digests.get(path) === pending) state.saved.set(path, usage);
+      });
     },
     () => {},
   );
 }
 
+/** The digest saved of the file at `path`, unless the file changed since. */
+export async function savedDigest(
+  state: Project,
+  project: string,
+  path: string,
+) {
+  const key = `${project}/${path}`;
+  const found = await state.saved.get(path)?.load<Saved>(HARNESS, key);
+  const entry = found?.get(key);
+  return entry && Number(entry.stamp) === state.files.get(path)
+    ? entry.value.digest
+    : undefined;
+}
+
+/** The id of the session the file at `path` is of, or of a subagent of. */
+const sessionOf = (path: string) => path.replace(/(\.jsonl$|\/.*)/, "");
+
+/** Lets go of the digests a usage cache holds of sessions last written before
+ * `since`: a year of them is hundreds of megabytes. A session is read whole,
+ * so one written to since keeps its older files too. */
+export function release(state: Project, since: number) {
+  const recent = new Set(
+    [...state.files].flatMap(([path, at]) =>
+      at >= since ? [sessionOf(path)] : [],
+    ),
+  );
+  for (const path of state.kept.keys()) {
+    if (!state.saved.has(path) || recent.has(sessionOf(path))) continue;
+    state.kept.delete(path);
+    state.digests.delete(path);
+  }
+}
+
 /** Fills in, between listings, what `usage` kept that `state` does not
- * know; what it knows of a file at another time stays. */
+ * know, digests by where they are; what it knows of a file at another time
+ * stays. */
 async function restore(state: Project, project: string, usage: UsageCache) {
-  const saved = await usage.load<Saved>(HARNESS, `${project}/`);
+  const saved = await usage.load(
+    HARNESS,
+    `${project}/`,
+    ({ start, digest }: Saved) => ({ start, digested: !!digest }),
+  );
   while (state.listing) await state.listing.done.catch(() => {});
   for (const [key, { stamp, value }] of saved) {
     const path = key.slice(project.length + 1);
@@ -116,10 +166,7 @@ async function restore(state: Project, project: string, usage: UsageCache) {
       if (value.start) state.starts.set(path, value.start);
       else if (value.start === null) state.unstarted.add(path);
     }
-    if (value.digest && !state.digests.has(path)) {
-      state.kept.set(path, value.digest);
-      state.digests.set(path, Promise.resolve(value.digest));
-    }
+    if (value.digested && !state.saved.has(path)) state.saved.set(path, usage);
   }
 }
 
@@ -208,12 +255,14 @@ async function refresh(
   const listed = await native.list(projectDir(project));
   for (const [path, at] of state.files) {
     if (listed.get(path) === at && (state.listed?.has(path) ?? true)) continue;
-    if (!listed.has(path) && state.kept.has(path)) continue;
+    if (!listed.has(path) && (state.kept.has(path) || state.saved.has(path)))
+      continue;
     state.files.delete(path);
     state.starts.delete(path);
     state.unstarted.delete(path);
     state.digests.delete(path);
     state.kept.delete(path);
+    state.saved.delete(path);
   }
   for (const [path, at] of listed) state.files.set(path, at);
   state.listed = new Set(listed.keys());
@@ -278,17 +327,27 @@ export async function readProject(
       unstarted: new Set(),
       digests: new Map(),
       kept: new Map(),
+      saved: new Map(),
       restored: new WeakMap(),
     };
     projects.set(project, state);
   }
   const current = state;
+  let restored = false;
   if (usage) {
-    // Every read with this cache waits for its one restore.
+    // Every read with this cache waits for its one restore. After one that
+    // fails they read the files, and the next read restores again.
     const restoring =
       current.restored.get(usage) ?? restore(current, project, usage);
     current.restored.set(usage, restoring);
-    await restoring;
+    restored = await restoring.then(
+      () => true,
+      () => {
+        if (current.restored.get(usage) === restoring)
+          current.restored.delete(usage);
+        return false;
+      },
+    );
   }
   // A listing under way that searched from later is followed by one from
   // `since`.
@@ -306,7 +365,9 @@ export async function readProject(
       current.listing = listing;
     }
     joined = current.listing;
-    if (usage) joined.caches.add(usage);
+    // A search knows no digest: saved over an unrestored entry, it would drop
+    // that entry's.
+    if (usage && restored) joined.caches.add(usage);
     await joined.done;
   } while (joined.since > since);
   return current;

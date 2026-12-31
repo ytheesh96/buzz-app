@@ -1,195 +1,186 @@
-import { test, expect } from "./playwright-test.mjs";
-import { test as sourceTest } from "./source-fixture.mjs";
+import { test, expect } from "./source-fixture.mjs";
 import { readFile } from "node:fs/promises";
-import react from "@vitejs/plugin-react";
-import { createServer } from "./vite-server.mjs";
 
 // The preparation journeys import their modules into a bare same-origin page.
 // The app's index.html would boot the whole app, and its first load
 // transforms over a thousand modules inside the navigation timeout.
-async function openPreparationDocument(page, server) {
-  const url = `http://127.0.0.1:${server.httpServer.address().port}/attachment-preparation`;
-  await page.route(url, (route) =>
+async function openPreparationDocument(page) {
+  await page.route("**/attachment-preparation", (route) =>
     route.fulfill({
       contentType: "text/html",
       body: "<!doctype html><title>Attachment preparation</title>",
     }),
   );
-  await page.goto(url);
+  await page.goto("/attachment-preparation");
+}
+
+// Intercepts POST /api/relay/upload on the shared pre-warmed source server.
+// Returned stop() prevents fulfilling requests aborted by Cancel during teardown.
+async function routeRelayUpload(page, respond) {
+  let active = true;
+  await page.route("**/api/relay/upload", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await respond(route);
+    if (!active) return;
+    await route.fulfill(response);
+  });
+  return () => {
+    active = false;
+  };
 }
 
 // Browser-only boundary: actual File/DataTransfer delivery, editor capture and page wiring.
 test("picker, pane drop and clipboard files use the same attachment draft and existing Send", async ({
   page,
+  sourceMiddleware,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [
-      react(),
-      {
-        name: "attachment-download-fixture",
-        configureServer(server) {
-          server.middlewares.use((req, res, next) => {
-            if (req.url === "/api/relay/upload" && req.method === "POST") {
-              res.writeHead(204, { "X-Content-Type-Options": "nosniff" });
-              res.end();
-              return;
-            }
-            if (!req.url?.startsWith("/api/relay/media?")) return next();
-            res.writeHead(200, {
-              "Content-Type": "application/octet-stream",
-              "Content-Disposition": "attachment",
-              "X-Content-Type-Options": "nosniff",
-            });
-            res.end("fixture document");
-          });
-        },
-      },
-    ],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
+  await routeRelayUpload(page, () => ({
+    status: 204,
+    headers: { "X-Content-Type-Options": "nosniff" },
+  }));
+  // Browser <a download> requests bypass Playwright's page.route.
+  sourceMiddleware((req, res, next) => {
+    if (!req.url?.startsWith("/api/relay/media?")) return next();
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": "attachment",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end("fixture document");
   });
-  await server.listen();
+  const uploadRequests = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/relay/upload")
+      uploadRequests.push(request);
+  });
+  await page.goto(
+    "/tests/fixtures/relay-composer.html?attachments&uploadRequests",
+  );
+  const form = page.getByRole("form", {
+    name: "Send a message to General",
+    exact: true,
+  });
+  await expect(
+    form.getByRole("button", { name: "Attach files", exact: true }),
+  ).toBeEnabled();
+  // Rejected selections must announce via the host toast, not stretch the form.
+  await form.getByRole("textbox").evaluate((input) => {
+    const file = new File(["oversized"], "large.pdf", {
+      type: "application/pdf",
+    });
+    Object.defineProperty(file, "size", { value: 501 * 1024 * 1024 });
+    const data = new DataTransfer();
+    data.items.add(file);
+    input.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  });
+  const notices = page.getByRole("region", { name: "App notifications" });
+  await expect(
+    notices.getByText("Could not attach file", { exact: true }),
+  ).toBeVisible();
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  await notices.getByRole("dialog").hover();
+  await notices.getByRole("button", { name: "Dismiss notification" }).click();
+  await form.getByLabel("Choose attachments").setInputFiles({
+    name: "picked.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("picked"),
+  });
+  await expect(form.getByText(/Ready$/)).toHaveCount(1);
+  expect(uploadRequests).toHaveLength(1);
+  await expect(form.locator("video")).toHaveCount(0);
+  const remove = form.getByRole("button", {
+    name: "Remove picked.txt",
+    exact: true,
+  });
+  const transfer = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(
+      new File(["dropped"], "dropped.txt", { type: "text/plain" }),
+    );
+    return data;
+  });
   try {
-    const uploadRequests = [];
-    page.on("request", (request) => {
-      if (new URL(request.url()).pathname === "/api/relay/upload")
-        uploadRequests.push(request);
-    });
-    await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments&uploadRequests`,
-    );
-    const form = page.getByRole("form", {
-      name: "Send a message to General",
-      exact: true,
-    });
-    await expect(
-      form.getByRole("button", { name: "Attach files", exact: true }),
-    ).toBeEnabled();
-    // Rejected selections must announce via the host toast, not stretch the form.
-    await form.getByRole("textbox").evaluate((input) => {
-      const file = new File(["oversized"], "large.pdf", {
-        type: "application/pdf",
-      });
-      Object.defineProperty(file, "size", { value: 501 * 1024 * 1024 });
-      const data = new DataTransfer();
-      data.items.add(file);
-      input.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: data,
-        }),
-      );
-    });
-    const notices = page.getByRole("region", { name: "App notifications" });
-    await expect(
-      notices.getByText("Could not attach file", { exact: true }),
-    ).toBeVisible();
-    await expect(form.getByRole("alert")).toHaveCount(0);
-    await notices.getByRole("dialog").hover();
-    await notices.getByRole("button", { name: "Dismiss notification" }).click();
-    await form.getByLabel("Choose attachments").setInputFiles({
-      name: "picked.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("picked"),
-    });
-    await expect(form.getByText(/Ready$/)).toHaveCount(1);
-    expect(uploadRequests).toHaveLength(1);
-    await expect(form.locator("video")).toHaveCount(0);
-    const remove = form.getByRole("button", {
-      name: "Remove picked.txt",
-      exact: true,
-    });
-    const transfer = await page.evaluateHandle(() => {
-      const data = new DataTransfer();
-      data.items.add(
-        new File(["dropped"], "dropped.txt", { type: "text/plain" }),
-      );
-      return data;
-    });
-    try {
-      const zone = page.locator("[data-attachment-drop-zone]").first();
-      await zone.dispatchEvent("dragenter", { dataTransfer: transfer });
-      await expect(form).toHaveAttribute("data-file-drag", "true");
-      const hint = page
-        .getByRole("status")
-        .filter({ hasText: "Drop files into this conversation" });
-      await expect(hint).toBeVisible();
-      const hintBox = await hint.boundingBox();
-      const formBox = await form.boundingBox();
-      expect(hintBox.height).toBeGreaterThan(formBox.height);
-      expect(hintBox.y).toBeLessThan(formBox.y);
-      await zone.dispatchEvent("drop", { dataTransfer: transfer });
-      await expect(form.getByText(/Ready$/)).toHaveCount(2);
-      await expect(form).not.toHaveAttribute("data-file-drag", "true");
-    } finally {
-      await transfer.dispose();
-    }
-    await form.getByRole("textbox").evaluate((input) => {
-      const data = new DataTransfer();
-      data.items.add(
-        new File(["pasted"], "pasted.txt", { type: "text/plain" }),
-      );
-      input.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: data,
-        }),
-      );
-    });
-    await expect(form.getByText(/Ready$/)).toHaveCount(3);
-    expect(uploadRequests).toHaveLength(3);
-    // Real modal focus returns to the navigated generic preview, not its opener.
-    await form.getByRole("button", { name: "Preview picked.txt" }).click();
-    const preview = page.getByRole("dialog", { name: "Attachment preview" });
-    await preview.getByRole("button", { name: "Next attachment" }).click();
-    await expect(
-      preview.getByText("dropped.txt", { exact: true }).first(),
-    ).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(preview).toHaveCount(0);
-    await expect(
-      form.getByRole("button", { name: "Preview dropped.txt" }),
-    ).toBeFocused();
-    // Completed eager uploads leave the remove control available.
-    await expect(form.locator("[data-uploading]")).toHaveCount(0);
-    await expect(remove.locator("svg")).toHaveCount(1);
-    // Real layout proves attachment cards stay in one horizontal lane.
-    // Offsets ignore the entrance transform still running on the newest card.
-    const cards = form
-      .getByRole("region", { name: "Attachments", exact: true })
-      .getByRole("listitem");
-    const boxes = await cards.evaluateAll((items) =>
-      items.map((item) => ({ top: item.offsetTop, left: item.offsetLeft })),
-    );
-    expect(boxes.every((box) => box.top === boxes[0].top)).toBe(true);
-    expect(boxes[1].left).toBeGreaterThan(boxes[0].left);
-
-    await form.getByRole("button", { name: "Remove dropped.txt" }).click();
+    const zone = page.locator("[data-attachment-drop-zone]").first();
+    await zone.dispatchEvent("dragenter", { dataTransfer: transfer });
+    await expect(form).toHaveAttribute("data-file-drag", "true");
+    const hint = page
+      .getByRole("status")
+      .filter({ hasText: "Drop files into this conversation" });
+    await expect(hint).toBeVisible();
+    const hintBox = await hint.boundingBox();
+    const formBox = await form.boundingBox();
+    expect(hintBox.height).toBeGreaterThan(formBox.height);
+    expect(hintBox.y).toBeLessThan(formBox.y);
+    await zone.dispatchEvent("drop", { dataTransfer: transfer });
     await expect(form.getByText(/Ready$/)).toHaveCount(2);
-    expect(uploadRequests).toHaveLength(3);
-    await form.getByRole("textbox").press("Enter");
-    await expect.poll(() => uploadRequests.length).toBe(3);
-    await expect(
-      form.getByRole("button", { name: "Remove picked.txt" }),
-    ).toHaveCount(0);
-    await expect(page.getByRole("link", { name: /picked.txt/ })).toBeVisible();
-    await expect(page.getByRole("link", { name: /pasted.txt/ })).toBeVisible();
-    const downloadEvent = page.waitForEvent("download");
-    await page
-      .getByRole("link", { name: "Download picked.txt", exact: true })
-      .click();
-    const download = await downloadEvent;
-    expect(download.suggestedFilename()).toBe("picked.txt");
-    expect(await readFile(await download.path(), "utf8")).toBe(
-      "fixture document",
-    );
+    await expect(form).not.toHaveAttribute("data-file-drag", "true");
   } finally {
-    await server.close();
+    await transfer.dispose();
   }
+  await form.getByRole("textbox").evaluate((input) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["pasted"], "pasted.txt", { type: "text/plain" }));
+    input.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  });
+  await expect(form.getByText(/Ready$/)).toHaveCount(3);
+  expect(uploadRequests).toHaveLength(3);
+  // Real modal focus returns to the navigated generic preview, not its opener.
+  await form.getByRole("button", { name: "Preview picked.txt" }).click();
+  const preview = page.getByRole("dialog", { name: "Attachment preview" });
+  await preview.getByRole("button", { name: "Next attachment" }).click();
+  await expect(
+    preview.getByText("dropped.txt", { exact: true }).first(),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await expect(
+    form.getByRole("button", { name: "Preview dropped.txt" }),
+  ).toBeFocused();
+  // Completed eager uploads leave the remove control available.
+  await expect(form.locator("[data-uploading]")).toHaveCount(0);
+  await expect(remove.locator("svg")).toHaveCount(1);
+  // Real layout proves attachment cards stay in one horizontal lane.
+  // Offsets ignore the entrance transform still running on the newest card.
+  const cards = form
+    .getByRole("region", { name: "Attachments", exact: true })
+    .getByRole("listitem");
+  const boxes = await cards.evaluateAll((items) =>
+    items.map((item) => ({ top: item.offsetTop, left: item.offsetLeft })),
+  );
+  expect(boxes.every((box) => box.top === boxes[0].top)).toBe(true);
+  expect(boxes[1].left).toBeGreaterThan(boxes[0].left);
+
+  await form.getByRole("button", { name: "Remove dropped.txt" }).click();
+  await expect(form.getByText(/Ready$/)).toHaveCount(2);
+  expect(uploadRequests).toHaveLength(3);
+  await form.getByRole("textbox").press("Enter");
+  await expect.poll(() => uploadRequests.length).toBe(3);
+  await expect(
+    form.getByRole("button", { name: "Remove picked.txt" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /picked.txt/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /pasted.txt/ })).toBeVisible();
+  const downloadEvent = page.waitForEvent("download");
+  await page
+    .getByRole("link", { name: "Download picked.txt", exact: true })
+    .click();
+  const download = await downloadEvent;
+  expect(download.suggestedFilename()).toBe("picked.txt");
+  expect(await readFile(await download.path(), "utf8")).toBe(
+    "fixture document",
+  );
 });
 
 // Browser-only boundary: a held upload outlives its composer across real navigation.
@@ -200,30 +191,10 @@ test("a sent attachment keeps uploading after navigation and publishes to its or
   const held = new Promise((resolve) => {
     release = resolve;
   });
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [
-      react(),
-      {
-        name: "held-upload-fixture",
-        configureServer(server) {
-          server.middlewares.use((req, res, next) => {
-            if (req.url !== "/api/relay/upload" || req.method !== "POST")
-              return next();
-            req.resume();
-            void held.then(() => {
-              res.writeHead(204, { "X-Content-Type-Options": "nosniff" });
-              res.end();
-            });
-          });
-        },
-      },
-    ],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
+  const stopUpload = await routeRelayUpload(page, async () => {
+    await held;
+    return { status: 204, headers: { "X-Content-Type-Options": "nosniff" } };
   });
-  await server.listen();
   try {
     const uploadRequests = [];
     page.on("request", (request) => {
@@ -231,7 +202,7 @@ test("a sent attachment keeps uploading after navigation and publishes to its or
         uploadRequests.push(request);
     });
     await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments&uploadRequests&random`,
+      "/tests/fixtures/relay-composer.html?attachments&uploadRequests&random",
     );
     const general = page.getByRole("form", {
       name: "Send a message to General",
@@ -306,8 +277,8 @@ test("a sent attachment keeps uploading after navigation and publishes to its or
     await expect(page.getByRole("link", { name: /held.txt/ })).toBeVisible();
     expect(uploadRequests).toHaveLength(1);
   } finally {
+    stopUpload();
     release();
-    await server.close();
   }
 });
 
@@ -320,35 +291,16 @@ test.describe("background Cancel focus handoff", () => {
       const held = new Promise((resolve) => {
         release = resolve;
       });
-      const server = await createServer({
-        configFile: false,
-        envFile: false,
-        plugins: [
-          react(),
-          {
-            name: "held-focus-upload",
-            configureServer(server) {
-              server.middlewares.use((req, res, next) => {
-                if (req.url !== "/api/relay/upload" || req.method !== "POST")
-                  return next();
-                req.resume();
-                void held.then(() => {
-                  res.writeHead(204, {
-                    "X-Content-Type-Options": "nosniff",
-                  });
-                  res.end();
-                });
-              });
-            },
-          },
-        ],
-        logLevel: "error",
-        server: { host: "127.0.0.1", port: 0 },
+      const stopUpload = await routeRelayUpload(page, async () => {
+        await held;
+        return {
+          status: 204,
+          headers: { "X-Content-Type-Options": "nosniff" },
+        };
       });
-      await server.listen();
       try {
         await page.goto(
-          `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments&uploadRequests`,
+          "/tests/fixtures/relay-composer.html?attachments&uploadRequests",
         );
         const form = page.getByRole("form", {
           name: "Send a message to General",
@@ -390,176 +342,163 @@ test.describe("background Cancel focus handoff", () => {
           ).toHaveValue("later typing");
         } else await expect(form.getByRole("textbox")).toBeFocused();
       } finally {
+        stopUpload();
         release();
-        await server.close();
       }
     });
   }
 });
 
 // Browser-only boundary: toolbar geometry and keyboard order with real contributed tools.
-// No custom middleware, so it uses the shared, pre-warmed source server: a cold
-// server of its own spent the whole navigation timeout on transforms.
-sourceTest(
-  "paperclip follows mentions and recipients, before the remaining tools",
-  async ({ page }) => {
-    await page.goto("/tests/fixtures/mentions.html?attachments");
-    const mention = page.getByRole("button", {
-      name: "Mention a member",
-      exact: true,
-    });
-    const attach = page.getByRole("button", {
-      name: "Attach files",
-      exact: true,
-    });
-    const emoji = page.getByRole("button", {
-      name: "Emoji and GIFS",
-      exact: true,
-    });
-    await expect(mention).toBeVisible();
-    await expect(attach).toBeEnabled();
-    await expect(emoji).toBeVisible();
-    await mention.click();
-    const pubkey = await page.evaluate(() => window.mentionFixture.first);
-    await page
-      .getByRole("dialog", { name: "Mention a member or agent" })
-      .getByRole("button")
-      .and(page.locator(`[data-mention-choice="${pubkey}"]`))
-      .click();
-    const recipient = page
-      .getByRole("region", { name: "Explicit mentions" })
-      .getByRole("button");
-    await expect(recipient).toBeVisible();
-    await expect(
-      page.getByRole("dialog", { name: "Mention a member or agent" }),
-    ).toHaveCount(0);
-    await mention.focus();
-    for (const next of [recipient, attach, emoji]) {
-      await page.keyboard.press("Tab");
-      await expect(next).toBeFocused();
-    }
-    const recipientBox = await recipient.boundingBox();
-    const attachBox = await attach.boundingBox();
-    const emojiBox = await emoji.boundingBox();
-    expect(attachBox.x).toBeGreaterThanOrEqual(
-      recipientBox.x + recipientBox.width,
-    );
-    expect(emojiBox.x).toBeGreaterThanOrEqual(attachBox.x + attachBox.width);
-    expect(
-      Math.abs(
-        attachBox.y +
-          attachBox.height / 2 -
-          (recipientBox.y + recipientBox.height / 2),
-      ),
-    ).toBeLessThanOrEqual(2);
-    await page.evaluate(() =>
-      window.mentionFixture.change("disable", "buzz.mentions"),
-    );
-    await expect(mention).toHaveCount(0);
-    await expect(attach).toBeEnabled();
-    await recipient.focus();
+test("emoji and then the paperclip follow mentions and recipients", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/mentions.html?attachments");
+  const mention = page.getByRole("button", {
+    name: "Mention a member",
+    exact: true,
+  });
+  const attach = page.getByRole("button", {
+    name: "Attach files",
+    exact: true,
+  });
+  const emoji = page.getByRole("button", {
+    name: "Emoji and GIFS",
+    exact: true,
+  });
+  await expect(mention).toBeVisible();
+  await expect(attach).toBeEnabled();
+  await expect(emoji).toBeVisible();
+  await mention.click();
+  const pubkey = await page.evaluate(() => window.mentionFixture.first);
+  await page
+    .getByRole("dialog", { name: "Mention a member or agent" })
+    .getByRole("button")
+    .and(page.locator(`[data-mention-choice="${pubkey}"]`))
+    .click();
+  const recipient = page
+    .getByRole("region", { name: "Explicit mentions" })
+    .getByRole("button");
+  await expect(recipient).toBeVisible();
+  await expect(
+    page.getByRole("dialog", { name: "Mention a member or agent" }),
+  ).toHaveCount(0);
+  await mention.focus();
+  for (const next of [recipient, emoji, attach]) {
     await page.keyboard.press("Tab");
-    await expect(attach).toBeFocused();
-  },
-);
+    await expect(next).toBeFocused();
+  }
+  const recipientBox = await recipient.boundingBox();
+  const attachBox = await attach.boundingBox();
+  const emojiBox = await emoji.boundingBox();
+  expect(emojiBox.x).toBeGreaterThanOrEqual(
+    recipientBox.x + recipientBox.width,
+  );
+  expect(attachBox.x).toBeGreaterThanOrEqual(emojiBox.x + emojiBox.width);
+  expect(
+    Math.abs(
+      attachBox.y +
+        attachBox.height / 2 -
+        (recipientBox.y + recipientBox.height / 2),
+    ),
+  ).toBeLessThanOrEqual(2);
+  await page.evaluate(() =>
+    window.mentionFixture.change("disable", "buzz.mentions"),
+  );
+  await expect(mention).toHaveCount(0);
+  await expect(attach).toBeEnabled();
+  await recipient.focus();
+  for (const next of [emoji, attach]) {
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+  }
+});
 
 // Browser-only boundary: real decoders/canvas, module worker/Wasm and browser output MIME.
 test("preparation preserves snapshot/animation and uses lossless WebP for pixel cleanup", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  try {
-    await openPreparationDocument(page, server);
-    for (const [name, type] of [
-      ["still.png", "image/png"],
-      ["animated.png", "image/png"],
-      ["animated.gif", "image/gif"],
-      ["animated.webp", "image/webp"],
-      ["profile.webp", "image/webp"],
-    ]) {
-      const bytes = await readFile(
-        new URL(`../fixtures/attachment-media/${name}`, import.meta.url),
-      );
-      const result = await page.evaluate(
-        async ({ name, type, bytes }) => {
-          const { prepareAttachment } = await import(
-            "/src/features/messages/prepare-attachment.ts"
+  await openPreparationDocument(page);
+  for (const [name, type] of [
+    ["still.png", "image/png"],
+    ["animated.png", "image/png"],
+    ["animated.gif", "image/gif"],
+    ["animated.webp", "image/webp"],
+    ["profile.webp", "image/webp"],
+  ]) {
+    const bytes = await readFile(
+      new URL(`../fixtures/attachment-media/${name}`, import.meta.url),
+    );
+    const result = await page.evaluate(
+      async ({ name, type, bytes }) => {
+        const { prepareAttachment } = await import(
+          "/src/features/messages/prepare-attachment.ts"
+        );
+        const { pngChunks } = await import(
+          "/src/features/messages/image-metadata.ts"
+        );
+        let source = new Uint8Array(bytes);
+        let manifest;
+        if (name === "still.png") {
+          const payload = new TextEncoder().encode(
+            "buzz_agent_snapshot\0EXACT_MANIFEST",
           );
-          const { pngChunks } = await import(
-            "/src/features/messages/image-metadata.ts"
-          );
-          let source = new Uint8Array(bytes);
-          let manifest;
-          if (name === "still.png") {
-            const payload = new TextEncoder().encode(
-              "buzz_agent_snapshot\0EXACT_MANIFEST",
-            );
-            manifest = new Uint8Array(payload.length + 12);
-            new DataView(manifest.buffer).setUint32(0, payload.length);
-            manifest.set(new TextEncoder().encode("tEXt"), 4);
-            manifest.set(payload, 8);
-            let crc = 0xffffffff;
-            for (const value of manifest.subarray(4, -4)) {
-              crc ^= value;
-              for (let k = 0; k < 8; k++)
-                crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-            }
-            new DataView(manifest.buffer).setUint32(
-              manifest.length - 4,
-              (crc ^ 0xffffffff) >>> 0,
-            );
-            const copy = new Uint8Array(source.length + manifest.length);
-            copy.set(source.subarray(0, 33));
-            copy.set(manifest, 33);
-            copy.set(source.subarray(33), 33 + manifest.length);
-            source = copy;
+          manifest = new Uint8Array(payload.length + 12);
+          new DataView(manifest.buffer).setUint32(0, payload.length);
+          manifest.set(new TextEncoder().encode("tEXt"), 4);
+          manifest.set(payload, 8);
+          let crc = 0xffffffff;
+          for (const value of manifest.subarray(4, -4)) {
+            crc ^= value;
+            for (let k = 0; k < 8; k++)
+              crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
           }
-          const output = await prepareAttachment(
-            new File([source], name, { type }),
-            new AbortController().signal,
+          new DataView(manifest.buffer).setUint32(
+            manifest.length - 4,
+            (crc ^ 0xffffffff) >>> 0,
           );
-          const bitmap = await createImageBitmap(output);
-          const dimensions = [bitmap.width, bitmap.height];
-          bitmap.close();
-          const prepared = new Uint8Array(await output.arrayBuffer());
-          const snapshot = manifest ? pngChunks(prepared)[1].raw : undefined;
-          return {
-            type: output.type,
-            size: output.size,
-            dimensions,
-            text: new TextDecoder("latin1").decode(prepared),
-            snapshot: snapshot && Array.from(snapshot),
-            manifest: manifest && Array.from(manifest),
-          };
-        },
-        { name, type, bytes: Array.from(bytes) },
-      );
-      expect(result.type).toBe(type);
-      expect(result.dimensions.every((value) => value > 0)).toBe(true);
-      if (name === "still.png")
-        expect(result.snapshot).toEqual(result.manifest);
-      if (name === "animated.png") {
-        expect(result.text).toContain("acTL");
-        expect(result.text).toContain("fdAT");
-      }
-      if (name === "animated.gif") expect(result.text).toContain("NETSCAPE2.0");
-      if (name === "animated.webp") {
-        expect(result.text).toContain("ANIM");
-        expect(result.text).toContain("ANMF");
-      }
-      if (name === "profile.webp") {
-        expect(result.text).toContain("VP8L");
-        expect(result.text).not.toContain("ICCP");
-      }
+          const copy = new Uint8Array(source.length + manifest.length);
+          copy.set(source.subarray(0, 33));
+          copy.set(manifest, 33);
+          copy.set(source.subarray(33), 33 + manifest.length);
+          source = copy;
+        }
+        const output = await prepareAttachment(
+          new File([source], name, { type }),
+          new AbortController().signal,
+        );
+        const bitmap = await createImageBitmap(output);
+        const dimensions = [bitmap.width, bitmap.height];
+        bitmap.close();
+        const prepared = new Uint8Array(await output.arrayBuffer());
+        const snapshot = manifest ? pngChunks(prepared)[1].raw : undefined;
+        return {
+          type: output.type,
+          size: output.size,
+          dimensions,
+          text: new TextDecoder("latin1").decode(prepared),
+          snapshot: snapshot && Array.from(snapshot),
+          manifest: manifest && Array.from(manifest),
+        };
+      },
+      { name, type, bytes: Array.from(bytes) },
+    );
+    expect(result.type).toBe(type);
+    expect(result.dimensions.every((value) => value > 0)).toBe(true);
+    if (name === "still.png") expect(result.snapshot).toEqual(result.manifest);
+    if (name === "animated.png") {
+      expect(result.text).toContain("acTL");
+      expect(result.text).toContain("fdAT");
     }
-  } finally {
-    await server.close();
+    if (name === "animated.gif") expect(result.text).toContain("NETSCAPE2.0");
+    if (name === "animated.webp") {
+      expect(result.text).toContain("ANIM");
+      expect(result.text).toContain("ANMF");
+    }
+    if (name === "profile.webp") {
+      expect(result.text).toContain("VP8L");
+      expect(result.text).not.toContain("ICCP");
+    }
   }
 });
 
@@ -567,57 +506,44 @@ test("preparation preserves snapshot/animation and uses lossless WebP for pixel 
 test("photos over the relay's 25 megapixel limit are scaled down to fit", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  try {
-    await openPreparationDocument(page, server);
-    const results = await page.evaluate(async () => {
-      const { prepareAttachment } = await import(
-        "/src/features/messages/prepare-attachment.ts"
-      );
-      const results = [];
-      // 30 MP, like a high-resolution phone camera shot. PNG and WebP would
-      // otherwise pass through losslessly at full size.
-      for (const [type, strip] of [
-        ["image/jpeg", false],
-        ["image/png", true],
-        ["image/webp", false],
-      ]) {
-        const canvas = document.createElement("canvas");
-        canvas.width = 6000;
-        canvas.height = 5000;
-        canvas.getContext("2d").fillRect(0, 0, 10, 10);
-        const blob = await new Promise((resolve) =>
-          canvas.toBlob(resolve, type),
-        );
-        canvas.width = 0;
-        // WebKit has no canvas WebP encoder to make the source.
-        if (blob.type !== type) continue;
-        const prepared = await prepareAttachment(
-          new File([blob], "IMG_0655", { type }),
-          new AbortController().signal,
-          strip,
-        );
-        const bitmap = await createImageBitmap(prepared);
-        results.push([prepared.type, bitmap.width, bitmap.height]);
-        bitmap.close();
-      }
-      return results;
-    });
-    for (const [type, ...size] of results) {
-      expect(size, type).toEqual([5477, 4564]);
-    }
-    expect(results.map(([type]) => type)).toEqual(
-      expect.arrayContaining(["image/jpeg", "image/png"]),
+  await openPreparationDocument(page);
+  const results = await page.evaluate(async () => {
+    const { prepareAttachment } = await import(
+      "/src/features/messages/prepare-attachment.ts"
     );
-  } finally {
-    await server.close();
+    const results = [];
+    // 30 MP, like a high-resolution phone camera shot. PNG and WebP would
+    // otherwise pass through losslessly at full size.
+    for (const [type, strip] of [
+      ["image/jpeg", false],
+      ["image/png", true],
+      ["image/webp", false],
+    ]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 6000;
+      canvas.height = 5000;
+      canvas.getContext("2d").fillRect(0, 0, 10, 10);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, type));
+      canvas.width = 0;
+      // WebKit has no canvas WebP encoder to make the source.
+      if (blob.type !== type) continue;
+      const prepared = await prepareAttachment(
+        new File([blob], "IMG_0655", { type }),
+        new AbortController().signal,
+        strip,
+      );
+      const bitmap = await createImageBitmap(prepared);
+      results.push([prepared.type, bitmap.width, bitmap.height]);
+      bitmap.close();
+    }
+    return results;
+  });
+  for (const [type, ...size] of results) {
+    expect(size, type).toEqual([5477, 4564]);
   }
+  expect(results.map(([type]) => type)).toEqual(
+    expect.arrayContaining(["image/jpeg", "image/png"]),
+  );
 });
 
 test("local previews stay interactive during eager upload and removal collapses the composer", async ({
@@ -633,34 +559,15 @@ test("local previews stay interactive during eager upload and removal collapses 
   const held = new Promise((resolve) => {
     release = resolve;
   });
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    plugins: [
-      react(),
-      {
-        name: "held-preview-upload",
-        configureServer(server) {
-          server.middlewares.use((req, res, next) => {
-            if (req.url !== "/api/relay/upload" || req.method !== "POST")
-              return next();
-            req.resume();
-            const status = [1, 3, 5].includes(++requests) ? 503 : 204;
-            void (requests === 3 ? heldRetry : held).then(() => {
-              res.writeHead(status);
-              res.end();
-            });
-          });
-        },
-      },
-    ],
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
+  const stopUpload = await routeRelayUpload(page, async () => {
+    const attempt = ++requests;
+    const status = [1, 3, 5].includes(attempt) ? 503 : 204;
+    await (attempt === 3 ? heldRetry : held);
+    return { status };
   });
-  await server.listen();
   try {
     await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments&uploadRequests`,
+      "/tests/fixtures/relay-composer.html?attachments&uploadRequests",
     );
     const form = page.getByRole("form", {
       name: "Send a message to General",
@@ -1152,9 +1059,9 @@ test("local previews stay interactive during eager upload and removal collapses 
     ).toEqual([]);
     await expect(editor).toHaveText("Preserve this draft");
   } finally {
+    stopUpload();
     releaseRetry();
     release();
-    await server.close();
   }
 });
 
@@ -1162,103 +1069,90 @@ test("local previews stay interactive during eager upload and removal collapses 
 test("PNG and JPEG preparation uploads metadata-free browser-encoded bytes", async ({
   page,
 }) => {
-  const server = await createServer({
-    configFile: false,
-    envFile: false,
-    logLevel: "error",
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  await server.listen();
-  try {
-    await openPreparationDocument(page, server);
-    const results = await page.evaluate(async () => {
-      const { prepareAttachment } = await import(
-        "/src/features/messages/prepare-attachment.ts"
+  await openPreparationDocument(page);
+  const results = await page.evaluate(async () => {
+    const { prepareAttachment } = await import(
+      "/src/features/messages/prepare-attachment.ts"
+    );
+    const { hostUpload } = await import("/src/features/relay/attachments.ts");
+    const { pngChunks, isPngRenderingChunk } = await import(
+      "/src/features/messages/image-metadata.ts"
+    );
+    const results = [];
+    for (const type of ["image/png", "image/jpeg"]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 20;
+      canvas.height = 10;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#de4620";
+      context.fillRect(0, 0, 10, 10);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, type));
+      const original = new Uint8Array(await blob.arrayBuffer());
+      const file = new File(
+        [blob],
+        `photo.${type === "image/png" ? "png" : "jpg"}`,
+        { type },
       );
-      const { hostUpload } = await import("/src/features/relay/attachments.ts");
-      const { pngChunks, isPngRenderingChunk } = await import(
-        "/src/features/messages/image-metadata.ts"
-      );
-      const results = [];
-      for (const type of ["image/png", "image/jpeg"]) {
-        const canvas = document.createElement("canvas");
-        canvas.width = 20;
-        canvas.height = 10;
-        const context = canvas.getContext("2d");
-        context.fillStyle = "#de4620";
-        context.fillRect(0, 0, 10, 10);
-        const blob = await new Promise((resolve) =>
-          canvas.toBlob(resolve, type),
-        );
-        const original = new Uint8Array(await blob.arrayBuffer());
-        const file = new File(
-          [blob],
-          `photo.${type === "image/png" ? "png" : "jpg"}`,
-          { type },
-        );
-        const signal = new AbortController().signal;
-        const prepared = await prepareAttachment(file, signal);
-        const uploaded = await hostUpload(async (sent) => {
-          const bytes = new Uint8Array(await sent.arrayBuffer());
-          if (type === "image/png") {
-            if (pngChunks(bytes).some(({ kind }) => !isPngRenderingChunk(kind)))
+      const signal = new AbortController().signal;
+      const prepared = await prepareAttachment(file, signal);
+      const uploaded = await hostUpload(async (sent) => {
+        const bytes = new Uint8Array(await sent.arrayBuffer());
+        if (type === "image/png") {
+          if (pngChunks(bytes).some(({ kind }) => !isPngRenderingChunk(kind)))
+            return new Response("metadata forbidden", { status: 422 });
+        } else {
+          // Independent relay-style check of JPEG headers before the first scan.
+          let offset = 2;
+          while (offset < bytes.length) {
+            if (bytes[offset++] !== 255) throw new Error("Invalid JPEG");
+            const marker = bytes[offset++];
+            if (marker === 0xda || marker === 0xd9) break;
+            if (
+              (marker >= 0xe1 && marker <= 0xed) ||
+              marker === 0xef ||
+              marker === 0xfe
+            )
               return new Response("metadata forbidden", { status: 422 });
-          } else {
-            // Independent relay-style check of JPEG headers before the first scan.
-            let offset = 2;
-            while (offset < bytes.length) {
-              if (bytes[offset++] !== 255) throw new Error("Invalid JPEG");
-              const marker = bytes[offset++];
-              if (marker === 0xda || marker === 0xd9) break;
-              if (
-                (marker >= 0xe1 && marker <= 0xed) ||
-                marker === 0xef ||
-                marker === 0xfe
-              )
-                return new Response("metadata forbidden", { status: 422 });
-              offset += (bytes[offset] << 8) | bytes[offset + 1];
-            }
+            offset += (bytes[offset] << 8) | bytes[offset + 1];
           }
-          const hash = Array.from(
-            new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
-            (b) => b.toString(16).padStart(2, "0"),
-          ).join("");
-          return Response.json({
-            url: `/media/${hash}`,
-            sha256: hash,
-            size: sent.size,
-            type: sent.type,
-          });
-        }, "https://relay.test")(prepared, signal);
-        const bitmap = await createImageBitmap(prepared);
-        context.clearRect(0, 0, 20, 10);
-        context.drawImage(bitmap, 0, 0);
-        const sourceAfter = new Uint8Array(await file.arrayBuffer());
-        results.push({
-          type: uploaded.type,
-          size: uploaded.size,
-          preparedSize: prepared.size,
-          dimensions: [bitmap.width, bitmap.height],
-          alpha: context.getImageData(15, 5, 1, 1).data[3],
-          originalUnchanged: original.every(
-            (value, i) => value === sourceAfter[i],
-          ),
+        }
+        const hash = Array.from(
+          new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+          (b) => b.toString(16).padStart(2, "0"),
+        ).join("");
+        return Response.json({
+          url: `/media/${hash}`,
+          sha256: hash,
+          size: sent.size,
+          type: sent.type,
         });
-        bitmap.close();
-      }
-      return results;
-    });
-    expect(results.map((result) => result.type)).toEqual([
-      "image/png",
-      "image/jpeg",
-    ]);
-    for (const result of results) {
-      expect(result.dimensions).toEqual([20, 10]);
-      expect(result.size).toBe(result.preparedSize);
-      expect(result.originalUnchanged).toBe(true);
+      }, "https://relay.test")(prepared, signal);
+      const bitmap = await createImageBitmap(prepared);
+      context.clearRect(0, 0, 20, 10);
+      context.drawImage(bitmap, 0, 0);
+      const sourceAfter = new Uint8Array(await file.arrayBuffer());
+      results.push({
+        type: uploaded.type,
+        size: uploaded.size,
+        preparedSize: prepared.size,
+        dimensions: [bitmap.width, bitmap.height],
+        alpha: context.getImageData(15, 5, 1, 1).data[3],
+        originalUnchanged: original.every(
+          (value, i) => value === sourceAfter[i],
+        ),
+      });
+      bitmap.close();
     }
-    expect(results[0].alpha).toBe(0);
-  } finally {
-    await server.close();
+    return results;
+  });
+  expect(results.map((result) => result.type)).toEqual([
+    "image/png",
+    "image/jpeg",
+  ]);
+  for (const result of results) {
+    expect(result.dimensions).toEqual([20, 10]);
+    expect(result.size).toBe(result.preparedSize);
+    expect(result.originalUnchanged).toBe(true);
   }
+  expect(results[0].alpha).toBe(0);
 });

@@ -8,11 +8,7 @@
 // the goose runtime's.
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { takeNotesForActualTurn } from "../../features/agents/mention-context";
-import type { Context, Memories } from "../../buzz-mcp/client";
-import {
-  MemoryReads,
-  READ_TIMEOUT_MS,
-} from "../../features/agent-harness/core-memory";
+import type { Context } from "../../buzz-mcp/client";
 import { respond } from "../../buzz-mcp/rpc";
 import { appClient } from "../../buzz-mcp/app-client";
 import {
@@ -26,7 +22,6 @@ import {
 } from "../../features/agent-harness/acp/agent-sessions";
 import { readTranscript } from "../../features/agent-harness/acp/transcript";
 import {
-  ownerCanvas,
   readProject,
   worksElsewhere,
 } from "../../features/agent-harness/project";
@@ -68,6 +63,7 @@ import {
   startingFolder,
 } from "../../features/agents/conversation-folders";
 import { soloChat } from "../../features/agents/solo-chat";
+import { ownerTurns } from "../../features/agents/owner-view";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { Host } from "../../features/host/service";
@@ -87,13 +83,19 @@ import {
 } from "../../features/agent-harness/acp/agent-sessions";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { standalonePrompt } from "../goose/runtime";
-import { readAuthorNames } from "../../features/agent-harness/author-names";
+import {
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
+import { readConversation } from "../../features/agent-harness/conversation";
 import {
   type AgentReads,
+  followChannels,
   ownerReads,
   readyAgentReads,
   workflowMarked,
 } from "../../features/agents/reads";
+import { failureTags } from "../../features/agents/failure-words";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import { offers } from "../../features/agent-harness/acp/options";
 import { unsupportedSynced } from "../../features/agents/agent-config";
@@ -119,8 +121,6 @@ import { presetOf } from "./presets";
 import { localOwed, localSessions } from "./sessions";
 import type { Conversation } from "./tabs";
 
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
-const CHAT = [9, 40002];
 /** No extension picks a model: the launch's args or env do. */
 const HARNESS_CHOICE = Object.freeze({ provider: "", model: "" });
 const LABEL = "ACP agent";
@@ -251,7 +251,7 @@ async function mcpOf(
 
 export class AcpRuntime {
   private readonly agents = new Map<string, Entry>();
-  private readonly memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
   private readonly views = new Map<
     string,
@@ -522,7 +522,7 @@ export class AcpRuntime {
     // community, or one still listing its channels, does not know yet: it
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
-    await readyAgentReads(
+    const reads = await readyAgentReads(
       this.relay(agent.key),
       agent,
       signal,
@@ -530,6 +530,7 @@ export class AcpRuntime {
       "This turn",
       () => this.reads(agent.key),
     );
+    const dm = (await reads.channel(channel))?.dm === true;
     signal.throwIfAborted();
     if (current && !current()) return ignored?.();
     // Frozen for the turn: its key, prompt, tools and posts all follow it.
@@ -542,7 +543,12 @@ export class AcpRuntime {
     );
     const topLevel = solo || wake?.topLevel === true;
     if (wake && !wakeLands(wake, topLevel)) return ignored?.();
-    const place = this.place(agent.key, event, channel, topLevel);
+    const place: Place = {
+      channel,
+      root: threadReference(event)?.rootId ?? event.id,
+      // A Me chat is one conversation, as a DM is.
+      whole: topLevel || dm,
+    };
     // A live or opening session keeps the conversation it was opened for,
     // under its own pinned scope; only otherwise does today's scope decide.
     const key =
@@ -599,8 +605,13 @@ export class AcpRuntime {
         const unpaid = owed.get(key).filter((id) => !from.ids.includes(id));
         owed.set(key, unpaid);
         // Only a request a prompt delivered as its own is answered; one shown
-        // as another prompt's context still is.
-        if (from.requests?.includes(event.id)) return undefined;
+        // as another prompt's context still is. An explicit Retry after a limit
+        // stop is allowed through, while automatic resume still deduplicates.
+        const retrying =
+          !resumed &&
+          !!from.requests?.includes(event.id) &&
+          !!from.limited?.includes(event.id);
+        if (from.requests?.includes(event.id) && !retrying) return undefined;
         const turn = await this.turn(
           agent.key,
           event,
@@ -627,6 +638,7 @@ export class AcpRuntime {
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
+        const carried = turn.context.slice(-CONTEXT_LIMIT);
         return {
           text: this.review(
             entry,
@@ -635,8 +647,12 @@ export class AcpRuntime {
             notes,
             resumed ? `${prompt}\n\n${RESUMED_PROMPT}` : prompt,
           ),
+          // Reopen a retried limit-stopped request on disk before the prompt
+          // runs, so an interrupted Retry still resumes after a restart.
+          ...(retrying ? { starting: reopen(from, event.id) } : {}),
           // Only what the prompt shows counts as seen.
-          through: cover(from, turn.context.slice(-CONTEXT_LIMIT), event),
+          through: cover(from, carried, event),
+          limited: cover(from, carried, event, true),
         };
       },
       signal,
@@ -678,6 +694,10 @@ export class AcpRuntime {
               (result.code === AUTH_REQUIRED
                 ? `Sign in to ${presetOf(entry.config)?.title ?? "the harness"} on this computer, then send your message again.`
                 : undefined),
+            // Only a model its owner picked: any other text stays local.
+            failureTags(result.error).filter(([, failed]) =>
+              [model, synced?.model, settings.model].includes(failed),
+            ),
           );
       })
       .catch((error) => console.warn("ACP agent turn failed", error))
@@ -761,7 +781,8 @@ export class AcpRuntime {
     topLevel: boolean,
     /** What to do about it, in words of our own: none of the harness's.
      * Signing in is asked whenever the harness says it is signed out. */
-    hint?: string,
+    hint: string | undefined,
+    tags: string[][],
   ) {
     return this.post(
       agent,
@@ -769,7 +790,7 @@ export class AcpRuntime {
       event,
       hint ? `${FAILED} ${hint}` : FAILED,
       topLevel,
-      [["p", agent.owner]],
+      [["p", agent.owner], ...tags],
     );
   }
 
@@ -788,34 +809,14 @@ export class AcpRuntime {
         kind: 9,
         content,
         tags: [
-          ["h", channel],
-          ...(topLevel
-            ? []
-            : [["e", threadReference(event)?.rootId ?? event.id, "", "reply"]]),
+          ...replyTags(
+            channel,
+            topLevel ? undefined : (threadReference(event)?.rootId ?? event.id),
+          ),
           ...tags,
         ],
       })
       .catch((failure) => console.warn("ACP agent could not post", failure));
-  }
-
-  /** Where a message sits, from the channel list as it is now. A Me chat is
-   * one conversation, as a DM is. */
-  private place(
-    self: string,
-    event: EventData,
-    channel: string,
-    topLevel: boolean,
-  ): Place {
-    const snapshot = this.relay(self)?.snapshot();
-    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
-    const summary =
-      session?.channels.list().channels.find((item) => item.id === channel) ??
-      session?.channels.get?.(channel);
-    return {
-      channel,
-      root: threadReference(event)?.rootId ?? event.id,
-      whole: topLevel || summary?.channelType === "dm",
-    };
   }
 
   /** What the event's turn in conversation `key` needs for its prompt: the
@@ -832,117 +833,52 @@ export class AcpRuntime {
     resumed = false,
     pinned?: Snap,
   ) {
-    const snapshot = this.relay(self)?.snapshot();
-    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
-    const summary =
-      session?.channels.list().channels.find((item) => item.id === channelId) ??
-      session?.channels.get?.(channelId);
-    const dm = summary?.channelType === "dm";
+    const reads = this.reads(self);
+    const summary = await reads?.channel(channelId);
+    const dm = summary?.dm === true;
     const thread = threadReference(event);
     const rootId = thread?.rootId ?? event.id;
     // The conversation it was admitted to, not the scope as it is now.
     const scope: Scope = key === channelId ? "channel" : "thread";
     const fresh = from.at === FRESH.at;
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
-    const owner = this.agents.get(self)?.handle?.owner;
-    const reading = solo
-      ? readProject(
-          session && owner
-            ? () =>
-                ownerCanvas(
-                  session.canvas,
-                  owner,
-                  channelId,
-                  session.channelWrites.startingCanvas(channelId),
-                )
-            : undefined,
-          // Its serving session's choices: the ones its prompt has.
-          worksElsewhere(pinned?.folder, pinned?.sections),
-        )
-      : Promise.resolve(undefined);
-    let earlier: readonly EventData[] = [];
-    // A resumed turn reads its request's thread, replies past it included.
-    const inThread = (thread || (resumed && !dm)) && !topLevel;
-    const window = inThread || dm || topLevel;
     const inRoot = (item: EventData) =>
       item.id === rootId ||
       item.tags.some(([name, value]) => name === "e" && value === rootId);
-    if (session && (window || owed.length))
-      try {
-        const events = await session.read(
-          [
-            ...(!window
-              ? []
-              : inThread
-                ? [
-                    { ids: [rootId], limit: 1 },
-                    {
-                      kinds: CHAT,
-                      "#h": [channelId],
-                      "#e": [rootId],
-                      limit: 200,
-                    },
-                  ]
-                : [
-                    {
-                      kinds: CHAT,
-                      "#h": [channelId],
-                      limit: CONTEXT_LIMIT + 1,
-                    },
-                  ]),
-            // Owed messages by id, however far back the window has moved.
-            ...(owed.length
-              ? [{ ids: [...owed], "#h": [channelId], limit: owed.length }]
-              : []),
-          ],
-          { signal: AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS) },
-        );
-        const seen = new Set<string>();
-        earlier = events
-          .filter(
+    const owner = this.agents.get(self)?.handle?.owner;
+    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    const [conversation, project] = await Promise.all([
+      readConversation(reads, {
+        label: "ACP agent",
+        event,
+        channelId,
+        channel: summary,
+        topLevel,
+        resumed,
+        owed,
+        // A session already has its own replies; a new one is shown them too. A
+        // resumed turn's thread may sit below the mark another thread moved, so
+        // it is shown all of it but what the session saw by id.
+        unseen: (earlier) =>
+          earlier.filter(
             (item) =>
-              !seen.has(item.id) &&
-              seen.add(item.id) &&
-              CHAT.includes(item.kind) &&
-              item.tags.some(
-                ([name, value]) => name === "h" && value === channelId,
-              ) &&
               // Owed messages follow the conversation's scope, not the trigger's.
-              (owed.includes(item.id)
-                ? scope !== "thread" || inRoot(item)
-                : !inThread || inRoot(item)) &&
-              item.id !== event.id &&
-              (resumed || item.created_at <= event.created_at),
+              (scope !== "thread" || inRoot(item)) &&
+              (resumed ||
+                item.created_at >= from.at ||
+                owed.includes(item.id)) &&
+              !from.ids.includes(item.id) &&
+              (fresh || resumed || item.pubkey !== pubkeyOf(self)),
+          ),
+      }),
+      solo
+        ? readProject(
+            reads,
+            owner,
+            channelId,
+            // Its serving session's choices: the ones its prompt has.
+            worksElsewhere(pinned?.folder, pinned?.sections),
           )
-          .sort((a, b) => a.created_at - b.created_at);
-      } catch (error) {
-        console.warn("ACP agent could not read the conversation", error);
-      }
-    // A session already has its own replies; a new one is shown them too. A
-    // resumed turn's thread may sit below the mark another thread moved, so
-    // it is shown all of it but what the session saw by id.
-    const candidates = earlier.filter(
-      (item) =>
-        (resumed || item.created_at >= from.at || owed.includes(item.id)) &&
-        !from.ids.includes(item.id) &&
-        (fresh || resumed || item.pubkey !== pubkeyOf(self)),
-    );
-    // Owed messages come first; the newest others fill what is left.
-    const others = candidates.filter((item) => !owed.includes(item.id));
-    const room = CONTEXT_LIMIT - (candidates.length - others.length);
-    const recent = new Set(room > 0 ? others.slice(-room) : []);
-    const unseen = candidates.filter(
-      (item) => owed.includes(item.id) || recent.has(item),
-    );
-    const reads = this.reads(self);
-    const signingAuthority = reads?.workflowAuthority();
-    const [names, project] = await Promise.all([
-      readAuthorNames(
-        reads,
-        [event, ...unseen.slice(-CONTEXT_LIMIT)],
-        signingAuthority,
-      ),
-      reading.then((read) => read?.section),
+        : undefined,
     ]);
     return {
       key,
@@ -955,12 +891,9 @@ export class AcpRuntime {
         dm,
       },
       ...(thread ? { thread } : {}),
-      context: unseen,
-      total: earlier.length + 1,
-      names,
+      ...conversation,
       owner,
-      ...(signingAuthority ? { signingAuthority } : {}),
-      ...(project ? { project } : {}),
+      ...(project?.section ? { project: project.section } : {}),
     };
   }
 
@@ -1017,12 +950,8 @@ export class AcpRuntime {
             }),
             // Each message it posts carries its session's context size.
             contextTokens: () => contextTokens,
-            relayAuthor: this.relay(agent)?.snapshot().session.relayAuthor,
-            signingAuthority:
-              this.relay(agent)?.snapshot().session.workflowAuthority,
+            ...this.community.options(agent),
             read: (path) => this.readFile(path, workspace),
-            memories: (slug) => this.memories(agent, slug),
-            remembered: () => this.forgetMemories(agent),
           }),
         };
       const context = place?.context ?? {};
@@ -1147,7 +1076,8 @@ export class AcpRuntime {
   }
 
   /** The agent's conversations on this device, most recent first, with the
-   * live ones' status. */
+   * live ones' status, including those in channels only the agent can read;
+   * show them through `readableRows`. */
   conversations(agent: AgentKey): readonly Conversation[] {
     let list = this.lists.get(agent);
     if (list) return list;
@@ -1203,6 +1133,26 @@ export class AcpRuntime {
     return list;
   }
 
+  /** The conversations among `rows` the owner can read, and the standalone
+   * turns, which are in no channel. */
+  readableRows(agent: AgentKey, rows: readonly Conversation[]) {
+    const reads = this.reads(agent);
+    return rows.filter(
+      (row) =>
+        row.key.startsWith(STANDALONE) ||
+        reads?.ownerReadable(row.channelId) === true,
+    );
+  }
+
+  /** Tells `listener` when `readableRows` may answer differently. */
+  subscribeChannels(agent: AgentKey, listener: () => void) {
+    return followChannels(
+      () => this.reads(agent),
+      (changed) => this.relay(agent)?.subscribe(changed) ?? (() => {}),
+      listener,
+    );
+  }
+
   /** What each of the agent's new sessions was started with. */
   private prompts(agent: AgentKey) {
     return sessionPrompts(this.agentStore, "acp", agent);
@@ -1213,7 +1163,8 @@ export class AcpRuntime {
   }
 
   /** A saved conversation's transcript, replayed by a short-lived harness
-   * process on the current launch; undefined if the harness can't. */
+   * process on the current launch; undefined if the harness can't. It has no
+   * turns when the owner can't read the conversation's channel. */
   async transcript(
     agent: AgentKey,
     key: string,
@@ -1280,34 +1231,17 @@ export class AcpRuntime {
       transcript && {
         ...(missing ? { missing } : {}),
         turns: this.prompts(agent)
-          .shown(transcript.turns)
+          .shown(
+            channelId === undefined
+              ? transcript.turns
+              : ownerTurns(transcript.turns, this.reads(agent), { channelId }),
+          )
           .map((turn) => ({
             ...turn,
             channelId: channelId ?? null,
           })),
       }
     );
-  }
-
-  /** The agent's memory, or only entry `slug`, read back through its reads:
-   * the owner's session, or its own where it is connected as itself. */
-  private memories(agent: AgentKey, slug?: string): Promise<Memories> {
-    const pubkey = pubkeyOf(agent);
-    const reads = this.reads(agent);
-    if (!reads) return Promise.reject(new Error("Buzz is not connected"));
-    return this.memoryReads.read(
-      reads,
-      pubkey,
-      AbortSignal.timeout(READ_TIMEOUT_MS),
-      slug,
-    );
-  }
-  /** After a memory write, a read that may have started before it is not
-   * shared with later callers. */
-  private forgetMemories(agent: AgentKey) {
-    const pubkey = pubkeyOf(agent);
-    const reads = this.reads(agent);
-    if (reads) this.memoryReads.forget(reads.connection, pubkey);
   }
 }
 
@@ -1331,18 +1265,40 @@ export function cover(
   from: Mark,
   context: readonly EventData[],
   request: EventData,
+  limitStop = false,
 ): Mark {
   const carried = [...context, request];
   const added = new Set(carried.map((item) => item.id));
+  const requests = [
+    ...(from.requests ?? []).filter((id) => id !== request.id),
+    request.id,
+  ].slice(-COVERED_IDS);
+  const limited = [
+    ...(from.limited ?? []).filter((id) => id !== request.id),
+    ...(limitStop ? [request.id] : []),
+  ]
+    .filter((id) => requests.includes(id))
+    .slice(-COVERED_IDS);
   return {
     at: Math.max(from.at, ...carried.map((item) => item.created_at)),
     ids: [...from.ids.filter((id) => !added.has(id)), ...added].slice(
       -COVERED_IDS,
     ),
-    requests: [
-      ...(from.requests ?? []).filter((id) => id !== request.id),
-      request.id,
-    ].slice(-COVERED_IDS),
+    requests,
+    ...(limited.length ? { limited } : {}),
+  };
+}
+
+/** Drops `requestId` from the answered and limit-stopped sets while keeping its
+ * seen ids, so a retried turn stays resumable without replaying earlier context. */
+function reopen(from: Mark, requestId: string): Mark {
+  const requests = (from.requests ?? []).filter((id) => id !== requestId);
+  const limited = (from.limited ?? []).filter((id) => id !== requestId);
+  return {
+    at: from.at,
+    ids: from.ids,
+    ...(requests.length ? { requests } : {}),
+    ...(limited.length ? { limited } : {}),
   };
 }
 

@@ -935,7 +935,15 @@ export function PluginAccessReview({
           )}
         />
       ) : (
-        <p className="m-0">No additional capabilities declared.</p>
+        <p
+          className={
+            declarationsOnly || unchangedOnly
+              ? "m-0"
+              : "m-0 pl-10 text-body-sm text-muted"
+          }
+        >
+          No additional capabilities declared.
+        </p>
       )}
     </section>
   );

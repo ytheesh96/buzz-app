@@ -1,3 +1,9 @@
+import {
+  ArrowUpRightIcon,
+  GitBranchIcon,
+  GithubLogoIcon,
+  WarningCircleIcon,
+} from "../shared/design-system/icons/index";
 import { useState } from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
@@ -35,6 +41,105 @@ function CheckoutValue({ value, label }: { value: string; label: string }) {
         <span className="whitespace-normal wrap-anywhere">{label}</span>
       </Button>
     </Tooltip>
+  );
+}
+
+export function GitInstallDetails({
+  repository,
+  reference,
+  commit,
+}: {
+  repository: string;
+  reference: string;
+  commit: string;
+}) {
+  const github = /^https:\/\/github\.com\/([a-z0-9-]+)\/([\w.-]+)\/?$/i.exec(
+    repository,
+  );
+  // GitHub serves forks' commits from the original repository by pull request ref
+  // or bare hash, so its owner may not have written them.
+  const ref = reference.trim();
+  const pullRequest = /^(?:refs\/)?pull\/(\d+)\//.exec(ref)?.[1];
+  const maybeFork =
+    !!pullRequest || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref);
+  const owner = github?.[1];
+  const repo = github?.[2]?.replace(/\.git$/i, "");
+  const codeUrl =
+    owner &&
+    repo &&
+    repo !== "." &&
+    repo !== ".." &&
+    /^[a-f0-9]{40}$/i.test(commit)
+      ? `https://github.com/${owner}/${repo}/tree/${commit}`
+      : undefined;
+  const SourceIcon = github ? GithubLogoIcon : GitBranchIcon;
+  return (
+    <section
+      aria-label="Source"
+      className="grid gap-4 p-2 text-body-sm wrap-anywhere"
+    >
+      <div className="flex items-start gap-3">
+        <SourceIcon
+          size={20}
+          className="shrink-0 text-muted"
+          aria-hidden="true"
+        />
+        <div className="min-w-0">
+          <div className="font-medium">
+            {codeUrl
+              ? `From ${owner}/${repo} on GitHub`
+              : `From ${repository.replace(/^https:\/\//, "")}`}
+          </div>
+          {(pullRequest || !maybeFork) && (
+            <div className="text-muted">
+              {pullRequest
+                ? `Pull request #${pullRequest}`
+                : ref
+                  ? `Branch or tag: ${ref}`
+                  : "Default branch"}
+            </div>
+          )}
+          <div className="text-muted">
+            {codeUrl ? (
+              <Tooltip content={commit}>
+                <a
+                  href={codeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`View commit ${commit} on GitHub`}
+                  className="inline-flex items-center gap-1 underline underline-offset-2"
+                >
+                  View commit {commit.slice(0, 8)}
+                  <ArrowUpRightIcon size={16} aria-hidden="true" />
+                </a>
+              </Tooltip>
+            ) : (
+              <>
+                Commit{" "}
+                <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+      {maybeFork && (
+        <div className="flex items-start gap-3">
+          <WarningCircleIcon
+            size={20}
+            className="shrink-0 text-warning"
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <div className="font-medium">
+              This code may come from someone else’s fork
+            </div>
+            <div className="text-muted">
+              The repository’s owner may not have written or reviewed it.
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

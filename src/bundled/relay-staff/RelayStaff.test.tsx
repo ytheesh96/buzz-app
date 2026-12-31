@@ -201,12 +201,19 @@ async function noEntries(staff: Staff) {
   ).toHaveLength(0);
 }
 
-it("a key that isn't staff sees no entries and nothing else is requested", async () => {
-  routes.probe = () => fail({ category: "forbidden", status: 403 });
-  const { staff } = mount();
-  await noEntries(staff);
-  expect(calls.map((c) => c.route)).toEqual(["probe"]);
-});
+it.each([
+  ["is refused", fail({ category: "forbidden", status: 403 })],
+  ["has a null role", probe({ role: null })],
+  ["has no role", ok({ status: "ok", authMode: "nip98" })],
+])(
+  "a key whose probe %s sees no entries and nothing else is requested",
+  async (_name, answer) => {
+    routes.probe = () => answer;
+    const { staff } = mount();
+    await noEntries(staff);
+    expect(calls.map((c) => c.route)).toEqual(["probe"]);
+  },
+);
 
 it("remembers the role for the same identity and admin host", async () => {
   const { staff } = mount();
@@ -241,7 +248,7 @@ it("shows Operators only to operators and lists reports deployment-wide", async 
 });
 
 it("auth-disabled relays are read-only", async () => {
-  routes.probe = () => probe({ authMode: "disabled" });
+  routes.probe = () => probe({ authMode: "disabled", role: null });
   mount();
   expect(await screen.findByText(/console is read-only/)).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("tab", { name: "Communities" }));
@@ -1224,24 +1231,6 @@ async function openFeedback(mime: string) {
   fireEvent.click(await screen.findByRole("button", { name: /Attachment/ }));
 }
 
-it("operators on a read-only relay can't add, change or remove staff", async () => {
-  routes.probe = () => probe({ role: "operator", authMode: "disabled" });
-  routes.listOperators = () =>
-    ok([
-      {
-        pubkey: member,
-        effectiveRole: "moderator",
-        sources: ["db"],
-      },
-    ]);
-  mount();
-  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
-  await screen.findByText("moderator");
-  expect(screen.queryByText("Add staff")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-  expect(screen.queryByLabelText(/Role for/)).toBeNull();
-});
-
 it("a late directory page for an earlier search is dropped", async () => {
   let release!: (outcome: StaffOutcome<unknown>) => void;
   routes.listCommunities = (request) => {
@@ -1822,14 +1811,7 @@ it("strict-mode and concurrent consumers claim each attempt once", async () => {
   await screen.findByText(/Connected as moderator/);
   const context = staff.context();
   if (!context) throw new Error("no context");
-  const session = createSession(staff, context, {
-    status: "ok",
-    authMode: "nip98",
-    role: "moderator",
-    source: "db",
-    canAct: true,
-    canStaff: false,
-  });
+  const session = createSession(staff, context, "moderator");
   cleanup();
   routes.putOperator = () => fail({ message: "claimed" });
   const handled: StaffRequest[] = [];
@@ -2601,7 +2583,7 @@ async function authorizedSession(staff: Staff) {
   if (!context) throw new Error("no context");
   const access = staff.access(context);
   if (access?.state !== "authorized") throw new Error("not authorized");
-  return createSession(staff, context, access.probe);
+  return createSession(staff, context, access.role);
 }
 const reportsRead = { route: "listReports", query: { scope: "all" } } as const;
 /** Reports reads whose response the test releases. */
@@ -2687,6 +2669,28 @@ it("while one lift is sending, every row's lift waits for it", async () => {
     for (const button of screen.getAllByRole("button", { name: "Lift ban" }))
       expect(button).toBeEnabled();
   });
+});
+
+it("an open lift confirmation can't send once the console turns read-only", async () => {
+  routes.listRestrictions = () =>
+    ok({ items: [restricted(member)], nextCursor: null });
+  mount();
+  await openRestrictions();
+  const lift = await screen.findByRole("button", { name: "Lift ban" });
+  const recheck = holdNext("probe", () => probe());
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await recheck.started();
+  fireEvent.click(lift);
+  const confirm = within(screen.getByRole("alertdialog")).getByRole("button", {
+    name: "Lift ban",
+  });
+  expect(confirm).toBeEnabled();
+  await recheck.release(probe({ authMode: "disabled", role: null }));
+  await screen.findByText(/console is read-only/);
+  expect(confirm).toBeInTheDocument();
+  expect(confirm).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(sent("liftRestriction")).toHaveLength(0);
 });
 
 it("while one operator change is sending, every staff control waits for it", async () => {

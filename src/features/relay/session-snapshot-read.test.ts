@@ -1,5 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
-import type { ReadFilter, RelayEvent } from "./events";
+import { type ReadFilter, type RelayEvent, sentPage } from "./events";
 import { createRelaySession } from "./session";
 import { keypair, message, metadata, roster } from "./testing";
 import { matchesEvent } from "./projection";
@@ -67,10 +67,13 @@ it.each(["failed", "unknown", "sending"] as const)(
     assert.exists(lastRemote);
     const older = message(viewer, channel, "older shared session", 1700000000);
     const pending = message(viewer, channel, "local only", 1700000200);
-    const rows = [...remote, older];
+    const hidden = message(viewer, "private", "hidden", 1700000400);
+    const rows = [hidden, ...remote, older];
     const discovery = [
       metadata(relay, channel, "Public channel", 1700000000, [["public"]]),
       roster(relay, channel, []),
+      metadata(relay, "private", "Private channel", 1700000000, [["private"]]),
+      roster(relay, "private", []),
     ];
     const query = vi.fn(async (filters: readonly ReadFilter[]) =>
       filters.flatMap((filter) =>
@@ -123,6 +126,13 @@ it.each(["failed", "unknown", "sending"] as const)(
       },
     ]);
     expect(next.map((event) => event.id)).toEqual([older.id]);
+    // A page it hides whole still says, to the app alone, where the next starts.
+    const none = await owner.session.readRemote([{ kinds: [9], limit: 1 }]);
+    expect(none).toEqual([]);
+    expect(sentPage(none)).toEqual({
+      count: 1,
+      last: { id: hidden.id, created_at: hidden.created_at },
+    });
   },
 );
 

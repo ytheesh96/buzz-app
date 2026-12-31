@@ -3,6 +3,7 @@ import {
   verifyEvent,
   verifiedSymbol,
   type Event,
+  type EventTemplate,
   type VerifiedEvent,
 } from "nostr-tools";
 import { ByteLru } from "./budget.ts";
@@ -13,6 +14,30 @@ export type RelayEvent = VerifiedEvent;
 export type EventData = Readonly<
   Pick<RelayEvent, "id" | "pubkey" | "created_at" | "kind" | "content" | "tags">
 >;
+/** What the relay sent for a read, some or all of which the app can hide:
+ * how many events, and the position of the last, where the next page starts. */
+export type SentPage = Readonly<{
+  count: number;
+  last: Pick<EventData, "id" | "created_at"> | undefined;
+}>;
+const pageOf = (sent: readonly EventData[]): SentPage => {
+  const last = sent.at(-1);
+  return {
+    count: sent.length,
+    last: last && { id: last.id, created_at: last.created_at },
+  };
+};
+// Kept apart from the events, which plugins read too.
+const sentPages = new WeakMap<readonly EventData[], SentPage>();
+/** Records that the relay sent `sent` for the read that returns `events`. */
+export const markSent = (
+  events: readonly EventData[],
+  sent: readonly EventData[],
+) => void sentPages.set(events, pageOf(sent));
+/** What the relay sent for `events`: the array a read returned, not a copy,
+ * which has no record and counts as all the relay sent. */
+export const sentPage = (events: readonly EventData[]): SentPage =>
+  sentPages.get(events) ?? pageOf(events);
 export type ReadFilter = Readonly<{
   kinds?: readonly number[];
   ids?: readonly string[];
@@ -198,6 +223,19 @@ export const tag = (event: RelayEvent, name: string) =>
   event.tags.find((entry) => entry[0] === name)?.[1];
 export const hasTag = (event: RelayEvent, name: string, value: string) =>
   event.tags.some((entry) => entry[0] === name && entry[1] === value);
+
+/** Whether a signer returned exactly the event it was asked to sign, from the
+ * expected account. Compares fields only; it proves neither the id nor the signature. */
+export const signedAsRequested = (
+  signed: EventData,
+  template: EventTemplate,
+  signer: string | undefined,
+) =>
+  signed.pubkey === signer &&
+  signed.kind === template.kind &&
+  signed.created_at === template.created_at &&
+  signed.content === template.content &&
+  JSON.stringify(signed.tags) === JSON.stringify(template.tags);
 
 /** Later created_at wins; ties break on lower id so replay order cannot flip the result. */
 export function newer<T extends Pick<EventData, "created_at" | "id">>(

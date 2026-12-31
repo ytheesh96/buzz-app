@@ -1,5 +1,9 @@
 import { test, expect } from "./fixture.mjs";
-import { clickSidebarHeadingAction, openPage } from "./navigation.mjs";
+import {
+  clickSidebarHeadingAction,
+  openPage,
+  routeSidebarSign,
+} from "./navigation.mjs";
 
 // Pointer hit testing, drop-edge geometry and header click suppression need a
 // layout engine. Record edits and store supersession stay in Vitest.
@@ -213,15 +217,19 @@ test("group move recovery keeps keyboard focus on the group header", async ({
   await expect
     .poll(() => groups(page))
     .toEqual(["group:work", "group:missing", "group:laptop"]);
-  await page.route("**/sidebar-section-order", (route) => {
-    app.report.sidebarPreferenceFailures ??= [];
-    app.report.sidebarPreferenceFailures.push(route.request().url());
-    return route.fulfill({
-      status: 502,
-      contentType: "application/json",
-      body: JSON.stringify({ error: "Order save failed; retry" }),
-    });
-  });
+  const stopOrderFailure = await routeSidebarSign(
+    page,
+    "channel-workspaces",
+    (route) => {
+      app.report.sidebarPreferenceFailures ??= [];
+      app.report.sidebarPreferenceFailures.push(route.request().url());
+      return route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Order save failed; retry" }),
+      });
+    },
+  );
   const error = page
     .getByRole("alert")
     .filter({ hasText: "Couldn’t save the move for Work" });
@@ -247,7 +255,7 @@ test("group move recovery keeps keyboard focus on the group header", async ({
   await failMove();
   await press("Dismiss");
   await failMove();
-  await page.unroute("**/sidebar-section-order");
+  await stopOrderFailure();
   await press("Retry move");
   await expect
     .poll(() => groups(page))

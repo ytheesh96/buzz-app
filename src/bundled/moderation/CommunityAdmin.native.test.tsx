@@ -46,11 +46,12 @@ const INITIAL: [string, Role][] = [
 ];
 /** The relay's persisted roster: accepted commands change it, reads see it. */
 let roster = new Map(INITIAL);
+let rosterVersion = 1;
 const snapshot = () => ({
-  id: "e".repeat(64),
+  id: rosterVersion.toString(16).padStart(64, "0"),
   kind: 13534,
   pubkey: relayKey,
-  created_at: 1,
+  created_at: rosterVersion,
   content: "",
   sig: "",
   tags: [
@@ -74,6 +75,8 @@ function host(viewer: Key, answer: (event: RelayEvent) => Answer | undefined) {
       method: string;
       body: string;
     };
+    if (path === "/" && method === "GET")
+      return { status: 200, headers: {}, body: "{}" };
     expect({ community, path, method }).toEqual({
       community: "https://primary.example",
       path: "/events",
@@ -91,6 +94,7 @@ function host(viewer: Key, answer: (event: RelayEvent) => Answer | undefined) {
       const role = event.tags[1]?.[1] as Role | undefined;
       if (event.kind === 9031) roster.delete(target);
       else roster.set(target, role as Role);
+      rosterVersion++;
     }
     return {
       status: result.status ?? 200,
@@ -135,6 +139,7 @@ function relay(viewer: string) {
   const session = {
     relayAuthor: relayKey,
     read,
+    readRemote: read,
     subscribeLive: (
       listener: (batch: { events: ReturnType<typeof snapshot>[] }) => void,
     ) => {
@@ -171,6 +176,7 @@ function relay(viewer: string) {
 
 beforeEach(() => {
   roster = new Map(INITIAL);
+  rosterVersion = 1;
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   vi.stubEnv("VITE_BUZZ_LIVE", "");
   // Native builds ship no broker; any fetch would be a routing mistake.
@@ -389,12 +395,10 @@ it.each([
     expect(roster.get(member)).toBe(applied ? "admin" : "member");
     fail = false;
     await user.keyboard("{Escape}");
-    // Refresh shows whatever the relay actually holds.
+    // Apply the relay’s live roster without another read.
     act(() => emit());
-    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(shownRole(member)).toBe(applied ? "Admin" : "Member"),
-    );
+    expect(shownRole(member)).toBe(applied ? "Admin" : "Member");
+    expect(read).toHaveBeenCalledOnce();
     if (!applied) {
       // The controls stay usable; a retry goes through.
       await promote();
@@ -436,7 +440,11 @@ it("still mints invite links natively", async () => {
   expect(
     vi
       .mocked(invoke)
-      .mock.calls.filter(([command]) => command === "relay_http"),
+      .mock.calls.filter(
+        ([command, args]) =>
+          command === "relay_http" &&
+          (args as { path?: string }).path === "/api/invites",
+      ),
   ).toHaveLength(1);
   expect(fetch).not.toHaveBeenCalled();
 });

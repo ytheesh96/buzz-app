@@ -253,6 +253,31 @@ it("keeps a relay with no key apart from a key it can't tell", () => {
   expect(
     "searchFrom" in appClient(agent, { ...options, searchFrom: undefined }),
   ).toBe(false);
+  expect(
+    "archives" in appClient(agent, { ...options, archives: undefined }),
+  ).toBe(false);
+});
+
+it("forwards shared archives and withholds their result when the owning turn ends", async () => {
+  const pending = gate<{ status: "ready"; archived: readonly string[] }>();
+  const read = vi.fn(() => pending.promise);
+  let live = true;
+  const client = appClient({ pubkey: "agent" } as AgentHandle, {
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+    archives: { supported: true, read },
+    check: () => {
+      if (!live) throw new Error("retired");
+    },
+  });
+  expect(client.archives?.supported).toBe(true);
+  const inflight = client.archives?.read();
+  expect(read).toHaveBeenCalledOnce();
+  live = false;
+  pending.resolve({ status: "ready", archived: [] });
+  await expect(inflight).rejects.toThrow("retired");
+  await expect(client.archives?.read()).rejects.toThrow("retired");
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("withholds a query result when the owning turn ends during the read", async () => {
@@ -598,23 +623,19 @@ it("offers the handle's settings, checking the turn before each call", () => {
   expect(settings.get).not.toHaveBeenCalled();
 });
 
-it("answers routed-subthread checks under the current and deprecated names", () => {
-  const memories = async () => ({ entries: [], partial: false });
-  for (const agent of [
+it("answers routed-subthread checks from the agent's handle", () => {
+  const client = appClient(
     {
       pubkey: "agent",
       isRoutedSubthread: (_c: string, r: string) => r === "a",
-    },
-    { pubkey: "agent", isTaskThread: (_c: string, r: string) => r === "a" },
-  ]) {
-    const client = appClient(agent as unknown as AgentHandle, {
+    } as unknown as AgentHandle,
+    {
       read: vi.fn(),
-      memories,
-    });
-    expect(client.isRoutedSubthread?.("c", "a")).toBe(true);
-    expect(client.isTaskThread?.("c", "a")).toBe(true);
-    expect(client.isRoutedSubthread?.("c", "b")).toBe(false);
-  }
+      memories: async () => ({ entries: [], partial: false }),
+    },
+  );
+  expect(client.isRoutedSubthread?.("c", "a")).toBe(true);
+  expect(client.isRoutedSubthread?.("c", "b")).toBe(false);
 });
 
 it("forwards workspace discovery and one-use filing only while the app client is live", async () => {

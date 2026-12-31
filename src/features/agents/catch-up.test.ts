@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vitest";
+import { ReadError, RelayReadTooLarge } from "../relay/errors";
 import type { ReadFilter } from "../relay/events";
 import {
   CATCH_UP_KEY,
+  CATCH_UP_EVENTS,
   CATCH_UP_PAGE,
-  CATCH_UP_PAGES,
+  CATCH_UP_REQUESTS,
   catchUpKey,
   admitted,
   delivered,
@@ -24,12 +26,15 @@ import { memoryStorage, sharedFiles } from "./test-fakes";
 type Stored = { id: string; created_at: number; content: string };
 const id = (i: number) => i.toString(16).padStart(64, "0");
 /** A relay's page: newest first, ties by id ascending, below the cursor. */
-const relay = (events: readonly Stored[]) => {
+const relay = (
+  events: readonly Stored[],
+  hidden: (event: Stored) => boolean = () => false,
+) => {
   const reads: ReadFilter[] = [];
   const read = async (filter: ReadFilter) => {
     reads.push(filter);
     const until = filter.until ?? Number.MAX_SAFE_INTEGER;
-    return events
+    const sent = events
       .filter(
         (event) =>
           event.created_at >= (filter.since ?? 0) &&
@@ -39,6 +44,10 @@ const relay = (events: readonly Stored[]) => {
       )
       .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
       .slice(0, filter.limit);
+    return {
+      events: sent.filter((event) => !hidden(event)),
+      sent: { count: sent.length, last: sent.at(-1) },
+    };
   };
   return { read, reads };
 };
@@ -53,7 +62,7 @@ const all: Stream = {
 
 it("reads a whole window and gives it oldest first, ties by id", async () => {
   // Two events a second, stored out of order.
-  const events = Array.from({ length: 40 }, (_, i) => ({
+  const events = Array.from({ length: 300 }, (_, i) => ({
     id: id(i),
     created_at: 100 + Math.floor(i / 2),
     content: `m${i}`,
@@ -62,16 +71,124 @@ it("reads a whole window and gives it oldest first, ties by id", async () => {
   const window = await readWindow(all, undefined, 500, read);
   expect(window?.skipped).toBe(false);
   expect(window?.events.map(({ content }) => content)).toEqual(
-    Array.from({ length: 40 }, (_, i) => `m${i}`),
+    Array.from({ length: 300 }, (_, i) => `m${i}`),
   );
   // No channel and no tags: the relay filters most tags after its limit.
-  expect(reads[0]).toEqual({ kinds: [9], since: 1, until: 500, limit: 16 });
+  expect(reads[0]).toEqual({ kinds: [9], since: 1, until: 500, limit: 128 });
   expect(reads).toHaveLength(4);
   expect(window?.checkpoint).toEqual({ through: 0, upper: 500 });
 });
 
-it("stops after its page bound on every channel, skipping the oldest second it reached whole", async () => {
-  const total = CATCH_UP_PAGES * CATCH_UP_PAGE + 100;
+it("reads on past a page the app hides", async () => {
+  const events = Array.from({ length: 300 }, (_, i) => ({
+    id: id(i),
+    created_at: 100 + i,
+    content: `m${i}`,
+  }));
+  // The newest page is of a channel the app cannot see.
+  const { read } = relay(events, (event) => event.created_at >= 272);
+  const window = await readWindow(all, undefined, 500, read);
+  expect(window?.events[0]?.content).toBe("m0");
+  expect(window?.events).toHaveLength(172);
+});
+
+it("gives a late event behind short pages, on a regular check", async () => {
+  const at = (created_at: number) => ({
+    id: id(created_at),
+    created_at,
+    content: `${created_at}`,
+  });
+  const events = Array.from({ length: 150 }, (_, i) => at(1000 + i));
+  const { read } = relay(events);
+  // A relay whose pages are smaller than asked for.
+  const short = (filter: ReadFilter) =>
+    read({ ...filter, limit: Math.min(100, filter.limit ?? 100) });
+  const first = await readWindow(all, { through: 900 }, 1870, short);
+  if (!first) throw new Error("no window");
+  expect(first.events).toHaveLength(150);
+  const checkpoint = finished(first, [], 960);
+  events.push(at(950));
+  const next = await readWindow(all, checkpoint, 1900, short);
+  expect(next?.events.map(({ content }) => content)).toEqual(["950"]);
+});
+
+it("reads a page too large at half the size, and the next at full size", async () => {
+  const events = Array.from({ length: CATCH_UP_EVENTS - 60 }, (_, i) => ({
+    id: id(i),
+    created_at: 1000 + i,
+    content: `m${i}`,
+  }));
+  const { read, reads } = relay(events);
+  // The last full page holds two events too large to read together.
+  const window = await readWindow(all, undefined, 1_000_000, async (filter) => {
+    const page = await read(filter);
+    if (
+      page.events.some(({ content }) => content === "m70") &&
+      page.events.some(({ content }) => content === "m190")
+    )
+      throw new RelayReadTooLarge();
+    return page;
+  });
+  expect(window?.skipped).toBe(false);
+  expect(window?.events).toHaveLength(events.length);
+  // The last two ask only for what is left to the event bound.
+  expect(reads.slice(-5).map(({ limit }) => limit)).toEqual([
+    128, 64, 128, 64, 60,
+  ]);
+});
+
+it.each([
+  new ReadError("unavailable", "Relay read timed out"),
+  new ReadError("unavailable", "Relay request failed (504)", 504),
+  new ReadError("unavailable", "Relay request failed (502)", 502),
+  new ReadError("unavailable", "Relay request failed (503)", 503),
+  // Node's fetch, cut off partway through a response.
+  new TypeError("terminated", { cause: new Error("other side closed") }),
+  // The native client rejects with strings.
+  "Relay response was interrupted",
+  "Agent read failed: status 504",
+])(
+  "reads a whole window in small pages once one is cut short: %s",
+  async (error) => {
+    // All in one second, which is skipped whole if the read stops early.
+    const events = Array.from({ length: CATCH_UP_EVENTS }, (_, i) => ({
+      id: id(i),
+      created_at: 1000,
+      content: `m${i}`,
+    }));
+    const { read, reads } = relay(events);
+    let largest = 16;
+    const slow = async (filter: ReadFilter) => {
+      const page = await read(filter);
+      if ((filter.limit ?? 0) > largest) throw error;
+      return page;
+    };
+    const window = await readWindow(all, undefined, 2000, slow);
+    expect(window?.skipped).toBe(false);
+    expect(new Set(window?.events.map((event) => event.id)).size).toBe(
+      CATCH_UP_EVENTS,
+    );
+    // A relay that answers nothing is asked twice, not once per halving.
+    largest = 0;
+    reads.length = 0;
+    await expect(readWindow(all, undefined, 2000, slow)).rejects.toBe(error);
+    expect(reads.map(({ limit }) => limit)).toEqual([128, 16]);
+  },
+);
+
+it.each([
+  new ReadError("denied", "restricted: not a member", 403),
+  new ReadError("unavailable", "Relay request failed (429)", 429),
+  new DOMException("Relay read cancelled", "AbortError"),
+  "The community refused the agent read: Agent read failed: status 504",
+])("asks once for a page that was refused or cancelled: %s", async (error) => {
+  const read = vi.fn().mockRejectedValue(error);
+  await expect(readWindow(all, undefined, 2000, read)).rejects.toBe(error);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("stops after its event bound on every channel, skipping the oldest second it reached whole", async () => {
+  const total = CATCH_UP_EVENTS + 100;
   const events = Array.from({ length: total }, (_, i) => ({
     id: id(i),
     created_at: 1000 + Math.floor(i / 2),
@@ -79,8 +196,8 @@ it("stops after its page bound on every channel, skipping the oldest second it r
   }));
   const { read, reads } = relay(events);
   const window = await readWindow(all, undefined, 1_000_000, read);
-  // 256 full pages, then one event to learn that older ones are left.
-  expect(reads).toHaveLength(CATCH_UP_PAGES + 1);
+  // Every full page, then one event to learn that older ones are left.
+  expect(reads).toHaveLength(CATCH_UP_EVENTS / CATCH_UP_PAGE + 1);
   expect(reads.at(-1)?.limit).toBe(1);
   // The last page read reached i = 100, at second 1050; its partner i = 101
   // was read too, but all of second 1050 is skipped with everything older.
@@ -95,6 +212,42 @@ it("stops after its page bound on every channel, skipping the oldest second it r
   expect(again?.skipped).toBe(false);
 });
 
+it("bounds its requests when the relay sends small pages", async () => {
+  const events = Array.from({ length: 2 * CATCH_UP_REQUESTS }, (_, i) => ({
+    id: id(i),
+    created_at: 1000 + i,
+    content: `m${i}`,
+  }));
+  const { read, reads } = relay(events);
+  const small = (limit: number) => (filter: ReadFilter) =>
+    read({ ...filter, limit: Math.min(limit, filter.limit ?? limit) });
+  const whole = await readWindow(all, undefined, 1_000_000, small(4));
+  expect(whole?.events).toHaveLength(events.length);
+  reads.length = 0;
+  const cut = await readWindow(all, undefined, 1_000_000, small(1));
+  expect(cut?.skipped).toBe(true);
+  expect(reads).toHaveLength(CATCH_UP_REQUESTS + 1);
+});
+
+it("gives no more than its event bound when pages do not divide it", async () => {
+  const events = Array.from({ length: CATCH_UP_EVENTS + 4 }, (_, i) => ({
+    id: id(i),
+    created_at: 1000 + i,
+    content: `m${i}`,
+  }));
+  const { read } = relay(events);
+  // The last page, of the 96 events left to the bound, is too large above 5.
+  const window = await readWindow(all, undefined, 1_000_000, async (filter) => {
+    expect(Number.isInteger(filter.limit)).toBe(true);
+    const limit = Math.min(100, filter.limit ?? 100);
+    if (limit < 100 && limit > 5) throw new RelayReadTooLarge();
+    return read({ ...filter, limit });
+  });
+  expect(window?.skipped).toBe(true);
+  // The oldest second reached is skipped whole.
+  expect(window?.events).toHaveLength(CATCH_UP_EVENTS - 1);
+});
+
 it("stops after its byte bound too", async () => {
   const big = "x".repeat(256 * 1024);
   const events = Array.from({ length: 64 }, (_, i) => ({
@@ -103,9 +256,15 @@ it("stops after its byte bound too", async () => {
     content: big,
   }));
   const { read } = relay(events);
-  const window = await readWindow(all, undefined, 1_000_000, read);
+  const window = await readWindow(all, undefined, 1_000_000, async (filter) => {
+    const page = await read(filter);
+    // As the reader refuses it: a page that large is asked for again smaller.
+    if (JSON.stringify(page.events).length > 8 * 1024 * 1024)
+      throw new RelayReadTooLarge();
+    return page;
+  });
   expect(window?.skipped).toBe(true);
-  // Two pages, past 8 MiB, then the oldest second reached is skipped.
+  // Two pages of 16, past 8 MiB, then the oldest second reached is skipped.
   expect(window?.events).toHaveLength(31);
   expect(window?.events[0]?.created_at).toBe(1000 + 33);
 });

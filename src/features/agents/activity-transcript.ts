@@ -7,6 +7,9 @@ import { readEventBody } from "../agent-harness/turn-records";
 import { terminalOutcome } from "./observer";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
 
+/** The most recent conversations an Activity tab lists. */
+export const CONVERSATION_LIMIT = 30;
+
 type Source = Readonly<{
   id: string;
   agent: string;
@@ -21,6 +24,22 @@ export type PromptSection = Readonly<{ tag: string; body: string }>;
 type Base = { id: string; at: number };
 /** ACP `diff` tool content; a missing old text is a new file. */
 export type ToolDiff = { path: string; oldText?: string; newText: string };
+
+/** Builds a `ToolDiff` list from a file path, required string `newText`, and optional `oldText`. */
+export function textToolDiff(
+  path: string,
+  newText: unknown,
+  oldText?: unknown,
+): ToolDiff[] {
+  if (!path || typeof newText !== "string") return [];
+  return [
+    {
+      path,
+      ...(typeof oldText === "string" ? { oldText } : {}),
+      newText,
+    },
+  ];
+}
 /** Tool names and inputs are adapter-specific, so they are shown as sent;
  * only ACP's standard `kind`, `status`, `locations` and content are read.
  * One exception is a Buzz tool, which is labeled with its title
@@ -295,16 +314,15 @@ export function promptChannel(sections: readonly PromptSection[]) {
   }
 }
 
-/** Where a turn runs: its thread, null for the top level, or undefined when
- * unknown. The turn itself remembers it, as `recorded`, the place its retained
- * records name, may be gone or name only the channel of a turn in a thread. */
-export const turnPlace = (
-  turn: Readonly<{ threadRootId?: string; topLevel?: true }>,
-  recorded: string | null | undefined,
-) =>
-  recorded ??
-  turn.threadRootId ??
-  (turn.topLevel || recorded === null ? null : undefined);
+/** Keep confirmed channel scope (null) when one source lacks evidence.
+ * A known thread always takes precedence over a channel prompt. */
+export function turnScope(
+  primary: TranscriptTurn["threadRootId"],
+  fallback: TranscriptTurn["threadRootId"],
+) {
+  if (typeof primary === "string") return primary;
+  return fallback === undefined ? primary : fallback;
+}
 
 /** Older harnesses supplied thread scope only in the captured ACP prompt. */
 export function activityPromptThread(payload: unknown) {

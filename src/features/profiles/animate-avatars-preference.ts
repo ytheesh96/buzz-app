@@ -21,12 +21,5 @@ export const animateAvatarsSetting = {
   schema: { type: "boolean" },
   applies:
     "Built-in and uploaded animated pictures; Reduce motion keeps them still.",
-  read: () => ({
-    value: animateAvatarsPreference.read(),
-    unsaved: animateAvatarsPreference.unsaved(),
-  }),
-  write: (value) => {
-    animateAvatarsPreference.set(value as boolean);
-  },
-  subscribe: animateAvatarsPreference.subscribe,
+  ...animateAvatarsPreference.setting,
 } as const satisfies DeviceSetting;

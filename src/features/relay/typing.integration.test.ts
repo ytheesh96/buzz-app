@@ -218,9 +218,10 @@ it.each([
 it("rejects a signer that changes the requested typing scope", async () => {
   const h = sender();
   try {
-    h.sign.mockImplementationOnce(async (template) =>
-      signed(h.viewer, { ...template, tags: [["h", "other-dm"]] }),
-    );
+    h.sign.mockImplementationOnce(async (template) => {
+      template.tags = [["h", "other-dm"]];
+      return signed(h.viewer, template);
+    });
     await h.owner.session.typing.send(
       "dm",
       undefined,

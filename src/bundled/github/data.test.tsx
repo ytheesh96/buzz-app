@@ -1,6 +1,10 @@
 import { assert, afterEach, expect, it, vi } from "vitest";
+import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
 import { GitHubRateLimited, loadGitHubDetails } from "./data";
-import { GitHubError } from "./gh";
+import { GitHubError, gitHubCli } from "./gh";
 import { loadGitHubObject } from "./object";
 import { parseGitHubReference } from "./references";
 
@@ -9,6 +13,75 @@ const reference = parseGitHubReference("https://github.com/block/buzz/pull/23");
 const issue = parseGitHubReference("https://github.com/block/buzz/issues/23");
 assert.exists(reference);
 assert.exists(issue);
+
+it("makes room for a panel read and keeps it signed in at the process limit", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.(
+          JSON.stringify({
+            data: {
+              repository: {
+                issueOrPullRequest: {
+                  __typename: "Issue",
+                  title: "Private issue",
+                  state: "OPEN",
+                },
+              },
+            },
+          }),
+        );
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  await expect(
+    loadGitHubObject(issue, signal, gitHubCli({ spawn })),
+  ).resolves.toMatchObject({
+    details: { title: "Private issue" },
+    signedIn: true,
+  });
+  expect(starts).toHaveLength(2);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBe(signal);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses public issue details when a panel cannot make room", async () => {
+  const spawn = vi.fn(async () => {
+    throw PROCESS_LIMIT;
+  });
+  const fetch = vi.fn(async () =>
+    Response.json({
+      title: "Public issue",
+      state: "open",
+      user: { login: "author" },
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  await expect(
+    loadGitHubObject(issue, signal, gitHubCli({ spawn })),
+  ).resolves.toMatchObject({
+    details: { title: "Public issue" },
+    signedIn: false,
+  });
+  expect(spawn).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
 it("loads PR details and preserves merged state, branches, and change counts", async () => {
   const fetch = vi.fn().mockResolvedValue(
     new Response(

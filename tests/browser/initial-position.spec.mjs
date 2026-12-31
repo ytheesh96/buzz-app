@@ -2,6 +2,7 @@ import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import {
   activate,
+  end,
   wheel,
   open,
   settle,
@@ -245,12 +246,99 @@ for (const count of [1, 3, 5, 7, 9]) {
   );
 }
 
+function appendTitles(app, count) {
+  for (let i = 0; i < count; i++)
+    app.append(
+      "primary",
+      "alpha",
+      `Thread ${i}`,
+      false,
+      true,
+      undefined,
+      undefined,
+      [["thread-title", "1"]],
+    );
+}
+
+const folded = test.extend({ historyCounts: { alpha: 0, beta: 1 } });
+folded(
+  "a short folded history keeps its place through a live insert, return and expansion",
+  async ({ page, app }) => {
+    appendTitles(app, 62);
+    const newest = app.append(
+      "primary",
+      "alpha",
+      "Latest brief\n\n" +
+        "Details follow here.\n\n".repeat(32) +
+        "Final paragraph",
+      false,
+      false,
+      undefined,
+      undefined,
+      [["audience", "details"]],
+      1700001100,
+    );
+    const latest = history(page).getByText("Latest brief", { exact: true });
+    const position = async () => {
+      await expect(latest).toBeInViewport();
+      await settle(page);
+      return latest.evaluate((row) => row.getBoundingClientRect().top);
+    };
+    await open(page, app, { hold: true });
+    const first = await position();
+    // A late live message arrives just before the latest, while the older
+    // page is still in flight.
+    app.append(
+      "primary",
+      "alpha",
+      "Late arrival",
+      true,
+      true,
+      undefined,
+      undefined,
+      [],
+      newest.created_at - 1,
+    );
+    await expect(history(page).getByText("Late arrival")).toBeInViewport();
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    app.pending.shift().release();
+    const mark = history(page).locator("[data-gutter-side]");
+    await expect(mark).toContainText("+61");
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    await select(page, "Beta");
+    await select(page, "Alpha");
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    expect(app.pending).toHaveLength(0);
+
+    // Opening the tray should leave the same spot clickable to close it.
+    const box = await mark.boundingBox();
+    const click = () =>
+      page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await click();
+    await expect(mark).toHaveAttribute("aria-expanded", "true");
+    await settle(page);
+    await click();
+    await expect(mark).toHaveAttribute("aria-expanded", "false");
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+
+    await history(page)
+      .getByRole("button", { name: "Show more", exact: true })
+      .click();
+    await expect(history(page).getByText("Final paragraph")).toBeVisible();
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    await end(page);
+    await expect(history(page).getByText("Final paragraph")).toBeInViewport();
+  },
+);
+
 // Agents-only updates fold into one row, so a head of them paints less than a
 // screen and leaves nothing to scroll. Opening fills it without reader input.
 const activityHead = test.extend({ historyCounts: { alpha: 30, beta: 1 } });
 activityHead(
-  "a head of folded agent activity fills the screen at the bottom",
+  "folded agent activity and gutter marks fill without moving the latest message",
   async ({ page, app }) => {
+    // One mark spans multiple pages. Its first row changes as history lands.
+    appendTitles(app, 140);
     // One author's burst, five a second, sent in parallel: ms order is not
     // event-ID order. A newer public message follows it.
     for (let i = 0; i < 23; i++)
@@ -268,16 +356,20 @@ activityHead(
         ],
         1700000500 + Math.floor(i / 5),
       );
-    app.append("primary", "alpha", "Latest public message", false);
+    const { id } = app.append(
+      "primary",
+      "alpha",
+      "Latest public message",
+      false,
+    );
     const latest = history(page).getByText("Latest public message");
     const filled = async (visit, ahead = true) => {
+      if (ahead) await readAhead(page, app);
       await expect
         .poll(() =>
           history(page).evaluate((e) => e.scrollHeight - e.clientHeight),
         )
         .toBeGreaterThan(0);
-      // The settled reader reads on to the prefetch distance.
-      if (ahead) await readAhead(page, app);
       await bottom(page, app, `${visit} filled activity head`);
       await expect(latest).toBeInViewport();
       expect(
@@ -303,8 +395,56 @@ activityHead(
         await history(page).evaluate((e) => e.scrollHeight - e.clientHeight),
         `${visit} head alone leaves nothing to scroll`,
       ).toBeLessThanOrEqual(0);
+      // A settled bottom misses flashes while folded slots measure. Sample
+      // after each rendering update, including when the mark changes owner.
+      const samples = await history(page).evaluateHandle((feed, id) => {
+        const frames = [];
+        const next = new MessageChannel();
+        const visibleTop = (selector) => {
+          const node = feed.querySelector(selector);
+          if (
+            !node?.checkVisibility({
+              visibilityProperty: true,
+              opacityProperty: true,
+            })
+          )
+            return null;
+          const box = node.getBoundingClientRect();
+          const view = feed.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom
+            ? box.top
+            : null;
+        };
+        const sample = () => {
+          frames.push({
+            y: visibleTop(`[data-message-id="${id}"] p`),
+            mark: visibleTop("[data-gutter-side]") !== null,
+          });
+          requestAnimationFrame(() => next.port2.postMessage(0));
+        };
+        next.port1.onmessage = sample;
+        sample();
+        return () => {
+          next.port1.close();
+          return frames;
+        };
+      }, id);
       read.release();
+      // The first page already contains the mark. Hold the next until it appears.
+      await expect(
+        history(page).locator("[data-gutter-side]:visible"),
+      ).toBeInViewport();
       await filled(visit);
+      const frames = await samples.evaluate((stop) => stop());
+      await samples.dispose();
+      const firstMark = frames.findIndex((frame) => frame.mark);
+      expect(firstMark).toBeGreaterThanOrEqual(0);
+      for (const [i, { y, mark }] of frames.entries()) {
+        expect(y, `${visit} latest message, frame ${i}`).not.toBeNull();
+        expect(Math.abs(y - frames[0].y)).toBeLessThan(4);
+        if (i >= firstMark)
+          expect(mark, `${visit} gutter, frame ${i}`).toBe(true);
+      }
       // A return in the same session keeps the filled rows: no page is reread.
       await select(page, "Beta");
       await select(page, "Alpha");

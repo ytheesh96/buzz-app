@@ -25,6 +25,7 @@ import {
 } from "../../shared/design-system/icons/index";
 import type { PluginModule } from "../../plugins/api";
 import type { PanelProps } from "../../features/panels/service";
+import { usePanelShown } from "../../features/panels/pane-shown";
 import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
 import { usePanelHeading } from "../../features/panels/PanelHeading";
 import { parseGitHubReference, type GitHubReference } from "./references";
@@ -337,6 +338,9 @@ function useGitHubObject(
 ) {
   const [loaded, setLoaded] = useState<GitHubObject | string>();
   const live = useRef<AbortController>(undefined);
+  const shown = usePanelShown();
+  // The read that answered; showing the panel again doesn't repeat it.
+  const done = useRef<() => Promise<void>>(undefined);
   const load = useCallback(async () => {
     live.current?.abort();
     const controller = new AbortController();
@@ -347,7 +351,9 @@ function useGitHubObject(
         AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
         gh,
       );
-      if (!controller.signal.aborted) setLoaded(next);
+      if (controller.signal.aborted) return;
+      done.current = load;
+      setLoaded(next);
     } catch (error) {
       // A failed read again keeps what is shown.
       if (!controller.signal.aborted)
@@ -361,10 +367,11 @@ function useGitHubObject(
     }
   }, [reference, gh]);
   useEffect(() => {
-    if (!enabled) return;
+    // An off-screen panel must not make room for its own read.
+    if (!enabled || !shown || done.current === load) return;
     void load();
     return () => live.current?.abort();
-  }, [enabled, load]);
+  }, [enabled, shown, load]);
   return { loaded, load };
 }
 
@@ -386,8 +393,11 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
     enabled ? states.diffDrops(url) : 0,
   );
   const [error, setError] = useState<string>();
+  const shown = usePanelShown();
+  const done = useRef<string>(undefined);
   useEffect(() => {
-    if (!enabled) return;
+    // An off-screen panel follows the background poll, which never makes room.
+    if (!enabled || !shown || done.current === url) return;
     const controller = new AbortController();
     // Opening the panel reads GitHub, as it always has.
     retryRead(
@@ -396,6 +406,7 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
           maxAge: 0,
           level: "details",
           interactive: true,
+          signal: controller.signal,
         });
         if (typeof read.state !== "object" || !read.state.details)
           throw read.error ?? new Error("GitHub did not answer");
@@ -407,15 +418,24 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
         (failure instanceof GitHubError &&
           (failure.type === "INTERNAL" ||
             failure.type === "SERVICE_UNAVAILABLE")),
-    ).catch((failure: unknown) => {
-      if (!controller.signal.aborted) setError(readable(failure).message);
-    });
+    ).then(
+      () => {
+        done.current = url;
+      },
+      (failure: unknown) => {
+        if (!controller.signal.aborted) setError(readable(failure).message);
+      },
+    );
     return () => controller.abort();
-  }, [states, url, enabled]);
+  }, [states, url, enabled, shown]);
   const load = useCallback(async () => {
     // What changed is shown once read; a failed read keeps what is shown.
     await states
-      .read(url, { maxAge: 0, level: "details", interactive: true })
+      .read(url, {
+        maxAge: 0,
+        level: "details",
+        interactive: true,
+      })
       .catch(() => {});
   }, [states, url]);
   const loaded: GitHubObject | string | undefined = held ?? error;
@@ -621,7 +641,7 @@ function ObjectPanel({
   );
   // The store keeps the diff, so a panel opened again shows it at once.
   const readDiff = useCallback<GitHubDiff>(
-    (pull) => states.diff(reference.url, pull),
+    (pull, signal) => states.diff(reference.url, pull, signal),
     [states, reference.url],
   );
   const files =

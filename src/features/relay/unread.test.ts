@@ -2,6 +2,7 @@ import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { getPublicKey } from "nostr-tools";
 import { createRelaySession } from "./session";
 import { createRelayReader } from "./reader";
+import { RelayReadTooLarge } from "./errors";
 import { CapturedReadWouldWidenError, createReadState } from "./read-state";
 import { deletionApplies, foldMessages } from "./fold";
 import {
@@ -94,6 +95,7 @@ function setup(
     close() {},
   };
   let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  let recover = () => {};
   const query = vi.fn(
     async (_filters: readonly import("./events").ReadFilter[]) =>
       [] as RelayEvent[],
@@ -117,6 +119,7 @@ function setup(
       readState: signer ? host : { decode: host.decode },
       subscribe(callbacks) {
         incoming = callbacks.receive;
+        recover = () => callbacks.recover?.();
         return { update() {}, retry() {}, dispose() {} };
       },
     },
@@ -145,6 +148,7 @@ function setup(
     storage,
     emit,
     grant,
+    recover: () => recover(),
     target,
     snapshot: () => owner.session.unread.snapshot(target),
     journal: () => journal,
@@ -976,6 +980,87 @@ it("a subscriber sees a full repair batch mark the list incomplete", async () =>
   expect(seen.every((incomplete) => incomplete === true)).toBe(true);
 });
 
+it("repair halves its limit on RelayReadTooLarge, keeps it on retry, marks cut-off at the reduced limit, resets after success, and stops at 1", async () => {
+  const h = setup();
+  h.grant("room");
+  h.grant("quiet");
+  const rows = [
+    ...Array.from({ length: 125 }, (_, i) =>
+      message(h.alice, "room", `large ${i}`, 2124 - i),
+    ),
+    // Older than newest (2124) by more than REPAIR_OVERLAP (960s).
+    message(h.alice, "quiet", "older quiet", 100),
+  ];
+  const limits: number[] = [];
+  let fail250Once = true;
+  let readStateFails = false;
+  let maxLimit = 125;
+  h.query.mockImplementation(async (filters) => {
+    if (filters[0]?.kinds?.includes(39002))
+      return ["room", "quiet"].flatMap((id) => [
+        roster(h.relay, id, [h.viewer.pubkey], 10),
+        metadata(h.relay, id, id, 10),
+      ]);
+    if (readStateFails && filters[0]?.kinds?.includes(30078))
+      throw new Error("unavailable");
+    const limit = filters[0]?.limit;
+    if (!filters[0]?.["#h"] || limit === undefined) return [];
+    limits.push(limit);
+    if (limit === 250 && fail250Once) {
+      fail250Once = false;
+      throw new Error("timeout");
+    }
+    if (limit > maxLimit) throw new RelayReadTooLarge();
+    const since = filters[0]?.since ?? 0;
+    return rows.filter((event) => event.created_at >= since).slice(0, limit);
+  });
+
+  // 500 is too large -> halves and saves 250; 250 times out.
+  await h.session.unread.ensure();
+  expect(limits).toEqual([500, 250]);
+  // Retry resumes at 250 (never re-downloading 500), halves to 125, marks
+  // cut-off at 125, and installs no `since` bound.
+  limits.length = 0;
+  await h.session.unread.refresh();
+  expect(limits).toEqual([250, 125]);
+  expect(unreadMessages(h.session.unread, "room").incomplete).toBe(true);
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "quiet" })
+      .observedCount,
+  ).not.toBe(1);
+  // Next recovery tick tries 500 without `since`, recovering the quiet row.
+  maxLimit = 500;
+  limits.length = 0;
+  h.recover();
+  await vi.waitFor(() =>
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "quiet" })
+        .observedCount,
+    ).toBe(1),
+  );
+  expect(limits).toEqual([500]);
+  // Drop back to 125, then verify read state still owed keeps the reduced limit
+  // until it loads.
+  maxLimit = 125;
+  limits.length = 0;
+  await h.session.unread.refresh();
+  expect(limits).toEqual([500, 250, 125]);
+  readStateFails = true;
+  limits.length = 0;
+  await h.session.unread.refresh();
+  expect(limits).toEqual([125]);
+  readStateFails = false;
+  limits.length = 0;
+  await h.session.unread.refresh();
+  expect(limits[0]).toBe(500);
+  // Always too large: halves down to 1 and stops instead of looping.
+  maxLimit = 0;
+  limits.length = 0;
+  await h.session.unread.refresh();
+  expect(limits).toEqual([500, 250, 125, 62, 31, 15, 7, 3, 1]);
+  expect(h.snapshot().freshness).toBe("stale");
+});
+
 /** A quiet channel read through 200, then sampled by a full batch whose
  * oldest row is 100, beside a busy channel that filled it. */
 async function quietBesideBusy() {
@@ -1037,8 +1122,8 @@ it("a full repair batch leaves a channel complete when its read reaches the batc
   });
 });
 
-it("a full repair batch leaves a channel incomplete while a synced channel mark unread is active", async () => {
-  const { h } = await quietBesideBusy();
+it("a synced channel mark unread does not mark a quiet full repair batch incomplete or force read messages unread", async () => {
+  const { h, fresh } = await quietBesideBusy();
   expect(unreadMessages(h.session.unread, "quiet").incomplete).toBeUndefined();
   const createdAt = Math.floor(Date.now() / 1000);
   h.emit([
@@ -1066,7 +1151,316 @@ it("a full repair batch leaves a channel incomplete while a synced channel mark 
       h.session.unread.snapshot({ kind: "channel", channelId: "quiet" }),
     ).toMatchObject({ manual: "remote" }),
   );
-  expect(unreadMessages(h.session.unread, "quiet").incomplete).toBe(true);
+  expect(unreadMessages(h.session.unread, "quiet")).toEqual({
+    channelId: "quiet",
+    items: [{ id: fresh.id, createdAt: 650, authorId: h.alice.pubkey }],
+  });
+});
+
+it("a synced channel mark unread does not force old stream threads unread or block marking activity rows read", async () => {
+  const h = setup();
+  h.grant("room");
+  const now = 5_000_000;
+  clock(now);
+  const retention = 30 * 24 * 60 * 60;
+  const oldAt = now - retention - 14 * 24 * 60 * 60;
+  const oldRoot = message(h.alice, "room", "old ping", oldAt, [
+    ["p", h.viewer.pubkey],
+  ]);
+  const ownReply = message(h.viewer, "room", "my reply", oldAt + 60, [
+    ["e", oldRoot.id, "", "root"],
+  ]);
+  const bob = keypair();
+  const oldReply = message(bob, "room", "old reply", oldAt + 120, [
+    ["e", oldRoot.id, "", "root"],
+  ]);
+  const freshMention = message(h.alice, "room", "fresh ping", now - 60, [
+    ["p", h.viewer.pubkey],
+  ]);
+  h.emit([oldRoot, ownReply, oldReply, freshMention]);
+  h.emit([
+    await signReadState(
+      {
+        slot: "a".repeat(32),
+        createdAt: now,
+        blob: {
+          v: 2,
+          client_id: "peer",
+          contexts: {
+            room: now - 120,
+            "ov_s:room": now,
+            "ov_c:room": 0,
+            "ov_b:room": now - 120,
+          },
+        },
+      },
+      h.viewer.secret,
+      now,
+    ),
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "room" }),
+    ).toMatchObject({ manual: "remote" }),
+  );
+
+  const oldRow = h.session.unread
+    .inbox()
+    .items.find((item) => item.id === `room:${oldRoot.id}`);
+  expect(oldRow).toMatchObject({
+    unreadCount: 0,
+    manual: false,
+  });
+  expect(oldRow?.moreUnread).toBeUndefined();
+
+  const freshRow = h.session.unread
+    .inbox()
+    .items.find((item) => item.id === `room:${freshMention.id}`);
+  expect(freshRow).toMatchObject({
+    unreadCount: 1,
+    manual: false,
+  });
+
+  assert(freshRow);
+  await h.session.unread.markReadThrough(freshRow.readThrough);
+  const after = h.session.unread
+    .inbox()
+    .items.find((item) => item.id === `room:${freshMention.id}`);
+  expect(after).toMatchObject({
+    unreadCount: 0,
+    manual: false,
+  });
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "room" }).manual,
+  ).toBe("remote");
+});
+
+it("a synced channel mark unread marks DM and Solo activity rows manual and clears on read", async () => {
+  const h = setup();
+  h.grant("dm");
+  h.grant("solo");
+  const now = 5_000_000;
+  clock(now);
+  h.emit([
+    metadata(h.relay, "dm", "DM", 11, [["t", "dm"]]),
+    metadata(h.relay, "solo", "Solo", 11, [
+      ["t", "stream"],
+      ["private"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  const dmMsg = message(h.alice, "dm", "hello", now - 60);
+  const soloMsg = message(h.alice, "solo", "update", now - 60);
+  h.emit([dmMsg, soloMsg]);
+  h.emit([
+    await signReadState(
+      {
+        slot: "a".repeat(32),
+        createdAt: now,
+        blob: {
+          v: 2,
+          client_id: "peer",
+          contexts: {
+            dm: dmMsg.created_at,
+            "ov_s:dm": now,
+            "ov_c:dm": 0,
+            "ov_b:dm": dmMsg.created_at,
+            solo: soloMsg.created_at,
+            "ov_s:solo": now,
+            "ov_c:solo": 0,
+            "ov_b:solo": soloMsg.created_at,
+          },
+        },
+      },
+      h.viewer.secret,
+      now,
+    ),
+  ]);
+  await vi.waitFor(() => {
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "dm" }).manual,
+    ).toBe("remote");
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "solo" }).manual,
+    ).toBe("remote");
+  });
+
+  const dmRow = h.session.unread
+    .inbox()
+    .items.find((item) => item.channelId === "dm");
+  const soloRow = h.session.unread
+    .inbox()
+    .items.find((item) => item.channelId === "solo");
+  expect(dmRow).toMatchObject({ unreadCount: 0, manual: true });
+  expect(soloRow).toMatchObject({ unreadCount: 0, manual: true });
+
+  await h.session.unread.prepareChannelRead("dm")();
+  expect(
+    h.session.unread.inbox().items.find((item) => item.channelId === "dm"),
+  ).toMatchObject({ unreadCount: 0, manual: false });
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "dm" }).manual,
+  ).toBe("none");
+
+  assert(soloRow);
+  const soloBefore = h.journal()?.revision ?? 0;
+  const soloRecentBefore = h.journal()?.recent?.solo;
+  const soloResult = await h.session.unread.markTimelineRead(
+    "solo",
+    soloRow.messageIds,
+  );
+  expect(soloResult.sync).toBe("pending");
+  expect(h.journal()?.revision).toBe(soloBefore + 1);
+  expect(h.journal()?.recent?.solo).toBe(soloRecentBefore);
+  expect(
+    h.session.unread.inbox().items.find((item) => item.channelId === "solo"),
+  ).toMatchObject({ unreadCount: 0, manual: false });
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "solo" }).manual,
+  ).toBe("none");
+});
+
+it("markTimelineRead clears a marked Solo chat with mentions and local marks in one save", async () => {
+  const h = setup();
+  h.grant("solo");
+  h.grant("mentionsOnly");
+  const now = 5_000_000;
+  clock(now);
+  h.emit([
+    metadata(h.relay, "solo", "Solo", 11, [
+      ["t", "stream"],
+      ["private"],
+      ["t", SOLO_LABEL],
+    ]),
+    metadata(h.relay, "mentionsOnly", "Mentions Only", 11, [
+      ["t", "stream"],
+      ["private"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  const ordinary = message(h.alice, "solo", "ordinary", now - 60);
+  const mention = message(h.alice, "solo", "ping", now - 30, [
+    ["p", h.viewer.pubkey],
+  ]);
+  const soloMention = message(
+    h.alice,
+    "mentionsOnly",
+    "direct ping",
+    now - 30,
+    [["p", h.viewer.pubkey]],
+  );
+  h.emit([ordinary, mention, soloMention]);
+  h.emit([
+    await signReadState(
+      {
+        slot: "a".repeat(32),
+        createdAt: now,
+        blob: {
+          v: 2,
+          client_id: "peer",
+          contexts: {
+            solo: ordinary.created_at,
+            "ov_s:solo": now,
+            "ov_c:solo": 0,
+            "ov_b:solo": ordinary.created_at,
+            mentionsOnly: now - 100,
+            "ov_s:mentionsOnly": now,
+            "ov_c:mentionsOnly": 0,
+            "ov_b:mentionsOnly": now - 100,
+          },
+        },
+      },
+      h.viewer.secret,
+      now,
+    ),
+  ]);
+  await vi.waitFor(() => {
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "solo" }).manual,
+    ).toBe("remote");
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "mentionsOnly" })
+        .manual,
+    ).toBe("remote");
+  });
+  await h.session.unread.markUnreadLocal({
+    kind: "message",
+    channelId: "solo",
+    messageId: ordinary.id,
+  });
+
+  const soloBefore = h.journal()?.revision ?? 0;
+  await h.session.unread.markTimelineRead("solo", [ordinary.id, mention.id]);
+  expect(h.journal()?.revision).toBe(soloBefore + 1);
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "solo" }),
+  ).toMatchObject({ observedCount: 0, attentionCount: 0, manual: "none" });
+  expect(h.session.unread.attention("solo", ordinary.id).unread).toBe(false);
+  expect(h.session.unread.attention("solo", mention.id).unread).toBe(false);
+
+  const mentionOnlyBefore = h.journal()?.revision ?? 0;
+  await h.session.unread.markTimelineRead("mentionsOnly", [soloMention.id]);
+  expect(h.journal()?.revision).toBe(mentionOnlyBefore + 1);
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "mentionsOnly" }),
+  ).toMatchObject({ observedCount: 0, attentionCount: 0, manual: "none" });
+  expect(
+    h.session.unread.attention("mentionsOnly", soloMention.id).unread,
+  ).toBe(false);
+});
+
+it("markTimelineRead clears a locally marked caught-up Solo chat on a non-sync host", async () => {
+  const h = setup({}, false);
+  h.grant("solo");
+  const now = 5_000_000;
+  clock(now);
+  h.emit([
+    metadata(h.relay, "solo", "Solo", 11, [
+      ["t", "stream"],
+      ["private"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  const soloMsg = message(h.alice, "solo", "update", now - 60);
+  h.emit([soloMsg]);
+  h.emit([
+    await signReadState(
+      {
+        slot: "a".repeat(32),
+        createdAt: now,
+        blob: {
+          v: 1,
+          client_id: "peer",
+          contexts: { solo: soloMsg.created_at },
+        },
+      },
+      h.viewer.secret,
+      now,
+    ),
+  ]);
+  await vi.waitFor(() => {
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "solo" })
+        .observedCount,
+    ).toBe(0);
+  });
+  await h.session.unread.markUnreadLocal({
+    kind: "channel",
+    channelId: "solo",
+  });
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "solo" }).manual,
+  ).toBe("local-only");
+
+  const before = h.journal()?.revision ?? 0;
+  const localResult = await h.session.unread.markTimelineRead("solo", [
+    soloMsg.id,
+  ]);
+  expect(localResult.sync).toBe("local-only");
+  expect(h.journal()?.revision).toBe(before + 1);
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "solo" }).manual,
+  ).toBe("none");
 });
 
 it("unread messages list a DM's replies as its count does", () => {
@@ -4253,7 +4647,7 @@ it.each([
         : h.target;
     const held = h.holdSaveStarted();
     const messageRead = unread.markMessageRead("room", row.id);
-    const pending = [messageRead];
+    const pending: Promise<unknown>[] = [messageRead];
     try {
       await held.started;
       pending.push(unread.markUnreadLocal(target));
@@ -4428,6 +4822,8 @@ it("bottom catch-up covers older attention that arrives during its save", async 
 it.each(["catchUp", "observe"] as const)(
   "reading a DM (%s) reads all of it and ends its manual unread",
   async (step) => {
+    const now = 5_000_000;
+    clock(now);
     const h = setup();
     h.grant("room");
     const first = message(h.alice, "room", "first", 11);
@@ -4462,6 +4858,43 @@ it.each(["catchUp", "observe"] as const)(
       manual: "none",
     });
     lease.dispose();
+
+    h.emit([
+      await signReadState(
+        {
+          slot: "a".repeat(32),
+          createdAt: now,
+          blob: {
+            v: 2,
+            client_id: "peer",
+            contexts: {
+              room: 14,
+              "ov_s:room": now,
+              "ov_c:room": 0,
+              "ov_b:room": 14,
+            },
+          },
+        },
+        h.viewer.secret,
+        now,
+      ),
+    ]);
+    await vi.waitFor(() => {
+      expect(h.snapshot().manual).toBe("remote");
+    });
+    const syncedLease = h.session.unread.reading("room");
+    if (step === "catchUp") await syncedLease.catchUp(row.id);
+    else await syncedLease.observe([row.id]);
+    expect(h.journal()?.state.frontiers).toEqual({ room: 14 });
+    expect(h.snapshot()).toMatchObject({
+      observedCount: 0,
+      attentionCount: 0,
+      manual: "none",
+    });
+    expect(h.journal()?.state.overrides.room?.clear).toBeGreaterThanOrEqual(
+      now,
+    );
+    syncedLease.dispose();
   },
 );
 

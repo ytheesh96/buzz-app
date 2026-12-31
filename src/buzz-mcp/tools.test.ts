@@ -11,8 +11,9 @@ import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import { expect, it, vi } from "vitest";
 import { isThreadTitleLine } from "../features/messages/thread-title-line";
-import { eventDto } from "../features/relay/events";
+import { eventDto, type RelayEvent } from "../features/relay/events";
 import { foldMessages } from "../features/relay/fold";
+import { createIdentityArchives } from "../features/relay/identity-archives";
 import { keypair, signed } from "../features/relay/testing";
 import type { BuzzClient, BuzzEvent, Filter, Memory, Template } from "./client";
 import { respond } from "./rpc";
@@ -5455,6 +5456,81 @@ it("reports a change the community accepted but does not show", async () => {
   }
 });
 
+it("reports an unapplied membership change as requested where an authority decides", async () => {
+  // NIP-MA: the channel's metadata names a membership authority, which has
+  // not yet applied the leave or the addition.
+  const authority = "a".repeat(64);
+  vi.useFakeTimers();
+  try {
+    const { client, published } = fake([
+      event({
+        kind: 39000,
+        tags: [
+          ["d", room],
+          ["name", "plans"],
+          ["membership_authority", authority],
+        ],
+      }),
+      event({
+        id: "e".repeat(64),
+        pubkey: authority,
+        kind: 39002,
+        tags: [
+          ["d", room],
+          ["p", me, "", "owner"],
+        ],
+      }),
+    ]);
+    const left = callTool(client, { channel: room }, "channel_leave", {});
+    await vi.runAllTimersAsync();
+    await expect(left).resolves.toBe(
+      "Leave requested; the channel's membership authority decides.",
+    );
+    const added = callTool(client, { channel: room }, "member_add", {
+      pubkeys: [bob],
+    });
+    await vi.runAllTimersAsync();
+    await expect(added).resolves.toBe(
+      `${bob}: requested; the channel's membership authority decides`,
+    );
+    expect(published.map((template) => template.kind)).toEqual([9022, 9000]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the reason a join or leave readback failed instead of reporting it requested", async () => {
+  const authority = "a".repeat(64);
+  const { client } = fake([
+    event({
+      kind: 39000,
+      tags: [
+        ["d", room],
+        ["name", "plans"],
+        ["membership_authority", authority],
+      ],
+    }),
+  ]);
+  // The roster read times out; the channel's metadata still names an authority.
+  const read = vi.mocked(client.query).getMockImplementation();
+  vi.mocked(client.query).mockImplementation(async (filters) => {
+    if (
+      filters.some((filter) =>
+        (filter.kinds as number[] | undefined)?.includes(39002),
+      )
+    )
+      throw new Error("read timed out");
+    return (await read?.(filters)) ?? [];
+  });
+  for (const action of ["channel_join", "channel_leave"]) {
+    const result = await callTool(client, { channel: room }, action, {});
+    expect(result).toContain(
+      "its state could not be read back: read timed out",
+    );
+    expect(result).not.toContain("requested");
+  }
+});
+
 it("adds members with a role and removes others, reporting each", async () => {
   const { client, published } = relay({ [nested]: "restricted: not an admin" });
   const added = await callTool(client, { channel: room }, "member_add", {
@@ -5770,7 +5846,9 @@ it("lists, opens and closes tabs for the working channel's threads", async () =>
     ]),
     open: vi.fn(() => true),
     close: vi.fn((): "closed" | "missing" | "shown" => "shown"),
-    rename: vi.fn(() => true),
+    rename: vi.fn(
+      (): "renamed" | "missing" | "loading" | "unsaved" => "renamed",
+    ),
   };
   client.tabs = tabs;
   await expect(callTool(client, {}, "tabs", {})).rejects.toThrow(
@@ -5830,14 +5908,29 @@ it("lists, opens and closes tabs for the working channel's threads", async () =>
     });
     expect(tabs.rename).toHaveBeenLastCalledWith("chan", expected, "Plan");
   }
-  tabs.rename.mockReturnValue(false);
+  tabs.rename.mockReturnValue("missing");
   expect(
     await callTool(client, { channel: "chan" }, "tabs", {
       action: "rename",
       thread: root,
     }),
   ).toBe("not open");
+  tabs.rename.mockReturnValue("loading");
+  expect(
+    await callTool(client, { channel: "chan" }, "tabs", {
+      action: "rename",
+      thread: root,
+    }),
+  ).toBe("that tab's thread is still loading; try again in a moment");
   expect(tabs.rename).toHaveBeenLastCalledWith("chan", root, "");
+  tabs.rename.mockReturnValue("unsaved");
+  await expect(
+    callTool(client, { channel: "chan" }, "tabs", {
+      action: "rename",
+      thread: root,
+      name: "Plan",
+    }),
+  ).rejects.toThrow();
   await expect(
     callTool(client, { channel: "chan" }, "tabs", {
       action: "rename",
@@ -6531,6 +6624,446 @@ it("sends to an archived identity, with a warning, when the archive list can't b
     /^sent [0-9a-f]+ · buzz:\/\/message\?\S+\nwarning: the relay's archive list could not be read, so archived identities were not checked\.$/,
   );
   expect(client.publish).toHaveBeenCalledOnce();
+});
+
+it("downloads the full archive list once across standalone tool calls and picks up newer snapshots", async () => {
+  const relay = keypair();
+  const events: BuzzEvent[] = [
+    ...community,
+    eventDto(
+      signed(relay, {
+        kind: 13535,
+        content: "",
+        created_at: 100,
+        tags: [["-"], ["p", bob]],
+      }),
+    ),
+  ];
+  const { client: base } = fake(events);
+  const client = {
+    ...base,
+    signingAuthority: relay.pubkey,
+    searchProfiles: vi.fn(async () => [
+      profile(alice, "Alice Smith"),
+      profile(bob, "Bob"),
+    ]),
+  };
+
+  expect(await callTool(client, {}, "users", { q: "b" })).toBe(
+    `${alice} "Alice Smith"`,
+  );
+  await expect(
+    callTool(client, { channel: "chan", root }, "send", {
+      text: "see this",
+      mentions: [bob],
+      audience: "everyone",
+    }),
+  ).rejects.toThrow(`Bob (${bob}) is archived. Nothing was posted.`);
+
+  const archiveFilters = vi
+    .mocked(client.query)
+    .mock.calls.flatMap(([filters]) => filters)
+    .filter((filter) =>
+      (filter.kinds as number[] | undefined)?.includes(13535),
+    );
+  expect(archiveFilters).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], limit: 1 },
+    { kinds: [13535], authors: [relay.pubkey], since: 101, limit: 1 },
+  ]);
+
+  // A newly archived identity is caught immediately on the next conditional read.
+  events.push(
+    eventDto(
+      signed(relay, {
+        kind: 13535,
+        content: "",
+        created_at: 105,
+        tags: [["-"], ["p", bob], ["p", alice]],
+      }),
+    ),
+  );
+  await expect(
+    callTool(client, { channel: "chan", root }, "send", {
+      text: "see this",
+      mentions: [alice],
+      audience: "everyone",
+    }),
+  ).rejects.toThrow(`Alice Smith (${alice}) is archived. Nothing was posted.`);
+});
+
+it("uses the host's shared archive store without issuing its own kind 13535 query", async () => {
+  const { client: base } = fake(community);
+  const read = vi.fn(async () => ({
+    status: "ready" as const,
+    archived: Object.freeze([bob]),
+  }));
+  const searchProfiles = vi.fn(async () => [
+    profile(alice, "Alice Smith"),
+    profile(bob, "Bob"),
+  ]);
+  const client: BuzzClient = {
+    ...base,
+    archives: { supported: true, read },
+    searchProfiles,
+  };
+
+  expect(await callTool(client, {}, "users", { q: "b" })).toBe(
+    `${alice} "Alice Smith"`,
+  );
+  await expect(
+    callTool(client, { channel: "chan", root }, "send", {
+      text: "see this",
+      mentions: [bob],
+      audience: "everyone",
+    }),
+  ).rejects.toThrow(`Bob (${bob}) is archived. Nothing was posted.`);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(client.query).not.toHaveBeenCalledWith(
+    [expect.objectContaining({ kinds: [13535] })],
+    expect.anything(),
+  );
+
+  // An unsupported shared archive store means the relay advertises no self key.
+  const unsupported: BuzzClient = {
+    ...base,
+    archives: { supported: false, read: vi.fn() },
+    searchProfiles,
+  };
+  expect(await callTool(unsupported, {}, "users", { q: "b" })).toBe(
+    `${alice} "Alice Smith"\n${bob} "Bob"`,
+  );
+  expect(unsupported.archives?.read).not.toHaveBeenCalled();
+
+  // Host lifecycle / revocation rejections from client.archives.read() are not
+  // swallowed into unfiltered rows.
+  const retired: BuzzClient = {
+    ...base,
+    archives: {
+      supported: true,
+      read: vi.fn(async () => {
+        throw new Error("retired");
+      }),
+    },
+    searchProfiles,
+  };
+  await expect(callTool(retired, {}, "users", { q: "b" })).rejects.toThrow(
+    "retired",
+  );
+});
+
+it("falls back to the agent's own archive query when the shared archive store errors with time left", async () => {
+  const relay = keypair();
+  const snap = eventDto(
+    signed(relay, {
+      kind: 13535,
+      content: "",
+      created_at: 10,
+      tags: [["-"], ["p", bob]],
+    }),
+  );
+  const { client: base } = fake(community);
+  const sharedRead = vi.fn(async () => ({
+    status: "error" as const,
+    archived: Object.freeze([]),
+    error: "429",
+    transient: true as const,
+  }));
+  const query = vi.fn(async (filters: readonly Filter[], options) => {
+    if (filters.some((f) => (f.kinds as number[] | undefined)?.includes(13535)))
+      return [snap];
+    return base.query(filters, options);
+  });
+  const client: BuzzClient = {
+    ...base,
+    signingAuthority: relay.pubkey,
+    archives: { supported: true, read: sharedRead },
+    query,
+  };
+
+  await expect(
+    callTool(client, { channel: "chan", root }, "send", {
+      text: "see this",
+      mentions: [bob],
+      audience: "everyone",
+    }),
+  ).rejects.toThrow(`Bob (${bob}) is archived. Nothing was posted.`);
+  expect(sharedRead).toHaveBeenCalledTimes(1);
+  expect(query).toHaveBeenCalledWith(
+    [{ kinds: [13535], authors: [relay.pubkey], limit: 1 }],
+    expect.anything(),
+  );
+  expect(client.publish).not.toHaveBeenCalled();
+
+  // Without a fallback signing authority, a failed supported shared store still
+  // fails open with the unread warning instead of treating no one as archived.
+  const withoutAuthority: BuzzClient = {
+    ...base,
+    signingAuthority: null,
+    archives: { supported: true, read: sharedRead },
+  };
+  expect(
+    await callTool(withoutAuthority, { channel: "chan", root }, "send", {
+      text: "still warns",
+      mentions: [bob],
+      audience: "everyone",
+    }),
+  ).toMatch(/warning: the relay's archive list could not be read/);
+
+  // When the shared read consumes the full deadline, no fallback query starts.
+  vi.useFakeTimers();
+  try {
+    const queryAfterTimeout = vi.fn(base.query);
+    const slow: BuzzClient = {
+      ...base,
+      signingAuthority: relay.pubkey,
+      archives: {
+        supported: true,
+        read: vi.fn(
+          () =>
+            new Promise<{ status: "error"; archived: readonly string[] }>(
+              (resolve) => {
+                setTimeout(
+                  () =>
+                    resolve({
+                      status: "error",
+                      archived: Object.freeze([]),
+                    }),
+                  5_000,
+                );
+              },
+            ),
+        ),
+      },
+      query: queryAfterTimeout,
+    };
+    const sending = callTool(slow, { channel: "chan", root }, "send", {
+      text: "after deadline",
+      mentions: [bob],
+      audience: "everyone",
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await sending).toMatch(
+      /warning: the relay's archive list could not be read/,
+    );
+    expect(queryAfterTimeout).not.toHaveBeenCalledWith(
+      [expect.objectContaining({ kinds: [13535] })],
+      expect.anything(),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("refuses send when the recipient is archived during an earlier in-flight archive read", async () => {
+  const relay = keypair();
+  let current = [
+    eventDto(
+      signed(relay, {
+        kind: 13535,
+        content: "",
+        created_at: 10,
+        tags: [["-"]],
+      }),
+    ),
+  ];
+  const held = gate<readonly BuzzEvent[]>();
+  let archiveReads = 0;
+  const { client: base } = fake(community);
+  const client: BuzzClient = {
+    ...base,
+    signingAuthority: relay.pubkey,
+    searchProfiles: vi.fn(async () => [
+      profile(alice, "Alice Smith"),
+      profile(bob, "Bob"),
+    ]),
+    query: vi.fn(async (filters: readonly Filter[], options) => {
+      if (
+        filters.some((f) => (f.kinds as number[] | undefined)?.includes(13535))
+      ) {
+        archiveReads++;
+        if (archiveReads === 2) return held.promise;
+        const since = filters[0]?.since as number | undefined;
+        return current.filter((event) =>
+          since === undefined ? true : event.created_at >= since,
+        );
+      }
+      return base.query(filters, options);
+    }),
+  };
+
+  // Seed head 10 with no one archived.
+  expect(await callTool(client, {}, "users", { q: "b" })).toContain(bob);
+
+  // Start a read that captures pre-archive state, then archive Bob before send.
+  const earlier = callTool(client, {}, "users", { q: "b" });
+  await vi.waitFor(() => expect(archiveReads).toBe(2));
+  current = [
+    eventDto(
+      signed(relay, {
+        kind: 13535,
+        content: "",
+        created_at: 11,
+        tags: [["-"], ["p", bob]],
+      }),
+    ),
+  ];
+  const sending = callTool(client, { channel: "chan", root }, "send", {
+    text: "see this",
+    mentions: [bob],
+    audience: "everyone",
+  });
+  const refused = expect(sending).rejects.toThrow(
+    `Bob (${bob}) is archived. Nothing was posted.`,
+  );
+  // Hold the earlier read until `send` is actively reading the archive list.
+  await vi.waitFor(() => expect(archiveReads).toBe(3));
+  await refused;
+  expect(client.publish).not.toHaveBeenCalled();
+  held.resolve([]);
+  await earlier;
+});
+
+it("does not let one stalled archive read block concurrent or subsequent sends and DMs", async () => {
+  vi.useFakeTimers();
+  try {
+    const relay = keypair();
+    const archivedBob = eventDto(
+      signed(relay, {
+        kind: 13535,
+        content: "",
+        created_at: 10,
+        tags: [["-"], ["p", bob]],
+      }),
+    );
+    let archiveReads = 0;
+    let firstAborted = false;
+    const { client: base } = fake(community);
+    const client: BuzzClient = {
+      ...base,
+      signingAuthority: relay.pubkey,
+      query: vi.fn(async (filters: readonly Filter[], options) => {
+        if (
+          filters.some((f) =>
+            (f.kinds as number[] | undefined)?.includes(13535),
+          )
+        ) {
+          archiveReads++;
+          if (archiveReads === 1) {
+            return new Promise<readonly BuzzEvent[]>((_, reject) => {
+              options?.signal?.addEventListener(
+                "abort",
+                () => {
+                  firstAborted = true;
+                  reject(options.signal?.reason);
+                },
+                { once: true },
+              );
+            });
+          }
+          return [archivedBob];
+        }
+        return base.query(filters, options);
+      }),
+    };
+
+    const first = callTool(client, { channel: "chan", root }, "send", {
+      text: "see this",
+      mentions: [bob],
+      audience: "everyone",
+    });
+    await vi.waitFor(() => expect(archiveReads).toBe(1));
+
+    // Concurrent send and DM started while the first archive read is stalled
+    // refuse immediately before anything is published.
+    await expect(
+      callTool(client, { channel: "chan", root }, "send", {
+        text: "concurrent send",
+        mentions: [bob],
+        audience: "everyone",
+      }),
+    ).rejects.toThrow(`Bob (${bob}) is archived. Nothing was posted.`);
+    await expect(callTool(client, {}, "dm", { to: [bob] })).rejects.toThrow(
+      `Bob (${bob}) is archived. No DM was opened.`,
+    );
+    expect(client.publish).not.toHaveBeenCalled();
+
+    // The stalled first read still aborts at its own 5s deadline.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toMatch(
+      /warning: the relay's archive list could not be read/,
+    );
+    expect(firstAborted).toBe(true);
+    expect(client.publish).toHaveBeenCalledTimes(1);
+
+    // A subsequent call after the stall also refuses without publishing.
+    await expect(
+      callTool(client, { channel: "chan", root }, "send", {
+        text: "see this too",
+        mentions: [bob],
+        audience: "everyone",
+      }),
+    ).rejects.toThrow(`Bob (${bob}) is archived. Nothing was posted.`);
+    expect(client.publish).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("refuses send without publishing when reconnects or a cache clear interrupt a shared archive read", async () => {
+  const relay = keypair();
+  const snap = signed(relay, {
+    kind: 13535,
+    content: "",
+    created_at: 10,
+    tags: [["-"], ["p", bob]],
+  });
+  for (const interruption of ["reconnects", "clear"] as const) {
+    let reads = 0;
+    const held = gate<readonly RelayEvent[]>();
+    const store = createIdentityArchives(
+      {
+        async read(_filters, options) {
+          reads++;
+          if (reads === 1) {
+            return new Promise<readonly RelayEvent[]>((resolve, reject) => {
+              options?.signal?.addEventListener(
+                "abort",
+                () => reject(options.signal?.reason),
+                { once: true },
+              );
+              void held.promise.then(resolve, reject);
+            });
+          }
+          return [snap];
+        },
+      },
+      relay.pubkey,
+    );
+    const { client: base } = fake(community);
+    const client: BuzzClient = {
+      ...base,
+      archives: store.queries,
+    };
+    const sending = callTool(client, { channel: "chan", root }, "send", {
+      text: "see this",
+      mentions: [bob],
+      audience: "everyone",
+    });
+    await vi.waitFor(() => expect(reads).toBe(1));
+    if (interruption === "reconnects") {
+      store.stale();
+      store.stale();
+      held.resolve([snap]);
+    } else {
+      store.clear();
+    }
+    await expect(sending).rejects.toThrow(
+      `Bob (${bob}) is archived. Nothing was posted.`,
+    );
+    expect(client.publish).not.toHaveBeenCalled();
+    expect(reads).toBe(interruption === "clear" ? 2 : 1);
+    store.dispose();
+  }
 });
 
 it("refuses ids with q, and more than 100 ids", async () => {

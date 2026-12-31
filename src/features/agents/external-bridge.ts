@@ -127,6 +127,7 @@ export async function connectExternalAgent(
           check,
           relayAuthor: source.relayAuthor?.(),
           signingAuthority: source.workflowAuthority() ?? null,
+          archives: source.archives,
           searchFrom: source.searchFrom?.(),
           // Where the agent's type reads them outside its turns, if it can.
           read: async (path) => {

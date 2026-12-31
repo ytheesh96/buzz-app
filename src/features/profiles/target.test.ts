@@ -29,6 +29,7 @@ it("round-trips only exact public identity locators", () => {
     `${target}x`,
     key,
     "nostr:npub1abc",
+    `nostr:npub1${"q".repeat(58)}`, // Correct length, invalid checksum.
     // A checksummed npub whose payload is not a 32-byte key.
     `nostr:${npubEncode("ab".repeat(20))}`,
   ])

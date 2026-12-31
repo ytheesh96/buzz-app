@@ -86,6 +86,16 @@ type Tombstone = Pick<Channel, "scope" | "channelId" | "bytes"> & {
   removedAt: number;
 };
 type Row = Channel | Tombstone;
+/** A row to write, and the bytes its channel holds on disk now. */
+type Offer = { row: Channel; size: number; added: boolean };
+type Stored = {
+  size: number;
+  version: Version;
+  signed: SignedRemoval | undefined;
+  /** A membership authority signed the list. A restart holds the channel to
+   * that key, so the list is not dropped to make room for another channel. */
+  authority: boolean;
+};
 
 function fresh(savedAt: number, now: number) {
   return Number.isFinite(savedAt) && savedAt <= now && now - savedAt <= MAX_AGE;
@@ -260,6 +270,8 @@ export function createChannelRosterPersistence(
       .transact<{
         manifest: Manifest;
         newlyDisabled?: number;
+        dropped?: number;
+        skipped?: number;
       }>("readwrite", [MANIFEST, CHANNELS], (tx, done, then) => {
         const manifests = tx.objectStore(MANIFEST);
         const channels = tx.objectStore(CHANNELS);
@@ -306,24 +318,14 @@ export function createChannelRosterPersistence(
             complete?.startedAt ??
             (replace || reset ? undefined : current?.confirmedAt);
           const refreshed = new Map<string, ConfirmedRoster>();
-          const growth = new Map<
-            string,
-            { row: Channel; delta: number; added: boolean }
-          >();
+          const growth = new Map<string, Offer>();
+          let dropped = 0;
+          let skipped = 0;
           const disable = (manifest: Manifest) => {
             channels.delete(range(manifest.scope));
             return { ...manifest, bytes: 0, count: 0, disabled: true } as const;
           };
-          const finish = () => {
-            // Removals and shrinking rows release room before any growth.
-            for (const { row, delta, added } of [...growth.values()].sort(
-              (a, b) => Number(a.added) - Number(b.added),
-            )) {
-              if (bytes + delta > MAX_BYTES) continue;
-              channels.put(row);
-              bytes += delta;
-              if (added) count++;
-            }
+          const save = () => {
             const manifest = {
               scope,
               ...source,
@@ -353,11 +355,20 @@ export function createChannelRosterPersistence(
                   total -= row.bytes;
                   newlyDisabled++;
                 }
-                done({ manifest: next, newlyDisabled });
+                done({ manifest: next, newlyDisabled, dropped, skipped });
               });
               return;
             }
-            done({ manifest: next, newlyDisabled: next.disabled ? 1 : 0 });
+            const newlyDisabled = next.disabled ? 1 : 0;
+            done({ manifest: next, newlyDisabled, dropped, skipped });
+          };
+          const fence = (
+            channelId: string,
+            removed: RemovalFence,
+            removedAt: number,
+          ): Tombstone => {
+            const data = { scope, channelId, removed, removedAt };
+            return { ...data, bytes: byteSize(data) };
           };
           const tombstone = (
             channelId: string,
@@ -365,58 +376,117 @@ export function createChannelRosterPersistence(
             removedAt: number,
             size: number,
           ) => {
-            const data = { scope, channelId, removed, removedAt };
-            const row: Tombstone = { ...data, bytes: byteSize(data) };
+            const row = fence(channelId, removed, removedAt);
             channels.put(row);
             bytes += row.bytes - size;
             return row;
           };
-          const evict = (skipSigned: boolean) => {
-            then(
-              channels.index(OBSERVED).openKeyCursor(range(scope)),
-              (cursor) => {
-                if (!cursor) {
-                  if (skipSigned) evict(false);
-                  else finish();
-                  return;
-                }
-                const [, , channelId, size, , , signedKey] = cursor.key as [
-                  string,
-                  number,
-                  string,
-                  number,
-                  number,
-                  string,
-                  SignedRemovalKey,
-                ];
-                const signed = signedRemoval(signedKey);
-                if (!skipSigned || !signed) {
-                  // A pending update was sized against the live row we are evicting.
-                  growth.delete(channelId);
-                  count--;
-                  if (signed)
-                    tombstone(
-                      channelId,
-                      { version: signed.version, signed },
-                      signed.observedAt,
-                      size,
-                    );
-                  else {
-                    channels.delete(cursor.primaryKey);
-                    bytes -= size;
-                  }
-                  if (bytes <= MAX_BYTES) {
-                    finish();
-                    return;
-                  }
-                }
-                cursor.continue();
+          // A row dropped for room still refuses an older member list, and
+          // keeps its signed removal, for a day from the drop.
+          const droppedFence = (channelId: string, live: Stored) =>
+            fence(
+              channelId,
+              {
+                // A change that did not fit is newer than the saved row.
+                version: growth.get(channelId)?.row.version ?? live.version,
+                acceptSame: true,
+                ...(live.signed ? { signed: live.signed } : {}),
               },
+              source.savedAt,
             );
+          const authoritySigned = (row: Channel) =>
+            row.events[0]?.pubkey !== source.relayAuthor;
+          const put = ({ row, size, added }: Offer) => {
+            channels.put(row);
+            bytes += row.bytes - size;
+            if (added) count++;
+          };
+          /** Makes room by dropping the largest channels first. A row only
+           * displaces larger ones, so offering the dropped channels again, as
+           * every complete scan does, cannot push smaller ones back out. */
+          const makeRoom = (stored: Map<string, Stored>) => {
+            const drop = (channelId: string) => {
+              const live = stored.get(channelId);
+              if (!live) return;
+              stored.delete(channelId);
+              count--;
+              dropped++;
+              const row = droppedFence(channelId, live);
+              channels.put(row);
+              bytes += row.bytes - live.size;
+              const offer = growth.get(channelId);
+              if (offer) Object.assign(offer, { size: row.bytes, added: true });
+            };
+            // Fences cannot be dropped, so channels make room for them first,
+            // an authority's lists last.
+            const fenceRoom = [...stored].sort(
+              ([, a], [, b]) => Number(a.authority) - Number(b.authority),
+            );
+            for (const [id] of fenceRoom) {
+              if (bytes <= MAX_BYTES) break;
+              drop(id);
+            }
+            // An authority's lists go first, so no other channel takes the room
+            // their signer needs. Then the smallest.
+            const offers = [...growth.values()].sort(
+              (a, b) =>
+                Number(authoritySigned(b.row)) -
+                  Number(authoritySigned(a.row)) || a.row.bytes - b.row.bytes,
+            );
+            for (const offer of offers) {
+              const { channelId, bytes: wanted } = offer.row;
+              let excess = bytes + wanted - offer.size - MAX_BYTES;
+              const larger: string[] = [];
+              for (const [id, live] of stored) {
+                if (excess <= 0 || live.size <= wanted) break;
+                const coming = growth.get(id)?.row;
+                if (live.authority || (coming && authoritySigned(coming)))
+                  continue;
+                larger.push(id);
+                excess -= live.size - droppedFence(id, live).bytes;
+              }
+              if (excess > 0) {
+                skipped++;
+                // The saved copy is out of date: leave this one to the relay.
+                if (!offer.added && !stored.get(channelId)?.authority)
+                  drop(channelId);
+                continue;
+              }
+              for (const id of larger) drop(id);
+              put(offer);
+            }
+            save();
           };
           const finishChanges = () => {
-            if (bytes > MAX_BYTES) evict(true);
-            else finish();
+            let needed = bytes;
+            for (const { row, size } of growth.values())
+              needed += row.bytes - size;
+            if (needed <= MAX_BYTES) {
+              for (const offer of growth.values()) put(offer);
+              save();
+              return;
+            }
+            // Only a full cache pays for reading every row, for its size and
+            // the key that signed its list.
+            then(
+              channels.index(OBSERVED).getAll(range(scope)),
+              (rows: Channel[]) => {
+                rows.sort((a, b) => b.bytes - a.bytes);
+                makeRoom(
+                  new Map(
+                    rows.map((row) => [
+                      row.channelId,
+                      {
+                        size: row.bytes,
+                        version: row.version,
+                        signed: signedRemoval(row.signedRemoval),
+                        authority: authoritySigned(row),
+                      },
+                    ]),
+                  ),
+                );
+              },
+            );
           };
           const setChannel = (channelId: string, existing: Row | undefined) => {
             let old = existing && "events" in existing ? existing : undefined;
@@ -541,13 +611,10 @@ export function createChannelRosterPersistence(
               signedRemoval: signedRemovalKey(signed),
             };
             const row = { ...data, bytes: byteSize(data) };
-            const delta = row.bytes - size;
-            if (delta > 0 || !old)
-              growth.set(channelId, { row, delta, added: !old });
-            else {
-              channels.put(row);
-              bytes += delta;
-            }
+            // Removals and shrinking rows release room before any growth.
+            if (row.bytes > size || !old)
+              growth.set(channelId, { row, size, added: !old });
+            else put({ row, size, added: false });
           };
           const ids = new Set([...removals.keys(), ...changes.keys()]);
           const writeChanges = (omitted: string[] = []) => {
@@ -658,8 +725,9 @@ export function createChannelRosterPersistence(
       })
       .then(
         (result) => {
-          for (let i = 0; i < (result.newlyDisabled ?? 0); i++)
-            runtimePerformance.rosterCache("disabled");
+          runtimePerformance.rosterCache("disabled", result.newlyDisabled ?? 0);
+          runtimePerformance.rosterCache("dropped", result.dropped ?? 0);
+          runtimePerformance.rosterCache("skipped", result.skipped ?? 0);
           return result;
         },
         (error) => {

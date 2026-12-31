@@ -760,7 +760,9 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
     markChannelRead,
     markUnreadLocal: vi.fn(),
     inbox: () => emptyInbox,
+    rowInbox: () => emptyInbox,
     subscribeInbox: () => () => {},
+    subscribeRowInbox: () => () => {},
   };
   render(h.view(store.queries, "viewer:community", unread));
   try {

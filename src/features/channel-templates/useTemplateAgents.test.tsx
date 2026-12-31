@@ -6,7 +6,7 @@ import { keypair, signed, scriptedTransport } from "../relay/testing";
 import type { LiveCallbacks } from "../relay/live";
 import { localAgentsFixture } from "../agents/local-testing";
 import { useMentionArchives } from "../messages/use-mention-archives";
-import { useTemplateAgents } from "./useTemplateAgents";
+import { templateEvidence, useTemplateAgents } from "./useTemplateAgents";
 import { useAgentChoices } from "../agents/use-choices";
 import { ReadError } from "../relay/errors";
 
@@ -313,6 +313,94 @@ it("keeps template selection pending until a read held across reconnect is rerea
     await waitFor(() => expect(result.current.pending).toBe(false));
     expect(result.current.agents).toEqual([agent.pubkey]);
     expect(archiveReads()).toBe(2);
+  } finally {
+    cleanup();
+    act(() => owner.dispose());
+  }
+});
+
+it("keeps template evidence checking while a relay-backed agent list is revalidating", async () => {
+  const viewer = keypair(),
+    relay = keypair(),
+    agent = keypair();
+  let inventoryReads = 0;
+  let releaseReread: (() => void) | undefined;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    archiveAuthority: relay.pubkey,
+    scope: "https://relay.example.test",
+    media: () => undefined,
+    query: async (filters) => {
+      if (filters.some((filter) => filter.kinds?.includes(13535)))
+        return [signed(relay, { kind: 13535, content: "", tags: [["-"]] })];
+      if (filters.some((filter) => filter.kinds?.includes(30177))) {
+        inventoryReads++;
+        if (inventoryReads === 1) return [];
+        await new Promise<void>((resolve) => {
+          releaseReread = resolve;
+        });
+        return [
+          signed(viewer, {
+            kind: 30177,
+            tags: [["d", agent.pubkey]],
+            content: JSON.stringify({ name: "Late template agent" }),
+          }),
+        ];
+      }
+      if (filters.some((filter) => filter.kinds?.includes(39002)))
+        return [
+          signed(relay, {
+            kind: 39002,
+            tags: [
+              ["d", "general"],
+              ["p", viewer.pubkey],
+              ["p", agent.pubkey],
+            ],
+            content: "",
+          }),
+        ];
+      return [];
+    },
+    subscribe() {
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  const template = {
+    id: "template",
+    name: "Template",
+    agents: [agent.pubkey],
+    teams: [],
+    canvas: "",
+  };
+  try {
+    owner.session.channels.ensureList();
+    const { result } = renderHook(() => {
+      useAgentChoices(owner.session);
+      return useTemplateAgents(owner.session, template);
+    });
+    await waitFor(() => expect(result.current.pending).toBe(false));
+    expect(result.current.agents).toEqual([]);
+
+    let reread!: Promise<void>;
+    act(() => {
+      reread = owner.session.agentChoices.refresh("templates", { fresh: true });
+    });
+    await waitFor(() => expect(releaseReread).toBeDefined());
+    expect(templateEvidence(owner.session.agentChoices.snapshot())).toEqual({
+      ready: false,
+      checking: true,
+    });
+    expect(result.current.pending).toBe(true);
+    expect(result.current.checking).toBe(true);
+
+    await act(async () => {
+      releaseReread?.();
+      await reread;
+    });
+    await waitFor(() => expect(result.current.pending).toBe(false));
+    expect(result.current.checking).toBe(false);
+    expect(result.current.agents).toEqual([agent.pubkey]);
   } finally {
     cleanup();
     act(() => owner.dispose());

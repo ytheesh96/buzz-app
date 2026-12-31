@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createRecovery,
+  loadState,
   RECOVERY_DELAYS_MS,
   RECOVERY_NOTICE_DELAY_MS,
   reauthorizedOnce,
@@ -195,4 +196,20 @@ it("reopens once, only after credentials change since the request was sent", () 
   for (const listener of [...listeners]) listener();
   expect(retry).toHaveBeenCalledOnce();
   expect(listeners.size).toBe(0);
+});
+
+it("loadState enters recovery for transient partial reads and stays busy while revalidating", () => {
+  expect(
+    loadState({ status: "ready", error: "Relay unavailable", transient: true }),
+  ).toBe("failed");
+  expect(
+    loadState({
+      status: "ready",
+      error: "Relay unavailable",
+      transient: true,
+      revalidating: true,
+    }),
+  ).toBe("busy");
+  expect(loadState({ status: "ready", error: "Refused" })).toBe("settled");
+  expect(loadState({ status: "ready" })).toBe("settled");
 });

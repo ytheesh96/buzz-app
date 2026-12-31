@@ -3,7 +3,7 @@ use crate::{identity::IdentityHost, nsec_backup_config::Config};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -218,17 +218,8 @@ pub(crate) async fn set(
         namespace: config.namespace.clone(),
         automatic,
     };
-    let mut staged =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
-    staged
-        .write_all(&serde_json::to_vec(&record).map_err(|_| FAILED)?)
-        .map_err(|_| FAILED)?;
-    staged.as_file().sync_all().map_err(|_| FAILED)?;
-    staged.persist(path).map_err(|_| FAILED)?;
-    #[cfg(unix)]
-    fs::File::open(path.parent().ok_or(FAILED)?)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|_| FAILED)?;
+    let bytes = serde_json::to_vec(&record).map_err(|_| FAILED)?;
+    buzz_fs::atomic_write(path, &bytes).map_err(|_| FAILED)?;
     Ok(BackupChoice {
         available: true,
         pubkey: pubkey.into(),

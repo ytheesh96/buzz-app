@@ -607,14 +607,17 @@ it("fails visibly rather than exposing a partial or mismatched catalog", async (
   });
   f.events.push(...Array(500).fill(event));
   await f.capability.refresh();
-  expect(f.capability.snapshot().error).toMatch(/read limit/);
+  expect(f.capability.snapshot().error).toMatch(/too many/);
   // Rereading the same catalog cannot fix this: automatic recovery skips it.
   expect(f.capability.snapshot().transient).toBeUndefined();
   expect(f.host.decode).not.toHaveBeenCalled();
   f.events.splice(1);
   f.host.decode.mockResolvedValue([]);
   await f.capability.refresh();
-  expect(f.capability.snapshot().error).toMatch(/Incomplete/);
+  expect(f.capability.snapshot()).toMatchObject({
+    status: "error",
+    transient: undefined,
+  });
   expect(f.capability.snapshot().entries).toEqual([]);
 });
 

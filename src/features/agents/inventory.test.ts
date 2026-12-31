@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createRelaySession } from "../relay/session";
+import { isTransientFailure, ReadError } from "../relay/errors";
 import { keypair, signed, roster, metadata } from "../relay/testing";
 import { combineInventory, inventoryReader } from "./inventory";
 import { seedAgents } from "../messages/remembered-mentions";
@@ -359,5 +360,65 @@ it("preserves in-flight owner inventory across startup roster discovery", async 
     );
   } finally {
     owner.dispose();
+  }
+});
+
+it("preserves transient vs permanent failure classification for total and partial reads", async () => {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const data = {
+    definitions: [],
+    identities: [{ pubkey: "a".repeat(64), name: "Local" }],
+  };
+  const signal = new AbortController().signal;
+  try {
+    const partialTransient = inventoryReader(
+      async () => data,
+      async () => {
+        throw new ReadError("unavailable", "Relay read failed (502)", 502);
+      },
+    )(signal);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await partialTransient).toMatchObject({
+      identities: data.identities,
+      error: expect.stringContaining("Relay inventory unavailable"),
+      transient: true,
+    });
+
+    const partialPermanent = await inventoryReader(
+      async () => data,
+      async () => {
+        throw new ReadError("denied", "Relay read failed (403)", 403);
+      },
+    )(signal);
+    expect(partialPermanent.error).toContain("Relay inventory unavailable");
+    expect(partialPermanent.transient).toBeUndefined();
+
+    const totalTransient = inventoryReader(undefined, async () => {
+      throw new ReadError("unavailable", "Relay read failed (503)", 503);
+    })(signal);
+    const caughtTransient = totalTransient.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(isTransientFailure(await caughtTransient)).toBe(true);
+
+    const caughtPermanent = await inventoryReader(undefined, async () => {
+      throw new ReadError("denied", "Relay read failed (403)", 403);
+    })(signal).catch((error: unknown) => error);
+    expect(isTransientFailure(caughtPermanent)).toBe(false);
+
+    // Scheduled recovery ticks make one background read instead of nesting retryRead.
+    const priorities: (string | undefined)[] = [];
+    const recoveryFailure = await inventoryReader(
+      undefined,
+      async (_signal, priority) => {
+        priorities.push(priority);
+        throw new ReadError("unavailable", "Relay read failed (503)", 503);
+      },
+    )(signal, { recovery: true }).catch((error: unknown) => error);
+    expect(isTransientFailure(recoveryFailure)).toBe(true);
+    expect(priorities).toEqual(["background"]);
+  } finally {
+    warn.mockRestore();
+    vi.useRealTimers();
   }
 });

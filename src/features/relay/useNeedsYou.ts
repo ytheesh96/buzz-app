@@ -1,5 +1,12 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { hasUnread, type NeedsYou, needsYou, nothingNeedsYou } from "./inbox";
+import {
+  hasUnread,
+  mutedConversation,
+  mutedNeedsYou,
+  type NeedsYou,
+  needsYou,
+  nothingNeedsYou,
+} from "./inbox";
 import type { RelaySession } from "./session";
 
 const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
@@ -53,10 +60,12 @@ export function useConfirmedMute(session: RelaySession, channelId: string) {
 }
 
 /**
- * Whether a conversation (or one thread within it) needs you, quiet while it is
- * muted. Every sidebar unread cue reads this: counts, dots, ordering and scroll cues.
- * Thread-scoped lookups derive counts directly from thread and root-message
- * evidence so DM threads are never conflated into one channel-level inbox item.
+ * Whether a conversation (or one thread within it) needs you. Under mute,
+ * followed threads and direct mentions still surface in non-DM channels;
+ * muted DMs and Solo timelines stay quiet. Every sidebar unread cue reads
+ * this: counts, dots, ordering and scroll cues. Thread-scoped lookups derive
+ * counts directly from thread and root-message evidence so DM threads are
+ * never conflated into one channel-level inbox item.
  */
 export function useNeedsYou(
   session: RelaySession,
@@ -80,12 +89,12 @@ export function useNeedsYou(
         : undefined,
     [channelId, threadRootId, validThread],
   );
-  const getChannelNeeds = useCallback(
-    () => needsYou(session.unread.inbox(), channelId),
-    [session, channelId],
-  );
+  const getChannelNeeds = useCallback(() => {
+    const inbox = session.unread.rowInbox();
+    return muted ? mutedNeedsYou(inbox, channelId) : needsYou(inbox, channelId);
+  }, [session, channelId, muted]);
   const channelNeeds = useSyncExternalStore(
-    threadRootId ? noSubscribe : session.unread.subscribeInbox,
+    threadRootId ? noSubscribe : session.unread.subscribeRowInbox,
     threadRootId ? alwaysNothing : getChannelNeeds,
     threadRootId ? alwaysNothing : getChannelNeeds,
   );
@@ -137,29 +146,29 @@ export function useNeedsYou(
   // unrelated channel updates.
   const getManualInboxItem = useCallback(
     () =>
-      session.unread
-        .inbox()
-        .items.some(
-          (item) =>
-            item.channelId === channelId &&
-            item.target.kind !== "channel" &&
-            hasUnread(item) &&
-            ((item.target.kind === "thread" &&
-              item.target.rootId === threadRootId) ||
-              (item.target.kind === "message" &&
-                item.target.messageId === threadRootId) ||
-              item.rootId === threadRootId),
-        ),
-    [session, channelId, threadRootId],
+      session.unread.inbox().items.some((item) => {
+        if (item.channelId !== channelId || item.target.kind === "channel")
+          return false;
+        const visible = muted ? mutedConversation(item) : item;
+        return (
+          !!visible &&
+          hasUnread(visible) &&
+          ((item.target.kind === "thread" &&
+            item.target.rootId === threadRootId) ||
+            (item.target.kind === "message" &&
+              item.target.messageId === threadRootId) ||
+            item.rootId === threadRootId)
+        );
+      }),
+    [session, channelId, threadRootId, muted],
   );
   const hasManualInboxItem = useSyncExternalStore(
     needsManualInboxLookup ? session.unread.subscribeInbox : noSubscribe,
     needsManualInboxLookup ? getManualInboxItem : alwaysFalse,
     alwaysFalse,
   );
-  if (muted) return nothingNeedsYou;
   if (!threadRootId) return channelNeeds;
-  if (!validThread) return nothingNeedsYou;
+  if (!validThread || (muted && dm)) return nothingNeedsYou;
   if (attention > 0) return waitingNeedsYou(attention);
   if (dmObserved) return waitingNeedsYou(1);
   if (!manual) return nothingNeedsYou;

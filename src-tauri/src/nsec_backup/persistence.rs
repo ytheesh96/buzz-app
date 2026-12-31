@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -92,7 +92,6 @@ impl Record {
 }
 pub(super) struct LockedRecord {
     _lock: crate::nsec_backup_choice::Lease,
-    root: PathBuf,
     path: PathBuf,
 }
 impl LockedRecord {
@@ -126,7 +125,6 @@ impl LockedRecord {
             // The file opened, so a refused lock is another pass holding this key's record.
             _lock: crate::nsec_backup_choice::lease(lock, true)
                 .map_err(|_| crate::nsec_backup_choice::BUSY)?,
-            root: root.to_owned(),
             path: root.join(format!("{name}.json")),
         })
     }
@@ -157,15 +155,7 @@ impl LockedRecord {
         if bytes.len() as u64 > LIMIT {
             return Err(FAILED.into());
         }
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| FAILED)?;
-        temporary.write_all(bytes).map_err(|_| FAILED)?;
-        temporary.as_file().sync_all().map_err(|_| FAILED)?;
-        temporary.persist(&self.path).map_err(|_| FAILED)?;
-        #[cfg(unix)]
-        File::open(&self.root)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|_| FAILED)?;
-        Ok(())
+        buzz_fs::atomic_write(&self.path, bytes).map_err(|_| FAILED.into())
     }
 }
 

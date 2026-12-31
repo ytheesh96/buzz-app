@@ -1,5 +1,23 @@
 import type { PreviewMentions } from "../messages/PreviewText";
+import type { ChannelMessage } from "./contracts";
 import type { ReadTarget } from "./read-state-model";
+
+/** Only what a preview binds, so other changes to the message keep the
+ * snapshot equal. */
+export const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
+  // A patch shows as raw text, so it binds no one.
+  content: row.diff ? "" : row.content,
+  mentions: row.diff ? [] : row.mentions,
+  ...(row.mentionReferences && !row.diff
+    ? { mentionReferences: row.mentionReferences }
+    : {}),
+  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
+  ...(row.edited ? { edited: true as const } : {}),
+  ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
+  ...(row.quoteStart !== undefined ? { quoteStart: row.quoteStart } : {}),
+  ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
+  ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
+});
 
 /** Who sent a message, as its conversation byline names them: a verified
  * workflow by its owner, otherwise the message's author, never a relay key
@@ -48,6 +66,9 @@ export type InboxItem = Readonly<{
     createdAt: number;
     mentioned: boolean;
   }>[];
+  /** The same conversation projected from attention-earning entries only
+   * (omitting an ordinary Solo thread root when muted). */
+  muted?: InboxItem | undefined;
   /** The same conversation projected from explicit mention evidence only. */
   mention?: InboxItem | undefined;
   thread: boolean;
@@ -60,21 +81,43 @@ export type InboxItem = Readonly<{
    * `markTimelineRead` over `messageIds`, and `readThrough` is empty. */
   timeline?: true;
   /** Explicit prefixes; a thread prefix never acknowledges its top-level root. */
-  readThrough: readonly Readonly<{ target: ReadTarget; messageId: string }>[];
+  readThrough: readonly Readonly<{
+    target: ReadTarget;
+    messageId: string;
+    /** The whole Activity item also reads its quiet reminder. Mentions does not. */
+    wholeItem?: true;
+  }>[];
 }>;
 /** Whether a conversation counts as unread in Activity. */
 export const hasUnread = (item: InboxItem) =>
   item.unreadCount > 0 || item.manual;
 
-/** DM rows target their channel. A muted non-DM row shows only its direct
- * mention projection. */
+/** Whether a non-DM conversation breaks through a muted channel: a followed or
+ * participated thread (not explicitly unfollowed) or a direct mention. When a
+ * followed thread is read while its root still holds an unread mention, fall
+ * back to `item.mention` so the unread mention is not hidden. Muted DMs
+ * (`target.kind === "channel"`) and Solo timelines (`thread: false`) stay quiet
+ * here; Activity still lists muted DMs via `activityConversation`. */
+export function mutedConversation(item: InboxItem): InboxItem | undefined {
+  if (item.target.kind !== "channel" && item.thread && !item.unfollowed) {
+    const thread = item.muted ?? item;
+    return hasUnread(thread) || !item.mention || !hasUnread(item.mention)
+      ? thread
+      : item.mention;
+  }
+  return item.mention;
+}
+
+/** DM rows target their channel and stay visible in Activity. A muted non-DM
+ * row keeps followed threads and direct mentions while quieting ordinary
+ * top-level rows (such as Solo timelines). */
 export function activityConversation(
   item: InboxItem,
   muted: ReadonlySet<string>,
 ): InboxItem | undefined {
   return item.target.kind === "channel" || !muted.has(item.channelId)
     ? item
-    : item.mention;
+    : mutedConversation(item);
 }
 
 /** How many conversations Activity counts as unread, with `muted` applied. */
@@ -93,7 +136,8 @@ export function activityCount(
  * Whether a conversation needs you, and how much: the one rule every unread
  * cue in the sidebar reads. Only Activity's unread counts: a DM, a mention of
  * you, or a reply in a thread you follow. Ordinary channel backlog never
- * does; it only makes a row bold.
+ * does; it only makes a row bold. Pass `rowInbox()`: opening a channel quiets
+ * its row, not Activity's items.
  */
 export type NeedsYou = Readonly<{ waiting: boolean; count: number }>;
 
@@ -116,33 +160,61 @@ const needsYouCache = new WeakMap<
   InboxSnapshot,
   ReadonlyMap<string, NeedsYou>
 >();
+const mutedNeedsYouCache = new WeakMap<
+  InboxSnapshot,
+  ReadonlyMap<string, NeedsYou>
+>();
 
-/** Each conversation that needs you, keyed by channel. */
-function needsYouByChannel(inbox: InboxSnapshot) {
-  let channels = needsYouCache.get(inbox);
+/** Each conversation that needs you, keyed by channel, projected via `select`. */
+function projectNeedsYou(
+  inbox: InboxSnapshot,
+  cache: WeakMap<InboxSnapshot, ReadonlyMap<string, NeedsYou>>,
+  select: (item: InboxItem) => InboxItem | undefined,
+) {
+  let channels = cache.get(inbox);
   if (!channels) {
     const counts = new Map<string, number>();
-    for (const item of inbox.items)
-      if (hasUnread(item))
+    for (const item of inbox.items) {
+      const visible = select(item);
+      if (visible && hasUnread(visible))
         counts.set(
           item.channelId,
           // Marked unread with nothing counted still counts the one marked.
-          (counts.get(item.channelId) ?? 0) + Math.max(item.unreadCount, 1),
+          (counts.get(item.channelId) ?? 0) + Math.max(visible.unreadCount, 1),
         );
+    }
     channels = new Map(
       [...counts].map(([channelId, count]) => [
         channelId,
         waitingNeedsYou(count),
       ]),
     );
-    needsYouCache.set(inbox, channels);
+    cache.set(inbox, channels);
   }
   return channels;
 }
 
+const allItems = (item: InboxItem) => item;
+
 /** Whether one conversation needs you, and its count. Don't recount. */
 export function needsYou(inbox: InboxSnapshot, channelId: string): NeedsYou {
-  return needsYouByChannel(inbox).get(channelId) ?? nothingNeedsYou;
+  return (
+    projectNeedsYou(inbox, needsYouCache, allItems).get(channelId) ??
+    nothingNeedsYou
+  );
+}
+
+/** Whether a muted conversation still needs you: followed threads and direct
+ * mentions break through channel mute; muted DMs and Solo timelines stay quiet. */
+export function mutedNeedsYou(
+  inbox: InboxSnapshot,
+  channelId: string,
+): NeedsYou {
+  return (
+    projectNeedsYou(inbox, mutedNeedsYouCache, mutedConversation).get(
+      channelId,
+    ) ?? nothingNeedsYou
+  );
 }
 
 const needsYouChannelCache = new WeakMap<InboxSnapshot, ReadonlySet<string>>();
@@ -150,7 +222,7 @@ const needsYouChannelCache = new WeakMap<InboxSnapshot, ReadonlySet<string>>();
 export function needsYouChannels(inbox: InboxSnapshot) {
   let channels = needsYouChannelCache.get(inbox);
   if (!channels) {
-    channels = new Set(needsYouByChannel(inbox).keys());
+    channels = new Set(projectNeedsYou(inbox, needsYouCache, allItems).keys());
     needsYouChannelCache.set(inbox, channels);
   }
   return channels;

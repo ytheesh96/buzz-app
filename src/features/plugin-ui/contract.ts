@@ -789,6 +789,51 @@ export type PluginRelativeTimeProps = Readonly<{
   format?: "long" | "short" | undefined;
 }>;
 
+/**
+ * Runs `code` in a frame of its own instead of in Buzz's page. The frame starts
+ * empty and fills the space around it. Buzz blocks its access to the page,
+ * desktop commands, network, storage, nested frames, popups, forms and
+ * navigation. It can't move through session history, but a `#fragment` link or
+ * `location.hash` can add entries to it, and each is one more press of Back.
+ * `port` is its way to the plugin. It still shares Buzz's process, so a script
+ * that never yields blocks the app.
+ *
+ * Don't give it secrets: it can post them to other frames on the page, which
+ * can reach the network.
+ *
+ * The host decides nothing about the messages: check each one the frame sends,
+ * as you would input from a stranger, before acting on it.
+ */
+export type PluginScriptFrameProps = Readonly<{
+  /** The frame's accessible name. */
+  title: string;
+  /**
+   * The body of a function that gets `port`, a `MessagePort`. It runs once, as
+   * a classic script with no imports. Different code starts a new frame.
+   */
+  code: string;
+  /**
+   * Lets a person press, scroll and type in the frame. Default false: it gets
+   * no input or focus, and screen readers skip it. Once a person presses in the
+   * frame, `code` can take the keyboard focus, replace the clipboard and open
+   * the file picker. A change starts a new frame.
+   */
+  interactive?: boolean | undefined;
+  /**
+   * Gets the other end of `port` once `code` has run; what `code` already sent
+   * waits for `onmessage` or `start()`. The returned function runs when the
+   * frame ends, just before the host closes the port.
+   */
+  onConnect: (port: MessagePort) => (() => void) | undefined;
+  /**
+   * The frame ended and was removed: this Buzz couldn't start it in 10 seconds
+   * (`unavailable`), `code` threw while it first ran (`script`), or the frame
+   * left its page, tried to, or was moved in the document (`left`). The host
+   * shows nothing in its place.
+   */
+  onFailure?: ((reason: "unavailable" | "script" | "left") => void) | undefined;
+}>;
+
 type Control<Props> = ((props: Props) => ReactElement | null) | undefined;
 
 export type PluginToastOptions = Readonly<{
@@ -849,6 +894,11 @@ export type PluginUi = Readonly<{
   IdentityRow?: Control<PluginIdentityRowProps>;
   UserStatus?: Control<PluginUserStatusProps>;
   RelativeTime?: Control<PluginRelativeTimeProps>;
+  /**
+   * Only in the macOS app; absent on other platforms and older hosts. Before
+   * macOS 26.2 every frame ends as `unavailable`.
+   */
+  ScriptFrame?: Control<PluginScriptFrameProps>;
   /**
    * Shows a host toast and returns a function that closes it early, or
    * `undefined` when the host shows no toasts. Absent on older hosts.

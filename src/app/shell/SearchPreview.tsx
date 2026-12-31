@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
-import type { ReadFilter } from "../../features/relay/events";
+import type { EventData, ReadFilter } from "../../features/relay/events";
 import { MatchedLabel } from "../../features/search/MatchedLabel";
 import {
   type PreviewMentions,
@@ -20,6 +20,7 @@ import { formatItemTimestamp } from "../../shared/datetime";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { MessageRow } from "../../features/messages/MessageRow";
 import type { SearchDestination, SearchTone } from "./SearchChoices";
+import { readLatestEdits } from "../../features/relay/latest-edits";
 import { SEARCH_KINDS, eventMentions, searchText } from "./useSearchMessages";
 
 /** What the preview beside a highlighted row reads to show it. */
@@ -78,16 +79,8 @@ const keyOf = (target: PeekTarget) =>
       ? `c:${target.channelId}`
       : `p:${target.pubkey}`;
 
-function linesOf(events: readonly { [key: string]: unknown }[]): Line[] {
-  return events.flatMap((raw) => {
-    const event = raw as {
-      id: string;
-      kind: number;
-      pubkey: string;
-      created_at: number;
-      content: string;
-      tags: readonly (readonly string[])[];
-    };
+function linesOf(events: readonly EventData[]): Line[] {
+  return events.flatMap((event) => {
     const channelId = event.tags.find(([name]) => name === "h")?.[1];
     if (!channelId || !SEARCH_KINDS.includes(event.kind)) return [];
     const root = threadReference(event)?.rootId;
@@ -110,15 +103,24 @@ async function readLines(
   target: PeekTarget,
   signal: AbortSignal,
 ): Promise<readonly Line[]> {
-  const read = async (filter: ReadFilter) =>
-    linesOf(
-      (
-        await session.readPage([filter], {
-          signal,
-          priority: "foreground",
-        })
-      ).events as never,
+  const options = { signal, priority: "foreground" } as const;
+  const originals = new Map<string, EventData>();
+  const read = async (filter: ReadFilter) => {
+    const { events } = await session.readPage([filter], options);
+    for (const event of events) originals.set(event.id, event);
+    return linesOf(events);
+  };
+  /** The lines to show, with their messages' latest edits: one read, for
+   * only the lines kept. */
+  const current = async (lines: readonly Line[]) => {
+    const edited = await readLatestEdits(
+      session,
+      lines.flatMap(({ id }) => originals.get(id) ?? []),
+      options,
     );
+    const byId = new Map(linesOf(edited).map((line) => [line.id, line]));
+    return lines.map((line) => byId.get(line.id) ?? line);
+  };
   if (target.kind === "message") {
     const where = { kinds: SEARCH_KINDS, "#h": [target.channelId] };
     // Both reads include the hit's second; each keeps its own side of the
@@ -150,7 +152,10 @@ async function readLines(
     ]);
     const earlier = side(before, false).sort(chronological).slice(-2);
     const later = after.sort(chronological).slice(0, 2);
-    return [
+    // The before read returns the hit too, but its row already has its
+    // latest text.
+    originals.delete(target.messageId);
+    return current([
       ...earlier,
       {
         id: target.messageId,
@@ -162,17 +167,19 @@ async function readLines(
         threadRootId: target.threadRootId,
       },
       ...later,
-    ];
+    ]);
   }
   const latest = await read(
     target.kind === "channel"
       ? { kinds: SEARCH_KINDS, "#h": [target.channelId], limit: 3 }
       : { kinds: SEARCH_KINDS, authors: [target.pubkey], limit: 6 },
   );
-  return latest
-    .filter(({ channelId }) => !!session.channels.get?.(channelId))
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, 3);
+  return current(
+    latest
+      .filter(({ channelId }) => !!session.channels.get?.(channelId))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 3),
+  );
 }
 
 function useLines(

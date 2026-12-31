@@ -112,6 +112,10 @@ point before the installer starts. An older release is never installed this
 way. A failed install waits for the next check to find the release again; a
 failed restart leaves the installed update for the next launch.
 
+**Install and restart** and the daily install save catch-up progress and the
+mention catch-up point before the installer starts, without waiting for busy
+agents. A save that fails or takes too long does not stop the update.
+
 Older builds that only support interval timers can lose calendar timer wake
 history when they save an agent record. Buzz offers an older release only when
 the feed has a top-level JSON field `"preservesCalendarTimerHistory": true`.

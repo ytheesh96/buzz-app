@@ -4,6 +4,8 @@ import {
   clickSidebarHeadingAction,
   closeMenus,
   closeSettings,
+  isSidebarHeadQuery,
+  isSidebarPublish,
   moreActionsButton,
   openMenu,
   openPage,
@@ -590,7 +592,12 @@ appTest.describe("workspace composition", () => {
         await Promise.all([
           page.waitForResponse(
             (response) =>
-              new URL(response.url()).pathname.endsWith("/sidebar-star") &&
+              isSidebarPublish(response.request(), "channel-workspaces") &&
+              response.ok(),
+          ),
+          page.waitForResponse(
+            (response) =>
+              isSidebarHeadQuery(response.request(), "channel-stars") &&
               response.ok(),
           ),
           page.mouse.up(),
@@ -1161,6 +1168,41 @@ appTest.describe("Solo header accessories", () => {
         gamma: "general",
       },
     });
+
+    appTest(
+      "keep a focused row button in place when a plugin claims its Team row",
+      async ({ page, app }) => {
+        await admitChatStarts(page);
+        await page.goto(
+          `${app.origin}/?solo-region-fixture&team-row-channel-group&team-row-controls&channel-row-button&team-row-late-claim`,
+        );
+        await openPage(page, "Messages");
+        const select = page.getByRole("button", {
+          name: "design-review",
+          exact: true,
+        });
+        const row = select.locator(
+          "xpath=ancestor::*[@data-channel-sidebar-row][1]",
+        );
+        await select.click();
+        await select.focus();
+        await page.keyboard.press("Tab");
+        const rowButton = row.getByRole("button", { name: "New sketch" });
+        await expect(rowButton).toBeFocused();
+        const focused = await rowButton.elementHandle();
+        await page.evaluate(() =>
+          window.dispatchEvent(new Event("fixture:claim-team-rows")),
+        );
+        await expect(
+          row.getByRole("button", { name: "Open contact: alpha" }),
+        ).toBeVisible();
+        expect(
+          await focused.evaluate((node) => node === document.activeElement),
+        ).toBe(true);
+        await page.keyboard.press("Enter");
+        await expect(page.getByText("New sketch for alpha")).toBeVisible();
+      },
+    );
 
     appTest(
       "show a channel menu panel's button on the selected row, after its controls",

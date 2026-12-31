@@ -980,6 +980,30 @@ it("shows the card's connection and read failures with their recovery", async ()
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("asks again for a card name whose read failed when the channel list refreshes", async () => {
+  let offline = true;
+  let failed = 0;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (!offline || !filter.kinds?.includes(0)) return;
+      failed++;
+      throw new Error("profiles offline");
+    },
+  });
+  h.addEvent(profile(h.late, { name: "Late person" }));
+  h.addEvent(
+    message(h.late, "room", "Late mention", 30, [["p", h.viewer.pubkey]]),
+  );
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(3));
+  await waitFor(() => expect(failed).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(screen.queryByText(/Late person/)).not.toBeInTheDocument();
+  offline = false;
+  act(() => h.owner.session.channels.refreshList?.());
+  expect(await screen.findByText(/Late person/)).toBeInTheDocument();
+});
+
 it("refreshes the card's failed activity once its roster Retry recovers", async () => {
   const h = fixture();
   render(previewAt(h));
@@ -3485,6 +3509,7 @@ it.each([false, true])(
       {
         target: { kind: "thread", channelId: "room", rootId: root.id },
         messageId: child.id,
+        wholeItem: true,
       },
     ]);
     const release = h.holdSave();
@@ -4554,8 +4579,10 @@ it("a Solo chat row previewing unfinished workflow output that is not its eviden
   // Fill the bounded addressed page so the row's own mention stays settled.
   h.events.unshift(
     output,
-    ...Array.from({ length: 49 }, (_, i) =>
-      message(h.viewer, "room", `Note ${i}`, 1 + i, [["p", h.viewer.pubkey]]),
+    ...Array.from({ length: 499 }, (_, i) =>
+      message(h.viewer, "room", `Note ${i}`, 1 + (i % 49), [
+        ["p", h.viewer.pubkey],
+      ]),
     ),
   );
   const release = h.holdAux();
@@ -5755,7 +5782,7 @@ it("Undo returns the row unread even after Activity has closed", async () => {
     hidden: true,
   });
   await waitFor(() => expect(rows()).toHaveLength(0));
-  const unread = vi.spyOn(h.session.unread, "markUnreadLocal");
+  const unread = vi.spyOn(h.session.unread, "undoMessageRead");
   view.rerender(<ToastProvider>{null}</ToastProvider>);
   expect(screen.queryByRole("list", { name: "Activity" })).toBeNull();
   fireEvent.click(undo);
@@ -5790,7 +5817,7 @@ it("Undo runs while another read is still saving", async () => {
   await waitFor(() => expect(rows()).toHaveLength(1));
   const [thread] = rows();
   if (!thread) throw new Error("Missing thread row");
-  const unread = vi.spyOn(h.session.unread, "markUnreadLocal");
+  const unread = vi.spyOn(h.session.unread, "undoMessageRead");
   const release = h.holdSave();
   try {
     fireEvent.click(
@@ -5823,7 +5850,7 @@ it("a failed Undo says it couldn't mark the row unread", async () => {
     name: "Undo",
     hidden: true,
   });
-  vi.spyOn(h.session.unread, "markUnreadLocal").mockRejectedValue(
+  vi.spyOn(h.session.unread, "undoMessageRead").mockRejectedValue(
     Error("disk full"),
   );
   fireEvent.click(undo);
@@ -6220,7 +6247,7 @@ it.each(["solo", "dm", "thread"] as const)(
 );
 
 it.each(["page", "preview"] as const)(
-  "keeps direct mentions and DMs in the %s when channels are muted",
+  "keeps followed threads, direct mentions, and DMs in the %s when channels are muted, while hiding reactions and unfollowed threads",
   async (surface) => {
     const h = fixture({ withDm: true, withMutes: true });
     const root = h.root;
@@ -6254,14 +6281,21 @@ it.each(["page", "preview"] as const)(
       await preferences.setMute("room", true);
     });
     expect(screen.getByText("A direct reply")).toBeVisible();
-    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByText("A thread update")).toBeVisible();
     expect(screen.getByText("Please review this")).toBeVisible();
     expect(screen.queryByRole("button", reaction)).not.toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
     if (surface === "preview")
       expect(
-        screen.getByText("2 unread · 1 mention · 1 DM"),
+        screen.getByText("3 unread · 1 mention · 1 thread · 1 DM"),
       ).toBeInTheDocument();
+
+    // Unfollowing the thread hides its ordinary replies while preserving direct mentions.
+    await act(async () => {
+      await h.session.unread.follow("room", root.id, false);
+    });
+    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 
     const threadMention = message(
       h.alice,
@@ -6278,14 +6312,6 @@ it.each(["page", "preview"] as const)(
     ]);
     act(() => h.emit([threadMention, laterReply]));
     await screen.findByText("Direct mention in thread");
-    // Wait for the session to project the reply so its absence proves the mute.
-    await waitFor(() =>
-      expect(
-        h.session.unread
-          .inbox()
-          .items.some((item) => item.messageIds.includes(laterReply.id)),
-      ).toBe(true),
-    );
     expect(screen.queryByText("Another thread reply")).not.toBeInTheDocument();
     expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
 
@@ -6298,13 +6324,20 @@ it.each(["page", "preview"] as const)(
     expect(screen.getByText("Direct mention in thread")).toBeVisible();
     expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 
+    // Re-following brings ordinary thread replies back through channel mute.
     await act(async () => {
-      await preferences.setMute("room", false);
+      await h.session.unread.follow("room", root.id, true);
     });
     expect(screen.getByText("Another thread reply")).toBeVisible();
     expect(
       screen.queryByText("Direct mention in thread"),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+    await act(async () => {
+      await preferences.setMute("room", false);
+    });
+    expect(screen.getByText("Another thread reply")).toBeVisible();
     expect(screen.getByText("Please review this")).toBeVisible();
     expect(screen.getByRole("button", reaction)).toBeVisible();
     expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
@@ -6357,7 +6390,7 @@ it.each(["page", "preview"] as const)(
   },
 );
 
-it("hides an ordinary Activity-row Mark as unread after its channel is muted", async () => {
+it("keeps a followed thread's Mark as unread in Activity after its channel is muted", async () => {
   const h = fixture({ withMutes: true });
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
@@ -6383,8 +6416,8 @@ it("hides an ordinary Activity-row Mark as unread after its channel is muted", a
   await act(async () => {
     await preferences.setMute("room", true);
   });
-  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+  expect(screen.getByText("A thread update")).toBeVisible();
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 
   page.unmount();
   render(
@@ -6393,11 +6426,11 @@ it("hides an ordinary Activity-row Mark as unread after its channel is muted", a
       <InboxBadge relay={h.relay} />
     </>,
   );
-  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+  expect(screen.getByText("A thread update")).toBeVisible();
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 });
 
-it("opens a muted mention at the mention rather than an ordinary reply", async () => {
+it("opens a muted mention at the mention and a muted followed thread at its first unread reply", async () => {
   const h = fixture({ withMutes: true });
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
@@ -6417,6 +6450,90 @@ it("opens a muted mention at the mention rather than an ordinary reply", async (
       detail.querySelector(`[data-message-id="${h.mention.id}"]`),
     ).toHaveFocus(),
   );
+
+  // Clicking an unread followed thread in a muted channel resumes at the first unread reply.
+  const threadRow = rows().find((row) =>
+    row.textContent?.includes("A thread update"),
+  );
+  if (!threadRow) throw new Error("Missing muted thread row");
+  fireEvent.click(within(threadRow).getByRole("button", { name: /^Open / }));
+  const threadDetail = await findReader();
+  await waitFor(() =>
+    expect(
+      within(threadDetail).getByRole("separator", { name: "New messages" }),
+    ).toBeInTheDocument(),
+  );
+  const line = within(threadDetail).getByRole("separator", {
+    name: "New messages",
+  });
+  expect(
+    line.compareDocumentPosition(
+      threadDetail.querySelector(`[data-message-id="${h.reply.id}"]`) as Node,
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("strips an ordinary Solo thread root under channel mute so reading the thread clears it", async () => {
+  const h = fixture({ withSolo: true, withMutes: true });
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  const soloRoot = message(h.alice, "solo-room", "Ordinary Solo root", 30);
+  const myJoin = message(h.viewer, "solo-room", "Following up", 31, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  const aliceReply = message(h.alice, "solo-room", "Solo thread reply", 32, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  h.addEvent(soloRoot);
+  h.addEvent(myJoin);
+  h.addEvent(aliceReply);
+  render(
+    <>
+      {h.view}
+      <InboxBadge relay={h.relay} />
+    </>,
+  );
+  await screen.findByText("A Solo update");
+  act(() => h.emit([soloRoot, myJoin, aliceReply]));
+  await screen.findByText("Solo thread reply");
+  await act(async () => {
+    await preferences.setMute("solo-room", true);
+  });
+  // Ordinary Solo timeline ("A Solo update") stays hidden; the joined Solo thread stays visible.
+  expect(screen.queryByText("A Solo update")).not.toBeInTheDocument();
+  expect(screen.getByText("Solo thread reply")).toBeVisible();
+  const soloItem = h.session.unread
+    .inbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(soloItem?.unreadCount).toBe(2);
+  expect(soloItem?.muted?.unreadCount).toBe(1);
+  expect(soloItem?.muted?.messageId).toBe(aliceReply.id);
+  expect(soloItem?.muted?.rootId).toBe(soloRoot.id);
+
+  // Opening the muted Solo chat clears its sidebar/Dock row projection (`rowInbox`).
+  const rowBefore = h.session.unread
+    .rowInbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(rowBefore?.muted?.unreadCount).toBe(1);
+  await act(async () => {
+    await h.session.unread.enterChannel("solo-room");
+  });
+  const rowAfter = h.session.unread
+    .rowInbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(rowAfter?.muted?.unreadCount).toBe(0);
+  // Activity still keeps the thread unread until the thread itself is marked read.
+  expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+  // Marking the thread read clears the muted Solo thread even while its ordinary root stays unread.
+  await act(async () => {
+    await h.session.unread.markThrough(
+      { kind: "thread", channelId: "solo-room", rootId: soloRoot.id },
+      aliceReply.id,
+    );
+  });
+  // Only the two unmuted "room" conversations remain unread; the ordinary Solo root stays quiet.
+  expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 });
 
 it("mixes hover reactions by time, preserves unread filtering, and opens the exact target", async () => {

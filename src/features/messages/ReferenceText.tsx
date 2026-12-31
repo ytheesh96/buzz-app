@@ -9,7 +9,7 @@ import {
   type ComponentPropsWithRef,
   type ReactNode,
 } from "react";
-import { AtIcon, RobotIcon } from "../../shared/design-system/icons/index";
+import { RobotIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import type { RelaySession } from "../relay/session";
@@ -57,25 +57,27 @@ export function MentionLabel({
   label: string;
   avatar?: string | undefined;
 }) {
-  const Icon = agent ? RobotIcon : AtIcon;
   const lead = graphemes.segment(label).containing(0)?.segment ?? "";
   return (
     <>
       <span className={styles.lead}>
         <span role="img" aria-label={agent ? "agent @" : "@"}>
-          {avatar ? (
+          {avatar || !agent ? (
             <span className="inline-chip-avatar">
               <Avatar
                 src={avatar}
                 alt=""
                 fallback={label}
-                fallbackContent={<Icon aria-hidden="true" />}
+                decorativeInitial
+                fallbackContent={
+                  agent ? <RobotIcon aria-hidden="true" /> : undefined
+                }
                 size="fill"
                 shape={agent ? "squircle" : "circle"}
               />
             </span>
           ) : (
-            <Icon aria-hidden="true" className={styles.icon} />
+            <RobotIcon aria-hidden="true" className={styles.icon} />
           )}
         </span>
         {lead}
@@ -99,7 +101,6 @@ export function ProfileMention({
   signed = false,
   reference = false,
   handles,
-  hideAvatar,
   media,
 }: {
   text: string;
@@ -115,8 +116,6 @@ export function ProfileMention({
   viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
   onOpen?: ((target: string) => unknown) | undefined;
-  /** Suppress even inline pictures in text-only previews. */
-  hideAvatar?: boolean;
   /** Resolves remote avatars. Inline pictures need no media lookup. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
 }) {
@@ -155,10 +154,9 @@ export function ProfileMention({
               ? (profiles.get(key)?.name ?? shown)
               : shown,
         );
-  const avatar =
-    key && !hideAvatar
-      ? avatarMedia(profiles.get(key)?.picture, media)
-      : undefined;
+  const avatar = key
+    ? avatarMedia(profiles.get(key)?.picture, media)
+    : undefined;
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (
@@ -172,7 +170,7 @@ export function ProfileMention({
       title={reference ? `${label} wasn't notified` : undefined}
       data-profile-target={target}
       data-mention-name={label}
-      data-mention-avatar={avatar ? "" : undefined}
+      data-mention-avatar={avatar || !agent ? "" : undefined}
       aria-label={onOpen ? `View ${label} profile` : undefined}
       onClick={
         onOpen
@@ -602,7 +600,9 @@ export function ReferenceText({
           className={styles.link}
           data-mention-kind={reference.kind}
           data-mention-self={reference.id === session?.viewer ? "" : undefined}
-          data-mention-avatar={avatar ? "" : undefined}
+          data-mention-avatar={
+            avatar || reference.kind === "person" ? "" : undefined
+          }
           title={`${reference.kind === "agent" ? "Agent" : "Person"}: ${label}\n${reference.id}`}
         >
           <MentionLabel

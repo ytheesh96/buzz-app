@@ -5,9 +5,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { usePrefersReducedMotion } from "../../shared/design-system/usePrefersReducedMotion";
 import { animateAvatarsPreference } from "../profiles/animate-avatars-preference";
 import { avatarPlayMs } from "../profiles/avatar-animation";
 import {
@@ -17,26 +17,6 @@ import {
 } from "../profiles/avatar-play";
 import { avatarAnimation, type agentAvatars } from "./avatar-packs";
 import styles from "./PackedAgentAvatar.module.css";
-
-// Follow the system setting while mounted, not only at first render.
-const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
-function subscribeReducedMotion(change: () => void) {
-  const media = window.matchMedia?.(reducedMotionQuery);
-  media?.addEventListener("change", change);
-  return () => media?.removeEventListener("change", change);
-}
-const prefersReducedMotion = () =>
-  !!window.matchMedia?.(reducedMotionQuery).matches;
-
-/** The system's reduced-motion setting, followed live while mounted. */
-export function usePrefersReducedMotion() {
-  // Markup rendered without a window (static export) stays still.
-  return useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion,
-    () => true,
-  );
-}
 
 /** Whether every avatar stays still: under Reduce Motion, or with Animate
  * avatars off. Followed live while mounted. */

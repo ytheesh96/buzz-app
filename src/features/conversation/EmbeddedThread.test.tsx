@@ -35,6 +35,7 @@ vi.mock("../relay/react", () => {
   const profiles = new Map();
   return {
     useProfileGeneration: () => 0,
+    useProfiles: () => profiles,
     useRowProfiles: () => profiles,
     useChannelWindow: (
       queries: { window(id: string): unknown },

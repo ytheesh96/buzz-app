@@ -63,7 +63,8 @@ it("keeps menu choices in sync with ordinary, needs-you and working sidebar indi
       subscribe: (_target: unknown, listener: () => void) =>
         subscribe(unreadListeners, listener),
       inbox: () => inbox,
-      subscribeInbox: (listener: () => void) =>
+      rowInbox: () => inbox,
+      subscribeRowInbox: (listener: () => void) =>
         subscribe(unreadListeners, listener),
       subscribeActivity: (_id: string, listener: () => void) =>
         subscribe(unreadListeners, listener),
@@ -208,7 +209,7 @@ it.each([
   ["an unmuted", false],
   ["a muted", true],
 ])(
-  "announces the mentions of %s row once, as needing you only while unmuted",
+  "announces the mentions of %s non-DM row once, as needing you",
   async (_, muted) => {
     const owner = createRelaySession(null);
     owners.push(owner);
@@ -230,14 +231,22 @@ it.each([
       mentions: [mention, { ...mention, messageId: "older", createdAt: 1 }],
       freshness: "stale" as const,
     };
-    // Activity holds both mentions, so an unmuted row needs you.
+    // Direct mentions in a non-DM channel still need you under mute.
+    const makeMention = (messageId: string) => {
+      const projection = {
+        channelId: "alpha",
+        target: { kind: "message" as const, channelId: "alpha", messageId },
+        thread: false,
+        mentioned: true,
+        unreadCount: 1,
+        manual: false,
+      } as InboxItem;
+      return { ...projection, mention: projection } as InboxItem;
+    };
     const inbox: InboxSnapshot = {
       status: "ready",
       freshness: "observed",
-      items: [
-        { channelId: "alpha", unreadCount: 1, mentioned: true },
-        { channelId: "alpha", unreadCount: 1, mentioned: true },
-      ] as InboxItem[],
+      items: [makeMention("newer"), makeMention("older")],
     };
     const session = {
       ...owner.session,
@@ -246,6 +255,7 @@ it.each([
         snapshot: () => unread,
         activity: () => activity,
         inbox: () => inbox,
+        rowInbox: () => inbox,
       },
       sidebarPreferences: {
         ...owner.session.sidebarPreferences,
@@ -274,15 +284,10 @@ it.each([
       </MenuRoot>,
     );
     const item = await screen.findByRole("menuitem", { name: /^Alpha/ });
-    // The needs-you dot is aria-hidden, and a muted row hides it.
-    expect(!!item.querySelector("[data-channel-needs-you]")).toBe(!muted);
-    // Needing you names the row once; muted, it keeps only the observed count.
+    expect(item.querySelector("[data-channel-needs-you]")).not.toBeNull();
     const statuses = screen.getAllByRole("img", { name: /unread/ });
     expect(statuses).toHaveLength(1);
-    expect(statuses[0]).toHaveAttribute(
-      "aria-label",
-      muted ? "2 observed unread messages. Not an exact total." : "2 unread",
-    );
+    expect(statuses[0]).toHaveAttribute("aria-label", "2 unread");
     expect(within(item).queryByText(/unread mentions/)).toBeNull();
   },
 );

@@ -1,9 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { usePanelShown } from "../../features/panels/pane-shown";
 import {
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { LinkLabelContext } from "../../features/conversation/LinkLabelContext";
@@ -22,6 +24,7 @@ import {
   XIcon,
 } from "../../shared/design-system/icons/index";
 import inlineStyles from "../../shared/InlineReference.module.css";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -42,19 +45,24 @@ const span = ({ start, end }: LineRange) =>
   start === end ? `line ${start}` : `lines ${start}–${end}`;
 
 /** The file a link names. */
-function useCode(reader: CodeReader, link: CodeLink) {
+function useCode(reader: CodeReader, link: CodeLink, waiting = false) {
   const [code, setCode] = useState<Code | Error>();
+  const done = useRef<CodeLink>(undefined);
   useEffect(() => {
+    // Showing the panel again keeps the file it already has.
+    if (done.current === link) return;
     // A read for an earlier link, or after unmount, shows nothing.
-    let live = true;
-    reader.read(link).then(
-      (read) => live && setCode(read),
-      (failure) => live && setCode(readable(failure)),
+    const controller = new AbortController();
+    reader.read(link, { waiting, signal: controller.signal }).then(
+      (read) => {
+        if (controller.signal.aborted) return;
+        done.current = link;
+        setCode(read);
+      },
+      (failure) => !controller.signal.aborted && setCode(readable(failure)),
     );
-    return () => {
-      live = false;
-    };
-  }, [reader, link]);
+    return () => controller.abort();
+  }, [reader, link, waiting]);
   return code;
 }
 
@@ -128,7 +136,7 @@ export function CodeLinkLabel({ url }: { url: string }) {
 }
 
 /** How many of a link's lines a large rail card shows; the panel shows them all. */
-export const RAIL_LINES = 9;
+export const RAIL_LINES = 12;
 /** How many a small rail card shows, under a bar of one line. */
 export const SMALL_LINES = 3;
 
@@ -219,6 +227,9 @@ function RailCard({
       lines.start + (large ? RAIL_LINES : SMALL_LINES) - 1,
     ),
   };
+  // The small card's bar already names the range; only the large one has room
+  // to say how much of it the panel holds beyond what shows.
+  const more = large && shown ? Math.min(lines.end, count) - shown.end : 0;
   return (
     <div
       className={styles.railCard}
@@ -253,11 +264,13 @@ function RailCard({
           <span className={styles.railTitle}>{title}</span>
           <span className={styles.railWhere}>{where}</span>
         </span>
-        {/* Code is a picture inside the link: no tab stop or region of its
-            own. A notice stays in the link's name, to say why there's none. */}
+        {/* Code scrolls sideways inside the link, with no tab stop or region
+            of its own, and stays out of the link's name. A notice stays in
+            it, to say why there's no code. */}
         <span
           className={styles.railCode}
-          inert={Boolean(read && shown && lines.start <= count)}
+          data-more={more > 0 || undefined}
+          aria-hidden={(read && shown && lines.start <= count) || undefined}
         >
           {code instanceof Error ? (
             <span className={styles.notice}>{code.message}</span>
@@ -268,6 +281,7 @@ function RailCard({
               contents={`${read.text.split("\n").slice(0, shown.end).join("\n")}\n`}
               label={`${read.path} ${span(shown)}`}
               lines={shown}
+              nested
             />
           ) : read ? (
             <span className={styles.notice}>
@@ -275,6 +289,13 @@ function RailCard({
             </span>
           ) : null}
         </span>
+        {more > 0 && (
+          <span className={styles.railMore}>
+            <Badge>
+              +{more} {more === 1 ? "line" : "lines"}
+            </Badge>
+          </span>
+        )}
       </a>
       {dismiss && (
         <span className={styles.railRemove}>
@@ -302,7 +323,7 @@ export function CodePanel({
 }: PanelProps & { reader: CodeReader }) {
   // The panel matches only code links.
   const link = useMemo(() => parseCodeLink(target) as CodeLink, [target]);
-  const code = useCode(reader, link);
+  const code = useCode(reader, link, usePanelShown());
   const read = code instanceof Error ? undefined : code;
   const name = read?.path.split("/").at(-1) ?? link.segments.at(-1) ?? "File";
   usePanelTabTitle(name);

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { WorkspaceRequestFocus } from "../features/conversation/WorkspacePluginRequests";
 import type { ChannelMessage } from "../features/relay/contracts";
 import type { PluginManager } from "../plugins/manager";
 import type { PluginRequest } from "../plugins/requests";
@@ -47,8 +54,10 @@ export function PluginRequestCard({
   const trigger = useRef<HTMLElement | null>(null);
   const outcome = useRef<HTMLSpanElement>(null);
   const declining = useRef(false);
-  // Settling removes the button that had focus; the outcome replaces it.
-  useEffect(() => {
+  const workspaceFocus = useContext(WorkspaceRequestFocus);
+  // Settling removes the focused button. An open dialog owns focus until it closes.
+  useLayoutEffect(() => {
+    if (reviewing) return;
     const opener = trigger.current;
     const lost =
       !!opener &&
@@ -57,12 +66,14 @@ export function PluginRequestCard({
     if (!declining.current && !lost) return;
     declining.current = false;
     trigger.current = null;
-    outcome.current?.focus();
+    (workspaceFocus?.() ?? outcome.current)?.focus();
   });
   // Anyone can write the tag; only the agent that asked can claim the request.
   const request = [waiting, decided].find(
     (item) => item?.requester.pubkey === message.authorId,
   );
+  const activeRequest = request && (waiting || reviewing);
+  if (workspaceFocus && !activeRequest) return null;
   if (!request)
     return (
       <section aria-label="Plugin request" className={styles.card}>
@@ -75,9 +86,18 @@ export function PluginRequestCard({
       </section>
     );
   const name = request.pluginName;
+  const rememberFocus = workspaceFocus
+    ? (event: React.FocusEvent<HTMLButtonElement>) => {
+        trigger.current = event.currentTarget;
+      }
+    : undefined;
   return (
     <>
-      <section aria-label={`Plugin request: ${name}`} className={styles.card}>
+      <section
+        aria-label={`Plugin request: ${name}`}
+        className={styles.card}
+        data-workspace={workspaceFocus ? "" : undefined}
+      >
         <div className={styles.details}>
           <strong>
             {REQUEST_VERB[request.action]} {name}
@@ -91,6 +111,7 @@ export function PluginRequestCard({
             <>
               <Button
                 size="sm"
+                onFocus={rememberFocus}
                 variant="subtle"
                 aria-label={`Decline ${name}`}
                 onClick={() => {
@@ -102,6 +123,7 @@ export function PluginRequestCard({
               </Button>
               <Button
                 size="sm"
+                onFocus={rememberFocus}
                 variant="prominent"
                 disabled={busy || configuration.status !== "ready"}
                 aria-label={`Review ${name}`}
@@ -135,7 +157,14 @@ export function PluginRequestCard({
           request={reviewing}
           authorizeGit={authorizeGit}
           holdReview={holdReview}
-          returnFocus={() => outcome.current ?? trigger.current}
+          returnFocus={() => {
+            if (!workspaceFocus || requests.pending().includes(reviewing))
+              return outcome.current ?? trigger.current;
+            // Returning the strip would let Base UI focus its first button.
+            if (document.activeElement === document.body)
+              workspaceFocus()?.focus();
+            return false;
+          }}
           onClose={() => setReviewing(undefined)}
         />
       )}

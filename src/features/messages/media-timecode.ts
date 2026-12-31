@@ -1,3 +1,35 @@
+import type { Attachment, ChannelMessage } from "../relay/contracts";
+
+type VideoTarget = { owner: ChannelMessage; attachment: Attachment };
+
+/** Resolve only videos present in this conversation. A stale explicit tag
+ * must never fall through to another video, even when only one remains. */
+export function mediaTimeTargets(
+  rows: readonly ChannelMessage[],
+  rootId: string | undefined,
+) {
+  const videos = new Map<string, VideoTarget>();
+  for (const owner of rows) {
+    for (const attachment of owner.attachments) {
+      if (attachment.kind === "video" && !videos.has(attachment.url))
+        videos.set(attachment.url, { owner, attachment });
+    }
+  }
+  const only = videos.size === 1 ? videos.values().next().value : undefined;
+  return (comment: ChannelMessage, selectedUrl?: string) => {
+    if (comment.mediaTargetUrl === null) return;
+    if (comment.mediaTargetUrl) return videos.get(comment.mediaTargetUrl);
+    if (only || !selectedUrl) return only;
+    // Older root replies can refer to any gallery video. With a video
+    // selected, also keep older comments under its owning reply visible.
+    const selected = videos.get(selectedUrl);
+    return comment.replyParentId === rootId ||
+      comment.replyParentId === selected?.owner.id
+      ? selected
+      : undefined;
+  };
+}
+
 export type MediaTimeAnchor = Readonly<{
   type: "time";
   seconds: number;

@@ -47,7 +47,11 @@ it("opens a plugin's quick view in the palette until the body closes it", async 
   );
   act(() => owner.openQuickView("tasks"));
   expect(screen.getByRole("dialog", { name: "Tasks" })).toBeTruthy();
-  act(() => screen.getByRole("button", { name: "Done" }).click());
+  const done = screen.getByRole("button", { name: "Done" });
+  expect(done.closest("[inert]")).toBeNull();
+  act(() => done.click());
+  // Still shown while it fades, but a second click does nothing.
+  expect(done.closest("[inert]")).not.toBeNull();
   await waitFor(() => expect(screen.queryByText("Done")).toBeNull());
 });
 

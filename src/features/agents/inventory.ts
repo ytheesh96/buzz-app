@@ -1,5 +1,10 @@
-import type { AgentLibrary, AgentLibraryReader } from "./library";
+import type {
+  AgentLibrary,
+  AgentLibraryRead,
+  AgentLibraryReader,
+} from "./library";
 import { definitionSlug } from "./relay-library";
+import { isTransientFailure } from "../relay/errors";
 import { retryRead } from "../relay/read-retry";
 
 /** Preserve local names/artwork; add relay-only keys. Names never join identities. */
@@ -61,14 +66,25 @@ export function combineInventory(
 /** A failed source must not erase the other source's usable inventory. */
 export function inventoryReader(
   local: AgentLibraryReader | undefined,
-  relay: AgentLibraryReader,
+  relay: (
+    signal: AbortSignal,
+    priority?: "foreground" | "background",
+  ) => Promise<AgentLibraryRead>,
 ): AgentLibraryReader {
-  return async (signal) => {
+  return async (signal, options) => {
+    const recovery = !!options?.recovery;
     const empty = { definitions: [], identities: [] };
     const [saved, remote] = await Promise.allSettled([
-      local ? local(signal) : Promise.resolve(empty),
-      // Only the relay source is a finite network read; it owns its retries.
-      retryRead(relay, signal),
+      local ? local(signal, options) : Promise.resolve(empty),
+      // Only the relay source is a finite network read; it owns its initial
+      // quiet retries. Scheduled recovery ticks read once at background
+      // priority instead of nesting retryRead under createRecovery.
+      retryRead(
+        (attemptSignal) =>
+          relay(attemptSignal, recovery ? "background" : "foreground"),
+        signal,
+        recovery ? () => false : undefined,
+      ),
     ]);
     signal.throwIfAborted();
     for (const [source, result] of [
@@ -77,20 +93,39 @@ export function inventoryReader(
     ] as const)
       if (result.status === "rejected")
         console.warn(`${source} read failed`, result.reason);
-    if (remote.status === "rejected" && (!local || saved.status === "rejected"))
-      throw new Error("Agent inventory sources unavailable");
+    if (
+      remote.status === "rejected" &&
+      (!local || saved.status === "rejected")
+    ) {
+      const cause = isTransientFailure(remote.reason)
+        ? remote.reason
+        : saved.status === "rejected" && isTransientFailure(saved.reason)
+          ? saved.reason
+          : remote.reason;
+      throw new Error("Agent inventory sources unavailable", { cause });
+    }
     const error =
       saved.status === "rejected"
         ? "Local library unavailable; showing relay inventory. Refresh agents to include local identities."
         : remote.status === "rejected"
           ? "Relay inventory unavailable; showing local library. Refresh agents to discover other identities."
           : undefined;
+    const failed =
+      saved.status === "rejected"
+        ? saved.reason
+        : remote.status === "rejected"
+          ? remote.reason
+          : undefined;
+    const transient =
+      failed !== undefined && isTransientFailure(failed)
+        ? (true as const)
+        : undefined;
     return {
       ...combineInventory(
         saved.status === "fulfilled" ? saved.value : empty,
         remote.status === "fulfilled" ? remote.value : empty,
       ),
-      ...(error ? { error } : {}),
+      ...(error ? { error, ...(transient ? { transient } : {}) } : {}),
     };
   };
 }

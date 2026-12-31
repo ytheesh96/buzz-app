@@ -36,9 +36,16 @@ export class BrowserSessions {
     /** Adopts the guest parked under this key instead of opening `url`. */
     park?: string,
     builderlab?: BuilderlabViewerSession,
+    /** Closes any guest parked under this key before opening `url` fresh. */
+    discardParked?: string,
   ): Promise<string | undefined> {
     return this.enqueue(async () => {
       if (!current() || builderlab?.signal.aborted) return undefined;
+      if (park === undefined && discardParked !== undefined) {
+        const stale = this.parked.get(discardParked);
+        if (stale) await this.close(stale.sessionId);
+        if (!current() || builderlab?.signal.aborted) return undefined;
+      }
       const parked = park === undefined ? undefined : this.parked.get(park);
       if (park !== undefined && parked) {
         clearTimeout(parked.timer);

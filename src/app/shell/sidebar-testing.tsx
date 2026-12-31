@@ -103,6 +103,13 @@ export function fixture(
     durability: "saved" as const,
     sync: "pending" as const,
   }));
+  const markReadThrough = vi.fn(async () => [
+    {
+      operationId: "read",
+      durability: "saved" as const,
+      sync: "pending" as const,
+    },
+  ]);
   let list: ChannelList = {
     status: "ready" as const,
     channels: [
@@ -213,9 +220,12 @@ export function fixture(
       activity: () => threads,
       // Like the real store, the same snapshot until the inbox changes.
       inbox: () => emptyInbox,
+      rowInbox: () => emptyInbox,
       subscribeInbox: () => () => {},
+      subscribeRowInbox: () => () => {},
       subscribeActivity: (_id, listener) => subscribe(listener),
       markThrough,
+      markReadThrough,
     },
   };
   let snapshot: RelaySnapshot = {
@@ -354,6 +364,7 @@ export function fixture(
     /** The sidebar's hand-off to the conversation page it opens. */
     handoff: () => handoff,
     markThrough,
+    markReadThrough,
     listeners,
     typing(next: typeof typing) {
       act(() => {

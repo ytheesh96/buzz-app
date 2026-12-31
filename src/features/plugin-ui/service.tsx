@@ -12,6 +12,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import {
   type ContractCheck,
@@ -144,10 +145,13 @@ import {
   plugin as messageListRow,
 } from "../messages/MessageListRow";
 import type { RelayData } from "../relay/service";
+import { isApplePlatform } from "../shortcuts/format";
 import {
   UserStatusDisplay,
   plugin as userStatus,
 } from "../user-status/StatusDisplay";
+import { useFinalFocusUnlessMoved } from "../../shared/design-system/ui/finalFocus";
+import { usePluginDialogFocus } from "./dialog-focus";
 import type {
   PluginAccordionProps,
   PluginAlertDialogProps,
@@ -174,6 +178,7 @@ import type {
   PluginPreviewCardProps,
   PluginRadioGroupProps,
   PluginRelativeTimeProps,
+  PluginScriptFrameProps,
   PluginSearchFieldProps,
   PluginSelectProps,
   PluginSettingsGroupExpandProps,
@@ -188,6 +193,7 @@ import type {
   PluginUserStatusProps,
   PluginValueChipProps,
 } from "./contract";
+import { ScriptFrame, plugin as scriptFrame } from "./ScriptFrame";
 
 const tabbable =
   'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -330,7 +336,11 @@ const menuProps = checked<PluginMenuProps, Trigger>()(menu);
 const popoverProps = checked<PluginPopoverProps, Trigger>()(popover);
 // The host dialog is always open; the plugin's `open` mounts it.
 const openAlertDialog = adapt<PluginAlertDialogProps, "open">()(
-  AlertDialog,
+  function OpenAlertDialog(props: Parameters<typeof AlertDialog>[0]) {
+    const finalFocus = usePluginDialogFocus(true);
+    const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+    return <AlertDialog {...props} {...focus} />;
+  },
   alertDialog,
 );
 const radioGroupProps = checked<PluginRadioGroupProps>()(radioGroup);
@@ -386,11 +396,13 @@ const controls = {
   Dialog: function PluginDialog(props: PluginDialogProps) {
     const anchor = useRef<HTMLSpanElement>(null);
     const host = readPluginProps(dialogProps, props);
+    const finalFocus = usePluginDialogFocus(host.open);
     return (
       <Dialog
         {...host}
         title={<span ref={anchor}>{host.title}</span>}
         initialFocus={initialFocus(anchor)}
+        finalFocus={finalFocus}
       />
     );
   },
@@ -522,6 +534,11 @@ export function createPluginUi(
 ): PluginUi {
   const views = named({
     ...controls,
+    // Only macOS can serve the frame's page (`src-tauri/src/script_frame.rs`).
+    ...(isTauri() &&
+      isApplePlatform(navigator.platform) && {
+        ScriptFrame: adapt<PluginScriptFrameProps>()(ScriptFrame, scriptFrame),
+      }),
     UserStatus: function PluginUserStatus(props: PluginUserStatusProps) {
       const source = relay();
       const session = useSyncExternalStore(

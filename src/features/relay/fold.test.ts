@@ -166,15 +166,16 @@ describe("message fold", () => {
       foldMessages(channel, relay.pubkey, [root, reply(targets)], {
         includeReplies: true,
       })[1]?.mediaTargetUrl;
+    expect(fold([])).toBeUndefined();
     expect(fold([["buzz:media", url]])).toBe(url);
-    expect(fold([["buzz:media", "javascript:alert(1)"]])).toBeUndefined();
+    expect(fold([["buzz:media", "javascript:alert(1)"]])).toBeNull();
     expect(
       fold([
         ["buzz:media", url],
         ["buzz:media", "https://fixture.test/other.mp4"],
       ]),
-    ).toBeUndefined();
-    expect(fold([["buzz:media", url, "extra"]])).toBeUndefined();
+    ).toBeNull();
+    expect(fold([["buzz:media", url, "extra"]])).toBeNull();
   });
 
   it("preserves diff patch bytes and signed metadata without Markdown attachment projection", () => {

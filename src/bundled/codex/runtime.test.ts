@@ -3013,6 +3013,21 @@ it.each([
   },
 );
 
+it("tags a failed reply with the model its provider does not have", async () => {
+  const f = fixture([], undefined, true);
+  try {
+    await f.runPlugin(f.delivery("work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    failFirstTurn(f, "The model `gpt-x` does not exist");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      tags: expect.arrayContaining([["buzz:model-unavailable", "gpt-x"]]),
+    });
+  } finally {
+    f.pluginDispose();
+  }
+});
+
 /** The provider's refusal of every request on a thread holding a voice clip. */
 const AUDIO_REFUSED = `{
   "error": {
@@ -3097,6 +3112,28 @@ it.each([
   expect(f.sent.filter((wire) => wire.method === "thread/start")).toHaveLength(
     1,
   );
+});
+
+it.each([
+  [
+    "its stream dropped",
+    { responseStreamDisconnected: { httpStatusCode: null } },
+    true,
+  ],
+  [
+    "the provider answered 503",
+    { httpConnectionFailed: { httpStatusCode: 503 } },
+    false,
+  ],
+])("says whether the connection was lost when %s", async (_, info, lost) => {
+  const f = fixture();
+  const workingUntil = vi.fn();
+  await f.runtime.run({ ...f.delivery("first"), workingUntil });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  failTurn(f, "stream disconnected", info);
+  const result = await workingUntil.mock.calls[0]?.[0];
+  expect(result).toMatchObject({ ok: false });
+  expect("connectionLost" in result).toBe(lost);
 });
 
 it("keeps a remote Codex session open across a provider update until its turn ends", async () => {

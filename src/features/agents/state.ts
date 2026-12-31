@@ -15,6 +15,7 @@ import { CATCH_UP_KEY, CATCH_UP_PREFIX } from "./catch-up";
 import { INTERRUPTED_PREFIX } from "./interrupted";
 import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
 import { CONVERSATION_SECTIONS_PREFIX } from "./conversation-sections";
+import { TURN_FAILURES_PREFIX } from "./lost-connection";
 import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
@@ -26,6 +27,7 @@ import {
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
   RECORD_PREFIX,
+  SHARED_CHANNELS_PREFIX,
   STORAGE_KEY,
   type SaveOnto,
   StaleWrite,
@@ -50,7 +52,9 @@ export function isAgentKey(key: string) {
     // Whether those resume without asking, and which did.
     key === AUTO_RESUME_KEY ||
     key.startsWith(AUTO_RESUMED_PREFIX) ||
+    key.startsWith(TURN_FAILURES_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    key.startsWith(SHARED_CHANNELS_PREFIX) ||
     key.startsWith(WAKES_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
@@ -90,6 +94,9 @@ export const agentPageRecovered = () => recovered;
 export function agentStorage(): AgentStore {
   return loaded ?? localStore();
 }
+
+/** After recovery, existing native values win over this window's writes. */
+export const usingAgentStorageFallback = () => isTauri() && !loaded;
 
 /** A window without native storage cannot know which agents are bound. */
 export function executionStorage(fallback: AgentStore): AgentStore {

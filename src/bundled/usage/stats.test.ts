@@ -85,6 +85,29 @@ it("prices cache writes by how long they are kept, and dated snapshots", () => {
   expect(estimateCost("acme-1", full(1e6))).toBeUndefined();
 });
 
+it("prices Opus and Sonnet 5.6, including both cache-write durations", () => {
+  // Anthropic prices 5-minute cache writes at 1.25× and 1-hour writes at 2× input.
+  for (const [model, input, output, cacheRead, cacheWrite, cacheWrite1h] of [
+    ["claude-opus-5-6", 4, 20, 0.2, 5, 8],
+    ["claude-sonnet-5-6", 2, 10, 0.1, 2.5, 4],
+  ] as const) {
+    expect(
+      estimateCost(model, {
+        input: 1e6,
+        output: 1e6,
+        cacheRead: 1e6,
+        cacheWrite: 2e6,
+        cacheWrite1h: 1e6,
+      }),
+    ).toEqual({
+      usd: expect.closeTo(
+        input + output + cacheRead + cacheWrite + cacheWrite1h,
+      ),
+      partial: false,
+    });
+  }
+});
+
 it("prices a gateway's endpoint name at the model it names", () => {
   const glm = estimateCost("glm-5.3-flash", full(1e6))?.usd;
   expect(glm).toBeGreaterThan(0);

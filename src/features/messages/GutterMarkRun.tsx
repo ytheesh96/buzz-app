@@ -19,8 +19,10 @@ import type { ChannelMessage, Profile } from "../relay/contracts";
 import type { GutterRun } from "./message-grouping";
 import type { TimelineRow } from "./membership-rows";
 import type { RelaySession } from "../relay/session";
+import type { UnreadSnapshot } from "../relay/unread";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { useThreadUnread } from "./use-thread-unread";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { avatarMedia } from "../../shared/avatar-source";
 import { formatTime } from "../../shared/datetime";
@@ -76,7 +78,7 @@ function textEdge(row: HTMLElement, last: boolean) {
 }
 
 type Gap = { before: number; after: number; left: number; right: number };
-type NextEdges = Record<
+type RowEdges = Record<
   "left" | "right",
   { face?: number | undefined; paint?: number | undefined }
 >;
@@ -239,7 +241,8 @@ function clearObstacles(
   node: HTMLElement,
   before: HTMLElement | undefined,
   after: HTMLElement | undefined,
-  nextEdges: NextEdges,
+  previousEdges: RowEdges,
+  nextEdges: RowEdges,
   y: number,
   runHeight: number,
   total: number,
@@ -272,14 +275,18 @@ function clearObstacles(
     const down = Math.max(...boxes.map((box) => box.bottom)) - center;
     // Edges above are relative to the run's top, which stays put; edges below
     // are relative to its bottom, which moves with its padding.
+    if (before) {
+      const edge = paintedEdge(before, band, true);
+      previousEdges[side].paint = edge === undefined ? undefined : edge - y;
+    }
     const aboveEdges = [
-      before && paintedEdge(before, band, true),
+      previousEdges[side].paint,
       ...dividers
         .filter((box) => box.right > band.left && box.left < band.right)
-        .map((box) => box.bottom),
-      line && line.top < y ? line.bottom : undefined,
+        .map((box) => box.bottom - y),
+      line && line.top < y ? line.bottom - y : undefined,
     ].filter((edge): edge is number => edge !== undefined);
-    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
+    const above = aboveEdges.length ? Math.max(...aboveEdges) : undefined;
     if (expanded) {
       // The tray separates the mark from the row below. Its top edge
       // still needs room for the mark above the first title.
@@ -377,6 +384,74 @@ function combinedNotice(memberships: readonly TimelineRow[]) {
   };
 }
 
+function previewUnreadHint(thread: UnreadSnapshot | undefined) {
+  // Even fresh thread evidence can be partial.
+  if (thread?.observedCount) {
+    const label = `${thread.observedCount}+ unread`;
+    return {
+      label,
+      description:
+        thread.freshness === "stale" ? `${label} (may be out of date)` : label,
+    };
+  }
+  if (thread?.manual === "local-only")
+    return {
+      label: "Unread",
+      description: "Thread marked unread on this device only",
+    };
+  if (thread?.manual === "remote")
+    return { label: "Unread", description: "Thread marked unread" };
+  return undefined;
+}
+
+/** Only mounted inside the open preview. Keep the same button focused as
+ * replies arrive or another view reads the thread. */
+function PreviewRow({
+  row,
+  unread,
+  children,
+  ...props
+}: {
+  row: ChannelMessage;
+  unread: RelaySession["unread"] | undefined;
+  children: ReactNode;
+  ref?: React.Ref<HTMLButtonElement> | undefined;
+  tabIndex?: number | undefined;
+  "aria-label": string;
+  onFocus: React.FocusEventHandler<HTMLButtonElement>;
+  onBlur(): void;
+  onClick(): void;
+}) {
+  // Local titles without an event ID have no thread read target yet.
+  const thread = useThreadUnread(
+    /^[0-9a-f]{64}$/.test(row.id) ? unread : undefined,
+    row.channelId,
+    row.id,
+  );
+  const hint = previewUnreadHint(thread);
+  return (
+    <SurfaceButton
+      {...props}
+      type="button"
+      className={styles.previewRow}
+      aria-description={hint?.description}
+    >
+      {children}
+      {unread && (
+        <span
+          className={styles.previewDot}
+          aria-hidden="true"
+          data-unread={hint ? "" : undefined}
+        />
+      )}
+      <span className={styles.previewTime}>
+        <span className={styles.previewClock}>{formatTime(row.createdAt)}</span>
+        {hint && <span className={styles.previewUnread}>{hint.label}</span>}
+      </span>
+    </SurfaceButton>
+  );
+}
+
 export function GutterMarkRun({
   run: { gutter: rows, items, memberships },
   renderMembership,
@@ -449,7 +524,10 @@ export function GutterMarkRun({
   const [gap, setGap] = useState(emptyGap);
   const appliedGap = useRef(emptyGap);
   const refreshGap = useRef<() => boolean>(() => true);
-  const [preview, setPreview] = useState<string>();
+  const [preview, setPreview] = useState<{
+    side: GutterArrivalSide;
+    byFocus: boolean;
+  }>();
   const [focusRelayRequest, setFocusRelayRequest] = useState<
     { id: string; token: object } | undefined
   >(undefined);
@@ -457,13 +535,20 @@ export function GutterMarkRun({
   const dismissedHover = useRef<AbortController | undefined>(undefined);
   const trayId = useId();
   const opener = useRef<HTMLButtonElement>(null);
+  const threadOpener = useRef<{
+    mark: HTMLButtonElement;
+    controller: AbortController;
+    tabbing: boolean;
+  } | null>(null);
+  const leftPreviewRef = useRef<HTMLButtonElement>(null);
+  const rightPreviewRef = useRef<HTMLButtonElement>(null);
   const leftMarkRef = useRef<HTMLButtonElement>(null);
   const rightMarkRef = useRef<HTMLButtonElement>(null);
   const hoveredMarks = useRef<{ left: boolean; right: boolean }>({
     left: false,
     right: false,
   });
-  const focusedMarkSide = useRef<"left" | "right" | undefined>(undefined);
+  const focusedGroup = useRef<GutterArrivalSide | undefined>(undefined);
   const focusAfterCollapse = useRef(false);
   const focusAttempts = useRef(0);
   const profileOf = (id: string) =>
@@ -496,6 +581,11 @@ export function GutterMarkRun({
     setFocusRelayRequest({ id, token: {} });
     if (!expanded) onToggle();
   };
+  // A minimized card still owns its replies, even though it expands inline.
+  const hasThread = (row: ChannelMessage) =>
+    !row.threadRootId &&
+    !isVerifiedRelay(row) &&
+    (!minimized?.has(row.id) || row.replyCount > 0);
   const openRow = (row: ChannelMessage) => {
     const inline = minimized?.get(row.id);
     const mark = inline?.renderer
@@ -506,7 +596,28 @@ export function GutterMarkRun({
       revealRelay(row.id);
       return;
     }
-    onOpenThread?.(row.id, row.id);
+    if (!onOpenThread) return;
+    threadOpener.current?.controller.abort();
+    threadOpener.current = null;
+    const button = [leftMarkRef.current, rightMarkRef.current].find(
+      (element) => element === document.activeElement,
+    );
+    if (button) {
+      // The side panel can focus a fallback before handing focus back.
+      // Only a real Tab into the mark should open a preview during that visit.
+      const controller = new AbortController();
+      const pending = { mark: button, controller, tabbing: false };
+      threadOpener.current = pending;
+      const trackTab = (event: KeyboardEvent) => {
+        pending.tabbing = event.type === "keydown" && event.key === "Tab";
+      };
+      for (const event of ["keydown", "keyup"] as const)
+        button.ownerDocument.addEventListener(event, trackTab, {
+          capture: true,
+          signal: controller.signal,
+        });
+    }
+    onOpenThread(row.id, row.id);
   };
   const latest = useRef({ rows, openRow, onReveal });
   useLayoutEffect(() => {
@@ -650,6 +761,7 @@ export function GutterMarkRun({
   const sides = groups.map((group) => group.side).join(",");
   useLayoutEffect(
     () => () => {
+      threadOpener.current?.controller.abort();
       dismissedHover.current?.abort();
       dismissedHover.current = undefined;
     },
@@ -704,7 +816,11 @@ export function GutterMarkRun({
     // Scrolling up can unmount the next row while its mark is still visible.
     // Dropping its clearance would bring that row back, over and over. Keep
     // its edges relative to the run's bottom until it returns or its ID changes.
-    const nextEdges: NextEdges = { left: {}, right: {} };
+    const nextEdges: RowEdges = { left: {}, right: {} };
+    // The previous row unmounts the same way at the top of the mounted range,
+    // where the run's height moves the reader. Keep its edges, relative to the
+    // run's top, as well.
+    const previousEdges: RowEdges = { left: {}, right: {} };
     let measured: (number | string | undefined)[] | undefined;
     const update = () => {
       if (expanded && !hasNotice) return true;
@@ -716,6 +832,17 @@ export function GutterMarkRun({
         after = watch(after, next);
         observeMutations();
       }
+      // A newly mounted message may still occupy its estimated slot. Wait
+      // for Virtua to move the mark below it before measuring clearance.
+      const previousItem = before?.closest("li");
+      const item = node.closest("li");
+      if (
+        item &&
+        previousItem?.nextElementSibling === item &&
+        previousItem.getBoundingClientRect().bottom >
+          item.getBoundingClientRect().top + 1
+      )
+        return false;
       const {
         top: y,
         height: runHeight,
@@ -792,7 +919,8 @@ export function GutterMarkRun({
             : undefined;
         };
         if (after) nextEdges[side].face = faceEdge(after, false);
-        const p = faceEdge(before, true);
+        if (before) previousEdges[side].face = faceEdge(before, true);
+        const p = previousEdges[side].face;
         const n = nextEdges[side].face;
         const nearP = p !== undefined && -p < 14;
         const nearN = n !== undefined && n < 14;
@@ -812,6 +940,7 @@ export function GutterMarkRun({
         node,
         before,
         after,
+        previousEdges,
         nextEdges,
         y,
         runHeight,
@@ -1030,25 +1159,31 @@ export function GutterMarkRun({
   const activeArrivalVersion = activeArrivalGroup
     ? arrival?.active?.version
     : undefined;
-  // Preserve keyboard focus when a focused mark merges into the opposite
-  // single seam (for example, a verified relay joining a viewer-only Bubbles
-  // title run). Declared before the arrival pause sync so mark-focus re-seeds.
+  // An arrival replaces the preview. Dismissing it must not reopen the old list.
+  if (
+    preview &&
+    (preview.side === activeArrivalSide || !sideGroups.has(preview.side))
+  )
+    setPreview(undefined);
+
+  // A verified relay can move the entire group to the other side. Its old
+  // mark and preview rows are already unmounted when this effect runs.
   useLayoutEffect(() => {
     const activeSides = new Set(sides ? sides.split(",") : []);
     if (!activeSides.has("left")) hoveredMarks.current.left = false;
     if (!activeSides.has("right")) hoveredMarks.current.right = false;
-    const focusedSide = focusedMarkSide.current;
+    const focusedSide = focusedGroup.current;
     if (!focusedSide || expanded || activeSides.has(focusedSide)) return;
-    if (activeSides.size === 1) {
+    if (activeSides.size === 1 && document.activeElement === document.body) {
       const nextSide: "left" | "right" = activeSides.has("left")
         ? "left"
         : "right";
-      focusedMarkSide.current = nextSide;
+      focusedGroup.current = nextSide;
       const nextMark =
         nextSide === "left" ? leftMarkRef.current : rightMarkRef.current;
       nextMark?.focus({ preventScroll: true });
     } else {
-      focusedMarkSide.current = undefined;
+      focusedGroup.current = undefined;
     }
   }, [sides, expanded]);
 
@@ -1064,6 +1199,14 @@ export function GutterMarkRun({
       return;
     const mark =
       activeArrivalSide === "left" ? leftMarkRef.current : rightMarkRef.current;
+    // A live arrival replaces this preview. Hand keyboard focus back to
+    // the mark before its row disappears so Tab can enter the arrival.
+    const firstRow =
+      activeArrivalSide === "left"
+        ? leftPreviewRef.current
+        : rightPreviewRef.current;
+    if (firstRow?.parentElement?.contains(document.activeElement))
+      mark?.focus({ preventScroll: true });
     const markFocused =
       !!mark &&
       (document.activeElement === mark ||
@@ -1131,12 +1274,24 @@ export function GutterMarkRun({
         const singleChat = singleRelay ? relayChatLabel(item) : undefined;
         const activeArrival =
           !expanded && activeArrivalSide === side ? arrival?.active : undefined;
+        const hasThreadRow = items.some(hasThread);
+        const sidePreviewRef =
+          side === "left" ? leftPreviewRef : rightPreviewRef;
+        const previewRef = hasThreadRow ? sidePreviewRef : undefined;
         const markRef = side === "left" ? leftMarkRef : rightMarkRef;
+        const onFocus = () => {
+          focusedGroup.current = side;
+        };
+        const onBlur = () => {
+          if (focusedGroup.current === side) focusedGroup.current = undefined;
+        };
         return (
           <PreviewCard
             key={side}
             className={styles.preview}
-            pointerActions
+            {...(previewRef
+              ? { actionRef: previewRef }
+              : { pointerActions: true })}
             aria-label={
               items.length === 1
                 ? singleRelay || single
@@ -1147,16 +1302,52 @@ export function GutterMarkRun({
             intent="gutter"
             side={side === "left" ? "right" : "left"}
             align="start"
-            open={!expanded && !activeArrival && preview === side}
+            open={!expanded && !activeArrival && preview?.side === side}
             onOpenChange={(open, details) => {
+              // A delayed mouseleave can arrive after Tab has opened
+              // this side or moved into a row of a hover preview.
               if (
-                open &&
-                (expanded || dismissedHover.current || activeArrival)
+                !open &&
+                details.reason === "trigger-hover" &&
+                preview?.side === side &&
+                preview.byFocus &&
+                focusedGroup.current === side
               ) {
                 details.cancel();
                 return;
               }
-              setPreview(open ? side : undefined);
+              const byFocus = details.reason === "trigger-focus";
+              const pending = threadOpener.current;
+              if (
+                open &&
+                byFocus &&
+                pending?.mark === details.event.target &&
+                !pending.tabbing
+              ) {
+                pending.controller.abort();
+                threadOpener.current = null;
+                details.cancel();
+                return;
+              }
+              if (
+                open &&
+                (expanded ||
+                  activeArrival ||
+                  (byFocus
+                    ? focusAfterCollapse.current
+                    : dismissedHover.current))
+              ) {
+                details.cancel();
+                return;
+              }
+              if (open) {
+                setPreview({ side, byFocus });
+              } else {
+                // Blur can close the old side after Tab has opened the other.
+                setPreview((current) =>
+                  current?.side === side ? undefined : current,
+                );
+              }
             }}
             trigger={
               <SurfaceButton
@@ -1200,7 +1391,7 @@ export function GutterMarkRun({
                     );
                 }}
                 onFocus={() => {
-                  focusedMarkSide.current = side;
+                  onFocus();
                   if (activeArrival)
                     arrival?.onPauseChange(
                       "mark-focus",
@@ -1209,8 +1400,7 @@ export function GutterMarkRun({
                     );
                 }}
                 onBlur={() => {
-                  if (focusedMarkSide.current === side)
-                    focusedMarkSide.current = undefined;
+                  onBlur();
                   if (activeArrival)
                     arrival?.onPauseChange(
                       "mark-focus",
@@ -1260,18 +1450,35 @@ export function GutterMarkRun({
               </SurfaceButton>
             }
           >
-            {items.map((row) => {
+            {items.map((row, index) => {
               const mark = matchingGutterMark(contributions, row);
               const inline = minimized?.get(row.id);
               const renderer = inline?.renderer;
               const relayed = isVerifiedRelay(row);
               const chatLabel = relayChatLabel(row);
               return (
-                <SurfaceButton
+                <PreviewRow
                   key={row.id}
-                  type="button"
-                  tabIndex={-1}
-                  className={styles.previewRow}
+                  row={row}
+                  data-activity-group-id={first.id}
+                  ref={index === 0 ? previewRef : undefined}
+                  unread={hasThread(row) ? session.unread : undefined}
+                  tabIndex={previewRef ? 0 : -1}
+                  onFocus={(event) => {
+                    onFocus();
+                    // A pointer press can focus a row even if the user
+                    // drags away and cancels the click.
+                    if (
+                      previewRef &&
+                      event.currentTarget.matches(":focus-visible")
+                    )
+                      setPreview((current) =>
+                        current?.side === side && !current.byFocus
+                          ? { side, byFocus: true }
+                          : current,
+                      );
+                  }}
+                  onBlur={onBlur}
                   aria-label={gutterPreviewLabel({
                     inline: !!inline,
                     relayed,
@@ -1281,10 +1488,7 @@ export function GutterMarkRun({
                     chatLabel,
                   })}
                   onClick={() => {
-                    const markButton =
-                      root.current?.querySelector<HTMLButtonElement>(
-                        `[data-gutter-side="${side}"]`,
-                      ) ?? null;
+                    const markButton = markRef.current;
                     opener.current = markButton;
                     // Thread navigation remembers the opener for return focus.
                     if (!relayed) markButton?.focus({ preventScroll: true });
@@ -1313,10 +1517,7 @@ export function GutterMarkRun({
                     </span>
                   )}
                   <span className={styles.previewTitle}>{title(row)}</span>
-                  <span className={styles.previewTime}>
-                    {formatTime(row.createdAt)}
-                  </span>
-                </SurfaceButton>
+                </PreviewRow>
               );
             })}
           </PreviewCard>

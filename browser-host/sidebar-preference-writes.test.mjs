@@ -7,10 +7,8 @@ import {
   nip44,
   verifyEvent,
 } from "nostr-tools";
-import { prepareSidebarAssignment } from "./sidebar-preferences.mjs";
-import { SIDEBAR_HEAD_BYTES } from "./sidebar-preferences.mjs";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { prepareSidebarStar } from "./sidebar-toggle.mjs";
+import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-signing.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
 import { WORKSPACE_PREFERENCE_COORDINATES } from "../src/features/relay/sidebar-preferences.ts";
@@ -27,8 +25,6 @@ async function harness(chunkBytes) {
   let handler, queryFailure, publicationFailure;
   let conflict = false;
   let queryGate;
-  const received = [];
-  const requestWaiters = new Map();
   const heads = new Map(),
     calls = [];
   const server = createServer((req, res) => {
@@ -39,16 +35,12 @@ async function harness(chunkBytes) {
       req[Symbol.asyncIterator] = async function* () {
         for await (const part of { [Symbol.asyncIterator]: incoming }) {
           for (let offset = 0; offset < part.length; offset += chunkBytes)
-            yield part.subarray(offset, offset + chunkBytes);
+            yield typeof part === "string"
+              ? part.slice(offset, offset + chunkBytes)
+              : part.subarray(offset, offset + chunkBytes);
         }
       };
     }
-    const incoming = req[Symbol.asyncIterator].bind(req);
-    req[Symbol.asyncIterator] = async function* () {
-      yield* { [Symbol.asyncIterator]: incoming };
-      received.push(req.url);
-      requestWaiters.get(req.url)?.();
-    };
     handler(req, res);
   });
   await relayBrokerPlugin({
@@ -112,16 +104,20 @@ async function harness(chunkBytes) {
     await new Promise((resolve) => server.close(resolve));
   });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const broker = await connectBrokerTransport(base);
-  const transport = {
-    ...broker,
-    writeSidebarAssignment: (intent, signal, legacy = emptyWorkspace) =>
-      broker.writeSidebarAssignment(intent, signal, legacy),
+  const connectClient = async () => {
+    const broker = await connectBrokerTransport(base);
+    return {
+      ...broker,
+      writeSidebarAssignment: (intent, signal, legacy = emptyWorkspace) =>
+        broker.writeSidebarAssignment(intent, signal, legacy),
+    };
   };
+  const transport = await connectClient();
   return {
     key,
     viewer,
     transport,
+    connectClient,
     calls,
     heads,
     holdNextQuery() {
@@ -132,11 +128,6 @@ async function harness(chunkBytes) {
       queryGate = held;
       return held;
     },
-    received(route) {
-      const url = `/api/relay/${route}`;
-      if (received.includes(url)) return Promise.resolve();
-      return new Promise((resolve) => requestWaiters.set(url, resolve));
-    },
     failQuery(value) {
       queryFailure = value;
     },
@@ -146,7 +137,7 @@ async function harness(chunkBytes) {
     conflict() {
       conflict = true;
     },
-    post(value, origin, route = "sidebar-star") {
+    post(value, origin, route = "sidebar-sign") {
       return fetch(`${base}/api/relay/${route}`, {
         method: "POST",
         headers: {
@@ -162,8 +153,9 @@ it.each([false, true])(
   "uncertain creation reconciles through the writer despite replica lag (recovery initially fails: %s)",
   async (fails) => {
     const h = await harness();
+    const { subscribe: _subscribe, ...http } = h.transport;
     const owner = createRelaySession({
-      ...h.transport,
+      ...http,
       writeSidebarAssignment: async (intent, signal, legacy) => {
         await h.transport.writeSidebarAssignment(intent, signal, legacy);
         if (fails)
@@ -210,8 +202,10 @@ it.each([false, true])(
       );
       expect(batches).toHaveLength(fails ? 3 : 2);
       expect(
-        batches[0].body.every((filter) => filter.consistency === undefined),
-      ).toBe(true);
+        batches[0].body
+          .filter((filter) => filter.consistency === "strong")
+          .map((filter) => filter["#d"][0]),
+      ).toEqual(["channel-mutes"]);
       for (const { body } of batches.slice(1))
         expect(body.every((filter) => filter.consistency === "strong")).toBe(
           true,
@@ -230,7 +224,17 @@ it("real broker Star roundtrip signs scoped requests and confirms before project
     signal = new AbortController().signal;
   h.heads.set(
     "channel-stars",
-    prepareSidebarStar([], { channelId: "other", starred: true }, h.key).event,
+    signSidebar(
+      {
+        coordinate: "channel-stars",
+        payload: {
+          version: 1,
+          channels: { other: { starred: true, updatedAt: 1 } },
+        },
+        createdAt: 1,
+      },
+      h.key,
+    ),
   );
   expect(
     await h.transport.writeSidebarStar(
@@ -272,32 +276,68 @@ it("real broker Star roundtrip signs scoped requests and confirms before project
   expect(queries).toHaveLength(5);
   for (const { body } of queries) expect(body).toEqual(h.calls[0].body);
 });
-it("refuses invalid intent and foreign origins without upstream requests", async () => {
+
+it("refuses invalid signing requests, generic /sign for sidebar events, and foreign origins without upstream requests", async () => {
   const h = await harness();
-  expect((await h.post({ channelId: "alpha", starred: "true" })).status).toBe(
-    400,
-  );
+  const valid = {
+    coordinate: "channel-stars",
+    payload: {
+      version: 1,
+      channels: { alpha: { starred: true, updatedAt: 1 } },
+    },
+    createdAt: 100,
+  };
+  expect(
+    (
+      await h.post({
+        ...valid,
+        payload: {
+          version: 1,
+          channels: { alpha: { starred: "true", updatedAt: 1 } },
+        },
+      })
+    ).status,
+  ).toBe(400);
+  expect((await h.post(valid, "https://foreign.invalid")).status).toBe(403);
   expect(
     (
       await h.post(
-        { channelId: "alpha", starred: true },
-        "https://foreign.invalid",
+        {
+          kind: 30078,
+          created_at: Math.floor(Date.now() / 1000),
+          content: "plaintext",
+          tags: [
+            ["d", "channel-stars"],
+            ["t", "channel-stars"],
+          ],
+        },
+        undefined,
+        "sign",
       )
     ).status,
-  ).toBe(403);
+  ).toBe(400);
   expect(
-    (await h.post({ channelId: "x".repeat(2100), starred: true })).status,
+    (
+      await h.post({
+        ...valid,
+        payload: {
+          version: 1,
+          channels: {
+            ["x".repeat(SIDEBAR_EVENT_BYTES)]: { starred: true, updatedAt: 1 },
+          },
+        },
+      })
+    ).status,
   ).toBe(413);
   expect(h.calls).toEqual([]);
 });
-it.each(["query", "oversized", "publication", "receipt", "conflict"])(
+
+it.each(["query", "publication", "receipt", "conflict"])(
   "does not claim a saved Star after %s failure",
   async (failure) => {
     const h = await harness();
     if (failure === "query")
       h.failQuery(new Response("failed", { status: 503 }));
-    if (failure === "oversized")
-      h.failQuery(new Response(`[${" ".repeat(SIDEBAR_HEAD_BYTES)}]`));
     if (failure === "publication")
       h.failPublication(new Response("failed", { status: 503 }));
     if (failure === "receipt")
@@ -309,14 +349,14 @@ it.each(["query", "oversized", "publication", "receipt", "conflict"])(
         new AbortController().signal,
       ),
     ).rejects.toThrow();
-    if (["query", "oversized"].includes(failure))
+    if (failure === "query")
       expect(h.calls.filter((call) => call.url.endsWith("/events"))).toEqual(
         [],
       );
   },
 );
 
-it("real broker creates and assigns a section through the signed, confirmed narrow command", async () => {
+it("real broker creates and assigns a section through the signed, confirmed shared save path", async () => {
   const h = await harness();
   const intent = {
     channelId: "alpha",
@@ -359,15 +399,12 @@ it("real broker creates and assigns a section through the signed, confirmed narr
       },
     ]);
   const before = h.calls.length;
-  expect(
-    (
-      await h.post(
-        { ...intent, sectionId: "work" },
-        undefined,
-        "sidebar-assignment",
-      )
-    ).status,
-  ).toBe(400);
+  await expect(
+    h.transport.writeSidebarAssignment(
+      { ...intent, sectionId: "work" },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("Invalid sidebar assignment intent");
   expect(h.calls).toHaveLength(before);
 });
 
@@ -380,18 +417,17 @@ it("preserves split UTF-8 section names in the published record and response", a
       name: "Launch 🚀 · Café · 日本語",
     },
   };
-  const response = await h.post(
-    { intent, legacy: emptyWorkspace },
-    undefined,
-    "sidebar-assignment",
-  );
-  expect(response.status).toBe(200);
   const expected = {
     sections: [{ ...intent.createSection, order: 0 }],
     assignments: { alpha: intent.createSection.id },
     sectionOrder: [],
   };
-  expect.soft(await response.json()).toEqual(expected);
+  expect(
+    await h.transport.writeSidebarAssignment(
+      intent,
+      new AbortController().signal,
+    ),
+  ).toEqual(expected);
   expect(h.calls.map(({ url }) => new URL(url).pathname)).toEqual([
     "/query",
     "/events",
@@ -417,13 +453,12 @@ it("saves the order worked out from legacy records with the first edit", async (
     assignments: {},
     sectionOrder: ["group:notes", "solo", "starred", "group:release"],
   };
-  const response = await h.post(
-    { intent: { channelId: "alpha", sectionId: "release" }, legacy },
-    undefined,
-    "sidebar-assignment",
+  const saved = await h.transport.writeSidebarAssignment(
+    { channelId: "alpha", sectionId: "release" },
+    new AbortController().signal,
+    legacy,
   );
-  expect(response.status).toBe(200);
-  expect((await response.json()).sectionOrder).toEqual(legacy.sectionOrder);
+  expect(saved.sectionOrder).toEqual(legacy.sectionOrder);
   const key = nip44.v2.utils.getConversationKey(h.key, h.viewer);
   try {
     const published = h.heads.get("channel-workspaces");
@@ -480,18 +515,6 @@ it("signs and confirms a full migrated workspace roster through the broker", asy
   expect(h.calls.filter(({ url }) => url.endsWith("/events"))).toHaveLength(4);
 });
 
-it.each(["sidebar-assignment", "sidebar-star"])(
-  "%s rejects split UTF-8 bodies over the byte budget before any upstream request",
-  async (route) => {
-    const h = await harness(1);
-    const intent = { channelId: "🚀".repeat(512) };
-    expect(JSON.stringify(intent).length).toBeLessThan(2048);
-    expect(Buffer.byteLength(JSON.stringify(intent))).toBeGreaterThan(2048);
-    expect((await h.post(intent, undefined, route)).status).toBe(413);
-    expect(h.calls).toEqual([]);
-  },
-);
-
 it("real broker removes a section, unfiles its contents, and preserves other sections", async () => {
   const h = await harness();
   const signal = new AbortController().signal;
@@ -513,6 +536,7 @@ it("real broker removes a section, unfiles its contents, and preserves other sec
   });
   expect(await h.transport.removeSidebarSection(id, signal)).toEqual(result);
 });
+
 it.each(["query", "publication", "receipt", "conflict"])(
   "does not report section deletion after %s failure",
   async (failure) => {
@@ -535,61 +559,26 @@ it.each(["query", "publication", "receipt", "conflict"])(
     ).rejects.toThrow();
   },
 );
-it("rejects malformed removal intents before accessing the relay", async () => {
-  const h = await harness();
-  for (const intent of [
-    {},
-    { sectionId: "" },
-    { sectionId: "work", channelId: "alpha" },
-  ]) {
-    expect(
-      (await h.post(intent, undefined, "sidebar-section-removal")).status,
-    ).toBe(400);
-  }
-  expect(h.calls).toEqual([]);
-});
 
-// All four routes share body handling; sort alone retains its larger budget.
-it("accepts split UTF-8 sort intents above the other routes' 2 KiB budget", async () => {
-  const h = await harness(1);
-  const sectionIds = Array.from(
-    { length: 20 },
-    (_, i) => `${i}-${"é".repeat(100)}`,
-  );
-  const group = `section:${sectionIds[0]}`;
-  const intent = { group, mode: "recent", sectionIds };
-  expect(Buffer.byteLength(JSON.stringify(intent))).toBeGreaterThan(2048);
-  expect(Buffer.byteLength(JSON.stringify(intent))).toBeLessThan(32 * 1024);
-  const response = await h.post(intent, undefined, "sidebar-sort");
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ groups: { [group]: "recent" } });
-  expect(h.calls.map(({ url }) => new URL(url).pathname)).toEqual([
-    "/query",
-    "/query",
-    "/events",
-    "/query",
-  ]);
-});
-
-it("serializes different sidebar endpoints through one relay queue", async () => {
+it("serializes same-coordinate saves across separate clients without blocking different coordinates", async () => {
   const h = await harness();
+  const second = await h.connectClient();
+  const signal = new AbortController().signal;
   const held = h.holdNextQuery();
-  const star = h.post({ channelId: "alpha", starred: true });
-  await held.started.promise;
-  const sort = h.post(
-    { group: "channels", mode: "recent", sectionIds: [] },
-    undefined,
-    "sidebar-sort",
+  const firstStar = h.transport.writeSidebarStar(
+    { channelId: "alpha", starred: true },
+    signal,
   );
-  try {
-    // Both HTTP requests have reached the broker before the first read completes.
-    await h.received("sidebar-sort");
-  } finally {
-    held.release.resolve();
-  }
-  const responses = await Promise.all([star, sort]);
-  expect(responses.map(({ status }) => status)).toEqual([200, 200]);
-  await Promise.all(responses.map((response) => response.json()));
+  await held.started.promise;
+  const secondStar = second.writeSidebarStar(
+    { channelId: "beta", starred: true },
+    signal,
+  );
+  const sort = second.writeSidebarSort("channels", "recent", [], signal);
+  expect(await sort).toEqual({ channels: "recent" });
+  held.release.resolve();
+  expect(await firstStar).toEqual(["alpha"]);
+  expect(await secondStar).toEqual(["alpha", "beta"]);
   expect(
     h.calls.map(({ body, url }) => [
       new URL(url).pathname,
@@ -599,12 +588,15 @@ it("serializes different sidebar endpoints through one relay queue", async () =>
     ]),
   ).toEqual([
     ["/query", "channel-stars"],
-    ["/events", "channel-stars"],
-    ["/query", "channel-stars"],
     ["/query", "channel-workspace-sort"],
     ["/query", "channel-sort"],
     ["/events", "channel-workspace-sort"],
     ["/query", "channel-workspace-sort"],
+    ["/events", "channel-stars"],
+    ["/query", "channel-stars"],
+    ["/query", "channel-stars"],
+    ["/events", "channel-stars"],
+    ["/query", "channel-stars"],
   ]);
 });
 
@@ -612,16 +604,11 @@ it("real broker removal drops a unified-only section and its filings", async () 
   const h = await harness();
   const signal = new AbortController().signal;
   const id = "11111111-1111-4111-8111-111111111111";
-  h.heads.set(
-    "channel-workspaces",
-    prepareSidebarAssignment(
-      [],
-      { channelId: "alpha", createSection: { id, name: "Work" } },
-      h.key,
-      Date.now(),
-      emptyWorkspace,
-    ).event,
+  await h.transport.writeSidebarAssignment(
+    { channelId: "alpha", createSection: { id, name: "Work" } },
+    signal,
   );
+  h.calls.length = 0;
   expect(await h.transport.removeSidebarSection(id, signal)).toMatchObject({
     sections: [],
     assignments: {},
@@ -640,40 +627,8 @@ it("real broker removal drops a unified-only section and its filings", async () 
   expect(saved.removedSections).toBeUndefined();
   expect(saved.unfiled).toBeUndefined();
 });
-it("broker removal rejects invalid envelopes and unconfirmed publication", async () => {
-  const h = await harness();
-  for (const intent of [
-    null,
-    [],
-    { sectionId: "" },
-    { sectionId: "work", extra: true },
-  ])
-    expect(
-      (await h.post(intent, undefined, "sidebar-section-removal")).status,
-    ).toBe(400);
-  const id = "11111111-1111-4111-8111-111111111111";
-  h.heads.set(
-    "channel-workspaces",
-    prepareSidebarAssignment(
-      [],
-      { channelId: "alpha", createSection: { id, name: "Work" } },
-      h.key,
-      Date.now(),
-      emptyWorkspace,
-    ).event,
-  );
-  h.conflict();
-  await expect(
-    h.transport.removeSidebarSection(id, new AbortController().signal),
-  ).rejects.toThrow("Relay request failed (502)");
-  expect(h.calls.map(({ url }) => new URL(url).pathname)).toEqual([
-    "/query",
-    "/events",
-    "/query",
-  ]);
-});
 
-it("real broker reorders sections through the signed, confirmed narrow command", async () => {
+it("real broker reorders sections through the signed, confirmed shared save path", async () => {
   const h = await harness();
   const signal = new AbortController().signal;
   const ids = Array.from(
@@ -686,24 +641,7 @@ it("real broker reorders sections through the signed, confirmed narrow command",
       signal,
     );
   h.calls.length = 0;
-  for (const intent of [
-    null,
-    [],
-    {},
-    { sectionIds: "work" },
-    { sectionIds: [1] },
-    { sectionIds: ["a", "a"] },
-    { sectionIds: [], extra: true },
-  ])
-    expect(
-      (await h.post(intent, undefined, "sidebar-section-order")).status,
-    ).toBe(400);
-  expect(h.calls).toEqual([]);
-  // A full 100-section order exceeds the 2 KiB budget of single-item intents.
   const reversed = [...ids].reverse().map((id) => `group:${id}`);
-  expect(
-    Buffer.byteLength(JSON.stringify({ sectionIds: reversed })),
-  ).toBeGreaterThan(2048);
   expect(
     await h.transport.writeSidebarSectionOrder(reversed, signal),
   ).toMatchObject({
@@ -734,10 +672,10 @@ it("real broker reorders sections through the signed, confirmed narrow command",
       [`group:${ids[0]}`, `group:${ids[1]}`],
       signal,
     ),
-  ).rejects.toThrow("Relay request failed (502)");
+  ).rejects.toThrow("Sidebar groups changed on another device");
 });
 
-it("real broker renames a section through the signed, confirmed narrow command", async () => {
+it("real broker renames a section and saves main-agent through the shared save path", async () => {
   const h = await harness();
   const signal = new AbortController().signal;
   const id = "11111111-1111-4111-8111-111111111111";
@@ -749,21 +687,6 @@ it("real broker renames a section through the signed, confirmed narrow command",
     signal,
   );
   h.calls.length = 0;
-  for (const intent of [
-    null,
-    [],
-    {},
-    { sectionId: id },
-    { sectionId: id, name: 1 },
-    { sectionId: id, name: "  " },
-    { sectionId: id, icon: "  " },
-    { sectionId: id, icon: 1 },
-    { sectionId: id, name: "Projects", extra: true },
-  ])
-    expect(
-      (await h.post(intent, undefined, "sidebar-section-rename")).status,
-    ).toBe(400);
-  expect(h.calls).toEqual([]);
   expect(
     await h.transport.renameSidebarSection(
       { sectionId: id, name: "Projects" },
@@ -807,8 +730,11 @@ it("real broker renames a section through the signed, confirmed narrow command",
     signal,
   );
   expect(h.calls.map(({ url }) => new URL(url).pathname)).toEqual(["/query"]);
-  h.conflict();
-  await expect(
-    h.transport.renameSidebarSection({ sectionId: id, name: "Other" }, signal),
-  ).rejects.toThrow("Relay request failed (502)");
+
+  const agent = "ab".repeat(32);
+  expect(await h.transport.readMainAgent(signal)).toBeUndefined();
+  await h.transport.writeMainAgent(agent, signal);
+  expect(await h.transport.readMainAgent(signal)).toBe(agent);
+  expect(await h.transport.clearMainAgent(agent, signal)).toBeUndefined();
+  expect(await h.transport.readMainAgent(signal)).toBeNull();
 });

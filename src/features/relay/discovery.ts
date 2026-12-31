@@ -59,7 +59,29 @@ export function metadataName(event: RelayEvent): string | undefined {
 const noMembers: readonly string[] = Object.freeze([]);
 
 /** Distinct valid member keys of a signed roster, optionally with one role. */
-function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
+const hasViewerEntry = (roster: RelayEvent, viewer: string) =>
+  roster.tags.some(([key, value]) => key === "p" && value === viewer);
+
+/** The viewer's role in a signed roster; undefined when absent or unclear. */
+export function rosterViewerRole(
+  roster: RelayEvent,
+  viewer: string,
+): ChannelSummary["viewerRole"] {
+  const entries = roster.tags.filter(
+    ([key, value]) => key === "p" && value === viewer,
+  );
+  // A contradictory guest entry cannot restore writing through another role.
+  if (entries.some((entry) => entry[3] === "guest")) return "guest";
+  const role = entries.length === 1 ? entries[0]?.[3] : undefined;
+  return ["owner", "admin", "member", "bot"].includes(role ?? "")
+    ? (role as ChannelSummary["viewerRole"])
+    : undefined;
+}
+
+export function rosterKeys(
+  roster: RelayEvent,
+  role?: string,
+): readonly string[] {
   // biome-ignore lint/plugin: signed roster members stay frozen in production; frozen arrays count as stable
   return Object.freeze(
     [
@@ -378,6 +400,45 @@ export class DiscoveryState {
       if (creator) authors.add(creator);
     }
     return [...authors];
+  }
+  /** The one answer to "which list counts now" for every decision about a
+   * channel's membership, roles or permissions. `authors` are the keys a
+   * decision's read asks (`rosterAuthors`, so a newer list from the next
+   * authority is found when one exists). `roster` is the list that counts:
+   * the held one, when the channel is settled and its signer is one of
+   * `authors`. During a handoff the outgoing authority's list stays current
+   * until the next authority publishes (NIP-MA, "Handoff"), so a settled
+   * channel can count a list its signer no longer signs. In any other state
+   * there is no answer: unconfirmed, never a "no". */
+  currentRoster(id: string): {
+    status: "settled" | "transition" | "unknown";
+    authors: string[];
+    roster: RelayEvent | undefined;
+  } {
+    const { status } = this.membership(id);
+    const authors = this.rosterAuthors(id);
+    const roster = this.rosters.get(id);
+    return {
+      status,
+      authors,
+      roster:
+        status === "settled" && roster && authors.includes(roster.pubkey)
+          ? roster
+          : undefined,
+    };
+  }
+  /** NIP-MA: the channel is settled on the relay as its signer and isn't
+   * public. The relay removes a leaver's access before it emits the roster, so
+   * on such a channel a writer-consistency read of the relay's list that
+   * returned nothing is the viewer's loss (the evidence is the read's own: see
+   * the store's `settle`); a failed read is no answer at all. A channel whose
+   * metadata names an authority (an upgrade) is not settled on the relay. */
+  relayManagedPrivate(id: string): boolean {
+    return (
+      this.membership(id).status === "settled" &&
+      this.rosterSigner(id) === this.relayAuthor &&
+      !this.open(id)
+    );
   }
   /** NIP-MA: the channel's metadata names an authority (or none) other than
    * the one its settled chain reached, so this session missed a signed step:
@@ -1191,14 +1252,21 @@ export class DiscoveryState {
   retain(
     ids: ReadonlySet<string>,
     started: ReadonlyMap<string, RelayEvent>,
+    /** A read complete only for these ids: it judges none of the others. */
+    scope?: ReadonlySet<string>,
   ): boolean {
-    let changed = !this.complete;
-    this.complete = true;
+    const inScope = (id: string) => !scope || scope.has(id);
+    let changed = !scope && !this.complete;
+    if (!scope) this.complete = true;
     // Keep the last signed version: an old replay cannot undo authoritative loss.
     // A NIP-CL pass reads system channels through their own opt-in filter
     // into the same complete set, so one absence rule covers them too.
     for (const [id, roster] of this.rosters) {
-      if (!hasTag(roster, "p", this.viewer) || started.get(id) !== roster)
+      if (
+        !inScope(id) ||
+        !hasTag(roster, "p", this.viewer) ||
+        started.get(id) !== roster
+      )
         continue;
       // A lagging read replica can omit a roster; a later complete read that
       // lists the same version again restores what omission alone revoked.
@@ -1222,7 +1290,7 @@ export class DiscoveryState {
     // arrived since the scan began are newer than it, and stay.
     if (started instanceof RosterVersions)
       for (const id of [...this.held.keys()])
-        if (!ids.has(id))
+        if (!ids.has(id) && inScope(id))
           this.release(
             id,
             (held) =>
@@ -1294,20 +1362,11 @@ export class DiscoveryState {
   private parse(roster: RelayEvent) {
     let parsed = this.parsed.get(roster);
     if (!parsed) {
-      const entries = roster.tags.filter(
-        ([key, value]) => key === "p" && value === this.viewer,
-      );
-      const role = entries.length === 1 ? entries[0]?.[3] : undefined;
       parsed = {
-        member: entries.length > 0,
+        member: hasViewerEntry(roster, this.viewer),
         members: rosterKeys(roster),
         owners: rosterKeys(roster, "owner"),
-        // A contradictory guest entry cannot restore writing through another role.
-        viewerRole: entries.some((entry) => entry[3] === "guest")
-          ? "guest"
-          : ["owner", "admin", "member", "bot"].includes(role ?? "")
-            ? (role as ChannelSummary["viewerRole"])
-            : undefined,
+        viewerRole: rosterViewerRole(roster, this.viewer),
       };
       this.parsed.set(roster, parsed);
     }
@@ -1392,7 +1451,7 @@ export class DiscoveryState {
   }
   private summarize(id: string): ChannelSummary {
     const event = this.metadata.get(id);
-    // The relay tags a system roster too, so a roster that arrives before its
+    // The relay tags system and group rosters too, so a roster that arrives before its
     // metadata (the full pass reads names later) never lists as a channel.
     const roster = this.rosters.get(id);
     const parsed = roster && this.parse(roster);
@@ -1403,12 +1462,15 @@ export class DiscoveryState {
         ? tag(event, "t")
         : roster && hasTag(roster, "t", "system")
           ? "system"
-          : undefined;
+          : roster && tag(roster, "t") === "group"
+            ? "group"
+            : undefined;
     const channelType =
       type === "stream" ||
       type === "forum" ||
       type === "dm" ||
       type === "system" ||
+      type === "group" ||
       (type === "solo" && this.isSolo(id))
         ? type
         : undefined;
@@ -1509,6 +1571,9 @@ export class DiscoveryState {
     this.cached.clear();
     this.changedSavedChannels.clear();
   }
+  /** The startup roster's rows. Groups stay out: a build from before groups
+   * restores these rows too, types a group as nothing and would list it as
+   * a chat. */
   savedChannels(
     ids: Iterable<string> = this.rosters.keys(),
   ): ReadonlyMap<string, ConfirmedRoster> {
@@ -1516,8 +1581,13 @@ export class DiscoveryState {
     for (const id of ids) {
       const roster = this.rosters.get(id);
       if (!roster || !this.authorized(id) || this.cached.has(id)) continue;
-      const events = [roster];
       const metadata = this.metadata.get(id);
+      if (
+        tag(roster, "t") === "group" ||
+        (metadata && tag(metadata, "t") === "group")
+      )
+        continue;
+      const events = [roster];
       const creation = this.creations.get(id);
       if (metadata) {
         events.push(metadata);
@@ -1561,13 +1631,17 @@ export class DiscoveryState {
     this.lastReadable = { changes: this.changes, channels };
     return channels;
   }
-  /** The channel list. System channels (NIP-CL) hold app data, not
-   * conversation: they stay readable through get() but never list here. */
+  /** The channel list. System channels (NIP-CL) hold app data and groups
+   * hold people, not conversation: they stay readable through get() but never
+   * list here. */
   channels(
     readable: readonly ChannelSummary[] = this.readable(),
   ): ChannelSummary[] {
     return readable
-      .filter((channel) => channel.channelType !== "system")
+      .filter(
+        (channel) =>
+          channel.channelType !== "system" && channel.channelType !== "group",
+      )
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
 }

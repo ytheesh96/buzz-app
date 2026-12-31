@@ -105,7 +105,7 @@ pub(super) fn validate_event_at(community: &str, event: &EventTemplate, now: u64
                 return Err("Agent enrollment or channel operation unavailable or invalid".into());
             }
         }
-        9030..=9032 => {
+        9030..=9032 | 9034 => {
             if !valid_member_command(event) {
                 return Err("Invalid member change".into());
             }
@@ -922,10 +922,18 @@ fn legacy_emoji_picture(picture: &str) -> bool {
 fn valid_member_command(event: &EventTemplate) -> bool {
     let target = |tag: &[String]| matches!(tag, [name, key] if name == "p" && hex_key(key));
     let role = |tag: &[String]| matches!(tag, [name, role] if name == "role" && (role == "admin" || role == "member"));
+    let grant = |tag: &[String]| {
+        matches!(tag, [name, grant, enabled] if name == "grant"
+            && grant == "maintainer"
+            && matches!(enabled.as_str(), "true" | "false"))
+    };
+    let client_nonce = |tag: &[String]| matches!(tag, [name, value] if name == "client_nonce" && uuid::Uuid::parse_str(value).is_ok());
     event.content.is_empty()
         && match (event.kind, event.tags.as_slice()) {
             (9031, [p]) => target(p),
             (9030 | 9032, [p, r]) => target(p) && role(r),
+            (9034, [p, g]) => target(p) && grant(g),
+            (9034, [p, g, nonce]) => target(p) && grant(g) && client_nonce(nonce),
             _ => false,
         }
 }

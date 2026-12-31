@@ -15,6 +15,7 @@ it("validates the primary flag and exposes it on registered pages", async () => 
   const fiber = scope.plugin((ctx) => {
     const base = { id: "main", title: "Main", component: () => null };
     expect(ctx.pages.pageSearchVisibility).toBe(true);
+    expect(ctx.pages.quickViewHeight).toBe(true);
     for (const searchable of [null, "yes", 1, {}])
       expect(() =>
         ctx.pages.register({ ...base, searchable } as never),

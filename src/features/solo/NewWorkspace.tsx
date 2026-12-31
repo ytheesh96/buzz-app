@@ -13,13 +13,13 @@ import { emptyLineup } from "../channel-templates/model";
 import type { Resume } from "../channel-templates/capability";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
 import { useChannelTemplates } from "../channel-templates/local";
 import { useTemplateAgents } from "../channel-templates/useTemplateAgents";
 import { TemplateAgentsStatus } from "../channel-templates/TemplateAgentsStatus";
-import { DiscardChanges } from "../agents/AgentSaveButton";
 import {
   emptyWorkspace,
   projectTemplate,

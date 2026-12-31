@@ -164,11 +164,12 @@ function projection(coordinate: Coordinate, tree: Tree) {
 export function projectSidebarRecord(
   coordinate: Coordinate,
   value: Record<string, unknown>,
+  strict = false,
 ): Record<string, unknown> {
   if (value.meta === undefined) return value;
   return {
     ...value,
-    ...projection(coordinate, metadata(coordinate, value.meta, true)),
+    ...projection(coordinate, metadata(coordinate, value.meta, !strict)),
   };
 }
 function importLegacy(

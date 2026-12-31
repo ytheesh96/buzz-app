@@ -45,6 +45,14 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 (Buzz, tauri-plugin-opener, tauri-plugin-single-instance); unmaintained, not vulnerable" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5 (Buzz, tauri-plugin-opener, tauri-plugin-single-instance); unmaintained, not vulnerable" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5 (Buzz, tauri-plugin-opener, tauri-plugin-single-instance); unmaintained, not vulnerable" },
+    # zbus 5.19.0 via Buzz, tauri-plugin-opener 2.7.3,
+    # tauri-plugin-single-instance 2.5.5 and mesh-llm-identity (keyring 4.2.0).
+    # Linux session bus only: same-user messages can interrupt notifications,
+    # file reveal, single-instance handling or Mesh keychain access until restart.
+    # keyring 3.6.3 uses libdbus; zbus 4.4.0 is inactive. No system bus or data
+    # exposure. Remove when all four zbus consumers move to patched >= 6.9.0
+    # releases past the waiting period.
+    { id = "RUSTSEC-2026-0724", reason = "Linux session-bus denial of service; patched zbus upgrades are not yet eligible" },
     # mach 0.1.2/0.3.2 — unmaintained, not vulnerable. macOS only: user-idle 0.6
     # → mach, and user-idle → IOKit-sys/CoreFoundation-sys → mach.
     # Remove when user-idle moves to mach2 or buzz-app replaces user-idle.

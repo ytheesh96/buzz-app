@@ -1,53 +1,21 @@
-import { useSyncExternalStore } from "react";
 import type { SearchSort } from "../../app/shell/useSearchMessages";
 import type { DeviceSetting } from "../../shared/device-settings";
-
-const preferenceKey = "buzz-search-message-sort.v1";
-const changedEvent = "buzz-search-message-sort-changed";
-let unsavedPreference: SearchSort | undefined;
+import { deviceChoicePreference } from "../messages/device-preference";
 
 /** Device-local order each new search starts with, where it offers a choice. */
-export function messageSortPreference(): SearchSort {
-  if (unsavedPreference !== undefined) return unsavedPreference;
-  try {
-    return localStorage.getItem(preferenceKey) === "newest"
-      ? "newest"
-      : "relevance";
-  } catch {
-    return "relevance";
-  }
-}
-function subscribe(listener: () => void) {
-  const storage = (event: StorageEvent) => {
-    if (event.key !== preferenceKey && event.key !== null) return;
-    unsavedPreference = undefined;
-    listener();
-  };
-  window.addEventListener(changedEvent, listener);
-  window.addEventListener("storage", storage);
-  return () => {
-    window.removeEventListener(changedEvent, listener);
-    window.removeEventListener("storage", storage);
-  };
-}
+const preference = deviceChoicePreference<SearchSort>(
+  "buzz-search-message-sort.v1",
+  "buzz-search-message-sort-changed",
+  "relevance",
+  (saved) => (saved === "newest" ? saved : "relevance"),
+);
+export const { read: messageSortPreference, set: setMessageSortPreference } =
+  preference;
 export function useMessageSortPreference() {
-  const sort = useSyncExternalStore(subscribe, messageSortPreference);
-  // Saving the same active choice changes recovery state, not its order.
-  const unsaved = useSyncExternalStore(
-    subscribe,
-    () => unsavedPreference !== undefined,
-  );
-  return { sort, unsaved };
-}
-export function setMessageSortPreference(value: SearchSort): void {
-  unsavedPreference = value;
-  try {
-    localStorage.setItem(preferenceKey, value);
-    unsavedPreference = undefined;
-  } catch {
-    // Retain the active choice and its recovery state across settings remounts.
-  }
-  window.dispatchEvent(new Event(changedEvent));
+  return {
+    sort: preference.usePreference(),
+    unsaved: preference.useSaveError() !== null,
+  };
 }
 
 /** Default search message sort order as a device setting. */
@@ -57,13 +25,5 @@ export const messageSortSetting = {
     "Default order for new searches of a single conversation: most relevant or most recent.",
   schema: { type: "string", enum: ["relevance", "newest"] },
   applies: "New searches only, where the relay supports sorting.",
-  read: () => ({
-    value: messageSortPreference(),
-    unsaved:
-      unsavedPreference === undefined
-        ? null
-        : "This choice is active, but could not be saved on this device.",
-  }),
-  write: (value) => setMessageSortPreference(value as SearchSort),
-  subscribe,
+  ...preference.setting,
 } as const satisfies DeviceSetting;

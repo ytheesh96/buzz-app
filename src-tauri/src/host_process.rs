@@ -55,7 +55,7 @@ struct ProcessMcpHeader {
 }
 
 /// Processes alive at once across all plugins.
-const MAX_PROCESSES: usize = 64;
+const MAX_PROCESSES: usize = 96;
 /// One write to a process's stdin.
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const READ_BYTES: usize = 64 * 1024;

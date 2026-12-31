@@ -8,6 +8,7 @@ import { sidebarSections } from "./sidebar-sections";
 import {
   SIDEBAR_ACTIVE_WINDOW,
   useSidebarFilters,
+  useUnreadThreadOnly,
   type SidebarFilter,
 } from "./useSidebarFilters";
 
@@ -210,5 +211,50 @@ it("shows only unreads, keeping the open conversation and ones that need you", (
     "unread",
     "waiting",
   ]);
+  unmount();
+});
+
+it("useUnreadThreadOnly ignores relay-promoted replies when comparing against channel observedCount", () => {
+  const promoted = {
+    channelId: "mixed",
+    rootId: "a".repeat(64),
+    latestMessageId: "b".repeat(64),
+    authorId: "c".repeat(64),
+    createdAt: 20,
+    preview: "promoted reply",
+    unreadCount: 1,
+    relayOnly: true as const,
+  };
+  const threadOnly = {
+    ...promoted,
+    channelId: "thread-only",
+  };
+  const unread: UnreadCapability = {
+    ...unreadsOf(new Set(["mixed"])),
+    activity: (channelId) => ({
+      channelId,
+      coverage: "observed",
+      freshness: "observed",
+      items:
+        channelId === "mixed"
+          ? [promoted]
+          : channelId === "thread-only"
+            ? [threadOnly]
+            : [],
+    }),
+  };
+  const { result, unmount } = renderHook(() =>
+    useUnreadThreadOnly(
+      unread,
+      JSON.stringify([
+        ["mixed", false],
+        ["thread-only", false],
+      ]),
+    ),
+  );
+  // "mixed" has 1 unread top-level post + 1 relay-promoted thread: opens channel.
+  expect(result.current.has("mixed")).toBe(false);
+  // "thread-only" has 0 unread top-level posts + 1 relay-promoted thread: opens thread.
+  expect(result.current.get("thread-only")?.rootId).toBe(threadOnly.rootId);
   unmount();
 });

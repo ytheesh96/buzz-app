@@ -7,6 +7,7 @@ import {
   createCommunityMembership,
   canManageMembership,
 } from "./moderation/membership";
+import { readStaffRole } from "./relay-staff/role";
 import { createStaff } from "./relay-staff/staff";
 
 export type AdminAccessState =
@@ -24,15 +25,19 @@ export function createAdminAccess(
   backend: RelayStaffBackend,
 ) {
   const membership = createCommunityMembership(relay);
-  const staff = createStaff(backend, () => {
-    const { selected, viewer } = reader.snapshot();
-    if (!selected || !viewer) return null;
-    try {
-      return { relay: communityDestination(selected).url, signer: viewer };
-    } catch {
-      return null;
-    }
-  });
+  const staff = createStaff(
+    backend,
+    () => {
+      const { selected, viewer } = reader.snapshot();
+      if (!selected || !viewer) return null;
+      try {
+        return { relay: communityDestination(selected).url, signer: viewer };
+      } catch {
+        return null;
+      }
+    },
+    (target) => readStaffRole(relay, target),
+  );
   const stop = reader.subscribe(staff.refresh);
   return {
     membership,

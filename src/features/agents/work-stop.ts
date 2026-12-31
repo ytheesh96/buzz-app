@@ -3,7 +3,7 @@ import type { Agents } from "./service";
 import type { RequestWork } from "./request-work";
 import type { LocalWork } from "./local-activity";
 import { localWorkMatchesThread, localWorkRoot } from "./local-activity";
-import { activityTranscript, turnPlace } from "./activity-transcript";
+import { activityTranscript, turnScope } from "./activity-transcript";
 import type { TypingEntry } from "../relay/typing";
 
 export type WorkStopAgents = Pick<Agents, "interruptible" | "interrupt"> &
@@ -85,16 +85,14 @@ export function requestStopRoot(
     (turn) => turn.state === "working" && !turn.threadRootId,
   );
   if (!live.length) return root;
-  if (live.some((turn) => turn.topLevel)) return null;
   const { turns } = activityTranscript(records, {
     agent: work.agent,
     channelId,
   });
-  return live.some((turn) =>
-    turns.some(
-      (raw) => raw.turnId === turn.turnId && raw.threadRootId === null,
-    ),
-  )
+  return live.some((turn) => {
+    const raw = turns.find((raw) => raw.turnId === turn.turnId);
+    return turnScope(turn.threadRootId, raw?.threadRootId) === null;
+  })
     ? null
     : root;
 }
@@ -145,8 +143,8 @@ export function conversationWorkStops(
       turn.state === "working",
   );
   const placeOf = (turn: (typeof live)[number]) =>
-    turnPlace(
-      turn,
+    turnScope(
+      turn.threadRootId,
       turns.find((raw) => raw.turnId === turn.turnId)?.threadRootId,
     );
   // A turn confirmed at the channel's top level (null) stops there, naming

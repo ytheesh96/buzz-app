@@ -380,12 +380,13 @@ it("keeps the keyboard anchor when a synthesised contextmenu event re-enters the
       settingsCards={settingsCards}
     />,
   );
-  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(1));
+  // Read on mount and again as the switcher opens.
+  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(2));
   const target = button("Primary");
   target.focus();
   fireEvent.keyDown(target, { key: "F10", shiftKey: true });
   const menu = await screen.findByRole("menu", { name: "Actions for Primary" });
-  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(3));
   expect(menu).toHaveAttribute("data-side", "right");
   // Chromium and Firefox synthesise a contextmenu event for Shift+F10 unless the
   // keydown is cancelled; Base UI turns it into a second open request. The
@@ -394,10 +395,10 @@ it("keeps the keyboard anchor when a synthesised contextmenu event re-enters the
   fireEvent.contextMenu(target, { clientX: 20, clientY: 20 });
   await act(async () => {});
   expect(menu).toHaveAttribute("data-side", "right");
-  expect(h.read).toHaveBeenCalledTimes(2);
+  expect(h.read).toHaveBeenCalledTimes(3);
   // A read scheduled by the re-entrant request would land after this flush.
   await act(async () => {});
-  expect(h.read).toHaveBeenCalledTimes(2);
+  expect(h.read).toHaveBeenCalledTimes(3);
   fireEvent.keyDown(document.activeElement ?? menu, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(target));
@@ -412,18 +413,19 @@ it("re-reads the roster for a keyboard open exactly as for a pointer open", asyn
       settingsCards={settingsCards}
     />,
   );
-  // The selected community's roster is read once on mount.
-  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(1));
+  // The selected community's roster is read on mount and again as the
+  // switcher opens.
+  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(2));
   const target = button("Primary");
   target.focus();
   fireEvent.keyDown(target, { key: "F10", shiftKey: true });
   const menu = await screen.findByRole("menu", { name: "Actions for Primary" });
-  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(3));
   await within(menu).findByRole("menuitem", { name: "Invite to community" });
   fireEvent.keyDown(document.activeElement ?? menu, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await openMenu("Primary");
-  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(h.read).toHaveBeenCalledTimes(4));
 });
 
 it("returns focus after a pointer open to the field the right-click interrupted, not to the picker", async () => {
@@ -658,7 +660,7 @@ it.each([
   { role: "admin" as const, invites: true },
   { role: "member" as const, invites: false },
 ])(
-  "shows Invite to community for a $role: $invites",
+  "shows Invite to community and Invite people for a $role: $invites",
   async ({ role, invites }) => {
     const h = harness({ role });
     render(
@@ -680,6 +682,83 @@ it.each([
         within(menu).queryByRole("menuitem", { name: "Invite to community" }),
       ).toBeNull();
     }
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    openSwitcher();
+    const invite = screen.queryByRole("button", {
+      name: "Invite people to Primary",
+    });
+    if (!invites) return expect(invite).toBeNull();
+    fireEvent.click(invite as HTMLElement);
+    expect(h.onOpenTarget).toHaveBeenLastCalledWith({
+      version: 1,
+      kind: "settings",
+      section: MEMBERSHIP_SECTION,
+      route: { version: 1, params: "invite" },
+      scope: { viewer, communityOrigin: primary },
+    });
+  },
+);
+
+it.each([
+  { change: "the viewer is no longer an admin", fails: false },
+  { change: "the roster can't be read again", fails: true },
+])(
+  "holds the invites while the role is read again, then drops them when $change",
+  async ({ fails }) => {
+    const h = harness({ role: "admin" });
+    render(
+      <CommunityPicker
+        communities={h.communities}
+        onOpenTarget={h.onOpenTarget}
+        settingsCards={settingsCards}
+      />,
+    );
+    const name = "Invite people to Primary";
+    openSwitcher();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name })).toBeEnabled(),
+    );
+    const [roster] = await h.read();
+    if (!roster) throw new Error("The harness serves a roster");
+    let finish = () => {};
+    h.read.mockReturnValue(
+      new Promise((resolve, reject) => {
+        finish = () =>
+          fails
+            ? reject(new Error("offline"))
+            : resolve([
+                { ...roster, tags: [["-"], ["member", viewer, "member"]] },
+              ]);
+      }),
+    );
+
+    const menu = await openMenu("Primary");
+    expect(
+      within(menu).getByRole("menuitem", { name: "Invite to community" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    const row = screen.getByRole("button", { name, hidden: true });
+    expect(row).toHaveAttribute("aria-disabled", "true");
+
+    finish();
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Invite to community" }),
+    ).toBeNull();
+
+    // The next open reads again, and a confirmed role brings both back.
+    h.read.mockResolvedValue([roster]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const reopened = await openMenu("Primary");
+    await waitFor(() =>
+      expect(
+        within(reopened).getByRole("menuitem", { name: "Invite to community" }),
+      ).not.toHaveAttribute("aria-disabled"),
+    );
+    expect(
+      screen.getByRole("button", { name, hidden: true }),
+    ).not.toHaveAttribute("aria-disabled", "true");
   },
 );
 

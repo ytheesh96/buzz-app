@@ -3,6 +3,7 @@ import type { Communities } from "../communities/service";
 import { createRelaySession } from "../relay/session";
 import type { RelayEvent } from "../relay/events";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
+import { memoryThreadFollows } from "../relay/thread-follows";
 import type {
   SidebarDecoder,
   SidebarMuteMutator,
@@ -55,6 +56,7 @@ function setup(
     },
     {
       readStateFloor: () => 0,
+      threadFollows: memoryThreadFollows(),
       readStateStorage: {
         capture: async () => structuredClone(journal),
         async update(change) {
@@ -265,7 +267,7 @@ function mutedSetup() {
   });
 }
 
-it("keeps muted unread out of the Dock, except explicit mentions, without reading it", async () => {
+it("keeps ordinary muted unread out of the Dock while counting explicit mentions and followed threads", async () => {
   vi.useFakeTimers();
   cleanups.push(() => vi.useRealTimers());
   const h = mutedSetup();
@@ -304,25 +306,35 @@ it("keeps muted unread out of the Dock, except explicit mentions, without readin
   expect(h.project).toHaveBeenLastCalledWith(false);
   await h.session.unread.clearUnreadLocal(target);
 
+  // Followed thread replies in a muted channel count in the Dock until unfollowed.
   const root = message(h.viewer, "room", "my thread", 14);
   const reply = message(h.peer, "room", "followed reply", 15, [
     ["e", root.id, "", "reply"],
   ]);
   arrive([root, reply]);
   expect(h.project).toHaveBeenLastCalledWith(false);
-  expect(activity).toHaveBeenLastCalledWith(0);
+  expect(activity).toHaveBeenLastCalledWith(1);
   expect(h.session.unread.attention("room", reply.id).unread).toBe(true);
 
-  // Restoring existing muted unread must stay quiet too.
+  // Restoring an existing muted channel keeps its followed thread counted.
   stop();
   h.bind(undefined, activity);
   expect(h.project).toHaveBeenLastCalledWith(false);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  await h.session.unread.follow("room", root.id, false);
   expect(activity).toHaveBeenLastCalledWith(0);
+  await h.session.unread.follow("room", root.id, true);
+  expect(activity).toHaveBeenLastCalledWith(1);
   await h.session.sidebarPreferences.setMute("room", false);
   expect(h.project).toHaveBeenLastCalledWith(true);
   expect(activity).toHaveBeenLastCalledWith(1);
   await h.session.sidebarPreferences.setMute("room", true);
   expect(h.project).toHaveBeenLastCalledWith(false);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  await h.session.unread.markThrough(
+    { kind: "thread", channelId: "room", rootId: root.id },
+    reply.id,
+  );
   expect(activity).toHaveBeenLastCalledWith(0);
 
   h.grant("other");
@@ -330,6 +342,38 @@ it("keeps muted unread out of the Dock, except explicit mentions, without readin
   expect(h.project).toHaveBeenLastCalledWith(true);
   await h.session.unread.markChannelRead("other");
   expect(h.project).toHaveBeenLastCalledWith(false);
+});
+
+it("caches gate checks per channel while counting each unread followed thread in a muted channel", async () => {
+  vi.useFakeTimers();
+  cleanups.push(() => vi.useRealTimers());
+  const h = mutedSetup();
+  const activity = vi.fn();
+  const allows = vi.fn<IndicatorGates["allows"]>(() => true);
+  const gates: IndicatorGates = {
+    allows,
+    subscribe: () => () => {},
+  };
+  h.grant();
+  await h.session.sidebarPreferences.ensure();
+  await h.session.sidebarPreferences.setMute("room", true);
+  const root1 = message(h.viewer, "room", "thread one", 14);
+  const root2 = message(h.viewer, "room", "thread two", 15);
+  h.emit([
+    root1,
+    root2,
+    message(h.peer, "room", "reply one", 16, [["e", root1.id, "", "reply"]]),
+    message(h.peer, "room", "reply two", 17, [["e", root2.id, "", "reply"]]),
+  ]);
+  vi.runOnlyPendingTimers();
+  allows.mockClear();
+  h.bind(gates, activity);
+  expect(activity).toHaveBeenLastCalledWith(2);
+  // `observeCommunityUnread` (1) + `observeCommunityActivity` (1, cached across both threads)
+  const activityGateCalls = allows.mock.calls.filter(
+    ([target]) => target.kind === "conversation" && target.channelId === "room",
+  );
+  expect(activityGateCalls).toHaveLength(2);
 });
 
 it("keeps a restored muted DM out of the Dock unless it mentions you", async () => {

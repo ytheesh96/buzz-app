@@ -6,6 +6,8 @@ import {
   createAgentActivity,
 } from "./activity";
 import type { LiveSnapshot } from "../relay/live";
+import { currentActivity } from "./current-activity";
+import { conversationWorkStops, requestStopRoot } from "./work-stop";
 import { requestWork } from "./request-work";
 import { createLocalAgentActivity } from "./local-activity";
 import { isStableArray, publishStable } from "../../shared/freeze-array";
@@ -82,6 +84,98 @@ it("publishes a channel's records and turns as stable arrays in a production bui
   expect(isStableArray(channel.turns)).toBe(true);
   f.activity.dispose();
 });
+it.each([
+  { order: "timely", scope: "channel" },
+  { order: "late", scope: "channel" },
+  { order: "late", scope: "thread" },
+] as const)(
+  "retains Stop and work after $order $scope prompt eviction",
+  checkEviction,
+);
+
+async function checkEviction({
+  order,
+  scope,
+}: {
+  order: "timely" | "late";
+  scope: "channel" | "thread";
+}) {
+  const root = scope === "thread" ? "2".repeat(64) : undefined;
+  const context = root
+    ? `Scope: thread\nThread root: ${root}`
+    : "Scope: channel";
+  const f = fixture();
+  const agents = {
+    interruptible: () => true,
+    interrupt: vi.fn(async () => true),
+  };
+  const bubble = () =>
+    currentActivity(
+      f.snapshot(),
+      [],
+      new Set(),
+      "a",
+      root,
+      false,
+      undefined,
+      true,
+    ).get(agent);
+  const stops = () =>
+    conversationWorkStops(
+      f.snapshot(),
+      agent,
+      "a",
+      root,
+      f.activity.queries,
+      agents,
+    );
+  const request = "1".repeat(64);
+  f.send(
+    f.item("turn_started", "one", {
+      payload: { triggeringEventIds: [request] },
+    }),
+  );
+  expect(bubble()).toBeUndefined();
+  expect(stops()).toHaveLength(0);
+  const prompt = f.item("acp_write", "one", {
+    seq: 2,
+    payload: {
+      method: "session/prompt",
+      params: {
+        prompt: [{ type: "text", text: `<context>\n${context}\n</context>` }],
+      },
+    },
+  });
+  if (order === "timely") f.send(prompt);
+  vi.advanceTimersByTime(1000);
+  const heartbeat = Date.now();
+  f.send(f.item("turn_liveness", "one", { seq: 3 }));
+  vi.advanceTimersByTime(1000);
+  if (order === "late") f.send(prompt);
+  expect(f.snapshot().turns[0]?.timestamp).toBe(heartbeat);
+  expect(bubble()?.roots).toEqual([root ?? null]);
+  expect(stops()).toHaveLength(1);
+  for (let i = 0; i <= ACTIVITY_RECORD_LIMIT; i++)
+    f.send(f.item("turn_liveness", "one", { seq: i + 4 }));
+  expect(
+    f.snapshot().records.every((record) => record.kind === "turn_liveness"),
+  ).toBe(true);
+  expect(bubble()?.roots).toEqual([root ?? null]);
+  expect(stops()).toHaveLength(1);
+  const [work] = requestWork(f.snapshot(), "a", request);
+  if (!work) throw new Error("Missing request work");
+  expect(
+    requestStopRoot(work, work.selected.records, "a", root ?? request),
+  ).toBe(root ?? null);
+  await stops()[0]?.control.interrupt();
+  expect(agents.interrupt).toHaveBeenCalledWith(
+    agent,
+    { channelId: "a", threadRootId: root ?? null },
+    f.activity.queries,
+  );
+  f.activity.dispose();
+}
+
 it("does not settle an aggregate after its other linked lifecycle turn was evicted", () => {
   const f = fixture();
   const request = "1".repeat(64);
@@ -1059,7 +1153,7 @@ it("picks a request's local run in snapshot order, among many runs", () => {
   expect(requestWork(snapshot, "c", ids)).toEqual([]);
 });
 
-it("learns a running turn's place from a prompt that arrives late, and forgets it at the end", () => {
+it("learns a running turn's place from a prompt that arrives late", () => {
   const f = fixture();
   const at = (ms: number) => ({
     timestamp: new Date(Date.now() + ms).toISOString(),
@@ -1076,25 +1170,19 @@ it("learns a running turn's place from a prompt that arrives late, and forgets i
   const turn = () => f.snapshot().turns[0];
   f.send(f.item("turn_liveness"));
   const seen = turn()?.timestamp;
-  expect(turn()).not.toHaveProperty("topLevel");
+  expect(turn()).not.toHaveProperty("threadRootId");
   f.send(f.item("acp_write", "one", prompt("Scope: dm")));
-  expect(turn()).toMatchObject({ topLevel: true, timestamp: seen });
-  // A thread it names later is where it runs, never the top level too.
+  expect(turn()).toMatchObject({ threadRootId: null, timestamp: seen });
+  // A thread it names later is where it runs, never the top level.
   f.send(f.item("acp_write", "one", prompt(`Thread root: ${"2".repeat(64)}`)));
   expect(turn()).toMatchObject({ threadRootId: "2".repeat(64) });
-  expect(turn()).not.toHaveProperty("topLevel");
-  f.send(f.item("acp_write", "two", { ...prompt("Scope: dm"), ...at(0) }));
-  f.send(f.item("turn_completed", "two"));
-  f.send(f.item("acp_write", "two", prompt("Scope: dm")));
-  expect(f.snapshot().turns[1]).toMatchObject({ state: "ended" });
-  expect(f.snapshot().turns[1]).not.toHaveProperty("topLevel");
   // Opened mid-turn, with no prompt to read: a heartbeat can say it itself.
-  f.send(f.item("turn_liveness", "three", { payload: {} }));
-  expect(f.snapshot().turns[2]).not.toHaveProperty("topLevel");
+  f.send(f.item("turn_liveness", "two", { payload: {} }));
+  expect(f.snapshot().turns[1]).not.toHaveProperty("threadRootId");
   f.send(
-    f.item("turn_liveness", "three", { payload: { threadRootEventId: null } }),
+    f.item("turn_liveness", "two", { payload: { threadRootEventId: null } }),
   );
-  expect(f.snapshot().turns[2]).toMatchObject({ topLevel: true });
+  expect(f.snapshot().turns[1]).toMatchObject({ threadRootId: null });
   f.activity.dispose();
 });
 

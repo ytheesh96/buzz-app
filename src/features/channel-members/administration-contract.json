@@ -112,6 +112,22 @@
           ["role", "writer"]
         ]
       }
+    },
+    {
+      "name": "owner grant",
+      "event": {
+        "kind": 9000,
+        "created_at": 1700000010,
+        "content": "",
+        "tags": [
+          ["h", "11111111-1111-4111-8111-111111111111"],
+          [
+            "p",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ],
+          ["role", "owner"]
+        ]
+      }
     }
   ],
   "rejected": [
@@ -481,22 +497,6 @@
             "p",
             "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
           ]
-        ]
-      }
-    },
-    {
-      "name": "owner elevation",
-      "event": {
-        "kind": 9000,
-        "created_at": 1700000010,
-        "content": "",
-        "tags": [
-          ["h", "11111111-1111-4111-8111-111111111111"],
-          [
-            "p",
-            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-          ],
-          ["role", "owner"]
         ]
       }
     },

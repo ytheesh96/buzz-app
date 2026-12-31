@@ -10,6 +10,7 @@ import {
   publishedCommunityName,
 } from "./names";
 import { flush } from "../relay/testing";
+import { forgetPublicRelayInfo } from "./community-icon";
 
 const viewer = "a".repeat(64);
 const other = "c".repeat(64);
@@ -65,6 +66,7 @@ afterEach(async () => {
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  forgetPublicRelayInfo();
 });
 
 it("keeps the saved label until the community publishes a name, without saving that name into the membership", async () => {

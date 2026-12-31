@@ -341,3 +341,22 @@ it.each([130, 260])(
     }
   },
 );
+
+it("waits for a large page past the default deadline", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    f.query.mockImplementationOnce(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve(eventsDto([mention])), 12_000),
+        ),
+    );
+    const read = f.inbox.mentions(filter, signal());
+    const given = expect(read).resolves.toEqual(eventsDto([mention]));
+    await vi.advanceTimersByTimeAsync(12_000);
+    await given;
+  } finally {
+    f.controller.abort();
+  }
+});

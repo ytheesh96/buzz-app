@@ -17,12 +17,5 @@ export const smoothWheelSetting = {
     "Glides mouse-wheel notches in channel timelines and threads instead of jumping at once.",
   schema: { type: "boolean" },
   applies: "Only for mouse wheels on a Mac; Reduce motion turns it off.",
-  read: () => ({
-    value: smoothWheelPreference.read(),
-    unsaved: smoothWheelPreference.unsaved(),
-  }),
-  write: (value) => {
-    smoothWheelPreference.set(value as boolean);
-  },
-  subscribe: smoothWheelPreference.subscribe,
+  ...smoothWheelPreference.setting,
 } as const satisfies DeviceSetting;

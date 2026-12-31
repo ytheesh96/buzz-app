@@ -18,6 +18,7 @@ import {
 } from "./sidebar-preferences";
 import { keypair, signed, scriptedTransport, flush, roster } from "./testing";
 import type { LiveCallbacks } from "./live";
+import type { ReadFilter } from "./events";
 import { ReadError } from "./errors";
 
 const groups = {
@@ -107,9 +108,17 @@ it("decodes four individually bounded populated preferences beyond the former ag
     encrypted("channel-sort", { version: 1, groups: { channels: "recent" } }),
   ];
   expect(Buffer.byteLength(JSON.stringify(events))).toBeGreaterThan(256 * 1024);
-  const projected = (
-    await import("../../../browser-host/sidebar-preferences.mjs")
-  ).decodeSidebarPreferences(events, viewer.secret);
+  const raw = (
+    await import("../../../browser-host/sidebar-signing.mjs")
+  ).decodeSidebar(events, viewer.secret);
+  const projected = projectSidebarPreferences(
+    raw["channel-sections"],
+    raw["channel-stars"],
+    raw["channel-mutes"],
+    raw["channel-sort"],
+    undefined,
+    raw["channel-filter"],
+  );
   expect(projected.sections).toHaveLength(100);
   expect(Object.keys(projected.assignments)).toHaveLength(1000);
   expect(projected.starred).toHaveLength(500);
@@ -187,7 +196,7 @@ it("reads legacy preferences through the production session, transport, and boun
   const transport = await connectBrokerTransport(base);
   const { subscribe: _subscribe, ...http } = transport;
   const owner = createRelaySession(http);
-  const post = (value: unknown, origin = base, route = "sidebar-preferences") =>
+  const post = (value: unknown, origin = base, route = "sidebar-decode") =>
     nativeFetch(`${base}/api/relay/${route}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: origin },
@@ -269,6 +278,11 @@ it("reads legacy preferences through the production session, transport, and boun
           content: "not encrypted",
         }),
       ],
+    ])
+      expect((await post(invalid)).status).toBe(400);
+    const decode = transport.decodeSidebarPreferences;
+    if (!decode) throw new Error("Missing sidebar decoder");
+    for (const invalid of [
       [encrypted("channel-sections", { ...groups, version: 2 })],
       [
         encrypted("channel-stars", {
@@ -282,11 +296,13 @@ it("reads legacy preferences through the production session, transport, and boun
         }),
       ],
     ])
-      expect((await post(invalid)).status).toBe(400);
+      await expect(
+        decode(invalid, new AbortController().signal),
+      ).rejects.toThrow();
     expect((await post(records, "https://evil.test")).status).toBe(403);
     expect((await post("x".repeat(960 * 1024))).status).toBe(413);
     expect(
-      (await post(records, base, "unregistered/sidebar-preferences")).status,
+      (await post(records, base, "unregistered/sidebar-decode")).status,
     ).toBe(400);
     expect((await post(records[0], base, "sign")).status).toBe(400);
     expect(upstream).toHaveBeenCalledTimes(calls); // Decode/reject paths add no relay traffic.
@@ -295,7 +311,7 @@ it("reads legacy preferences through the production session, transport, and boun
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const upload = async (body?: string) => {
       const arrived = once(server, "request");
-      const outgoing = request(`${base}/api/relay/sidebar-preferences`, {
+      const outgoing = request(`${base}/api/relay/sidebar-decode`, {
         method: "POST",
         headers: { Origin: base },
       });
@@ -737,6 +753,22 @@ it("writer reconciliation cannot join an older in-flight preference read", async
     ]),
     { signal, priority: "foreground", fresh: true },
   );
+});
+
+it("reads mutes from the writer, so a lagging replica cannot undo one made before a restart", async () => {
+  const read = vi.fn(async (_filters: readonly ReadFilter[]) => []);
+  const signal = new AbortController().signal;
+  await readSidebarPreferences(
+    { read },
+    "viewer",
+    async () => expected,
+    signal,
+  );
+  expect(
+    read.mock.calls[0]?.[0]
+      .filter((filter) => filter.consistency === "strong")
+      .flatMap((filter) => filter["#d"]),
+  ).toEqual(["channel-mutes"]);
 });
 
 it("admits only the complete bounded sidebar batch beyond the normal reader limit", async () => {

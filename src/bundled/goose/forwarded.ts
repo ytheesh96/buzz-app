@@ -22,7 +22,7 @@ import type {
   Settled,
   ToolServer,
 } from "./goose";
-import { abortable } from "./sessions";
+import { abortable } from "../../shared/abortable";
 import type { AcpMcp } from "../../features/agent-harness/acp/types";
 
 export const NOT_KEPT =

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
-import { Textarea } from "../../shared/design-system/ui/Textarea";
 import {
   ANY_PAGERDUTY,
   FILTER_MODES,
@@ -13,18 +12,10 @@ import {
   parsePagerDutyFilter,
   URGENCIES,
 } from "./pagerduty-filter";
+import { choices, CodeField } from "./fields";
 import styles from "./Webhooks.module.css";
 
 type Mode = "pagerduty" | "custom";
-
-export function choices(options: readonly (readonly [string, string])[]) {
-  return [
-    {
-      label: "",
-      options: options.map(([value, label]) => ({ value, label })),
-    },
-  ];
-}
 
 export function FilterEditor({
   value,
@@ -66,18 +57,13 @@ export function FilterEditor({
     return (
       <>
         {modes}
-        <Field
+        <CodeField
           label="Filter"
           description='A CEL expression over event and payload, such as event.provider == "pagerduty".'
-        >
-          <Textarea
-            variant="code"
-            rows={2}
-            value={value}
-            disabled={disabled}
-            onChange={(event) => onChange(event.target.value)}
-          />
-        </Field>
+          value={value}
+          disabled={disabled}
+          onChange={onChange}
+        />
       </>
     );
   return (

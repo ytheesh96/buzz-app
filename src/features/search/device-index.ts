@@ -7,6 +7,8 @@ import {
 } from "../../app/shell/useSearchMessages";
 import type { EventData } from "../relay/events";
 import { deletionApplies } from "../relay/fold";
+import { editTarget, withLatestEdit } from "../relay/latest-edits";
+import { compareIds } from "../relay/message-order";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { createCorpus, type FinderDoc } from "./fuzzy/corpus.ts";
@@ -16,6 +18,8 @@ export const DEVICE_ROWS = 20;
 
 /** Most messages the device index holds; past it, the oldest leave. */
 export const DEVICE_MESSAGES_CAP = 50_000;
+
+const DROP_RETAIN_CAP = 2_000;
 
 /** Most ⌘K rows kept built between keys; consecutive keys mostly find the
  * same messages. */
@@ -68,6 +72,11 @@ function authorOf(session: RelaySession, authorId: string) {
         authorId.slice(0, 10));
 }
 
+/** What an author's rows depend on: the name they are found by, and the owner
+ * whose edits of their messages count. */
+const authorLabel = (session: RelaySession, authorId: string) =>
+  `${session.profiles.owner?.(authorId) ?? ""}:${authorOf(session, authorId)}`;
+
 /** A message as the fuzzy index holds it, named by who wrote it and where,
  * so "maya deploy" finds Maya's message. */
 function docOf(session: RelaySession, message: SearchMessage): FinderDoc {
@@ -102,39 +111,46 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
   let attachedSession: RelaySession | undefined;
   /** Deletions seen, by the ID they name. */
   const tombstones = new Map<string, EventData[]>();
+  /** Each editor's newest edit seen, by the message it names. */
+  const edits = new Map<string, readonly EventData[]>();
   const listeners = new Set<() => void>();
   let revision = 0;
+  /** A message's row, with its latest edit. */
+  const rowOf = (session: RelaySession, event: EventData) =>
+    searchMessageFromEvent(
+      session,
+      withLatestEdit(session, event, edits.get(event.id) ?? []),
+    );
   const changed = () => {
     revision++;
     recentRows.clear();
     for (const listener of listeners) listener();
   };
-  const clear = () => {
+  const clear = (dropTombstones = true) => {
     corpus.clear();
     indexed.clear();
-    tombstones.clear();
+    if (dropTombstones) {
+      tombstones.clear();
+      edits.clear();
+    }
     changed();
   };
 
   function attach(session: RelaySession) {
-    /** The names rows were indexed with, by author and by channel. */
+    /** What rows were indexed with, by author and by channel. */
     const authors = new Map<string, string>();
     const places = new Map<string, string>();
+    const skippedChannels = new Set<string>();
     const deleted = (event: EventData) =>
       !!tombstones
         .get(event.id)
         ?.some((deletion) =>
           deletionApplies(deletion, event, session.relayAuthor),
         );
-    // Passive: connecting doesn't read the view from the relay.
-    const view = session.observe(
-      [{ kinds: [...SEARCH_KINDS, 5, 9005], limit: 500 }],
-      { passive: true },
-    );
     // Deletions are applied before the messages beside them are taken, and
     // kept, so a message that arrives again later stays out.
-    const observed = () => {
-      const { events } = view.snapshot();
+    const ingest = (events: readonly EventData[]) => {
+      if (!events.length) return;
       const gone = new Set<string>();
       for (const event of events) {
         if (event.kind !== 5 && event.kind !== 9005) continue;
@@ -147,12 +163,39 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
           if (target && deleted(target)) gone.add(id);
         }
       }
-      for (const id of gone) indexed.delete(id);
+      for (const id of gone) {
+        indexed.delete(id);
+        edits.delete(id);
+      }
       if (gone.size) corpus.remove((doc) => gone.has(doc.id));
       const added: FinderDoc[] = [];
+      // Edits are kept before the messages beside them are taken, and an
+      // indexed message is indexed again with its new text.
+      const edited = new Set<string>();
+      for (const event of events) {
+        if (event.kind !== 40003) continue;
+        const id = editTarget(event);
+        if (!id) continue;
+        const known = edits.get(id) ?? [];
+        const last = known.find(({ pubkey }) => pubkey === event.pubkey);
+        if (
+          last &&
+          (last.created_at - event.created_at ||
+            compareIds(event.id, last.id)) >= 0
+        )
+          continue;
+        edits.set(id, [...known.filter((edit) => edit !== last), event]);
+        edited.add(id);
+      }
+      for (const id of edited) {
+        const target = indexed.get(id)?.event;
+        const message = target && rowOf(session, target);
+        if (message) added.push(docOf(session, message));
+      }
       // Access can change before the next notification.
       const searchable = new Map<string, boolean>();
       for (const event of events) {
+        if ([5, 9005, 40003].includes(event.kind)) continue;
         if (indexed.has(event.id) || deleted(event)) continue;
         const channelId = searchChannelId(event);
         if (!channelId) continue;
@@ -161,11 +204,14 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
           allowed = deviceSearchable(session, channelId);
           searchable.set(channelId, allowed);
         }
-        if (!allowed) continue;
-        const message = searchMessageFromEvent(session, event);
+        if (!allowed) {
+          skippedChannels.add(channelId);
+          continue;
+        }
+        const message = rowOf(session, event);
         if (!message) continue;
         indexed.set(message.id, { event, channelId: message.channelId });
-        authors.set(message.authorId, authorOf(session, message.authorId));
+        authors.set(message.authorId, authorLabel(session, message.authorId));
         places.set(message.channelId, placeOf(session, message.channelId));
         added.push(docOf(session, message));
       }
@@ -179,30 +225,52 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
             .slice(0, indexed.size - Math.floor(cap * 0.9))
             .map(({ event }) => event.id),
         );
-        for (const id of oldest) indexed.delete(id);
+        for (const id of oldest) {
+          indexed.delete(id);
+          edits.delete(id);
+        }
         corpus.remove((doc) => oldest.has(doc.id));
       }
       if (gone.size || added.length) changed();
     };
     // Lost access drops the channel's messages at once, so nothing from it
     // can be shown or opened.
-    const evict = () => {
-      if (session.channels.list().status !== "ready") return;
+    const evict = (revoking = false) => {
+      if (!revoking && session.channels.list().status !== "ready") return;
       const channels = new Set<string>();
       for (const { channelId } of indexed.values()) channels.add(channelId);
       const gone = new Set(
         [...channels].filter(
-          (id) => !deviceSearchable(session, id) && lost(session, id),
+          (id) =>
+            !deviceSearchable(session, id) && (revoking || lost(session, id)),
         ),
       );
       if (!gone.size) return;
       for (const [id, { channelId }] of indexed)
-        if (gone.has(channelId)) indexed.delete(id);
+        if (gone.has(channelId)) {
+          indexed.delete(id);
+          edits.delete(id);
+        }
       corpus.remove((doc) => gone.has(doc.channelId));
       changed();
     };
-    // Names arriving relabel rows within a second, for author and place
-    // matches. Only rows whose author or place name changed are redone.
+    const stream = session.observeAccepted(
+      [...SEARCH_KINDS, 5, 9005, 40003],
+      ingest,
+      {
+        onReset(clearAll) {
+          if (clearAll) {
+            skippedChannels.clear();
+            clear(false);
+          } else {
+            evict(true);
+          }
+        },
+      },
+    );
+    // Names and agents' owners arriving relabel rows within a second, for
+    // author and place matches and owners' edits. Only rows whose author or
+    // place label changed are redone.
     let pending: ReturnType<typeof setTimeout> | undefined;
     const relabel = () => {
       if (pending) return;
@@ -218,50 +286,62 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
           }
           return ids;
         };
-        const authorIds = renamed(authors, authorOf);
+        const authorIds = renamed(authors, authorLabel);
         const channelIds = renamed(places, placeOf);
         if (!authorIds.size && !channelIds.size) return;
         corpus.add(
           [...indexed.values()].flatMap(({ event, channelId }) => {
             if (!authorIds.has(event.pubkey) && !channelIds.has(channelId))
               return [];
-            const message = searchMessageFromEvent(session, event);
+            const message = rowOf(session, event);
             return message ? [docOf(session, message)] : [];
           }),
         );
         changed();
       }, 1000);
     };
-    const stopView = view.subscribe(observed);
     const stopList = session.channels.subscribeList(
       () => {
         evict();
+        const ready = [...skippedChannels].filter((id) =>
+          deviceSearchable(session, id),
+        );
+        if (ready.length) {
+          for (const id of ready) skippedChannels.delete(id);
+          ingest(stream.snapshot());
+        }
         relabel();
       },
       { traffic: false },
     );
     const stopProfiles = session.profiles.subscribe(relabel);
-    // Deletions made while the live connection was down may never arrive,
-    // so a drop keeps only what the view still holds, as the session does.
     let connected = session.live.snapshot().status === "connected";
     const stopLive = session.live.subscribe(() => {
       const now = session.live.snapshot().status === "connected";
       if (connected && !now) {
+        const retained = [...indexed.values()]
+          .sort(
+            (a, b) =>
+              b.event.created_at - a.event.created_at ||
+              compareIds(a.event.id, b.event.id),
+          )
+          .slice(0, DROP_RETAIN_CAP)
+          .map(({ event }) => event);
+        const before = revision;
         corpus.clear();
         indexed.clear();
-        observed();
-        changed();
+        ingest(retained);
+        if (revision === before) changed();
       }
       connected = now;
     });
     attachedSession = session;
-    observed();
+    ingest(stream.snapshot());
     return () => {
       attachedSession = undefined;
       clearTimeout(pending);
       stopLive();
-      stopView();
-      view.dispose();
+      stream.dispose();
       stopList();
       stopProfiles();
     };
@@ -297,9 +377,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         const message = indexed.get(doc.id);
         const row =
           recentRows.get(doc.id) ??
-          (message &&
-            attachedSession &&
-            searchMessageFromEvent(attachedSession, message.event));
+          (message && attachedSession && rowOf(attachedSession, message.event));
         if (!row) return [];
         // Found again: it moves to the end, last to leave.
         recentRows.delete(row.id);

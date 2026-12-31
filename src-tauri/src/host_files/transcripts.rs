@@ -1,6 +1,6 @@
 //! What agents' transcript readers need from a folder of growing files, with
 //! the user's own access and no `find`, `wc` or `dd` on the computer.
-use super::{granted, locate, timed, MAX_LISTED, MAX_READ_BYTES};
+use super::{granted, locate, timed, MAX_LISTED};
 use crate::PluginManager;
 use sha2::{Digest as _, Sha256};
 use std::io::{Read as _, Seek as _};
@@ -9,6 +9,9 @@ use std::time::UNIX_EPOCH;
 
 /// The most a page reads, so a transcript of any size is read in pieces.
 const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest transcript a verified page read hashes, keeping prefix checks
+/// bounded while covering growing files past the 50 MiB whole-file limit.
+const MAX_VERIFIED_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +139,13 @@ pub(crate) fn file_id(file: &std::fs::File, _: &std::fs::Metadata) -> Result<Str
     Ok(format!("{}:{index}", info.dwVolumeSerialNumber))
 }
 
+fn is_sha256_hex(prefix: &str) -> bool {
+    prefix.len() == 64
+        && prefix
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Bytes `start..end` of `path`, at most 32 MiB, then the file's size measured
 /// after reading, so a reader knows whether it grew or was cut meanwhile.
 fn page(path: &Path, start: u64, end: u64, prefix: Option<&str>) -> Result<Vec<u8>, String> {
@@ -143,10 +153,13 @@ fn page(path: &Path, start: u64, end: u64, prefix: Option<&str>) -> Result<Vec<u
         return Err("A page is at most 32 MiB".into());
     }
     let mut file = open(path)?;
+    let before = file.metadata().map_err(|error| error.to_string())?;
     let verified = if let Some(prefix) = prefix {
-        let before = file.metadata().map_err(|error| error.to_string())?;
-        if start > before.len() || before.len() > MAX_READ_BYTES {
+        if start > before.len() || before.len() > MAX_VERIFIED_BYTES {
             return Err("Transcript size changed".into());
+        }
+        if !is_sha256_hex(prefix) {
+            return Err("Transcript prefix changed".into());
         }
         let mut hash = Sha256::new();
         let mut remaining = start;
@@ -161,19 +174,23 @@ fn page(path: &Path, start: u64, end: u64, prefix: Option<&str>) -> Result<Vec<u
         if hex::encode(hash.clone().finalize()) != prefix {
             return Err("Transcript prefix changed".into());
         }
-        Some((before, hash))
+        Some(hash)
     } else {
         file.seek(std::io::SeekFrom::Start(start))
             .map_err(|error| error.to_string())?;
         None
     };
-    let mut data = Vec::new();
+    let expected = before.len().saturating_sub(start).min(end - start) as usize;
+    let trailer = if verified.is_some() { 32 + 8 } else { 8 };
+    // Reserve at least 32 bytes past `expected` so `read_to_end`'s EOF probe
+    // never doubles a full 32 MiB page buffer to 64 MiB.
+    let mut data = Vec::with_capacity(expected + trailer.max(32));
     (&mut file)
         .take(end - start)
         .read_to_end(&mut data)
         .map_err(|error| error.to_string())?;
     let after = file.metadata().map_err(|error| error.to_string())?;
-    if let Some((before, mut hash)) = verified {
+    if let Some(mut hash) = verified {
         if before.len() != after.len()
             || before.modified().ok() != after.modified().ok()
             || changed_ms(&before) != changed_ms(&after)
@@ -295,6 +312,86 @@ mod tests {
         assert_eq!(u64::from_le_bytes(data[44..].try_into().unwrap()), 28);
         std::fs::write(&path, b"head\nchange\nend\nlast\npartial").unwrap();
         assert!(page(&path, start, 100, Some(&expected)).is_err());
+    }
+
+    #[test]
+    fn a_verified_page_covers_files_over_50_mib_up_to_256_mib() {
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.jsonl");
+        let base = super::super::MAX_READ_BYTES;
+        let first = b"first\n";
+        let second = b"second\n";
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.set_len(base).unwrap();
+            file.seek(std::io::SeekFrom::End(0)).unwrap();
+            file.write_all(first).unwrap();
+            file.write_all(second).unwrap();
+        }
+
+        let empty = hex::encode(Sha256::digest(b""));
+        let head = page(&path, 0, MAX_PAGE_BYTES, Some(&empty)).unwrap();
+        assert_eq!(head.len(), MAX_PAGE_BYTES as usize + 32 + 8);
+        assert_eq!(head.capacity(), MAX_PAGE_BYTES as usize + 32 + 8);
+        assert_eq!(
+            u64::from_le_bytes(head[head.len() - 8..].try_into().unwrap()),
+            base + first.len() as u64 + second.len() as u64
+        );
+        let raw = page(&path, 0, MAX_PAGE_BYTES, None).unwrap();
+        assert_eq!(raw.len(), MAX_PAGE_BYTES as usize + 8);
+        assert!(raw.capacity() <= MAX_PAGE_BYTES as usize + 32);
+        assert_eq!(
+            page(&path, base, base + 10, Some("not-hex")),
+            Err("Transcript prefix changed".into())
+        );
+
+        let mut prefix_hash = Sha256::new();
+        let zeros = [0u8; 64 * 1024];
+        let mut remaining = base;
+        while remaining > 0 {
+            let count = remaining.min(zeros.len() as u64) as usize;
+            prefix_hash.update(&zeros[..count]);
+            remaining -= count as u64;
+        }
+        prefix_hash.update(first);
+        let expected = hex::encode(prefix_hash.clone().finalize());
+        prefix_hash.update(second);
+        let after_second = prefix_hash.finalize();
+
+        let tail = page(
+            &path,
+            base + first.len() as u64,
+            base + 100,
+            Some(&expected),
+        )
+        .unwrap();
+        assert_eq!(&tail[..second.len()], second);
+        assert_eq!(&tail[second.len()..second.len() + 32], &after_second[..]);
+
+        // Shrinking below `start` or growing past 256 MiB rejects verified reads.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(base)
+            .unwrap();
+        assert!(page(
+            &path,
+            base + first.len() as u64,
+            base + 100,
+            Some(&expected)
+        )
+        .is_err());
+
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_VERIFIED_BYTES + 1)
+            .unwrap();
+        assert!(page(&path, 0, 100, Some(&empty)).is_err());
     }
 
     #[test]

@@ -20,7 +20,9 @@ import { RECOVERY_DELAYS_MS } from "../relay/recovery";
 import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
+import { bindMessageNotifications } from "./messages";
 import { cleanups, setup } from "./messages-testing";
+import { relayPartition } from "../relay/partition";
 import { createQuietAgentRegistry } from "../relay/quiet-agents";
 
 afterEach(async () => {
@@ -626,16 +628,29 @@ it("live message wiring supplies the signed author and body, resolving names at 
         release = resolve;
       }),
   );
-  const row = h.make("**Hello** [Wes](https://example.com/private)");
+  const row = message(
+    h.peer,
+    "room",
+    "**Hello** [Wes](https://example.com/private) @Pinky @Ada",
+    Math.floor(Date.now() / 1000),
+    [
+      ["p", h.viewer.pubkey],
+      ["mention", h.peer.pubkey],
+      ["buzz:team", "Crew", h.peer.pubkey, h.viewer.pubkey],
+    ],
+  );
   h.emit([row], "live");
   await vi.waitFor(() => expect(release).toBeTypeOf("function"));
   // Profile can arrive from the existing shared stream while permission is pending.
-  h.emit([profile(h.peer, { display_name: "Pinky" })]);
+  h.emit([
+    profile(h.peer, { display_name: "Pinky" }),
+    profile(h.viewer, { display_name: "Ada" }),
+  ]);
   release("granted");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
   expect(h.show.mock.calls[0]?.[0]).toMatchObject({
     title: "Pinky mentioned you in #Room",
-    body: "Hello Wes",
+    body: "Hello Wes @Crew",
   });
   // The one profile read is the sender check (person or whose agent); names
   // add none.
@@ -1897,4 +1912,66 @@ it("drops a waiting alert once its sender's profile says another person's agent"
   await flush();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).not.toHaveBeenCalled();
+});
+
+it("shows a renderer's preview text, given the whole message, its community and a relayed one's agent", async () => {
+  const quiet = quietRoom();
+  quiet.count();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const mine = keypair();
+  h.stop();
+  cleanups.push(
+    bindMessageNotifications(
+      h.notifications,
+      h.communities,
+      undefined,
+      ({ authorId, content, scope }) =>
+        authorId === mine.pubkey
+          ? "From my agent"
+          : scope ===
+              relayPartition("https://other.example.com", h.viewer.pubkey)
+            ? "@Pinky @Ada voted"
+            : `Poll: ${content.slice(-5)}`,
+    ),
+  );
+  h.emit([h.make(`${"x".repeat(5_000)}Lunch`)], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("Poll: Lunch");
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  h.emit(
+    [
+      message(h.viewer, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", mine.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].body).toBe("From my agent");
+  // Another community's message, whose tagged team stays out of the text.
+  const other = h.other();
+  other.emit([
+    profile(h.peer, { display_name: "Pinky" }),
+    profile(h.viewer, { display_name: "Ada" }),
+  ]);
+  other.emit([
+    message(h.peer, "room", "@Pinky @Ada", Math.floor(Date.now() / 1000), [
+      ["p", h.viewer.pubkey],
+      ["mention", h.peer.pubkey],
+      ["buzz:team", "Crew", h.peer.pubkey, h.viewer.pubkey],
+    ]),
+  ]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(3));
+  expect(h.show.mock.calls[2]?.[0].body).toBe("@Pinky @Ada voted");
 });

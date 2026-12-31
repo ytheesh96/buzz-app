@@ -45,12 +45,12 @@ const user = (content: Record<string, unknown>[], metadata = {}) => ({
   content,
   metadata: { userVisible: true, agentVisible: true, ...metadata },
 });
-const assistant = (content: Record<string, unknown>[]) => ({
+const assistant = (content: Record<string, unknown>[], metadata = {}) => ({
   id: `a${created}`,
   role: "assistant",
   created: created++,
   content,
-  metadata: { userVisible: true, agentVisible: true },
+  metadata: { userVisible: true, agentVisible: true, ...metadata },
 });
 const text = (value: string) => ({ type: "text", text: value });
 const call = (id: string, name: string, args: Record<string, unknown>) => ({
@@ -220,6 +220,54 @@ describe("gooseTurns", () => {
       ["prompt", "@Gander what's up?"],
       ["status", "Out of credits"],
       ["status", "Authentication failed: invalid API key"],
+    ]);
+  });
+
+  it("surfaces outputTokenLimitReached on assistant messages and clears turn error if a later reply recovers", () => {
+    const [failed, recovered] = gooseTurns(
+      [
+        user([text(ask())]),
+        assistant(
+          [{ type: "thinking", thinking: "Exhausted budget.", signature: "" }],
+          { outputTokenLimitReached: true },
+        ),
+        user([text(ask())]),
+        assistant(
+          [
+            {
+              type: "thinking",
+              thinking: "First try hit limit.",
+              signature: "",
+            },
+          ],
+          { outputTokenLimitReached: true },
+        ),
+        assistant([text("Recovered reply.")]),
+      ],
+      { sessionId: "s1", channelId: CHANNEL },
+      false,
+    );
+    expect(failed?.error).toBe(
+      "goose stopped after reaching its output token limit",
+    );
+    expect(
+      failed?.items.map((item) => [item.type, "text" in item ? item.text : ""]),
+    ).toEqual([
+      ["prompt", "@Gander what's up?"],
+      ["thought", "Exhausted budget."],
+      ["status", "goose stopped after reaching its output token limit"],
+    ]);
+    expect(recovered?.error).toBeUndefined();
+    expect(
+      recovered?.items.map((item) => [
+        item.type,
+        "text" in item ? item.text : "",
+      ]),
+    ).toEqual([
+      ["prompt", "@Gander what's up?"],
+      ["thought", "First try hit limit."],
+      ["status", "goose stopped after reaching its output token limit"],
+      ["message", "Recovered reply."],
     ]);
   });
 });
@@ -536,5 +584,30 @@ describe("GooseHistory", () => {
         signal,
       ),
     ).toBeUndefined();
+  });
+
+  it("populates structured diffs for edit and write tool calls", () => {
+    const turns = gooseTurns(
+      [
+        user([text(ask())]),
+        assistant([
+          call("e1", "edit", {
+            path: "src/a.ts",
+            before: "old",
+            after: "new",
+          }),
+          call("w1", "write", { path: "src/b.ts", content: "body\n" }),
+        ]),
+        user([answer("e1", "ok"), answer("w1", "Wrote src/b.ts")]),
+      ],
+      { sessionId: "s-diff", channelId: CHANNEL, root: root.id },
+      false,
+      name,
+    );
+    const tools = turns[0]?.items.filter((item) => item.type === "tool") ?? [];
+    expect(tools.map((t) => t.diffs)).toEqual([
+      [{ path: "src/a.ts", oldText: "old", newText: "new" }],
+      [{ path: "src/b.ts", newText: "body\n" }],
+    ]);
   });
 });

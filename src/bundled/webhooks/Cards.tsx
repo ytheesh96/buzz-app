@@ -5,43 +5,27 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { ArrowUpRightIcon } from "../../shared/design-system/icons";
 import { Badge } from "../../shared/design-system/ui/Badge";
+import { Button } from "../../shared/design-system/ui/Button";
+import { ContentCardSection } from "../../shared/design-system/ui/ContentCard";
 import { ActionButton } from "./ActionButton";
-import {
-  type Accent,
-  type CardBlock,
-  type CardIcon,
-  parseCardLayout,
-  type UserAction,
+import type {
+  Accent,
+  CardBlock,
+  CardIcon,
+  CardLayout,
+  UserAction,
 } from "./card-layout";
-import { monitorStatusLabels, parseMonitorMessage } from "./datadog";
-import type { Message } from "./message-data";
-import { parseIncidentMessage, statusLabels } from "./pagerduty";
+import { decodeCard, type Message } from "./message-data";
 import type { ActionFailure } from "./user-actions";
 import datadogDarkIcon from "./vendor/datadog-white.svg";
 import datadogIcon from "./vendor/datadog-purple.svg";
 import pagerDutyIcon from "./vendor/pagerduty.svg";
 import styles from "./Webhooks.module.css";
 
-type Tone = "danger" | "warning" | "success";
+type Tone = Exclude<Accent, "neutral">;
 
-const incidentTones = {
-  triggered: "danger",
-  acknowledged: "warning",
-  resolved: "success",
-} as const;
-const monitorTones = {
-  triggered: "danger",
-  warning: "warning",
-  recovered: "success",
-  "no-data": undefined,
-} as const;
-const accentTones: Record<Accent, Tone | undefined> = {
-  danger: "danger",
-  warning: "warning",
-  success: "success",
-  neutral: undefined,
-};
 const cardIcons: Record<
   CardIcon,
   { light: string; dark?: string | undefined }
@@ -50,45 +34,40 @@ const cardIcons: Record<
   datadog: { light: datadogIcon, dark: datadogDarkIcon },
 };
 
-const PreviewMode = createContext(false);
+export type RunUserAction = (
+  message: Message,
+  action: UserAction,
+) => Promise<ActionFailure | undefined> | false;
 
-function LinkedText({ text, url }: { text: string; url?: string | undefined }) {
-  const preview = useContext(PreviewMode);
-  return url ? (
+type Delivery = { message: Message; run?: RunUserAction | undefined };
+// Only channel cards have a delivery. A preview has no navigation or actions.
+const CardDelivery = createContext<Delivery | undefined>(undefined);
+
+type LinkedTextProps = {
+  text: string;
+  url?: string | undefined;
+  actionLabel?: string | undefined;
+};
+
+function LinkedText({
+  text,
+  url,
+  actionLabel,
+  children,
+}: LinkedTextProps & { children?: ReactNode }) {
+  const preview = !useContext(CardDelivery);
+  if (!url) return text;
+  const host = new URL(url).hostname;
+  return (
     <a
       href={preview ? undefined : url}
-      title={new URL(url).hostname}
+      title={actionLabel ? `${host} · ${actionLabel}` : host}
       target="_blank"
       rel="noopener noreferrer"
     >
       {text}
-    </a>
-  ) : (
-    text
-  );
-}
-
-function CardFrame({
-  label,
-  tone,
-  settled,
-  children,
-}: {
-  label: string;
-  tone?: Tone | undefined;
-  settled?: boolean | undefined;
-  children?: ReactNode | undefined;
-}) {
-  return (
-    <section
-      className={styles.card}
-      aria-label={label}
-      data-tone={tone}
-      data-settled={settled || undefined}
-      data-buzz-ui=""
-    >
       {children}
-    </section>
+    </a>
   );
 }
 
@@ -98,49 +77,49 @@ function CardHeader({
   reference,
   status,
   tone,
-}: {
-  icon?: CardIcon | undefined;
-  text: string;
-  reference?: string | undefined;
-  status?: string | undefined;
-  tone?: Tone | undefined;
-}) {
+}: Extract<CardBlock, { type: "header" }> & { tone?: Tone | undefined }) {
   const images = icon && cardIcons[icon];
   return (
     <header className={styles.header}>
-      {images && (
-        <img
-          className={styles.icon}
-          data-icon={icon}
-          data-icon-mode={images.dark ? "light" : undefined}
-          src={images.light}
-          alt=""
-        />
-      )}
-      {images?.dark && (
-        <img
-          className={styles.icon}
-          data-icon={icon}
-          data-icon-mode="dark"
-          src={images.dark}
-          alt=""
-        />
-      )}
-      <span className={styles.provider}>{text}</span>
-      {reference && <span className={styles.reference}>{reference}</span>}
+      <div className={styles.source}>
+        {images && (
+          <img
+            className={styles.icon}
+            data-icon={icon}
+            data-icon-mode={images.dark ? "light" : undefined}
+            src={images.light}
+            alt=""
+          />
+        )}
+        {images?.dark && (
+          <img
+            className={styles.icon}
+            data-icon={icon}
+            data-icon-mode="dark"
+            src={images.dark}
+            alt=""
+          />
+        )}
+        <span>{text}</span>
+      </div>
       {status && (
         <span className={styles.status}>
-          <Badge tone={tone ?? "neutral"}>{status}</Badge>
+          <Badge tone={tone ?? "neutral"} truncate title={status}>
+            {status}
+          </Badge>
         </span>
       )}
+      {reference && <span className={styles.reference}>{reference}</span>}
     </header>
   );
 }
 
-function Title({ text, url }: { text: string; url?: string | undefined }) {
+function Title(props: LinkedTextProps) {
   return (
     <p className={styles.title}>
-      <LinkedText text={text} url={url} />
+      <LinkedText {...props}>
+        <ArrowUpRightIcon size={16} aria-hidden="true" />
+      </LinkedText>
     </p>
   );
 }
@@ -156,25 +135,21 @@ function ExpandableText({ text }: { text: string }) {
         {expanded || !truncated ? text : `${preview}…`}
       </div>
       {truncated && (
-        <button
-          className={styles.toggle}
-          type="button"
+        <Button
+          variant="link"
+          size="text"
           aria-expanded={expanded}
           aria-controls={descriptionId}
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "Show less" : "Show more"}
-        </button>
+        </Button>
       )}
     </div>
   );
 }
 
-function Details({
-  items,
-}: {
-  items: readonly { label: string; value: string; url?: string | undefined }[];
-}) {
+function Details({ items }: Extract<CardBlock, { type: "fields" }>) {
   return (
     <dl className={styles.details}>
       {items.map((item, index) => (
@@ -190,119 +165,63 @@ function Details({
   );
 }
 
-export function PagerDutyMessage({ message }: { message: Message }) {
-  const incident = parseIncidentMessage(message);
-  if (!incident) return null;
-  const tone = incidentTones[incident.status];
-  return (
-    <CardFrame
-      label="PagerDuty incident"
-      tone={tone}
-      settled={incident.status === "resolved"}
-    >
-      <CardHeader
-        icon="pagerduty"
-        text="PagerDuty"
-        reference={`#${incident.incidentId}`}
-        status={statusLabels[incident.status]}
-        tone={tone}
-      />
-      <Title text={incident.title} url={incident.url} />
-      <Details
-        items={[
-          {
-            label: "Service",
-            value: incident.service,
-            url: incident.serviceUrl,
-          },
-          ...(incident.urgency
-            ? [{ label: "Urgency", value: incident.urgency }]
-            : []),
-          ...(incident.incidentType
-            ? [{ label: "Incident type", value: incident.incidentType }]
-            : []),
-          ...(incident.triggeredVia
-            ? [
-                {
-                  label: "Triggered via",
-                  value: incident.triggeredVia,
-                  url: incident.triggeredViaUrl,
-                },
-              ]
-            : []),
-        ]}
-      />
-    </CardFrame>
+function ActionLink({ label, url }: { label: string; url: string }) {
+  const preview = !useContext(CardDelivery);
+  const content = (
+    <>
+      <span className={styles.actionLabel}>{label}</span>
+      <ArrowUpRightIcon size={16} aria-hidden="true" />
+    </>
   );
-}
-
-export function DatadogMessage({ message }: { message: Message }) {
-  const monitor = parseMonitorMessage(message);
-  if (!monitor) return null;
-  const tone = monitorTones[monitor.status];
-  const details = [
-    ...(monitor.tags.length
-      ? [{ label: "Tags", value: monitor.tags.join(", ") }]
-      : []),
-    ...(monitor.notified.length
-      ? [{ label: "Notified", value: monitor.notified.join(", ") }]
-      : []),
-  ];
   return (
-    <CardFrame
-      label="Datadog monitor"
-      tone={tone}
-      settled={monitor.status === "recovered"}
-    >
-      <CardHeader
-        icon="datadog"
-        text="Datadog"
-        status={monitorStatusLabels[monitor.status]}
-        tone={tone}
-      />
-      <Title text={monitor.title} url={monitor.url} />
-      {monitor.description && (
-        <ExpandableText key={monitor.description} text={monitor.description} />
+    <div className={styles.actionLink}>
+      {preview ? (
+        <Button size="sm" disabled>
+          {content}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          nativeButton={false}
+          role="link"
+          render={
+            <a
+              href={url}
+              title={new URL(url).hostname}
+              target="_blank"
+              rel="noopener noreferrer"
+            />
+          }
+        >
+          {content}
+        </Button>
       )}
-      {details.length > 0 && <Details items={details} />}
-    </CardFrame>
+    </div>
   );
 }
-
-export type RunUserAction = (
-  message: Message,
-  action: UserAction,
-) => Promise<ActionFailure | undefined> | false;
 
 function LayoutBlock({
   block,
+  titleAction,
   tone,
-  message,
-  run,
 }: {
   block: CardBlock;
+  titleAction?: string | undefined;
   tone?: Tone | undefined;
-  message: Message;
-  run?: RunUserAction | undefined;
 }) {
-  const preview = useContext(PreviewMode);
+  const delivery = useContext(CardDelivery);
+  const run = delivery?.run;
   switch (block.type) {
     case "header":
-      return (
-        <CardHeader
-          icon={block.icon}
-          text={block.text}
-          reference={block.reference}
-          status={block.status}
-          tone={tone}
-        />
-      );
+      return <CardHeader {...block} tone={tone} />;
     case "title":
-      return <Title text={block.text} url={block.url} />;
+      return (
+        <Title text={block.text} url={block.url} actionLabel={titleAction} />
+      );
     case "text":
       return <ExpandableText key={block.text} text={block.text} />;
     case "fields":
-      return <Details items={block.items} />;
+      return <Details {...block} />;
     case "context":
       return <p className={styles.context}>{block.items.join(" · ")}</p>;
     case "divider":
@@ -312,27 +231,25 @@ function LayoutBlock({
         <div className={styles.actions}>
           {block.items.map((item, index) =>
             "url" in item ? (
-              <a
+              <ActionLink
                 // biome-ignore lint/suspicious/noArrayIndexKey: Actions have no identity beyond position.
                 key={index}
-                className={styles.action}
-                href={preview ? undefined : item.url}
-                title={new URL(item.url).hostname}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {item.label}
-              </a>
+                label={item.label}
+                url={item.url}
+              />
             ) : (
               <ActionButton
                 // biome-ignore lint/suspicious/noArrayIndexKey: Actions have no identity beyond position.
                 key={index + JSON.stringify(item.action)}
-                id={`${message.id}:${JSON.stringify(item.action)}`}
-                revision={message.editId ?? message.id}
-                preview={preview}
                 label={item.label}
                 name={`${item.label} ${item.target}`}
-                run={run && (() => run(message, item.action))}
+                {...(delivery
+                  ? {
+                      id: `${delivery.message.id}:${JSON.stringify(item.action)}`,
+                      revision: delivery.message.editId ?? delivery.message.id,
+                      run: run && (() => run(delivery.message, item.action)),
+                    }
+                  : { preview: true as const })}
               />
             ),
           )}
@@ -341,66 +258,68 @@ function LayoutBlock({
   }
 }
 
-export function layoutMessage(run?: RunUserAction) {
-  return function LayoutMessage({ message }: { message: Message }) {
-    const layout = parseCardLayout(message);
-    if (!layout) return null;
-    const header = layout.blocks.find((block) => block.type === "header");
-    const tone = layout.accent && accentTones[layout.accent];
-    return (
-      <CardFrame
-        label={layout.label ?? header?.text ?? "Integration card"}
-        tone={tone}
-        settled={layout.settled}
-      >
-        {layout.blocks.map((block, index) => (
-          <LayoutBlock
-            // biome-ignore lint/suspicious/noArrayIndexKey: Blocks have no identity beyond position.
-            key={index}
-            block={block}
-            tone={tone}
-            message={message}
-            run={run}
-          />
-        ))}
-      </CardFrame>
-    );
-  };
+// A simple notification can repeat its title URL as its only action. Keep the
+// action's wording on the link and give keyboard users one stop for the incident.
+function titleActionLabel(blocks: readonly CardBlock[]) {
+  const [header, title] = blocks;
+  const actions = blocks.at(-1);
+  if (
+    header?.type !== "header" ||
+    title?.type !== "title" ||
+    !title.url ||
+    !blocks.slice(2, -1).every((block) => block.type === "fields") ||
+    actions?.type !== "actions" ||
+    actions.items.length !== 1
+  )
+    return;
+  const [link] = actions.items;
+  if (link && "url" in link && link.url === title.url) return link.label;
 }
 
-const PreviewLayout = layoutMessage();
+export function Card({
+  layout,
+  delivery,
+}: {
+  layout: CardLayout;
+  delivery?: Delivery;
+}) {
+  const header = layout.blocks.find((block) => block.type === "header");
+  const tone = layout.accent === "neutral" ? undefined : layout.accent;
+  const titleAction = titleActionLabel(layout.blocks);
+  const blocks = titleAction ? layout.blocks.slice(0, -1) : layout.blocks;
+  return (
+    <CardDelivery value={delivery}>
+      <ContentCardSection
+        aria-label={layout.label ?? header?.text ?? "Integration card"}
+      >
+        <div
+          className={styles.card}
+          data-tone={tone}
+          data-settled={layout.settled || undefined}
+        >
+          {blocks.map((block, index) => (
+            <LayoutBlock
+              // biome-ignore lint/suspicious/noArrayIndexKey: Blocks have no identity beyond position.
+              key={index}
+              block={block}
+              titleAction={titleAction}
+              tone={tone}
+            />
+          ))}
+        </div>
+      </ContentCardSection>
+    </CardDelivery>
+  );
+}
 
 export function CardPreview({ messageData }: { messageData: string }) {
-  const message: Message = {
-    id: "preview",
-    channelId: "",
-    authorId: "",
-    content: "",
-    createdAt: 0,
-    attachments: [],
-    mentions: [],
-    reactions: [],
-    replyCount: 0,
-    participants: [],
-    messageData,
-  };
-  const Card = parseCardLayout(message)
-    ? PreviewLayout
-    : parseIncidentMessage(message)
-      ? PagerDutyMessage
-      : parseMonitorMessage(message)
-        ? DatadogMessage
-        : undefined;
-  if (!Card)
+  const card = decodeCard(messageData);
+  if (!card)
     return (
       <p className={styles.help}>
         This sample didn’t produce a supported card. Check the schema, version
         and payload.
       </p>
     );
-  return (
-    <PreviewMode value={true}>
-      <Card message={message} />
-    </PreviewMode>
-  );
+  return <Card layout={card.layout} />;
 }
