@@ -133,8 +133,9 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...groupsManifest, apiVersion: 1 },
     load: () => import("./groups"),
-    // On by default: the Groups page shows where the relay supports groups.
-    enabledByDefault: true,
+    // Off in this build (upstream has it on): our relay doesn't support groups,
+    // so the page could only say they aren't available.
+    enabledByDefault: false,
   },
   {
     manifest: { ...feedbackManifest, apiVersion: 1 },

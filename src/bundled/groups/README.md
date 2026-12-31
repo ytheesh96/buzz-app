@@ -1,6 +1,6 @@
 # Groups
 
-Named lists of people in a community. It adds a **Groups** page to the sidebar's **Plugins** card. On by default; turn it off in **Settings → Plugins → Manage plugins** to hide the page.
+Named lists of people in a community. It adds a **Groups** page to the sidebar's **Plugins** card. Off by default in this build; turn it on in **Settings → Plugins** to show the page.
 
 ## Getting started
 

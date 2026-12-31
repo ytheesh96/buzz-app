@@ -112,8 +112,8 @@ if that desktop app is up and running.
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
 - **Groups**: named lists of people in a community, on the **Groups** page in
-  the sidebar's **Plugins** card. The Groups plugin is on by default; turn it
-  off in **Settings → Plugins** to hide the page.
+  the sidebar's **Plugins** card. The Groups plugin is off by default; turn it
+  on in **Settings → Plugins** to show the page.
   Anyone can make one and becomes its owner. Owners and admins add and remove
   people and rename the group; owners can make others owners too. Anyone in a
   group can leave it, except its only owner. Everyone in the community can see

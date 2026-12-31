@@ -158,6 +158,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
           "buzz.performance-diagnostics",
           "buzz.smart-routing",
           "buzz.bitties",
+          "buzz.groups",
           "local.mini-apps",
         ].includes(plugin.manifest.id),
         plugin.manifest.id,
@@ -469,7 +470,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       services.pages.snapshot().some((page) => page.pluginId === "buzz.bestie"),
       false,
     );
-    assert.equal(services.pages.snapshot().length, 8);
+    assert.equal(services.pages.snapshot().length, 7);
     await services.plugins.change("enable", "buzz.bestie");
     // Management completion is not activation completion; Cordis still owns import/disposal barriers.
     await vi.waitFor(() =>
@@ -558,7 +559,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     const projects = services.pages
       .snapshot()
       .find((page) => page.pluginId === "buzz.repos");
-    assert.equal(services.pages.snapshot().length, 9);
+    assert.equal(services.pages.snapshot().length, 8);
     assert.equal(projects.pluginId, "buzz.repos");
     assert.equal(projects.id, "repos");
     assert.equal(projects.title, "Repository");
@@ -592,8 +593,6 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     assert.deepEqual(
       services.pages.snapshot().map((page) => page.pluginId),
       [
-        // Groups is on by default.
-        "buzz.groups",
         "buzz.channels",
         // Its page stays registered; only its sidebar row hides.
         "buzz.scheduled",
