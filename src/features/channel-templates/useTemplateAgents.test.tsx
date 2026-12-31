@@ -334,6 +334,9 @@ it("keeps template evidence checking while a relay-backed agent list is revalida
     query: async (filters) => {
       if (filters.some((filter) => filter.kinds?.includes(13535)))
         return [signed(relay, { kind: 13535, content: "", tags: [["-"]] })];
+      // Read without authors: agents other members share (fork).
+      if (filters.some((f) => f.kinds?.includes(30177) && !f.authors))
+        return [];
       if (filters.some((filter) => filter.kinds?.includes(30177))) {
         inventoryReads++;
         if (inventoryReads === 1) return [];

@@ -334,6 +334,8 @@ it("session recovery retries transient failures only for recovery demand, one ba
     }),
     query: async (filters, _signal, _requestId, priority) => {
       if (!filters[0]?.kinds?.includes(30177)) return [];
+      // Read without authors: agents other members share (fork).
+      if (!filters[0].authors) return [];
       relayAttempts++;
       relayPriorities.push(priority);
       if (releaseRelay) {

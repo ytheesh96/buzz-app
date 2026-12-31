@@ -2267,8 +2267,10 @@ impl IdentityHost {
                 return Err("Set up your identity first".into());
             };
             let secret = NostrSecretKey::from_slice(key.0.as_ref()).map_err(|_| INVALID)?;
-            let conversation = nip44::v2::ConversationKey::derive(&secret, &peer)
+            let derived = nip44::v2::ConversationKey::derive(&secret, &peer)
                 .map_err(|_| "Invalid encrypted record")?;
+            let mut conversation = Zeroizing::new([0u8; 32]);
+            conversation.copy_from_slice(derived.as_bytes());
             decrypt_with_conversation(&conversation, &ciphertext)
         })
         .await

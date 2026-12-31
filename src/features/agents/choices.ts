@@ -356,11 +356,12 @@ export function createAgentChoices({
       // The viewer's library can be ready from another reader (names), so
       // `pending` never asks for shared agents: a demand starts their first
       // read here.
-      const recovery = options?.recovery ? { recovery: true } : {};
-      const releaseLibrary = library.retain({ refresh: false, ...recovery }),
+      const releaseLibrary = library.retain({
+          refresh: false,
+          ...(options?.recovery ? { recovery: true } : {}),
+        }),
         releaseShared = shared?.retain({
           refresh: shared.snapshot().status === "idle",
-          ...recovery,
         });
       return () => {
         releaseLibrary();

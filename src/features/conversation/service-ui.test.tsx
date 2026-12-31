@@ -1089,7 +1089,8 @@ it("offers remote Stop only with permission and never for another thread", async
   expect(view.container).toBeEmptyDOMElement();
   f.update([entry(agent), entry(agent, secondRoot)]);
   const trigger = screen.getByRole("button", { name: /Agent working/ });
-  await user.click(trigger);
+  // Local patch: a click opens the only request's Activity; hovering lists it.
+  await user.hover(trigger);
   expect(await screen.findByRole("dialog")).toBeVisible();
   expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
   allowStop();
@@ -1111,9 +1112,10 @@ it("offers remote Stop only with permission and never for another thread", async
   f.update([], telemetry(unknown, sibling));
   expect(view.container).toBeEmptyDOMElement();
   f.update([{ pubkey: agent, channelId: "channel" }, entry(agent, secondRoot)]);
-  await user.click(screen.getByRole("button", { name: /Agent working/ }));
+  // Local patch: typing at the top level says where to stop it.
+  await user.hover(screen.getByRole("button", { name: /Agent working/ }));
   expect(await screen.findByRole("dialog")).toBeVisible();
-  expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Stop Agent" })).toBeVisible();
 
   f.update(
     [],

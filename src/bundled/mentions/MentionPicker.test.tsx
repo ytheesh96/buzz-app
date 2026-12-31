@@ -91,6 +91,8 @@ function createPickerSession({
       },
       async query(filters, _signal, _requestId, priority) {
         const kinds = filters[0]?.kinds ?? [];
+        // Read without authors: agents other members share (fork).
+        if (kinds.includes(30177) && !filters[0]?.authors) return [];
         if (kinds.includes(30177) && onInventory) return onInventory();
         if (kinds.includes(30078) && onCatalog) return onCatalog();
         if (kinds.includes(39002) || kinds.includes(39000)) {
