@@ -3,6 +3,7 @@ import voiceNotesManifest from "./voice-notes/manifest.json";
 import * as voiceNotes from "./voice-notes";
 
 import draftsSentManifest from "./drafts-sent/manifest.json";
+import groupsManifest from "./groups/manifest.json";
 import huddlesManifest from "./huddles/manifest.json";
 import * as huddles from "./huddles";
 import builderlabManifest from "./builderlab/manifest.json";
@@ -127,6 +128,13 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     manifest: { ...draftsSentManifest, apiVersion: 1 },
     load: () => import("./drafts-sent"),
     // Opt-in until it is ready for everyone.
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...groupsManifest, apiVersion: 1 },
+    load: () => import("./groups"),
+    // Off in this build (upstream has it on): our relay doesn't support groups,
+    // so the page could only say they aren't available.
     enabledByDefault: false,
   },
   {

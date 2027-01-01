@@ -47,16 +47,20 @@ export type RelayRecovery = Readonly<{
 
 /** A background read's state as recovery sees it. Only failures a retry can
  * fix enter recovery; a denial or a deterministic failure stays visible on its
- * own surface (see isTransientFailure). */
+ * own surface (see isTransientFailure). A partial read (`ready` with `error`)
+ * still enters recovery when transient, and stays `busy` while revalidating. */
 export const loadState = (
-  state: Readonly<{ status: string; transient?: true | undefined }>,
+  state: Readonly<{
+    status: string;
+    error?: string | undefined;
+    transient?: true | undefined;
+    revalidating?: true | undefined;
+  }>,
 ): RecoveryStatus =>
-  state.status === "error"
-    ? state.transient
+  state.status === "loading" || state.revalidating
+    ? "busy"
+    : (state.status === "error" || !!state.error) && state.transient
       ? "failed"
-      : "settled"
-    : state.status === "loading"
-      ? "busy"
       : "settled";
 /** A refusal that federated sign-in can clear: the relay wanted a token. */
 export const isSignInRefusal = (error: unknown) =>

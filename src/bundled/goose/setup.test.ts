@@ -553,6 +553,122 @@ describe("GooseSetup", () => {
     });
   });
 
+  it("treats an available provider not recorded under providers: as set up, querying live models when dynamic", async () => {
+    const saved = new Map<string, Set<string>>();
+    const { fake, setup: goose } = setup({
+      saved,
+      providers: PROVIDERS.map((entry) =>
+        entry.providerId === "anthropic"
+          ? { ...entry, available: true, configured: false }
+          : entry.providerId === "ollama"
+            ? {
+                ...entry,
+                available: true,
+                configured: false,
+                supportsRefresh: true,
+                models: [{ id: "qwen3" }, { id: "llama4" }],
+              }
+            : entry,
+      ),
+      supported: ["installed-local-model"],
+      thinking: {
+        "claude-opus-5-5": {
+          current: "medium",
+          levels: ["low", "medium", "high"],
+        },
+        "installed-local-model": {
+          current: "medium",
+          levels: ["low", "medium"],
+        },
+      },
+    });
+    const anthropic = (await goose.providers()).providers.find(
+      (item) => item.id === "anthropic",
+    );
+    expect(anthropic).toMatchObject({ configured: true, needs: "" });
+    expect((await goose.models("anthropic")).map(({ id }) => id)).toEqual([
+      "claude-opus-5-5",
+      "claude-haiku-5-5",
+    ]);
+    expect(
+      await goose.offers({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        effort: "high",
+      }),
+    ).toBe(true);
+
+    // Unrecorded dynamic providers (e.g. secondary Ollama) query live models
+    // instead of returning only Goose's built-in defaults.
+    expect((await goose.models("ollama")).map(({ id }) => id)).toEqual([
+      "installed-local-model",
+    ]);
+    expect(
+      await goose.offers({
+        provider: "ollama",
+        model: "installed-local-model",
+        effort: "low",
+      }),
+    ).toBe(true);
+
+    // Goose v1.64.0 skips inventory refresh while `configured` is false, so
+    // refreshModels returns false without spawning a refresh request.
+    const spawnsBeforeRefresh = fake.geese.length;
+    expect(await goose.refreshModels("anthropic")).toBe(false);
+    expect(await goose.refreshModels("ollama")).toBe(false);
+    expect(fake.geese).toHaveLength(spawnsBeforeRefresh);
+
+    // Once saved in Goose Settings, Goose records the provider and refreshes it.
+    await goose.save("anthropic", { ANTHROPIC_API_KEY: "sk-ant-test" });
+    expect(await goose.refreshModels("anthropic")).toBe(true);
+
+    // If live model discovery fails for an unrecorded dynamic provider, fall
+    // back to the static catalog rather than failing the picker.
+    const failing = fakeSpawn({
+      providers: [
+        {
+          providerId: "ollama",
+          providerName: "Ollama",
+          available: true,
+          configured: false,
+          supportsRefresh: true,
+          visibleInSetup: true,
+          models: [{ id: "qwen3" }, { id: "llama4" }],
+        },
+      ],
+    });
+    const fallbackSetup = new GooseSetup({
+      ...failing,
+      spawn: async (id, options) => {
+        const proc = await failing.spawn(id, options);
+        return {
+          ...proc,
+          write: async (data) => {
+            const request = JSON.parse(data);
+            if (
+              request.method ===
+              "_goose/unstable/providers/supported-models/list"
+            ) {
+              options?.onStdout?.(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: request.id,
+                  error: { code: -32603, message: "connection refused" },
+                })}\n`,
+              );
+              return;
+            }
+            return proc.write(data);
+          },
+        };
+      },
+    });
+    expect((await fallbackSetup.models("ollama")).map(({ id }) => id)).toEqual([
+      "qwen3",
+      "llama4",
+    ]);
+  });
+
   it("lists only the workspace's and goose's own Databricks endpoints", async () => {
     const { setup: goose } = setup({
       providers: PROVIDERS.map((entry) =>

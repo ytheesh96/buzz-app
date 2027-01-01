@@ -20,7 +20,7 @@ fn common(event: &EventTemplate) -> bool {
     event.content.is_empty() && event.created_at <= i64::MAX as u64
 }
 fn details(event: &EventTemplate) -> bool {
-    if event.kind != 9002 || !common(event) || !(3..=14).contains(&event.tags.len()) {
+    if event.kind != 9002 || !common(event) || !(3..=16).contains(&event.tags.len()) {
         return false;
     }
     let (Some(id), Some(name), Some(about)) = (
@@ -50,6 +50,23 @@ fn details(event: &EventTemplate) -> bool {
     // NIP-CL: trailing `t` tags replace the label set; one `["t", ""]` clears it.
     if let Some(role) = tag(event, index, "join_role") {
         if !matches!(role, "member" | "guest") {
+            return false;
+        }
+        index += 1;
+    }
+    // Group mention settings: a handle of 1-64 `[a-z0-9-]`, then `mentionable`.
+    if let Some(handle) = tag(event, index, "handle") {
+        if !(1..=64).contains(&handle.len())
+            || !handle
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return false;
+        }
+        index += 1;
+    }
+    if let Some(mentionable) = tag(event, index, "mentionable") {
+        if !matches!(mentionable, "true" | "false") {
             return false;
         }
         index += 1;
@@ -135,11 +152,13 @@ fn member_administration(event: &EventTemplate) -> bool {
     }
     let target = tag(event, 1, "p").is_some_and(super::hex_key);
     let role = matches!(tag(event, 2, "role"), Some("admin" | "member" | "guest"));
+    // A plain owner grant: the relay lets only an owner make one.
+    let owner = tag(event, 2, "role") == Some("owner");
     match (event.kind, event.tags.len()) {
         // Only an add or role change grants `writer`; the Solo role command has none.
         (9000, 3) => {
             ownership_transfer(event).is_some()
-                || (target && (role || tag(event, 2, "role") == Some("writer")))
+                || (target && (role || owner || tag(event, 2, "role") == Some("writer")))
         }
         // Outbox admin additions carry a `client-id` (Solo owned-agent add, Doc admin share).
         (9000, 4) => {
@@ -509,7 +528,7 @@ pub(super) fn creation(event: &EventTemplate) -> bool {
         || name.trim().is_empty()
         || name.chars().count() > 120
         || !matches!(visibility, "open" | "private")
-        || !matches!(channel_type, "stream" | "system")
+        || !matches!(channel_type, "stream" | "system" | "group")
     {
         return false;
     }
@@ -801,6 +820,59 @@ mod boundary_tests {
     }
 
     #[test]
+    fn details_admit_group_handle_and_mentionable_in_order() {
+        let host = IdentityHost::fixture();
+        let strings = |extra: &[&[&str]]| -> Vec<Vec<String>> {
+            extra
+                .iter()
+                .map(|tag| tag.iter().map(|s| (*s).into()).collect())
+                .collect()
+        };
+        let labels: Vec<String> = (0..8).map(|n| format!("label-{n}")).collect();
+        let mut full = strings(&[
+            &["visibility", "open"],
+            &["ttl", "60"],
+            &["join_role", "member"],
+            &["handle", "design-team"],
+            &["mentionable", "true"],
+        ]);
+        full.extend(labels.iter().map(|label| vec!["t".into(), label.clone()]));
+        for extra in [
+            strings(&[&["handle", "design-team"]]),
+            strings(&[&["mentionable", "false"]]),
+            strings(&[&["handle", "a"], &["mentionable", "true"]]),
+            strings(&[&["join_role", "member"], &["handle", "x-1"], &["t", ""]]),
+            strings(&[&["handle", &"a".repeat(64)]]),
+            full,
+        ] {
+            let event = serde_json::to_value(details_event(extra.clone())).unwrap();
+            let parsed = validate("channel-details", &event, None)
+                .unwrap_or_else(|error| panic!("{extra:?}: {error}"));
+            let signed = tauri::async_runtime::block_on(host.sign(parsed)).unwrap();
+            assert!(validate("channel-details", &signed, signed["pubkey"].as_str()).is_ok());
+        }
+        for extra in [
+            strings(&[&["handle", ""]]),
+            strings(&[&["handle", "Design"]]),
+            strings(&[&["handle", "design team"]]),
+            strings(&[&["handle", "design_team"]]),
+            strings(&[&["handle", &"a".repeat(65)]]),
+            strings(&[&["handle"]]),
+            strings(&[&["mentionable"]]),
+            strings(&[&["mentionable", "yes"]]),
+            strings(&[&["mentionable", "true"], &["handle", "design"]]),
+            strings(&[&["handle", "design"], &["join_role", "member"]]),
+            strings(&[&["handle", "a"], &["handle", "b"]]),
+        ] {
+            let event = serde_json::to_value(details_event(extra.clone())).unwrap();
+            assert!(
+                validate("channel-details", &event, None).is_err(),
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
     fn details_reject_huddle_markers_at_sign_and_publish_boundaries() {
         let mut event = details_event(vec![]);
         event.tags[2][1] =
@@ -963,9 +1035,11 @@ mod boundary_tests {
             .extend([member(1), vec!["t".into(), "buzz.solo".into()]]);
         assert!(!creation(&event));
         event.tags.truncate(4);
-        event.tags[3][1] = "system".into();
-        assert!(creation(&event));
-        for other in ["dm", "forum", "session", "System", ""] {
+        for hidden in ["system", "group"] {
+            event.tags[3][1] = hidden.into();
+            assert!(creation(&event), "{hidden:?}");
+        }
+        for other in ["dm", "forum", "session", "System", "Group", ""] {
             event.tags[3][1] = other.into();
             assert!(!creation(&event), "{other:?}");
         }
@@ -1053,6 +1127,7 @@ mod boundary_tests {
         assert!(!creation(&create(vec![t("")])));
         for labels in [
             vec![t("system")],
+            vec![t("group")],
             vec![t("Upper")],
             vec![t(&"x".repeat(65))],
             vec![t("a"), t("a")],
@@ -1075,7 +1150,10 @@ pub(super) fn channel_label(label: &str) -> bool {
         && label
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b':' | b'-'))
-        && !matches!(label, "stream" | "forum" | "dm" | "workflow" | "system")
+        && !matches!(
+            label,
+            "stream" | "forum" | "dm" | "workflow" | "system" | "group"
+        )
 }
 
 #[cfg(test)]

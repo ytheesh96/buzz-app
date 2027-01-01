@@ -1,25 +1,18 @@
 import { readSubthread } from "../../features/relay/subthread";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
+  currentMessages,
+  readChanges,
+} from "../../features/agent-harness/conversation";
+import {
   CONTENT_LIMIT,
-  contentFields,
-  editedTags,
+  contextRecord,
   quoted,
-  relayedField,
-  relayedSource,
-  withNames,
 } from "../../features/agent-harness/turn-records";
-import { attestedOwner } from "../../features/agents/owner-attestation";
 import type { AgentReads } from "../../features/agents/reads";
-import { hasEventProof } from "../../features/relay/events";
-import type {
-  EventData,
-  ReadFilter,
-  RelayEvent,
-} from "../../features/relay/events";
-import { foldMessages, messageAuthor } from "../../features/relay/fold";
+import type { EventData, ReadFilter } from "../../features/relay/events";
 import { compareMessages, eventMs } from "../../features/relay/message-order";
-import { relayedFromClaim } from "../../features/relay/relayed-from";
+import { threadReference } from "../../features/relay/thread-reference";
 import type { Conversation } from "./prompt";
 
 /** Reuse the message owner's edits/deletions projection on verified relay reads. */
@@ -85,95 +78,33 @@ export async function conversationHistory(
         cutoff,
       ) < 0,
   );
-  const ids = earlier.map((message) => message.id);
-  const changes = ids.length
-    ? await read([
-        {
-          kinds: [40003, 5, 9005],
-          "#h": [channelId],
-          "#e": ids,
-          limit: 500,
-        },
-      ])
-    : [];
-  const owners = new Map<string, { owner: string; profile: RelayEvent }>();
-  const authors = [
-    ...new Set(found.map((item) => messageAuthor(item, signingAuthority))),
-  ];
-  // The agents messages and their edits name as relayed from, to name them.
-  const sources = [event, ...found, ...changes].flatMap(
-    (item) => relayedFromClaim({ kind: 9, tags: item.tags })?.agent ?? [],
-  );
-  if (profiles && found.length)
-    // The event's author too, so the turn can name them beside its pubkey.
-    await profiles
-      .profiles([...new Set([event.pubkey, ...authors, ...sources])])
-      .catch(() => {});
-  // With no history, only the name is wanted, which a slow read can skip.
-  else await readAuthorNames(profiles, [event]);
-  if (profiles && found.length) {
-    await Promise.all(
-      authors.map(async (author) => {
-        const profile = profiles.profile(author);
-        if (!profile || !hasEventProof(profile)) return;
-        const owner = await attestedOwner(profile);
-        if (owner && profiles.profile(author) === profile)
-          owners.set(author, { owner, profile });
-      }),
-    );
-  }
-  const raw = new Map([...earlier, ...changes].map((item) => [item.id, item]));
-  const messages = foldMessages(channelId, "", [...earlier, ...changes], {
-    includeReplies: true,
-    signingAuthority,
-    agentOwner: (author) => {
-      const verified = owners.get(author);
-      return verified && profiles?.profile(author) === verified.profile
-        ? verified.owner
-        : undefined;
-    },
-  })
+  const changes = await readChanges(read, channelId, earlier);
+  const shown = (
+    await currentMessages(
+      channelId,
+      earlier,
+      changes,
+      profiles,
+      signingAuthority,
+    )
+  )
     .filter(
       (message) =>
         !root ||
         !!conversation.sourceRoot ||
         message.id === root ||
-        message.threadRootId === root,
+        threadReference(message)?.rootId === root,
     )
     .slice(-50)
-    .filter((message) => !cursor?.shown.has(message.id))
-    .map((message) =>
-      withNames(
-        {
-          id: message.id,
-          pubkey: message.authorId,
-          // Who wrote the text shown: its winning edit's claim, else the original's.
-          ...relayedField(
-            relayedSource(
-              owner,
-              message.editId ? raw.get(message.editId) : undefined,
-              raw.get(message.id),
-            ),
-            profiles?.authorNames?.bind(profiles),
-          ),
-          created_at: message.createdAt,
-          ...contentFields(
-            message.sourceContent ?? message.content,
-            editedTags(
-              raw.get(message.id)?.tags ?? [],
-              raw.get(message.editId ?? message.id)?.tags ?? [],
-              (message.emoji ?? []).map(({ shortcode, url }) => [
-                "emoji",
-                shortcode,
-                url,
-              ]),
-            ),
-            root,
-          ),
-        },
-        profiles?.authorNames?.(message.authorId),
-      ),
-    );
+    .filter((message) => !cursor?.shown.has(message.id));
+  const names = await readAuthorNames(
+    profiles,
+    [event, ...shown],
+    signingAuthority,
+  );
+  const messages = shown.map((message) =>
+    contextRecord(message, { owner, names, signingAuthority }, root),
+  );
   cursor?.pending.push(...messages.map(({ id }) => id));
   if (cursor?.shown.size && !messages.length) return "";
   const section = root ? "thread-context" : "conversation-context";

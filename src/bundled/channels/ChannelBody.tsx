@@ -16,6 +16,7 @@ import {
   type ConversationWorkspaceProps,
   WORKSPACE_BODY_RECENT_ROWS,
 } from "../../features/conversation/contracts";
+import { WorkspacePluginRequests } from "../../features/conversation/WorkspacePluginRequests";
 import type { ChannelTimelineProps } from "../../features/messages/ChannelTimeline";
 import type { PageNavigation } from "../../features/navigation/service";
 import { useKnownAgentPubkeys } from "../../features/agents/use-known";
@@ -76,6 +77,7 @@ export const ChannelBody = memo(function ChannelBody({
   // The owner's Solo chat is a chat-style timeline that loads history on scroll.
   const {
     session: queries,
+    extensions,
     channelId,
     ownSoloConversation: solo,
   } = useConversation();
@@ -168,6 +170,12 @@ export const ChannelBody = memo(function ChannelBody({
     return (
       <>
         <WorkspaceBody body={body} window={window} />
+        {extensions?.messages && (
+          <WorkspacePluginRequests
+            registry={extensions.messages}
+            rows={window.rows}
+          />
+        )}
         {failure}
       </>
     );

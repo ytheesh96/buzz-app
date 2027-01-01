@@ -21,6 +21,7 @@ function MentionTool({
   audience,
   focus,
   open,
+  compact,
 }: ComposerToolProps) {
   // A host that draws no team chips tags the members one by one.
   const insertTeam = useContext(InsertTeamContext);
@@ -36,6 +37,7 @@ function MentionTool({
       selectTeam={insertTeam ?? insertMentions}
       focusDraft={focus}
       openTarget={open}
+      compact={compact}
     />
   );
 }
@@ -79,7 +81,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerTool({
     id: "picker",
     title: "Mentions",
-    order: -10,
+    // With the recipients at the row's start, which never folds.
+    order: -100,
     component: MentionTool,
   });
 };

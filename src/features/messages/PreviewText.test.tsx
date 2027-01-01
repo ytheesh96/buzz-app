@@ -8,6 +8,9 @@ import { LinkContentContext } from "../conversation/LinkLabelContext";
 import { plainText } from "../markdown/plain-text";
 import { messagePreview } from "../notifications/content";
 import { profileTarget } from "../profiles/target";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
+import { rowPreviewMentions } from "../relay/inbox";
+import { foldMessages } from "../relay/fold";
 import type { Profile } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { snippet } from "../search/snippet";
@@ -84,6 +87,12 @@ const profiles = new Map<string, Profile>([
 ]);
 const session = {
   viewer,
+  names: {
+    snapshot: () => 0,
+    subscribe: () => () => {},
+    resolve: (id: string, fallback: string) =>
+      profiles.get(id)?.name ?? fallback,
+  },
   profiles: { subscribe: () => () => {}, snapshot: () => profiles },
   channels: { list: () => list, subscribeList: () => () => {} },
 } as unknown as RelaySession;
@@ -196,6 +205,85 @@ it("does not chip a name the message does not mention, or an edited body", () =>
   const edited = preview("hey @tomb", { mentions: [tomb], edited: true });
   expect(chips(edited)).toEqual([]);
   expect(edited).toHaveTextContent("hey @tomb");
+});
+
+const viewerLink = `[Old](${profileTarget(viewer)})`;
+const roomEvent = {
+  id: stranger,
+  pubkey: tomb,
+  created_at: 2,
+  tags: [["h", "room"]],
+};
+
+it("resolves edited links and cuts snippets at saved label offsets", () => {
+  const content = `📝 [@Former Name](${profileTarget(viewer)}) and [@Old](${profileTarget(tomb)}) @me`;
+  const signed: PreviewMentions = { content, mentions: [viewer], edited: true };
+  expect(withMentionedIds([], [signed])).toEqual([viewer, tomb]);
+  const full = plainText(content);
+  const view = preview(content, signed, { text: full, matches: [5] });
+  expect(view.querySelector("mark [data-mention-self]")).toHaveTextContent(
+    "me",
+  );
+  expect(view.querySelector("[data-mention-reference]")).toHaveTextContent(
+    "tomb",
+  );
+  expect(view).toHaveTextContent("📝 me and tomb @me");
+  const cut = preview(content, signed, {
+    full,
+    start: 5,
+    text: "…ormer Name and @O…",
+  });
+  expect(chips(cut)).toEqual([]);
+  expect(cut).toHaveTextContent("…ormer Name and @O…");
+});
+
+it("keeps the viewer highlight on a thread copy without recipient tags", () => {
+  const signed = eventMentions({
+    kind: 9,
+    content: viewerLink,
+    tags: [["buzz:sent-from-thread", tomb]],
+  });
+  expect(
+    activity(viewerLink, signed).querySelector("[data-mention-self]"),
+  ).toHaveTextContent("me");
+});
+
+it("exempts only the quoted profile link in Activity and search", () => {
+  const snapshot = {
+    id: tomb,
+    channelId: "room",
+    authorId: tomb,
+    authorName: "T",
+    createdAt: 1,
+    content: viewerLink,
+  };
+  const content = forwardBody(snapshot, viewerLink);
+  const event = {
+    ...roomEvent,
+    kind: 9,
+    content,
+    tags: [...roomEvent.tags, forwardTag(snapshot)],
+  };
+  const [row] = foldMessages("room", viewer, [event]);
+  if (!row) throw new Error("Missing forward");
+  for (const signed of [eventMentions(event), rowPreviewMentions(row)]) {
+    const view = activity(content, signed);
+    const [original, quoted] = view.querySelectorAll("[data-mention-kind]");
+    expect(original).toHaveAttribute("data-mention-reference");
+    expect(quoted).not.toHaveAttribute("data-mention-reference");
+    expect(quoted).toHaveAttribute("data-mention-self");
+  }
+});
+
+it("chips padded links but leaves code, spoilers and reference labels alone", () => {
+  const link = `[Alias](${profileTarget(tomb)})`;
+  const padded = `[ @Old ](${profileTarget(tomb)}) [   ](${profileTarget(stranger)})`;
+  const body = `See ${padded} and ${viewerLink} [Alias][person] [^1] @tomb \`${link}\` ||${link}||\n\n[person]: ${profileTarget(tomb)}\n[^1]: ${profileTarget(viewer)}`;
+  const view = preview(body, { mentions: [] }, { text: plainText(body) });
+  expect(chips(view)).toEqual(["tomb", "me"]);
+  expect(view).toHaveTextContent(
+    `See tomb and me Alias ^1 @tomb ${link} [Spoiler]`,
+  );
 });
 
 it("does not chip a body that its conversation shows as text past the table budget", () => {
@@ -533,6 +621,24 @@ it("leads a joined channel's name with the icon its conversation link shows", ()
   expect(view.querySelector("a, button")).toBeNull();
 });
 
+it("bounds profile lookups per preview and skips oversized bodies", () => {
+  const links = Array.from({ length: 100 }, (_, i) =>
+    profileTarget(i.toString(16).padStart(64, "0")),
+  ).join(" ");
+  const bodies = [
+    `${profileTarget(stranger)}`.padEnd(17_000),
+    links,
+    viewerLink,
+  ];
+  const read = withMentionedIds(
+    [],
+    bodies.map((content) => ({ content, mentions: [] })),
+  );
+  expect(read).not.toContain(stranger);
+  expect(read).toHaveLength(33);
+  expect(read.at(-1)).toBe(viewer);
+});
+
 it("reads named identities before the optional mentioned ones, within budget", () => {
   const ids = ["a", "b"];
   const mentioned = Array.from({ length: 1100 }, (_, index) => ({
@@ -586,13 +692,17 @@ it("binds a preview only once it comes near the screen", () => {
     .mockReturnValue({ top: 5000, bottom: 5020 } as DOMRect);
   try {
     const view = preview("ugh @tomb", { mentions: [tomb] });
+    const linked = preview(viewerLink, { mentions: [] }, { text: "Old" });
     expect(chips(view)).toEqual([]);
     expect(view).toHaveTextContent("ugh @tomb");
+    expect(chips(linked)).toEqual([]);
+    expect(linked).toHaveTextContent("Old");
     expect(binder).not.toHaveBeenCalled();
     act(() =>
-      notify([{ isIntersecting: true, target: observed[0] as Element }]),
+      notify(observed.map((target) => ({ isIntersecting: true, target }))),
     );
     expect(chips(view)).toEqual(["tomb"]);
+    expect(chips(linked)).toEqual(["me"]);
   } finally {
     rect.mockRestore();
     vi.unstubAllGlobals();
@@ -680,8 +790,17 @@ it("keeps a search hit's attachments in its text, and binds no one in a patch", 
   expect(searchText({ kind: 9, content: image })).toBe(
     "Architecture [Image] see @tomb",
   );
-  const patch = { kind: 40008, content: "+ ping @tomb", tags };
-  expect(eventMentions(patch).mentions).toEqual([]);
+  const patch = {
+    ...roomEvent,
+    kind: 40008,
+    content: `+ ping @tomb [Old](${profileTarget(tomb)})`,
+    tags: [...roomEvent.tags, ...tags],
+  };
+  const [row] = foldMessages("room", viewer, [patch]);
+  if (!row) throw new Error("Missing patch");
+  for (const binding of [eventMentions(patch), rowPreviewMentions(row)]) {
+    expect(binding).toMatchObject({ content: "", mentions: [] });
+  }
 });
 
 /** A search hit's preview of `body`, read as search reads the event. */
@@ -848,7 +967,7 @@ it("defers binding offscreen previews inside a data-preview-scroll pane until th
   }
 });
 
-it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon otherwise", () => {
+it("shows a mentioned profile's safe avatar in a preview chip and shows the initial otherwise", () => {
   const pictured = new Map<string, Profile>([
     [
       tomb,
@@ -877,7 +996,10 @@ it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon
     "https://example.org/tomb.png?small",
   );
   expect(unsafe?.querySelector("img")).toBeNull();
-  expect(unsafe?.querySelector("svg")).not.toBeNull();
+  expect(unsafe?.querySelector("[data-avatar-initial]")).toHaveAttribute(
+    "data-avatar-initial",
+    "M",
+  );
   expect(media).toHaveBeenCalledWith("https://example.org/tomb.png", "small");
 });
 

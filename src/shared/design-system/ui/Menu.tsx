@@ -121,11 +121,28 @@ type PopupProps = Omit<ComponentProps<typeof BaseMenu.Popup>, "className"> &
     size?: "compact" | "default" | "wide";
     /** Show context actions immediately when opened without a context trigger. */
     contextActions?: boolean;
+    /** Keeps the closed popup's items mounted, hidden, so state they hold
+     * (a store subscription, a pending picker) outlives each opening. */
+    keepMounted?: boolean;
   };
 
 type SubmenuSide = "left" | "right" | "inline-start" | "inline-end";
 
 const SubmenuSideContext = createContext<SubmenuSide | undefined>(undefined);
+
+const MenuOpenContext = createContext(true);
+
+/** The value from when the surrounding menu opened, for use inside its popup.
+ * Items drawn from it stay in place until the menu is opened again, even
+ * during its closing animation. */
+export function useValueAtMenuOpen<Value>(value: Value): Value {
+  const open = useContext(MenuOpenContext);
+  const [saved, setSaved] = useState({ open, value });
+  if (open === saved.open) return saved.value;
+  const next = { open, value: open ? value : saved.value };
+  setSaved(next);
+  return next.value;
+}
 
 function cascadeSubmenuSide(side: BaseMenu.Positioner.State["side"]) {
   return side === "left" ||
@@ -150,6 +167,7 @@ function PositionedPopup({
   sideOffset = 4,
   sticky,
   finalFocus,
+  keepMounted,
   ref,
   ...props
 }: PopupProps & { propagateSide?: boolean }) {
@@ -157,7 +175,7 @@ function PositionedPopup({
   const contextMenu = useContext(ContextMenuPresence) !== null;
   const inheritedSide = useContext(SubmenuSideContext);
   return (
-    <BaseMenu.Portal>
+    <BaseMenu.Portal keepMounted={keepMounted}>
       <BaseMenu.Positioner
         className="buzz-menu-positioner"
         align={align}
@@ -168,17 +186,21 @@ function PositionedPopup({
         side={side}
         sideOffset={sideOffset}
         sticky={sticky}
-        {...(propagateSide && {
-          render: ({ children: content, ...positionerProps }, state) => (
-            <div {...positionerProps}>
+        render={({ children: content, ...positionerProps }, state) => (
+          <div {...positionerProps}>
+            <MenuOpenContext value={state.open}>
               <SubmenuSideContext
-                value={cascadeSubmenuSide(state.side) ?? inheritedSide}
+                value={
+                  propagateSide
+                    ? (cascadeSubmenuSide(state.side) ?? inheritedSide)
+                    : undefined
+                }
               >
                 {content}
               </SubmenuSideContext>
-            </div>
-          ),
-        })}
+            </MenuOpenContext>
+          </div>
+        )}
       >
         <BaseMenu.Popup
           {...props}
@@ -189,13 +211,7 @@ function PositionedPopup({
           data-context-menu={contextMenu || contextActions || undefined}
           className="buzz-menu-popup text-body-sm"
         >
-          {propagateSide ? (
-            children
-          ) : (
-            <SubmenuSideContext value={undefined}>
-              {children}
-            </SubmenuSideContext>
-          )}
+          {children}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
@@ -355,8 +371,20 @@ export function MenuIcon({ children }: { children: ReactNode }) {
   );
 }
 
-export function MenuTrailing({ children }: { children: ReactNode }) {
-  return <span className="buzz-menu-trailing">{children}</span>;
+/** What ends a row: a shortcut, an icon, or with `value`, the row's current
+ * choice, which shortens with an ellipsis before the label gives way. */
+export function MenuTrailing({
+  children,
+  value,
+}: {
+  children: ReactNode;
+  value?: boolean;
+}) {
+  return (
+    <span className="buzz-menu-trailing" data-value={value || undefined}>
+      {children}
+    </span>
+  );
 }
 
 /** Supporting context and status text, outside the menu's keyboard item list. */

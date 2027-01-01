@@ -3,7 +3,13 @@
 // from the public API.
 import { ReadError, transientStatus } from "../../features/relay/errors";
 import { GitHubRateLimited } from "./data";
-import { GhUnavailable, GitHubError, type GitHubCli } from "./gh";
+import {
+  GhProcessLimit,
+  GhUnavailable,
+  GitHubError,
+  type GitHubCli,
+  type MakeRoom,
+} from "./gh";
 import { readable } from "./object";
 
 export type Lines = Readonly<{ start: number; end: number }>;
@@ -136,6 +142,7 @@ async function readBlobSignedIn(
   gh: GitHubCli,
   link: CodeLink,
   signal: AbortSignal,
+  room?: MakeRoom,
 ): Promise<Code> {
   const [owner, name] = link.repository.split("/");
   const options = candidates(link.segments);
@@ -149,6 +156,7 @@ async function readBlobSignedIn(
       ...options.map(({ ref, path }, i) => [`e${i}`, `${ref}:${path}`]),
     ]),
     signal,
+    room,
   );
   // A tree matches the Blob fragment as `{}`, so look for a Blob's field.
   const index = options.findIndex(
@@ -215,15 +223,33 @@ async function readCode(
   link: CodeLink,
   gh: GitHubCli | undefined,
   signal: AbortSignal,
-  checkPublicLimit: () => void,
+  waiting: () => boolean,
+  makeRoom: MakeRoom,
+  readPublic: typeof readBlobPublic,
 ): Promise<Code> {
-  try {
-    if (gh) return await readBlobSignedIn(gh, link, signal);
-  } catch (error) {
-    if (!(error instanceof GhUnavailable)) throw readable(error);
+  if (gh) {
+    // Whether anyone was waiting, and so room was tried, at the refusal.
+    let asked: boolean | undefined;
+    try {
+      return await readBlobSignedIn(gh, link, signal, () => {
+        const room = makeRoom();
+        asked ??= !!room;
+        return room;
+      });
+    } catch (error) {
+      if (error instanceof GhProcessLimit) {
+        try {
+          return await readPublic(link, signal);
+        } catch {
+          if (!asked && waiting())
+            return readBlobSignedIn(gh, link, signal, makeRoom);
+          throw error;
+        }
+      }
+      if (!(error instanceof GhUnavailable)) throw readable(error);
+    }
   }
-  checkPublicLimit();
-  return readBlobPublic(link, signal);
+  return readPublic(link, signal);
 }
 
 /** How many files the reader keeps, so scrolling past a link again does
@@ -236,34 +262,102 @@ export const CODE_KEEP_MS = 5 * 60_000;
 export const CODE_FAILURE_KEEP_MS = 60_000;
 
 export type CodeReader = Readonly<{
-  read(link: CodeLink): Promise<Code>;
+  read(
+    link: CodeLink,
+    options?: { waiting?: boolean; signal?: AbortSignal },
+  ): Promise<Code>;
 }>;
 
 export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
-  const held = new Map<string, { read: Promise<Code>; until: number }>();
+  type Entry = {
+    read: Promise<Code>;
+    until: number;
+    waiting: boolean;
+    signals: Set<AbortSignal>;
+    room?: AbortController;
+    roomEnded: boolean;
+  };
+  const held = new Map<string, Entry>();
   // A public rate limit holds every public read, not only the one that hit it.
   let limited: GitHubRateLimited | undefined;
-  const readHeld = (link: CodeLink, signal: AbortSignal) =>
-    readCode(link, gh, signal, () => {
-      if (limited && Date.now() < limited.resetAt) throw limited;
-    });
+  const readHeld = (link: CodeLink, signal: AbortSignal, entry: Entry) =>
+    readCode(
+      link,
+      gh,
+      signal,
+      () => entry.waiting || [...entry.signals].some((item) => !item.aborted),
+      makeRoom(entry, signal),
+      readPublic,
+    );
+  const readPublic: typeof readBlobPublic = async (link, signal) => {
+    if (limited && Date.now() < limited.resetAt) throw limited;
+    try {
+      return await readBlobPublic(link, signal);
+    } catch (failure) {
+      if (failure instanceof GitHubRateLimited) limited = failure;
+      throw failure;
+    }
+  };
+  const watch = (entry: Entry, signal: AbortSignal) => {
+    entry.signals.add(signal);
+    const left = () => {
+      entry.signals.delete(signal);
+      if (
+        entry.room &&
+        !entry.waiting &&
+        ![...entry.signals].some((item) => !item.aborted)
+      ) {
+        entry.roomEnded = true;
+        entry.room.abort();
+      }
+    };
+    signal.addEventListener("abort", left, { once: true });
+    if (signal.aborted) left();
+  };
+  const makeRoom =
+    (entry: Entry, signal: AbortSignal): MakeRoom =>
+    () => {
+      const live =
+        entry.waiting || [...entry.signals].some((item) => !item.aborted);
+      if (!live || signal.aborted) return undefined;
+      entry.room ??= new AbortController();
+      return { signal: AbortSignal.any([signal, entry.room.signal]) };
+    };
   const key = (link: CodeLink) =>
     `${link.repository}/blob/${link.segments.join("/")}`;
   return {
-    read(link) {
+    read(link, { waiting = false, signal: waiterSignal } = {}) {
       const id = key(link);
       const found = held.get(id);
-      if (found && Date.now() < found.until) return found.read;
+      if (found && Date.now() < found.until) {
+        if (found.until !== Infinity) return found.read;
+        if (!found.roomEnded) {
+          if (waiting && waiterSignal) watch(found, waiterSignal);
+          else if (waiting) found.waiting = true;
+          return found.read;
+        }
+      }
       held.delete(id);
-      const read = readHeld(link, AbortSignal.timeout(30_000));
-      const entry = { read, until: Infinity };
+      const signal = AbortSignal.timeout(30_000);
+      const entry: Entry = {
+        read: Promise.resolve().then(() => readHeld(link, signal, entry)),
+        until: Infinity,
+        waiting: waiting && !waiterSignal,
+        signals: new Set(),
+        roomEnded: false,
+      };
+      if (waiting && waiterSignal) watch(entry, waiterSignal);
+      const read = entry.read;
       held.set(id, entry);
       read.then(
         () => {
           entry.until = Date.now() + CODE_KEEP_MS;
         },
         (failure: unknown) => {
-          if (failure instanceof GitHubRateLimited) limited = failure;
+          if (failure instanceof GhProcessLimit) {
+            if (held.get(id) === entry) held.delete(id);
+            return;
+          }
           entry.until = Math.max(
             // A missing public file cost a request per split, so it waits
             // as long as a found one.

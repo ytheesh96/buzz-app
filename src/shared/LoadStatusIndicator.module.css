@@ -13,6 +13,13 @@
   color: var(--text-danger);
 }
 
+.popover {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
 /* Hidden like `sr-only` until there is no hover, so no tooltip. */
 @media (hover: none) {
   .indicator:has(.text) {

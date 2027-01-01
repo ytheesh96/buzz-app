@@ -9,10 +9,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactElement,
 } from "react";
 import { releaseAnimation } from "../../shared/design-system/releaseAnimation";
+import { usePrefersReducedMotion } from "../../shared/design-system/usePrefersReducedMotion";
 import styles from "./ChannelSidebarRows.module.css";
 
 // Fast Refresh preserves refs; a replaced module must restart the prepared batch.
@@ -35,15 +35,6 @@ const inTiles = (node: Element | null | undefined) =>
 function motionToken(node: Element, name: string) {
   return getComputedStyle(node).getPropertyValue(name).trim();
 }
-
-const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
-function subscribeReducedMotion(change: () => void) {
-  const media = window.matchMedia?.(reducedMotionQuery);
-  media?.addEventListener("change", change);
-  return () => media?.removeEventListener("change", change);
-}
-const prefersReducedMotion = () =>
-  !!window.matchMedia?.(reducedMotionQuery).matches;
 
 function clearSlide(node: HTMLElement) {
   if (node.style.transform && node.style.transform !== "none")
@@ -154,10 +145,7 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
   onDisplayedOrderChange,
 }: ChannelSidebarRowsProps) {
   const { active } = useDndContext();
-  const reducedMotion = useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion,
-  );
+  const reducedMotion = usePrefersReducedMotion();
   const animated = open && !active && !reducedMotion;
   const desired = JSON.stringify(children.map((child) => String(child.key)));
   const [order, setOrder] = useState(desired);

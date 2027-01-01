@@ -98,6 +98,50 @@ it("orders by the provider's probability, keeping relay order on ties and gaps",
   ]);
 });
 
+it("sends the passage a long message matched, with its opening", async () => {
+  vi.useFakeTimers();
+  const decide = vi.fn(async (request: DecisionRequest) =>
+    answered(request, () => 0.5),
+  );
+  const decisions = decisionsOf(decide);
+  const filler = "status update ".repeat(100);
+  const long = (id: string, text: string) => ({ ...message(id), text });
+  const messages = [
+    long(
+      "late",
+      `Deploy notes. ${filler}the rollback plan is ready. ${filler}`,
+    ),
+    long("early", `Deploy rollback plan. ${filler}`),
+    // Matched on the relay by a form that isn't in the text as typed.
+    long("other", `Release notes. ${filler}`),
+  ];
+  renderHook(() =>
+    useMessageRerank({
+      decisions,
+      community: undefined,
+      query: "deploy rollback",
+      messages,
+      enabled: true,
+      facts,
+      held: false,
+    }),
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+  const { candidates } = JSON.parse(
+    decide.mock.calls[0]?.[0].state ?? "{}",
+  ) as { candidates: { text: string }[] };
+  const [late = "", early = "", other = ""] = candidates.map(
+    ({ text }) => text,
+  );
+  expect(late).toMatch(/^Deploy notes\..*the rollback plan is ready/);
+  expect(early).toMatch(/^Deploy rollback plan\./);
+  expect(other).toMatch(/^Release notes\./);
+  for (const text of [late, early, other])
+    expect(text.length).toBeLessThanOrEqual(700);
+});
+
 it("sends each candidate's searcher and agent facts only when they hold", async () => {
   vi.useFakeTimers();
   const decide = vi.fn(async (request: DecisionRequest) =>

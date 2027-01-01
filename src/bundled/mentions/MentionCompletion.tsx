@@ -9,7 +9,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
-import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
+import {
+  MENTION_ROWS,
+  useAgentRecovery,
+  useMentionChoices,
+} from "./use-mention-choices";
+import { useRecovery } from "../../features/relay/RecoveryNotice";
 import type { ComposerCompletionProps } from "../../features/conversation/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -104,12 +109,27 @@ export function MentionCompletion({
   );
   const { profiles, agents, channel, list, choices } = model;
   const hostLocation = useAgentHostLocations();
+  const recovery = useRecovery(session.recovery);
   const teams = useTeamMentions(
     session,
     channelId,
     inviteAgents,
     query.query,
     model,
+  );
+  const admitted =
+    matchesMentionQuery(
+      query.query,
+      // Both rules need a name that starts with the query.
+      [...matchingMentions(model.candidates, query.query), ...choices].flatMap(
+        (c) => [...c.aliases, c.label],
+      ),
+    ) ||
+    (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
+  useAgentRecovery(
+    session,
+    admitted &&
+      (model.includeLegacy || teams.includeLegacy || !!agents.transient),
   );
   const selected = useContext(SelectedMentionContext);
   const toolbar = useContext(ToolbarAgentsContext);
@@ -223,16 +243,6 @@ export function MentionCompletion({
   }, [session, memberKey, attempt, draftRoster, profileGeneration, evictions]);
   useEffect(() => {
     const members = memberKey ? memberKey.split(":") : [];
-    const admitted =
-      matchesMentionQuery(
-        query.query,
-        // Both rules need a name that starts with the query.
-        [
-          ...matchingMentions(model.candidates, query.query),
-          ...choices,
-        ].flatMap((c) => [...c.aliases, c.label]),
-      ) ||
-      (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
     // A one-to-one DM's other member gets every message there, and the Solo
     // toolbar's agents every message sent with them picked, so they can't be
     // named quietly; nor can you, or a team.
@@ -423,6 +433,13 @@ export function MentionCompletion({
         ),
         query.query,
       );
+    const agentsFailed = agents.status === "error" || !!agents.error;
+    const agentsRetrying =
+      agentsFailed &&
+      !!session.recovery &&
+      !!agents.transient &&
+      !recovery.shown;
+    const agentsError = agentsFailed && !agentsRetrying;
     const withdraw = publish({
       spaceId: quiet
         ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
@@ -463,7 +480,7 @@ export function MentionCompletion({
             ? {}
             : model.archives.status === "error"
               ? { status: "Archive information unavailable. Retry to refresh." }
-              : agents.status === "error" || agents.error
+              : agentsError
                 ? { status: "Could not load agents. Retry to refresh." }
                 : admitted && membershipMissing
                   ? { status: "Channel membership unavailable." }
@@ -476,30 +493,36 @@ export function MentionCompletion({
                           status:
                             "Could not load some names. Retry to refresh.",
                         }
-                      : model.directory.loading
-                        ? { status: "Searching community…" }
-                        : teams.status
-                          ? { status: teams.status }
-                          : {}),
+                      : agentsRetrying
+                        ? {
+                            status:
+                              "Reconnecting. Agents load when the connection is back.",
+                          }
+                        : model.directory.loading
+                          ? { status: "Searching community…" }
+                          : teams.status
+                            ? { status: teams.status }
+                            : {}),
       ...((admitted && teams.canRetry) ||
       model.directory.error ||
       (admitted &&
         (model.archives.status === "error" ||
-          agents.status === "error" ||
-          agents.error ||
+          agentsFailed ||
           membershipMissing ||
           membershipError ||
           error))
         ? {
             retry: () => {
-              teams.retry();
+              void teams.retry();
               model.directory.retry();
               // Reread the agent library only when it failed: while a reload
               // runs, shown rows that depend on it are disabled.
+              const library = session.agentLibrary.snapshot();
               void session.agentChoices.refresh(
-                (model.includeLegacy &&
-                  (agents.status === "error" || !!agents.error)) ||
-                  teams.includeLegacy,
+                (model.includeLegacy && agentsFailed) ||
+                  teams.includeLegacy ||
+                  (agentsFailed &&
+                    (library.status === "error" || !!library.error)),
               );
               void session.archives?.refresh();
               retry((value) => value + 1);
@@ -515,6 +538,7 @@ export function MentionCompletion({
   }, [
     session,
     publish,
+    admitted,
     query.query,
     query.start,
     channelId,
@@ -538,6 +562,7 @@ export function MentionCompletion({
     hostLocation,
     quiet,
     toolbar,
+    recovery.shown,
   ]);
   return null;
 }

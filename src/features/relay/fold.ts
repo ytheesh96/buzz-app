@@ -92,6 +92,29 @@ export function projectForward(
     snapshotUrls,
   };
 }
+export function projectMessageBody(
+  kind: number,
+  content: string,
+  urls: ReadonlySet<string>,
+  forward: ChannelMessage["forward"],
+): ReturnType<typeof projectMarkdownAttachments> & { quoteStart?: number } {
+  // Every CommonMark image begins with `![`, and every attachment title link
+  // needs an imeta URL match; avoid parsing ordinary messages.
+  return kind !== 40008 && (content.includes("![") || urls.size)
+    ? forward
+      ? projectForwardBody(forward, urls)
+      : projectMarkdownAttachments(content, urls)
+    : {
+        content,
+        ...(forward
+          ? { quoteStart: forward.note ? forward.note.length + 2 : 0 }
+          : {}),
+        seams: freezeArray([] as number[]),
+        urls: freezeArray([] as string[]),
+        names: freezeArray([]),
+      };
+}
+
 function projectForwardBody(
   forward: NonNullable<ChannelMessage["forward"]>,
   urls: ReadonlySet<string>,
@@ -114,6 +137,7 @@ function projectForwardBody(
   });
   return {
     content,
+    quoteStart: content.length - quote.length,
     seams: freezeArray([...note.seams, ...copiedSeams.reverse()]),
     urls: [...note.urls, ...snapshot.urls],
     names: [...note.names, ...snapshot.names],
@@ -287,6 +311,28 @@ export function messageAuthor(
     : event.pubkey;
 }
 
+/** Whether the signer of `item`, an edit of `event`, may change it: its
+ * author, or for a chat message in `channelId` its agent author's owner.
+ * Relay-signed author attribution and NIP-09 owner deletion are both
+ * independently verified before these events are folded. Only the message
+ * target kinds gain the owner path; reactions remain author-only. */
+export function mayEdit(
+  item: EventData,
+  event: EventData,
+  channelId: string | undefined,
+  signingAuthority: string | undefined,
+  agentOwner: ((pubkey: string) => string | undefined) | undefined,
+) {
+  const author = messageAuthor(event, signingAuthority);
+  return (
+    item.pubkey === event.pubkey ||
+    item.pubkey === author ||
+    ((event.kind === 9 || event.kind === 40002) &&
+      item.tags.some((entry) => entry[0] === "h" && entry[1] === channelId) &&
+      item.pubkey === agentOwner?.(author))
+  );
+}
+
 /** A relay-verified NIP-09 that passed the relay's author/agent-owner check
  * removes its target. Keep this predicate shared by timeline and unread evidence.
  * Attributed owner deletion applies only to message kinds; reactions retain
@@ -409,6 +455,37 @@ export function threadTitleDecision(
   };
 }
 
+function isChannelReply(event: EventData): boolean {
+  return event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+}
+
+function isBroadcastTag(event: EventData): boolean {
+  return event.tags.some(
+    ([name, value]) => name === "broadcast" && value === "1",
+  );
+}
+
+export function isChannelTimelineEvent(
+  event: EventData,
+  channelId: string,
+  includeReplies = false,
+): boolean {
+  if (!channelRowKind(event.kind)) return false;
+  if (channelRowChannel(event) !== channelId) return false;
+  if (includeReplies) return true;
+  return !isChannelReply(event) || isBroadcastTag(event);
+}
+
+export function isChannelPreviewCandidate(
+  event: EventData,
+  channelId: string,
+): boolean {
+  return (
+    (event.kind === 9 || event.kind === 40002 || event.kind === 40008) &&
+    isChannelTimelineEvent(event, channelId, false)
+  );
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,
@@ -460,30 +537,15 @@ export function foldMessages(
       overlays.set(entry[1], list);
     }
   }
-  // Relay-signed author attribution and NIP-09 owner deletion are both
-  // independently verified before these events enter the fold. Only the
-  // message target kinds gain the owner path; reactions remain author-only.
-  const byAuthor = (item: EventData, event: EventData) =>
-    item.pubkey === event.pubkey ||
-    item.pubkey === messageAuthor(event, signingAuthority) ||
-    ((event.kind === 9 || event.kind === 40002) &&
-      item.tags.some((entry) => entry[0] === "h" && entry[1] === channelId) &&
-      item.pubkey === agentOwner?.(messageAuthor(event, signingAuthority)));
   const deleted = (event: EventData) =>
     overlays
       .get(event.id)
       ?.some((item) => deletionApplies(item, event, signingAuthority)) ?? false;
   const rows: ChannelMessage[] = [];
   for (const event of events) {
-    if (!channelRowKind(event.kind)) continue;
-    if (channelRowChannel(event) !== channelId) continue;
-    const channelReply =
-      !includeReplies &&
-      event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+    if (!isChannelTimelineEvent(event, channelId, includeReplies)) continue;
     const broadcast =
-      channelReply &&
-      event.tags.some(([name, value]) => name === "broadcast" && value === "1");
-    if (channelReply && !broadcast) continue;
+      !includeReplies && isChannelReply(event) && isBroadcastTag(event);
     const aux = overlays.get(event.id) ?? [];
     if (deleted(event)) continue;
     if (event.kind === 48100 || event.kind === 48103) {
@@ -535,7 +597,9 @@ export function foldMessages(
     const edits = aux
       .filter(
         (item) =>
-          item.kind === 40003 && byAuthor(item, event) && !deleted(item),
+          item.kind === 40003 &&
+          mayEdit(item, event, channelId, signingAuthority, agentOwner) &&
+          !deleted(item),
       )
       .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id));
     let content = edits[0]?.content ?? event.content;
@@ -556,28 +620,21 @@ export function foldMessages(
       event;
     const imetaUrls = imetaAttachmentUrls(attachmentEvent);
     const forward = readForward({ ...event, content });
-    // Every CommonMark image begins with `![`, and every attachment title link
-    // needs an imeta URL match; avoid parsing ordinary messages.
-    const projected =
-      event.kind !== 40008 && (content.includes("![") || imetaUrls.size)
-        ? forward
-          ? projectForwardBody(forward, imetaUrls)
-          : projectMarkdownAttachments(content, imetaUrls)
-        : {
-            content,
-            seams: freezeArray([] as number[]),
-            urls: freezeArray([] as string[]),
-            names: freezeArray([]),
-          };
+    const projected = projectMessageBody(
+      event.kind,
+      content,
+      imetaUrls,
+      forward,
+    );
     const attachmentNames = new Map<string, string>();
     for (const { url, name } of projected.names)
       if (!attachmentNames.has(url)) attachmentNames.set(url, name);
     const authorId = messageAuthor(event, signingAuthority);
     const mediaTargets = event.tags.filter(
-      (tag) => tag.length === 2 && tag[0] === MEDIA_TARGET_TAG,
+      (tag) => tag[0] === MEDIA_TARGET_TAG,
     );
     const mediaTargetUrl =
-      mediaTargets.length === 1
+      mediaTargets.length === 1 && mediaTargets[0]?.length === 2
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
@@ -616,7 +673,9 @@ export function foldMessages(
         threadRootId: thread?.rootId,
         replyParentId: thread?.parentId,
         ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
-        ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
+        ...(mediaTargets.length
+          ? { mediaTargetUrl: mediaTargetUrl ?? null }
+          : {}),
         sentFromThread: sentFromThread(event),
         authorId,
         ...(authorId !== event.pubkey ? { signerId: event.pubkey } : {}),
@@ -625,6 +684,9 @@ export function foldMessages(
         createdAtMs: eventMs(event),
         content: projected.content,
         ...(forward ? { forward } : {}),
+        ...(projected.quoteStart !== undefined
+          ? { quoteStart: projected.quoteStart }
+          : {}),
         ...(projected.content !== content ? { sourceContent: content } : {}),
         ...(event.kind === 40002 ? { agentEnvelope: true as const } : {}),
         ...(audience ? { audience } : {}),

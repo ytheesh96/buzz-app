@@ -40,6 +40,8 @@ export type Settled = Readonly<{
   undelivered?: true;
   /** A successful Buzz answer tool ran, rather than a merely empty response. */
   answered?: true;
+  /** The harness stopped because it hit an output token or turn limit. */
+  limitStop?: true;
   /** The owner's interrupt ended the turn. */
   stopped?: true;
   /** For a pinned session's `auth_required` (-32000): the generation whose
@@ -54,18 +56,29 @@ export type Mark = Readonly<{
   ids: readonly string[];
   /** Of `ids`, those a prompt delivered as its request, not as context. */
   requests?: readonly string[];
+  /** Of `requests`, those whose turn ended at a limit and may still be retried. */
+  limited?: readonly string[];
 }>;
 /** The boundary of a session that has been shown nothing yet: below every
  * plugin mark, so a prompt built from it carries the whole conversation. */
 export const FRESH: Mark = { at: -1, ids: [] };
 
 /** Builds a turn's prompt when it is sent, carrying every message after
- * `from`; `through` is the last one it carries. Undefined skips the turn:
- * nothing is left to send. */
+ * `from`; `through` is the last one it carries, `limited` is committed when
+ * the turn ends at a harness limit, and `starting` is committed when the
+ * prompt is accepted. Undefined skips the turn: nothing is left to send. */
 export type BuildPrompt<S = unknown> = (
   from: Mark,
   pinned: S,
-) => Promise<Readonly<{ text: string; through: Mark }> | undefined>;
+) => Promise<
+  | Readonly<{
+      text: string;
+      through: Mark;
+      limited?: Mark;
+      starting?: Mark;
+    }>
+  | undefined
+>;
 
 /** One ACP session config option, groups flattened. */
 export type ConfigOption = Readonly<{

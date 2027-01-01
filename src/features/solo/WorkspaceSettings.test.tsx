@@ -175,6 +175,7 @@ it("saves section defaults as an existing relay template without writing section
       }),
     },
     channelKit: {
+      subscribe: () => () => {},
       refresh: async () => {},
       snapshot: () => ({ status: "ready", entries: [] }),
       snapshotList: () => [],
@@ -1036,11 +1037,24 @@ function project(
     if (edit.name) group.name = edit.name;
   });
   const save = vi.fn(async (_template: unknown, ..._rest: unknown[]) => {});
+  const listeners = new Set<() => void>();
+  let failure: object | undefined;
+  /** A temporary catalog failure, or its recovery. */
+  const outage = (on: boolean) => {
+    failure = on
+      ? { status: "error", error: "Defaults couldn’t load.", transient: true }
+      : undefined;
+    for (const listener of [...listeners]) listener();
+  };
   const session = {
     ...templateSession,
     agentChoices,
     scope: "https://relay.example.test:viewer",
     channelKit: {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       refresh: async () => {},
       snapshot: () => ({
         status: "ready",
@@ -1062,6 +1076,7 @@ function project(
           },
           ...entries,
         ],
+        ...failure,
       }),
       save,
     },
@@ -1084,7 +1099,7 @@ function project(
     />
   );
   const mounted = render(view());
-  return { close, rename, save, view, mounted, group };
+  return { close, rename, save, view, mounted, group, outage };
 }
 
 it.each([
@@ -1255,6 +1270,40 @@ it("keeps an open form's conflicting name and instructions until explicit reload
     }),
     undefined,
   );
+});
+
+it("opening waits out a defaults outage, but a reload during one fails at once and keeps the form", async () => {
+  const h = project();
+  await instructions();
+  h.mounted.unmount();
+  h.outage(true);
+  render(h.view());
+  expect(
+    await screen.findByRole("button", { name: "Retry workspace defaults" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  act(() => h.outage(false));
+  fireEvent.change(await instructions(), { target: { value: "My draft" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Workspace name" }), {
+    target: { value: "Projects" },
+  });
+  h.rename.mockRejectedValueOnce(new WorkspaceNameConflict());
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/name.*review/i);
+
+  h.outage(true);
+  const reload = {
+    name: "Discard draft and reload saved settings",
+  };
+  fireEvent.click(
+    screen.getByRole("button", { name: "Review saved settings" }),
+  );
+  fireEvent.click(screen.getByRole("button", reload));
+  expect(await screen.findByText("Defaults couldn’t load.")).toBeVisible();
+  expect(screen.getByRole("button", reload)).toBeEnabled();
+  fireEvent.change(await instructions(), { target: { value: "Newer draft" } });
+  await act(async () => h.outage(false));
+  expect(await instructions()).toHaveValue("Newer draft");
 });
 
 it("validates workspace names and retains failed edits across remount and partial-save recovery", async () => {

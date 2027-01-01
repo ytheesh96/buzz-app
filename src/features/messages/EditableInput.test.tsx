@@ -2294,7 +2294,7 @@ it("keeps an emoticon in a code block or code span as typed", async () => {
   expect(block.input.querySelector("pre")).toHaveTextContent(":D");
 });
 
-it("converts the emoticon ending at the caret on request, in one undo step", () => {
+it("converts only a whole emoticon at the caret in one undo step", () => {
   const h = mount("ok :)");
   act(() => expect(h.input.convertEmoticon()).toBe(true));
   expect(h.input).toHaveValue("ok 🙂");
@@ -2305,6 +2305,10 @@ it("converts the emoticon ending at the caret on request, in one undo step", () 
   const word = mount("ok:)");
   act(() => expect(word.input.convertEmoticon()).toBe(false));
   expect(word.input).toHaveValue("ok:)");
+  const number = mount("<30");
+  act(() => number.input.setSelectionRange(2, 2));
+  act(() => expect(number.input.convertEmoticon()).toBe(false));
+  expect(number.input).toHaveValue("<30");
   const fence = mount("```\n:)");
   act(() => expect(fence.input.convertEmoticon()).toBe(false));
   expect(fence.markdown()).toBe("```\n:)");

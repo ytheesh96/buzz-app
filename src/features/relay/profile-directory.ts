@@ -50,6 +50,9 @@ export interface ProfileQueries {
   event?(pubkey: string): RelayEvent | undefined;
   /** Identities a completed read found no profile for, until one arrives. */
   unnamed?(): ReadonlySet<string>;
+  /** Whether a completed read on this connection found no kind 0 for the
+   * identity. Unlike `unnamed`, true even when a verified profile names it. */
+  absent?(pubkey: string): boolean;
   /** Cryptographically verified owner of the retained signed profile head. */
   owner?(pubkey: string): string | undefined;
   /** Moves each time a full cache clear or dispose drops every loaded profile.
@@ -208,6 +211,10 @@ export function createProfileDirectory(
   // reread them: the live profiles route delivers a later kind 0. Scheduling
   // state only; `unnamed` is what consumers see, and it survives reconnect.
   const absent = new Set<string>();
+  // A verified name can cover a missing kind 0. If both the name and the
+  // unnamed marker were evicted, read again.
+  const knownAbsent = (id: string) =>
+    absent.has(id) && (unnamed.has(id) || snapshot.has(id));
   // Keys with kind-0 metadata. A verified-only overlay must not satisfy ensure.
   let loaded: ReadonlySet<string> = new Set();
   let controller = new AbortController();
@@ -549,7 +556,7 @@ export function createProfileDirectory(
         !pending.has(id) &&
         !loaded.has(id) &&
         !events.peek(id) &&
-        !(absent.has(id) && unnamed.has(id)),
+        !knownAbsent(id),
     );
     // Nothing would be read: join what is pending and mark the hits used.
     if (!wanted && !claim)
@@ -633,9 +640,7 @@ export function createProfileDirectory(
             // A folded page is loaded before its publish.
             loaded.has(id) ||
             events.peek(id) ||
-            // Only while still reported unnamed, so a skip never leaves an
-            // identity neither named nor unnamed.
-            (priority === "background" && absent.has(id) && unnamed.has(id))
+            (priority === "background" && knownAbsent(id))
           ))
       );
     });
@@ -832,6 +837,7 @@ export function createProfileDirectory(
         : ensure(ids, priority, false, options?.withStatuses),
     event: (pubkey: string) => events.peek(pubkey),
     unnamed: () => unnamed,
+    absent: (pubkey: string) => absent.has(pubkey),
     generation: () => generation,
     reserve,
     limit: () => opened,

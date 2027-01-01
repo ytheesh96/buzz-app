@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
 import { useColorMode } from "./color-mode";
+import { usePrefersReducedMotion } from "./design-system/usePrefersReducedMotion";
 
 export type QrVariant = "light" | "dark";
 
@@ -17,16 +17,7 @@ export const useQrVariant = (): QrVariant => useColorMode();
 /** A native QR code SVG at its fixed scannable size; the SVG paints its own
  * background. Reduced motion drops its reveal animation. */
 export function QrCode({ svg, alt }: { svg: string; alt: string }) {
-  const [reducedMotion, setReducedMotion] = useState(
-    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReducedMotion(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
+  const reducedMotion = usePrefersReducedMotion();
   return (
     <img
       className="block size-60 max-w-full shrink-0"

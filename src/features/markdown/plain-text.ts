@@ -43,9 +43,7 @@ type TextNode = {
   identifier?: string;
   children?: TextNode[];
 };
-/** A link's text in place of a URL that reads as itself, or undefined to keep
- * the URL. */
-type LinkText = (url: string) => string | undefined;
+type LinkText = (url: string, label: string) => string | undefined;
 
 /** Each run of text between placeholder characters. */
 const placeholderRuns = new RegExp(`[^${placeholderCharacters}]+`, "g");
@@ -61,7 +59,7 @@ function textLinks(value: string, link: LinkText) {
       // Only a URL that reads as itself; a labelled or wrapped one keeps its
       // text.
       if (run.slice(start, end) !== url) return;
-      const text = link(url);
+      const text = link(url, url);
       if (text === undefined) return;
       result += value.slice(at, offset + start) + text;
       at = offset + end;
@@ -89,9 +87,9 @@ function prose(
     return textLinks(node.value, link);
   if (node.value !== undefined) return node.value;
   if (link && (node.type === "link" || node.type === "linkReference")) {
-    // A label is its own text; only a link that reads as its URL resolves.
     const text = (node.children ?? []).map((child) => prose(child)).join("");
-    return (text === node.url && link(text)) || text;
+    // Forward notes and quotes can define the same reference differently.
+    return node.url ? (link(node.url, text) ?? text) : text;
   }
   const separator = [
     "paragraph",
@@ -410,17 +408,17 @@ export function spoilerText(
   options: Readonly<{
     truncated?: boolean;
     limit?: number | undefined;
-    /** Text for a URL that reads as itself, outside code; the URL when
-     * undefined. */
+    /** Replace a link outside code, or return undefined to keep its label. */
     link?: LinkText | undefined;
   }> = {},
 ) {
   const { tree, tooDeep } = scanMarkdown(source);
   if (tooDeep) return "";
+  const { link } = options;
   if (!source.includes(delimiter))
-    return shortText(prose(tree, options.link), options.limit ?? 200);
+    return shortText(prose(tree, link), options.limit ?? 200);
   return shortText(
-    redactedProse(tree, delimiter, options.truncated ?? false, options.link),
+    redactedProse(tree, delimiter, options.truncated ?? false, link),
     options.limit ?? 200,
   );
 }

@@ -16,6 +16,10 @@ export function selectProfiles(
     retain?: boolean;
   } = {},
 ) {
+  if (!ids.length) {
+    const empty = previous.size ? new Map<string, Profile>() : previous;
+    return { snapshot: () => empty, subscribe: () => () => {} };
+  }
   let snapshot = previous;
   const read = () => {
     const all = queries.snapshot();

@@ -123,7 +123,7 @@ test("foreground send and cold channel entry remain available during a profile s
   // Beta. Demand reads and presence still use their real owners and admission.
   const preferences = Promise.withResolvers();
   let preferencesPending = false;
-  await page.route("**/sidebar-preferences", async (route) => {
+  await page.route("**/sidebar-decode", async (route) => {
     preferencesPending = true;
     await preferences.promise;
     await route.fallback();

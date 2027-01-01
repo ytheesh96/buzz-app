@@ -211,7 +211,7 @@ export function parseGitPluginSource(input: unknown): GitPluginSource {
   )
     throw invalid();
   if (
-    /\s/.test(value.repository) ||
+    /\s/.test(value.repository + value.reference) ||
     [...(value.repository + value.reference)].some(
       (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
     )

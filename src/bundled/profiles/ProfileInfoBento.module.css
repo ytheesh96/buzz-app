@@ -4,6 +4,10 @@
   gap: calc(var(--space-4) + var(--space-3));
   min-width: 0;
 }
+.about {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tile {
   display: flex;
   align-items: center;
@@ -98,4 +102,37 @@
 :where(:not(p)) + .aboutFacts > :first-child:is(.tile),
 :where(:not(p)) + .aboutFacts > :first-child > .tile {
   padding-block-start: 0;
+}
+
+.ownerAvatar {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border-radius: var(--radius-pill);
+  margin-inline: calc(-1 * var(--space-half)) var(--space-1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .keyRow:not(:hover, :focus-within) > button[data-idle] {
+    opacity: 0;
+  }
+}
+
+@container (max-width: 18rem) {
+  .keyRow {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--space-1);
+    justify-items: start;
+  }
+  .keyRow > button {
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 10rem) {
+  .keyRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .keyRow .icon {
+    display: none;
+  }
 }

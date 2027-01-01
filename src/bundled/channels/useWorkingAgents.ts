@@ -1,8 +1,7 @@
 import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
 import { breathing, localActivity } from "../../features/agents/local-activity";
-import { useMemo, useSyncExternalStore } from "react";
-import type { Profile } from "../../features/relay/contracts";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useSyncExternalStore } from "react";
+import { useProfiles } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { workingAgents } from "./working-agents";
 import {
@@ -12,8 +11,6 @@ import {
 
 const noSubscribe = () => () => {};
 const noAgents: readonly string[] = [];
-const none: ReadonlyMap<string, Profile> = new Map();
-const noProfiles = () => none;
 
 /** Shared observer/owned-typing signal for Messages and Solo sidebar rows. */
 export function useWorkingAgents(
@@ -84,16 +81,10 @@ export function useWorkingAgents(
     ? [...new Set([...observed, ...typingAgents])].sort()
     : observed;
   // Only these agents' profiles: another profile arriving leaves the row alone.
-  const ids = agents.join(",");
-  const selection = useMemo(
-    () => (ids ? selectProfiles(session.profiles, ids.split(",")) : undefined),
-    [session, ids],
-  );
   const names = new Map(
-    useSyncExternalStore(
-      selection?.subscribe ?? noSubscribe,
-      selection?.snapshot ?? noProfiles,
-    ),
+    useProfiles(agents.length ? session.profiles : undefined, agents, {
+      ensure: false,
+    }),
   );
   for (const agent of library?.identities ?? [])
     if (agents.includes(agent.pubkey) && !names.get(agent.pubkey)?.name)

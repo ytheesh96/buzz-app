@@ -46,6 +46,7 @@ export async function readRelayLibrary(
   reader: RelayReader,
   owner: string,
   signal: AbortSignal,
+  priority: "foreground" | "background" = "foreground",
 ): Promise<AgentLibrary> {
   const heads = new Map<string, RelayEvent>();
   let cursor: { until: number; before_id: string } | undefined;
@@ -61,9 +62,10 @@ export async function readRelayLibrary(
           ...cursor,
         },
       ],
-      // Solo needs complete inventory to address a message; do not queue it
-      // behind a background snapshot that can outlast this read's deadline.
-      { signal, priority: "foreground" },
+      // Solo needs complete inventory to address a message; do not queue
+      // foreground reads behind background snapshots. Scheduled recovery ticks
+      // pass `"background"` so retries do not preempt foreground work.
+      { signal, priority },
     );
     signal.throwIfAborted();
     // Reject mismatched pages rather than presenting another account's records.

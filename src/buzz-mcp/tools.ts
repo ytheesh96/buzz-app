@@ -42,8 +42,13 @@ import {
   referencedEmoji,
 } from "../features/relay/emoji";
 import { hasEventProof, newer } from "../features/relay/events";
-import { createIdentityArchives } from "../features/relay/identity-archives";
+import {
+  archivedSet,
+  createIdentityArchives,
+  type IdentityArchives,
+} from "../features/relay/identity-archives";
 import type { RelayReader } from "../features/relay/reader";
+import { abortable } from "../shared/abortable";
 import { normalizeName } from "../features/search/person-match";
 import {
   mentionStarts,
@@ -66,6 +71,7 @@ import {
   threadChannel,
   threadReference,
 } from "../features/relay/thread-reference";
+import { metadataMembershipAuthority } from "../features/relay/membership-authority";
 import {
   editedTags,
   quoted as quotedValue,
@@ -117,12 +123,15 @@ const workspaceId = {
   ...str,
   description: "Exact ID from workspace_list.",
 } as const;
+/** The words people see before opening a message: a details message's brief,
+ * its first paragraph, and an `everyone` message, which the prompt asks to
+ * keep to a few sentences and this holds to a looser limit. */
+export const SHOWN_WORDS = { details: 50, everyone: 128 } as const;
 // Shared by send and reply_in_subthread.
 const audience = {
   type: "string",
   enum: ["everyone", "details", "agents"],
-  description:
-    "everyone: a short reply for the people here. details: a longer write-up whose first paragraph, at most 50 words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.",
+  description: `everyone: a short reply for the people here, at most ${SHOWN_WORDS.everyone} words. details: a longer write-up whose first paragraph, at most ${SHOWN_WORDS.details} words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.`,
 } as const;
 const path = {
   type: "string",
@@ -458,7 +467,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "workspace_conversations",
-    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached. Live relay changes can affect results during pagination.",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached, or that a conversation's membership could not be confirmed now and it was left out. Live relay changes can affect results during pagination.",
     {
       workspace: { ...str, description: "Exact ID from workspace_list." },
       include_archived: {
@@ -2338,10 +2347,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const root = threadReference(event)?.rootId ?? event.id;
     if (args.action === "open")
       return tabs.open(channel, root) ? `opened ${root}` : "already open";
-    if (args.action === "rename")
-      return tabs.rename(channel, root, optional(args, "name") ?? "")
-        ? "renamed"
-        : "not open";
+    if (args.action === "rename") {
+      const renamed = tabs.rename(channel, root, optional(args, "name") ?? "");
+      if (renamed === "loading")
+        return "that tab's thread is still loading; try again in a moment";
+      if (renamed === "unsaved")
+        throw new Error(
+          "That name couldn't be saved on this device, so the tab keeps its old name.",
+        );
+      return renamed === "renamed" ? "renamed" : "not open";
+    }
     const closed = tabs.close(channel, root);
     if (closed === "shown")
       throw new Error("Your owner is looking at that tab, so it stays open.");
@@ -2508,7 +2523,7 @@ async function post(
         created_at: 0,
       },
     ]);
-    if (!row || !isThreadTitleLine(row))
+    if (!row || /[\r\n]/.test(row.content.trim()) || !isThreadTitleLine(row))
       throw new Error(
         "A thread title must be one line of text (or attachments) at the channel's top level (pass channel and omit reply), with audience everyone or agents. Nothing was posted.",
       );
@@ -2585,6 +2600,53 @@ async function post(
  * when it has one. */
 function messageLink(channel: string, id: string, thread: string | undefined) {
   return `buzz://message?${new URLSearchParams({ channel, id, ...(thread ? { thread } : {}) })}`;
+}
+
+/** One conditional NIP-IA archive store per standalone client, so repeated tool
+ * calls ask only for snapshots newer than the held one. */
+const clientArchives = new WeakMap<
+  BuzzClient,
+  { authority: string; store: ReturnType<typeof createIdentityArchives> }
+>();
+
+function toolArchiveReader(client: Pick<BuzzClient, "query">): RelayReader {
+  return {
+    async read(filters, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const events = await abortable(
+        client.query(filters as readonly Filter[], {
+          ...(signal ? { signal } : {}),
+        }),
+        signal,
+      );
+      // The connection admits signed events; anything else is no evidence.
+      if (
+        !events.every((event) => hasEventProof(event as unknown as RelayEvent))
+      )
+        throw new Error("Unsigned archive snapshot");
+      return events as unknown as readonly RelayEvent[];
+    },
+  };
+}
+
+function standaloneArchives(
+  client: BuzzClient,
+  authority: string,
+): Pick<IdentityArchives, "read" | "supported"> {
+  let cached = clientArchives.get(client);
+  if (cached && cached.authority !== authority) {
+    cached.store.dispose();
+    cached = undefined;
+  }
+  if (!cached) {
+    cached = {
+      authority,
+      store: createIdentityArchives(toolArchiveReader(client), authority),
+    };
+    clientArchives.set(client, cached);
+  }
+  return cached.store.queries;
 }
 
 /** One call's helpers, so lookups it repeats are made once. */
@@ -3185,6 +3247,16 @@ class Tools {
       : "The community accepted the update but does not show it yet.";
   }
 
+  /** Whether the channel's metadata names a membership authority (NIP-MA),
+   * which decides its membership changes: an accepted one may wait for it. */
+  async decidedByAuthority(channel: string) {
+    return !!metadataMembershipAuthority(
+      (await this.metadata(channel).catch(() => undefined)) as
+        | RelayEvent
+        | undefined,
+    );
+  }
+
   /** Adds and removes members, each tried on its own, and reports each as the
    * roster shows it. `changed` is whether any was accepted. */
   async change(
@@ -3227,6 +3299,12 @@ class Tools {
     );
     const who = (key: string) =>
       names.has(key) ? `${key} ${names.get(key)}` : key;
+    const pending =
+      roster instanceof Error ||
+      add.some((key) => !refused.has(key) && !added(roster, key)) ||
+      remove.some((key) => !refused.has(key) && !removed(roster, key))
+        ? await this.decidedByAuthority(channel)
+        : false;
     // With no role asked for, the relay gives a new member the channel's
     // join_role, which is guest on an announce channel.
     const shown = (key: string) =>
@@ -3241,7 +3319,9 @@ class Tools {
           ? `${who(key)}: the community accepted it but ${roster.message}`
           : done?.(roster, key)
             ? `${verb} ${who(key)}${verb === "added" && (role || shown(key) !== "member") ? ` as ${shown(key)}` : ""}`
-            : `${who(key)}: the community accepted it but does not show it yet`;
+            : pending
+              ? `${who(key)}: requested; the channel's membership authority decides`
+              : `${who(key)}: the community accepted it but does not show it yet`;
     return {
       changed: refused.size < add.length + remove.length,
       lines: [
@@ -3298,62 +3378,76 @@ class Tools {
 
   /** The relay's signed NIP-IA archive list, its key learned and the list
    * read fresh by `deadline`; undefined when it can't be, so callers
-   * fail open. Only the relay's NIP-11 self key signs it: the standalone
-   * lookup, or the app's signing authority, never its contact key. A host that
-   * gives neither can't tell; a relay with no self key archives no one. */
+   * fail open. Only the relay's NIP-11 self key signs it: the app's shared
+   * store, the standalone lookup, or the app's signing authority, never its
+   * contact key. A host that gives none can't tell; a relay with no self key
+   * archives no one. */
   async archivedIdentities(
     deadline: number,
     lookup = this.relayAuthorLookup(),
   ): Promise<ReadonlySet<string> | undefined> {
     const client = this.client;
-    if (!lookup && !("signingAuthority" in client)) return undefined;
+    if (!client.archives && !lookup && !("signingAuthority" in client))
+      return undefined;
     let late = false;
-    let archives: ReturnType<typeof createIdentityArchives> | undefined;
     const read = async () => {
-      const authority = lookup ? await lookup : client.signingAuthority;
-      if (!authority) return new Set<string>();
-      if (late) return undefined;
-      archives = createIdentityArchives(
-        {
-          async read(filters, options) {
-            const signal = options?.signal;
-            const events = await new Promise<readonly BuzzEvent[]>(
-              (resolve, reject) => {
-                const stop = () => reject(signal?.reason);
-                signal?.addEventListener("abort", stop, { once: true });
-                client
-                  .query(filters as readonly Filter[])
-                  .then(resolve, reject);
-              },
-            );
-            // The connection admits signed events; anything else is no evidence.
-            if (
-              !events.every((event) =>
-                hasEventProof(event as unknown as RelayEvent),
-              )
-            )
-              throw new Error("Unsigned archive snapshot");
-            return events as unknown as readonly RelayEvent[];
-          },
-        } as RelayReader,
-        authority,
-      );
-      await archives.queries.refresh();
-      const snapshot = archives.queries.snapshot();
+      const resolveAuthority = async (): Promise<
+        { ok: true; authority: string | null | undefined } | { ok: false }
+      > => {
+        if (!lookup && !("signingAuthority" in client)) return { ok: false };
+        try {
+          return {
+            ok: true,
+            authority: lookup ? await lookup : client.signingAuthority,
+          };
+        } catch {
+          return { ok: false };
+        }
+      };
+      if (client.archives) {
+        if (!client.archives.supported) return new Set<string>();
+        const snapshot = await client.archives.read({ deadline });
+        if (snapshot.status === "ready") return archivedSet(snapshot.archived);
+        if (late || Date.now() >= deadline) return undefined;
+        // If the owner's session is paused or refused, fall back to the
+        // agent's own archive query while time remains.
+        const resolved = await resolveAuthority();
+        if (
+          !resolved.ok ||
+          !resolved.authority ||
+          late ||
+          Date.now() >= deadline
+        )
+          return undefined;
+        const fallback = standaloneArchives(client, resolved.authority);
+        if (!fallback.supported) return undefined;
+        const retry = await fallback.read({ deadline });
+        return retry.status === "ready"
+          ? archivedSet(retry.archived)
+          : undefined;
+      }
+      const resolved = await resolveAuthority();
+      if (!resolved.ok) return undefined;
+      if (!resolved.authority) return new Set<string>();
+      if (late || Date.now() >= deadline) return undefined;
+      const archives = standaloneArchives(client, resolved.authority);
+      if (!archives.supported) return new Set<string>();
+      const snapshot = await archives.read({ deadline });
       return snapshot.status === "ready"
-        ? new Set(snapshot.archived)
+        ? archivedSet(snapshot.archived)
         : undefined;
     };
     try {
       return await within(
         deadline,
-        read().catch(() => undefined),
+        read().catch((error) => {
+          if (!late) throw error;
+          return undefined;
+        }),
         undefined,
       );
     } finally {
       late = true;
-      // Aborts a read still held open.
-      archives?.dispose();
     }
   }
 
@@ -4565,6 +4659,14 @@ async function lifecycle(
   };
   const now = await until(shown, Boolean).catch(unread);
   if (now === true) return `${done[action]} ${channel}`;
+  // Only a readback that completed and doesn't show the change can be waiting
+  // on an authority; a failed read keeps its own reason below.
+  if (
+    now === false &&
+    (action === "join" || action === "leave") &&
+    (await tools.decidedByAuthority(channel))
+  )
+    return `${action === "join" ? "Join" : "Leave"} requested; the channel's membership authority decides.`;
   return `The community accepted ${action} but ${now ? now.message : "does not show it yet"}.`;
 }
 
@@ -4710,10 +4812,6 @@ function searchTime(args: Args, key: string) {
   return ms / 1000;
 }
 
-/** The words people see before opening a message: a details message's brief,
- * its first paragraph, and an `everyone` message, which the prompt asks to
- * keep to a few sentences and this holds to a looser limit. */
-export const SHOWN_WORDS = { details: 50, everyone: 128 } as const;
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 function checkLength(

@@ -3,16 +3,22 @@
 import {
   type FocusEvent,
   useEffect,
-  useId,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import type { Transcript } from "../../features/agents/activity-transcript";
-import { AgentSaveButton } from "../../features/agents/AgentSaveButton";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { useOpenTranscript } from "../../features/agents/OpenedConversation";
 import { TranscriptPanel } from "../../features/agents/TranscriptPanel";
+import {
+  COMMON_SETTINGS,
+  type Setting,
+  SettingConflict,
+  SettingsForm,
+  useSettingsForm,
+} from "../../features/agents/SettingsForm";
 import type {
   AgentCreateProps,
   AgentViewProps,
@@ -90,10 +96,47 @@ function rowProblems(rows: readonly Row[]): string[] {
     ),
   ];
 }
+/** What an approval covers, to compare. */
+const launchOf = ({ command, args, env, workspace }: Config) =>
+  JSON.stringify([command, args, env, workspace]);
 const envOf = (rows: readonly Row[]) =>
   Object.fromEntries(
     rows.filter(({ name }) => name.trim()).map((r) => [r.name.trim(), r.value]),
   );
+
+const SETTINGS = {
+  instructions: COMMON_SETTINGS.instructions,
+  workspace: COMMON_SETTINGS.workspace,
+  scope: { ...COMMON_SETTINGS.scope, label: "Sessions" },
+  command: {
+    label: "Command",
+    keys: ["preset", "command", "args"],
+    first: ["preset"],
+    describe: (config) =>
+      `${preset(config.preset)?.title ?? "Custom command"} · ${[
+        config.command || "None",
+        ...config.args.map((arg) => JSON.stringify(arg)),
+      ].join(" ")}`,
+  },
+  // Never the values, which the form hides too.
+  env: {
+    label: "Environment",
+    keys: ["env"],
+    describe: ({ env }) =>
+      Object.entries(env)
+        .map(([name, value]) => {
+          const shown = shownValue(name, value);
+          return shown === undefined ? name : `${name}=${shown}`;
+        })
+        .join(", ") || "No variables",
+  },
+  model: {
+    label: "Model and effort",
+    keys: ["model", "effort"],
+    describe: ({ model, effort }) =>
+      `${model || "Harness default"} · ${effort || "default"} effort`,
+  },
+} as const satisfies Record<string, Setting<Config>>;
 
 /** Whether the stored config's approval covers its launch as saved. */
 function useApproved(value: Config) {
@@ -170,6 +213,13 @@ export type Conversation = Readonly<{
 export type TabsRuntime = Readonly<{
   subscribe(listener: () => void): () => void;
   conversations(agent: string): readonly Conversation[];
+  /** Those among `rows` the owner may see. */
+  readableRows(
+    agent: string,
+    rows: readonly Conversation[],
+  ): readonly Conversation[];
+  /** Tells when `readableRows` may answer differently. */
+  subscribeChannels(agent: string, listener: () => void): () => void;
   /** Whether the agent's harness can replay its sessions; undefined until
    * known. */
   replays(agent: string): boolean | undefined;
@@ -260,7 +310,7 @@ export function createTabs({
         <Select
           label="Harness"
           variant="field"
-          value={value.preset}
+          value={preset(value.preset)?.id ?? CUSTOM}
           disabled={disabled}
           groups={PRESET_GROUPS}
           onValueChange={(id) => onChange(withPreset(value, id))}
@@ -312,40 +362,51 @@ export function createTabs({
 
   const argvOf = (text: string) => (text === "" ? [] : text.split("\n"));
 
-  function SettingsTab({
-    agent,
-    save,
-    settingsHost,
-    settingsSection,
-  }: AgentViewProps<Config>) {
-    const form = useId();
+  function SettingsTab(props: AgentViewProps<Config>) {
+    const { settingsHost, settingsSection } = props;
     // Split, Identity has who it is and Settings how it runs.
     const identity = settingsSection !== "runtime";
     const launch = settingsSection !== "identity";
-    const saved = readConfig(agent.config);
-    const [draft, setDraft] = useState(saved);
-    const [rows, setRows] = useState(() => rowsOf(saved.env));
-    // Untouched, the stored argv stays exact, so one the box can't show is refused.
-    const [args, setArgs] = useState<string>();
-    // A config changed elsewhere replaces each field the owner hasn't touched.
-    const [base, setBase] = useState(saved);
-    const same = (a: unknown, b: unknown) =>
-      JSON.stringify(a) === JSON.stringify(b);
-    if (!same(base, saved)) {
-      setBase(saved);
-      setDraft((value) => {
-        const next: Record<string, unknown> = { ...value };
-        for (const [key, was] of Object.entries(base))
-          if (same(next[key], was)) next[key] = saved[key as keyof Config];
-        return next as Config;
-      });
-      if (same(envOf(rows), base.env)) setRows(rowsOf(saved.env));
-      if (args !== undefined && same(argvOf(args), base.args))
-        setArgs(undefined);
+    // A preset switch needs a new confirmation, even back to the same command.
+    const [reset, setReset] = useState(false);
+    const form = useSettingsForm(
+      props,
+      readConfig,
+      SETTINGS,
+      ({ approval, workspace }) =>
+        (reset && approval !== "") ||
+        // As New agent may have saved it. A save trims it, before confirming.
+        workspace !== workspace.trim(),
+    );
+    // What the form shows is the last config that could be read.
+    const { draft, setDraft, latest: saved } = form;
+    const choosePreset = (id: string) => {
+      setDraft(withPreset(draft, id));
+      setReset(true);
+    };
+    // The draft's variables as typed, whose unfinished rows it can't hold. They
+    // start over once it takes others, as when they change elsewhere.
+    const [typed, setTyped] = useState(() => ({
+      env: draft.env,
+      rows: rowsOf(draft.env),
+    }));
+    let { rows } = typed;
+    if (JSON.stringify(typed.env) !== JSON.stringify(draft.env)) {
+      rows = rowsOf(draft.env);
+      setTyped({ env: draft.env, rows });
     }
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState("");
-    const [confirming, setConfirming] = useState(false);
+    const setRows = (next: Row[]) => {
+      const env = envOf(next);
+      setTyped({ env, rows: next });
+      setDraft({ ...draft, env });
+    };
+    const [approving, setApproving] = useState(false);
+    const busy = form.saving || approving;
+    // The launch the dialog opened with. Another one arriving closes it, so
+    // Confirm only ever approves what the owner asked to confirm.
+    const [confirming, setConfirming] = useState<string>();
+    if (confirming !== undefined && confirming !== launchOf(saved))
+      setConfirming(undefined);
     const [confirmError, setConfirmError] = useState("");
     const [checking, setChecking] = useState(false);
     const [checked, setChecked] = useState<{ ready: boolean; text: string }>();
@@ -366,18 +427,16 @@ export function createTabs({
       env.current?.querySelector<HTMLElement>(focusing)?.focus();
       setFocusing(undefined);
     }, [focusing]);
-    // A preset switch needs a new confirmation, even back to the same command.
-    const [reset, setReset] = useState(false);
     const current = useApproved(saved) && !reset;
     const edited: Config = {
       ...draft,
+      // The saved one, whatever an earlier save that failed made of it.
       approval: reset ? "" : saved.approval,
-      args: args === undefined ? saved.args : argvOf(args),
-      env: envOf(rows),
       workspace: draft.workspace.trim(),
     };
+    // The form also counts an edit undone since a save that failed, which may
+    // still arrive. That needn't hold up confirming or checking what is saved.
     const configChanged = JSON.stringify(edited) !== JSON.stringify(saved);
-    const changed = configChanged || Boolean(settingsHost?.pendingSave);
     // One duplicate can break both checks, so each message shows once.
     const found = [...new Set([...problems(edited), ...rowProblems(rows)])];
     // Until then the field counts as saved, so stored problems show at once.
@@ -396,59 +455,34 @@ export function createTabs({
           ...(part === "env" && counted("env") ? rowProblems(rows) : []),
         ]),
       ].join(" ");
-    const launchChanged =
-      JSON.stringify([
-        edited.command,
-        edited.args,
-        edited.env,
-        edited.workspace,
-      ]) !==
-      JSON.stringify([saved.command, saved.args, saved.env, saved.workspace]);
-    const run = async (work: () => Promise<void>) => {
-      setBusy(true);
-      setError("");
-      try {
-        await work();
-      } catch (reason) {
-        setError(message(reason));
-      } finally {
-        setBusy(false);
-      }
-    };
+    const launchChanged = launchOf(edited) !== launchOf(saved);
     // Saving a launch the owner hasn't confirmed drops the approval.
-    const submit = () => {
+    const submit = async () => {
       setSubmitted(true);
       // A Check still running would report on a launch no longer saved.
       // Identity hides the launch, so its problems can't block saving there.
       if ((launch && found.length > 0) || checking) return;
-      // Arguments typed while it saves stay a draft.
-      const submittedArgs = args;
-      return run(async () => {
-        await save(
-          (await approved(edited)) ? edited : { ...edited, approval: "" },
-        );
-        setChecked(undefined);
-        setArgs((current) => (current === submittedArgs ? undefined : current));
-        setReset(false);
-        setSubmitted(false);
-        setLeft(new Set());
-      });
+      const saved = await form.submit(async () =>
+        (await approved(edited)) ? edited : { ...edited, approval: "" },
+      );
+      if (!saved) return;
+      setChecked(undefined);
+      setReset(false);
+      setSubmitted(false);
+      setLeft(new Set());
     };
-    const closeDialog = () => {
-      setConfirming(false);
-      setConfirmError("");
-    };
+    const closeDialog = () => setConfirming(undefined);
     // Its failure stays in the dialog, where Confirm can be tried again.
     const confirm = async () => {
-      setBusy(true);
+      setApproving(true);
       setConfirmError("");
       try {
-        await save(await approve(saved));
-        setConfirming(false);
+        await form.write(() => approve(saved));
+        closeDialog();
       } catch (reason) {
         setConfirmError(message(reason));
       } finally {
-        setBusy(false);
+        setApproving(false);
       }
     };
     const runCheck = async () => {
@@ -473,15 +507,8 @@ export function createTabs({
       );
     };
     return (
-      <form
-        id={form}
-        className="grid gap-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        {identity && settingsHost?.typeControl?.(configChanged)}
+      <SettingsForm form={form} onSubmit={submit} disabled={checking}>
+        {identity && settingsHost?.typeControl?.(form.configChanged)}
         {launch && (
           <>
             {!saved.command && preset(saved.preset) && (
@@ -489,29 +516,32 @@ export function createTabs({
                 Set up on this device: choose{" "}
                 <Button
                   variant="ghost"
-                  onClick={() => {
-                    const next = withPreset(edited, saved.preset);
-                    setDraft(next);
-                    setArgs(next.args.join("\n"));
-                    setReset(true);
-                  }}
+                  onClick={() => choosePreset(saved.preset)}
                 >
                   Use {preset(saved.preset)?.title}
                 </Button>{" "}
                 to fill in its command, then save and confirm it.
               </p>
             )}
+            {!saved.command &&
+              saved.preset !== CUSTOM &&
+              !preset(saved.preset) && (
+                <p role="status">
+                  This agent uses a harness this version of Buzz doesn't list.
+                  Update Buzz, or enter its command.
+                </p>
+              )}
+            <SettingConflict
+              form={form}
+              group="command"
+              onUseLatest={() => setReset(false)}
+            />
             <Select
               label="Harness"
               variant="field"
-              value={draft.preset}
+              value={preset(draft.preset)?.id ?? CUSTOM}
               groups={PRESET_GROUPS}
-              onValueChange={(id) => {
-                const next = withPreset(edited, id);
-                setDraft(next);
-                setArgs(next.args.join("\n"));
-                setReset(true);
-              }}
+              onValueChange={choosePreset}
             />
             <Field
               label="Command"
@@ -532,14 +562,18 @@ export function createTabs({
               error={errorIn("args")}
             >
               <Textarea
-                value={args ?? saved.args.join("\n")}
+                value={draft.args.join("\n")}
                 onBlur={leave("args")}
-                onChange={(event) => {
-                  setArgs(event.target.value);
-                  setDraft({ ...draft, preset: CUSTOM });
-                }}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    args: argvOf(event.target.value),
+                    preset: CUSTOM,
+                  })
+                }
               />
             </Field>
+            <SettingConflict form={form} group="env" />
             <fieldset ref={env} className="grid gap-2" onBlur={leave("env")}>
               <legend>Environment</legend>
               <p>
@@ -590,6 +624,7 @@ export function createTabs({
                 </p>
               )}
             </fieldset>
+            <SettingConflict form={form} group="workspace" />
             <Field
               label="Workspace"
               description="The folder the harness works in. Use ~/ for your home folder."
@@ -604,41 +639,45 @@ export function createTabs({
           </>
         )}
         {identity && (
-          <ModelFields
-            value={edited}
-            cache={cache}
-            disabled={false}
-            onChange={({ model, effort }) =>
-              setDraft({ ...draft, model, effort })
-            }
-          />
+          <>
+            <SettingConflict form={form} group="model" />
+            <ModelFields
+              value={edited}
+              cache={cache}
+              disabled={false}
+              onChange={({ model, effort }) =>
+                setDraft({ ...draft, model, effort })
+              }
+            />
+          </>
         )}
         {launch && (
-          <Select
-            label="Sessions"
-            variant="field"
-            value={draft.scope}
-            groups={SCOPE_GROUPS}
-            onValueChange={(scope) =>
-              setDraft({
-                ...draft,
-                scope: scope === "channel" ? "channel" : "thread",
-              })
-            }
-          />
+          <>
+            <SettingConflict form={form} group="scope" />
+            <Select
+              label="Sessions"
+              variant="field"
+              value={draft.scope}
+              groups={SCOPE_GROUPS}
+              onValueChange={(scope) =>
+                setDraft({
+                  ...draft,
+                  scope: scope === "channel" ? "channel" : "thread",
+                })
+              }
+            />
+          </>
         )}
         {identity && (
-          <AgentInstructions
-            value={draft.instructions}
-            disabled={false}
-            description="Sent ahead of the first message of every session."
-            onChange={(instructions) => setDraft({ ...draft, instructions })}
-          />
-        )}
-        {error && (
-          <p role="alert" className="buzz-field-error">
-            {error}
-          </p>
+          <>
+            <SettingConflict form={form} group="instructions" />
+            <AgentInstructions
+              value={draft.instructions}
+              disabled={false}
+              description="Sent ahead of the first message of every session."
+              onChange={(instructions) => setDraft({ ...draft, instructions })}
+            />
+          </>
         )}
         {launch && (
           <>
@@ -664,23 +703,29 @@ export function createTabs({
             <div className="flex gap-2">
               <Button
                 disabled={
-                  configChanged || current || problems(saved).length > 0
+                  form.unavailable ||
+                  configChanged ||
+                  current ||
+                  problems(saved).length > 0
                 }
                 // Confirming disables it, and focus comes back here from the dialog.
                 focusableWhenDisabled
-                onClick={() => setConfirming(true)}
+                onClick={() => {
+                  setConfirmError("");
+                  setConfirming(launchOf(saved));
+                }}
               >
                 Confirm command
               </Button>
               <Button
                 loading={checking}
-                disabled={configChanged || !current || busy}
+                disabled={form.unavailable || configChanged || !current || busy}
                 onClick={runCheck}
               >
                 Check
               </Button>
             </div>
-            {confirming && (
+            {confirming !== undefined && (
               <Dialog
                 open
                 preventClose={busy}
@@ -714,13 +759,7 @@ export function createTabs({
             )}
           </>
         )}
-        <AgentSaveButton
-          form={form}
-          saving={busy}
-          disabled={!changed || checking}
-          dirty={changed}
-        />
-      </form>
+      </SettingsForm>
     );
   }
 
@@ -734,9 +773,15 @@ export function createTabs({
     openConversation,
   }: AgentViewProps<Config>) {
     useClockFormat();
-    const rows = useSyncExternalStore(runtime.subscribe, () =>
+    const all = useSyncExternalStore(runtime.subscribe, () =>
       runtime.conversations(agent.key),
     );
+    const [, refilter] = useReducer((count: number) => count + 1, 0);
+    useEffect(
+      () => runtime.subscribeChannels(agent.key, refilter),
+      [agent.key],
+    );
+    const rows = runtime.readableRows(agent.key, all);
     const replays = useSyncExternalStore(runtime.subscribe, () =>
       runtime.replays(agent.key),
     );
@@ -797,29 +842,36 @@ export function createTabs({
         )}
         {shown && (
           <PanelSubview
-            title={label(shown)}
+            key={shown.key}
+            title={openRow ? label(shown) : "Transcript"}
             backLabel="Back to profile"
             onBack={transcript.back}
           >
-            <TranscriptPanel
-              agent={agent}
-              read={(signal) =>
-                runtime.transcript(agent.key, shown.key, signal)
-              }
-              readKey={`${agent.key}\u0000${shown.key}`}
-              readAgain={openRow?.session ?? ""}
-              working={working}
-              refreshWhileWorking={false}
-              openConversation={openConversation}
-              reading="Reading the transcript…"
-              failed="Could not read the transcript"
-              missing={<p>This harness can't replay its transcripts.</p>}
-              notes={(transcript) =>
-                !!transcript.missing && (
-                  <p className="m-0 text-body-sm text-subtle">{MISSING}</p>
-                )
-              }
-            />
+            {/* Only the contents go while the owner can't read it, as during a
+                reconnect: opening the panel again would take focus. */}
+            {openRow ? (
+              <TranscriptPanel
+                agent={agent}
+                read={(signal) =>
+                  runtime.transcript(agent.key, shown.key, signal)
+                }
+                readKey={`${agent.key}\u0000${shown.key}`}
+                readAgain={openRow.session ?? ""}
+                working={working}
+                refreshWhileWorking={false}
+                openConversation={openConversation}
+                reading="Reading the transcript…"
+                failed="Could not read the transcript"
+                missing={<p>This harness can't replay its transcripts.</p>}
+                notes={(transcript) =>
+                  !!transcript.missing && (
+                    <p className="m-0 text-body-sm text-subtle">{MISSING}</p>
+                  )
+                }
+              />
+            ) : (
+              <p>You can't read this conversation right now.</p>
+            )}
           </PanelSubview>
         )}
       </>

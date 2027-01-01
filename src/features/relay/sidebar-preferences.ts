@@ -80,6 +80,26 @@ export const WORKSPACE_PREFERENCE_COORDINATES = [
   WORKSPACE_SORT_COORDINATE,
   WORKSPACE_FILTER_COORDINATE,
 ] as const;
+export const SIDEBAR_ALL_COORDINATES = [
+  "channel-sections",
+  WORKSPACE_COORDINATE,
+  "channel-stars",
+  "channel-mutes",
+  "channel-sort",
+  "channel-filter",
+  WORKSPACE_SORT_COORDINATE,
+  WORKSPACE_FILTER_COORDINATE,
+  "main-agent",
+] as const;
+export type SidebarCoordinate = (typeof SIDEBAR_ALL_COORDINATES)[number];
+export function isSidebarCoordinate(
+  value: unknown,
+): value is SidebarCoordinate {
+  return (
+    typeof value === "string" &&
+    (SIDEBAR_ALL_COORDINATES as readonly string[]).includes(value)
+  );
+}
 
 function sidebarBatchCoordinate(filter: ReadFilter) {
   const coordinate = filter?.["#d"]?.[0];
@@ -114,15 +134,6 @@ export function workspaceBaseRecord(groups: SidebarGroups) {
       : {}),
   });
   return { version: 1, ...normalized };
-}
-
-export function decodeLegacyWorkspaceEnvelope(value: unknown): SidebarGroups {
-  const data = object(value);
-  return projectWorkspaceGroups({
-    ...data,
-    version: 1,
-    sectionOrder: data.sectionOrder ?? [],
-  });
 }
 
 type WorkspaceRecord = SidebarGroups & {
@@ -332,10 +343,6 @@ function legacyWorkspaceCoverageComplete(
         removed.has(section),
     )
   );
-}
-
-export function encodeLegacyWorkspaceEnvelope(groups: SidebarGroups) {
-  return compactWorkspaceRecord(workspaceBaseRecord(groups));
 }
 
 function compactWorkspaceRecord<
@@ -720,16 +727,26 @@ export function projectSidebarPreferences(
       )
     )
       throw new Error("Invalid sidebar filter mode");
+    for (const field of [
+      "activeWindowSeconds",
+      "unreadsWindowSeconds",
+    ] as const) {
+      if (data[field] === undefined) continue;
+      const entries = Object.entries(object(data[field]));
+      if (
+        entries.length > (workspaceRecord ? 205 : 104) ||
+        entries.some(([key, value]) => {
+          text(key, 264);
+          return !validActiveWindow(value);
+        })
+      )
+        throw new Error("Invalid sidebar activity window");
+    }
     const windows = Object.entries(
       object(
         data.activeWindowSeconds === undefined ? {} : data.activeWindowSeconds,
       ),
     );
-    if (
-      windows.length > (workspaceRecord ? 205 : 104) ||
-      windows.some(([, value]) => !validActiveWindow(value))
-    )
-      throw new Error("Invalid sidebar activity window");
     result.activeWindowSeconds = Object.fromEntries(
       windows
         .map(([key, value]) => [text(key, 264), value as number] as const)
@@ -799,7 +816,11 @@ export async function readSidebarPreferences(
           authors: [viewer],
           "#d": [coordinate],
           limit: 1,
-          ...(consistency ? { consistency } : {}),
+          // Mutes are compared with the last session's and sent to the relay,
+          // so a lagging replica would undo one made just before a restart.
+          ...(consistency || coordinate === "channel-mutes"
+            ? { consistency: "strong" as const }
+            : {}),
         })),
         {
           signal,

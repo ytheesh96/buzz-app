@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,8 +16,14 @@ import {
   GhUnavailable,
   GitHubError,
   OutputTooLarge,
+  gitHubCli,
   type GitHubCli,
 } from "./gh";
+import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { GitHubPanel, REFRESH_MS } from "./index";
 
 // The conversation reads GitHub on its own, beside the store these tests
@@ -1689,6 +1696,7 @@ it("shows a pull request's changes under Changes, with its line counts", async (
       merged: undefined,
     },
     expect.any(AbortSignal),
+    expect.any(Function),
   );
   await user.click(screen.getByRole("tab", { name: "Summary" }));
   expect(
@@ -2343,6 +2351,7 @@ it("reads a merged pull request's changes by its number", async () => {
       merged: 9,
     },
     expect.any(AbortSignal),
+    expect.any(Function),
   );
 });
 
@@ -2408,6 +2417,7 @@ it("stops showing kept changes once GitHub refuses the pull request", async () =
   expect(diff).toHaveBeenLastCalledWith(
     expect.objectContaining({ head: "def456" }),
     expect.any(AbortSignal),
+    expect.any(Function),
   );
   expect(
     diff.mock.calls.filter(([pull]) => pull.head === "abc123"),
@@ -2865,3 +2875,77 @@ it("preserves the diff anchor on Open it on GitHub when gh is unavailable and PR
     screen.getByRole("link", { name: "Open it on GitHub" }),
   ).toHaveAttribute("href", target);
 });
+
+it.each(["pull", "issues"])(
+  "asks the host to make room for a %s panel only once it is shown",
+  async (kind) => {
+    let asked = false;
+    const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      asked = true;
+      const { signal } = options.makeRoom;
+      // As the host does, give up when the room request ends.
+      return new Promise<never>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    });
+    // The public API has nothing for a private repository.
+    const fetch = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    const gh = gitHubCli({ spawn });
+    const states = createPullStates(gh);
+    const panel = (shown: boolean) => (
+      <PaneShownScope shown={shown}>
+        <GitHubPanel
+          target={`https://github.com/example/project/${kind}/12`}
+          close={() => {}}
+          gh={gh}
+          states={states}
+        />
+      </PaneShownScope>
+    );
+    const view = render(panel(false));
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    expect(asked).toBe(false);
+
+    view.rerender(panel(true));
+    await waitFor(() => expect(asked).toBe(true));
+  },
+);
+
+it.each(["pull", "issues"])(
+  "doesn't read a %s panel again when it is shown again",
+  async (kind) => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ title: "A small improvement", state: "open" }),
+          ),
+        )
+        .mockImplementation(
+          async () =>
+            new Response(
+              JSON.stringify({ title: "Read again", state: "open" }),
+            ),
+        ),
+    );
+    const panel = (shown: boolean) => (
+      <PaneShownScope shown={shown}>
+        <GitHubPanel
+          target={`https://github.com/example/project/${kind}/12`}
+          close={() => {}}
+        />
+      </PaneShownScope>
+    );
+    const view = render(panel(true));
+    await screen.findAllByText(/A small improvement/);
+    await act(async () => view.rerender(panel(false)));
+    await act(async () => view.rerender(panel(true)));
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    expect(screen.queryByText(/Read again/)).toBeNull();
+    expect(screen.getAllByText(/A small improvement/)).not.toHaveLength(0);
+  },
+);

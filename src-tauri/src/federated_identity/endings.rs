@@ -11,7 +11,6 @@
 //! its saved record wins adds it (`State::ending`).
 
 use serde::{Deserialize, Serialize};
-use std::io::Write as _;
 use std::path::Path;
 
 /// How many endings are kept, newest last.
@@ -219,11 +218,7 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
     entries.push(serde_json::to_value(ending).map_err(std::io::Error::other)?);
     keep_newest(&mut entries);
     let bytes = serde_json::to_vec(&entries).map_err(std::io::Error::other)?;
-    let next = path.with_extension("endings-new");
-    let mut file = std::fs::File::create(&next)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&next, path)?;
+    buzz_fs::atomic_write(path, &bytes)?;
     Ok(known(&entries))
 }
 

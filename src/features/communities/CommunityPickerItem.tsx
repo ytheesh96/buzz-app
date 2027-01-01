@@ -85,6 +85,7 @@ export function CommunityPickerItem({
   session,
   unread,
   manager,
+  confirmingRole,
   leaving,
   onSelect,
   onOpenTarget,
@@ -109,6 +110,8 @@ export function CommunityPickerItem({
   unread?: CommunityUnread | undefined;
   /** The viewer is an owner or admin of this community, and this build can mint invites. */
   manager: boolean;
+  /** `manager` is the last known answer and is being read again. */
+  confirmingRole: boolean;
   /** A leave request for this community is in flight. */
   leaving: boolean;
   onSelect: (id: string) => void;
@@ -315,6 +318,7 @@ export function CommunityPickerItem({
         </MenuItem>
         {selected && manager && scope && onOpenTarget && (
           <MenuItem
+            disabled={confirmingRole}
             onClick={() =>
               open({
                 version: 1,

@@ -1,17 +1,44 @@
 import { test, expect } from "./source-fixture.mjs";
 
-test("profile verification checkmark follows the verified username when no full name is set", async ({
+test("verified profiles offer both username and npub without identity controls", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/profiles.html?verified-name&no-full-name");
+  const trigger = page.getByRole("button", {
+    name: "View Viewer profile",
+    exact: true,
+  });
+  await trigger.hover();
+  const preview = page.getByRole("dialog", { name: "Viewer profile preview" });
+  await expect(preview.getByText("Viewer", { exact: true })).toBeVisible();
+  await expect(preview.getByText("@viewer", { exact: true })).toHaveCount(0);
+  await preview.getByRole("button", { name: "View profile" }).click();
+  const panel = page.getByRole("region", { name: "Profile details" });
+  await expect(
+    panel.getByRole("button", { name: "Copy username" }),
+  ).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Copy npub" })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "Identity details" }),
+  ).toHaveCount(0);
+  await expect(panel.getByText(/Name verified by/)).toHaveCount(0);
+});
+
+test("hover and opened profile both prefer the verified full name", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/profiles.html?verified-name");
   await page
     .getByRole("button", { name: "View Viewer profile", exact: true })
-    .click();
-  const panel = page.getByRole("region", { name: "Profile details" });
-  const name = panel.getByText("@viewer", { exact: true });
-  const label = name.locator("..");
-  const issuer = panel.getByText("Name verified by Example", { exact: true });
-  await expect(name).toBeVisible();
-  await expect(label.locator("svg")).toHaveCount(1);
-  await expect(issuer.locator("svg")).toHaveCount(0);
+    .hover();
+  const preview = page.getByRole("dialog", { name: "Viewer profile preview" });
+  await expect(
+    preview.getByText("Viewer Example", { exact: true }),
+  ).toBeVisible();
+  await preview.getByRole("button", { name: "View profile" }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Profile details" })
+      .getByRole("heading", { name: "Viewer Example", exact: true }),
+  ).toBeVisible();
 });

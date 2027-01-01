@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { finalizeEvent, nip44 } from "nostr-tools";
 import { connectNativeTransport as connectNative } from "./native";
 import { createSidebarPreferencesStore } from "./sidebar-preferences-store";
+import { projectSidebarPreferences } from "./sidebar-preferences";
+import { editSidebarRecord } from "./sidebar-registers";
 import { keypair, nativeSignatureChecks } from "./testing";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -1193,3 +1195,274 @@ it("creates an empty Team section and confirms retry without touching placements
   expect(records.get("channel-workspaces")).toBe(head);
   expect(records.has("channel-stars")).toBe(false);
 });
+
+it("serializes same-coordinate saves through Web Locks without blocking different coordinates", async () => {
+  const { sidebarHost } = await import("./native-sidebar");
+  const order: string[] = [];
+  let releaseFirst!: () => void;
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    markFirstStarted = resolve;
+  });
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let holdStar = true;
+  const heads = new Map<string, ReturnType<typeof finalizeEvent>>();
+  const host = sidebarHost(
+    {
+      viewer: viewer.pubkey,
+      scope: "https://lock-test.example",
+      async query(filters, readSignal) {
+        readSignal?.throwIfAborted();
+        const coordinate = filters[0]?.["#d"]?.[0] ?? "";
+        order.push(`read:${coordinate}`);
+        if (coordinate === "channel-stars" && holdStar) {
+          holdStar = false;
+          markFirstStarted();
+          await firstGate;
+        }
+        const head = heads.get(coordinate);
+        return head ? [head] : [];
+      },
+      writer: {
+        sign: async () => {
+          throw new Error("Unexpected sign");
+        },
+        async publish(event) {
+          const coordinate = event.tags.find(([tag]) => tag === "d")?.[1] ?? "";
+          order.push(`publish:${coordinate}`);
+          heads.set(coordinate, event);
+          return "";
+        },
+      },
+    },
+    {
+      async decode(events) {
+        return Object.fromEntries(
+          events.map((event) => [
+            event.tags.find(([tag]) => tag === "d")?.[1] ?? "",
+            JSON.parse(nip44.v2.decrypt(event.content, key)),
+          ]),
+        );
+      },
+      async sign(coordinate, payload, createdAt) {
+        return signedRecord(coordinate, payload, createdAt);
+      },
+    },
+  );
+
+  // Hold the first star save, queue and abort a second star save, then queue a
+  // third star save while the first is still running. A different coordinate
+  // (sort) must complete immediately without waiting behind the stalled star.
+  const first = host.writeSidebarStar(
+    { channelId: "alpha", starred: true },
+    signal,
+  );
+  await firstStarted;
+  const cancelSecond = new AbortController();
+  const second = host.writeSidebarStar(
+    { channelId: "beta", starred: true },
+    cancelSecond.signal,
+  );
+  cancelSecond.abort(new DOMException("Cancelled", "AbortError"));
+  await expect(second).rejects.toThrow("Cancelled");
+  const third = host.writeSidebarStar(
+    { channelId: "gamma", starred: true },
+    signal,
+  );
+  expect(await host.writeSidebarSort("channels", "recent", [], signal)).toEqual(
+    { channels: "recent" },
+  );
+  expect(order).toEqual([
+    "read:channel-stars",
+    "read:channel-workspace-sort",
+    "read:channel-sort",
+    "publish:channel-workspace-sort",
+    "read:channel-workspace-sort",
+  ]);
+  releaseFirst();
+  expect(await first).toEqual(["alpha"]);
+  expect(await third).toEqual(["alpha", "gamma"]);
+});
+
+it.each(["dms", "channels"] as const)(
+  "confirms only the requested plugin sort when an older client changes %s between publish and readback",
+  async (changedGroup) => {
+    const mode = "plugin:example.plugin/rows/reverse";
+    const { sidebarHost } = await import("./native-sidebar");
+    let head = signedRecord(
+      "channel-workspace-sort",
+      {
+        version: 1,
+        groups: { dms: "alpha" },
+        meta: { v: 1, g: { dms: [100_000, "0000000000000001", "alpha"] } },
+        pluginSort: {
+          v: 1,
+          g: { dms: [100_000, "0000000000000001", mode] },
+        },
+      },
+      100,
+    );
+    const publish = vi.fn(async (event: ReturnType<typeof finalizeEvent>) => {
+      const decoded = JSON.parse(nip44.v2.decrypt(event.content, key));
+      const updated = editSidebarRecord(
+        "channel-sort",
+        decoded,
+        event.created_at,
+        [[["g", changedGroup], "recent"]],
+        event.created_at * 1000 + 1,
+      );
+      head = signedRecord(
+        "channel-workspace-sort",
+        updated,
+        event.created_at + 1,
+      );
+      return "";
+    });
+    const host = sidebarHost(
+      {
+        viewer: viewer.pubkey,
+        scope: `https://plugin-sort-${changedGroup}.example`,
+        async query(filters) {
+          return filters[0]?.["#d"]?.[0] === "channel-workspace-sort"
+            ? [head]
+            : [];
+        },
+        writer: {
+          sign: async () => {
+            throw new Error("Unexpected sign");
+          },
+          publish,
+        },
+      },
+      {
+        async decode(events) {
+          return Object.fromEntries(
+            events.map((event) => [
+              event.tags.find(([tag]) => tag === "d")?.[1] ?? "",
+              JSON.parse(nip44.v2.decrypt(event.content, key)),
+            ]),
+          );
+        },
+        async sign(coordinate, payload, createdAt) {
+          return signedRecord(coordinate, payload, createdAt);
+        },
+      },
+    );
+    const saved = host.writeSidebarSort("channels", mode, [], signal);
+    if (changedGroup === "dms")
+      await expect(saved).resolves.toEqual({ channels: mode, dms: "recent" });
+    else await expect(saved).rejects.toThrow("changed on another device");
+    expect(publish).toHaveBeenCalledOnce();
+    expect(
+      projectSidebarPreferences(
+        undefined,
+        undefined,
+        undefined,
+        JSON.parse(nip44.v2.decrypt(head.content, key)),
+        undefined,
+        undefined,
+        true,
+      ).sort,
+    ).toEqual(
+      changedGroup === "dms"
+        ? { channels: mode, dms: "recent" }
+        : { channels: "recent", dms: mode },
+    );
+  },
+);
+
+it("preserves another device's plugin sort choice when the writer has a stale section list", async () => {
+  const mode = "plugin:example.plugin/rows/reverse";
+  const transport = await connectNativeTransport(community);
+  await transport.writeSidebarSort?.("section:new", mode, ["new"], signal);
+  const headBefore = records.get("channel-workspace-sort");
+  assert(headBefore);
+  const savedPluginSort = JSON.parse(
+    nip44.v2.decrypt(headBefore.content, key),
+  ).pluginSort;
+  expect(
+    await transport.writeSidebarSort?.("channels", "recent", [], signal),
+  ).toEqual({ channels: "recent" });
+  const headAfter = records.get("channel-workspace-sort");
+  assert(headAfter);
+  const current = JSON.parse(nip44.v2.decrypt(headAfter.content, key));
+  expect(current.pluginSort).toEqual(savedPluginSort);
+  expect(
+    projectSidebarPreferences(
+      undefined,
+      undefined,
+      undefined,
+      current,
+      ["new"],
+      undefined,
+      true,
+    ).sort,
+  ).toEqual({ channels: "recent", "section:new": mode });
+});
+
+it.each([
+  ["channel-stars", "starred", "writeSidebarStar"] as const,
+  ["channel-mutes", "muted", "writeSidebarMute"] as const,
+])(
+  "keeps %s created_at and updatedAt monotonic across clock rollback, preserves tombstones, and handles absent disables",
+  async (coordinate, field, method) => {
+    const transport = await connectNativeTransport(community);
+    const future = Date.now() + 60_000;
+    const futureCreatedAt = Math.floor(future / 1000);
+    records.set(
+      coordinate,
+      signedRecord(
+        coordinate,
+        {
+          version: 1,
+          channels: {
+            alpha: { [field]: false, updatedAt: future },
+            beta: { [field]: true, updatedAt: 2 },
+            gone: { [field]: false, updatedAt: 3 },
+          },
+        },
+        futureCreatedAt,
+      ),
+    );
+    const write = (channelId: string, enabled: boolean) =>
+      method === "writeSidebarStar"
+        ? transport.writeSidebarStar?.({ channelId, starred: enabled }, signal)
+        : transport.writeSidebarMute?.({ channelId, muted: enabled }, signal);
+    const decodeHead = () => {
+      const event = records.get(coordinate);
+      assert(event);
+      return JSON.parse(nip44.v2.decrypt(event.content, key)) as {
+        channels: Record<string, Record<string, unknown>>;
+      };
+    };
+
+    expect(await write("alpha", true)).toEqual(["alpha", "beta"]);
+    expect(records.get(coordinate)?.created_at).toBe(futureCreatedAt + 1);
+    expect(decodeHead().channels).toEqual({
+      alpha: { [field]: true, updatedAt: future + 1 },
+      beta: { [field]: true, updatedAt: 2 },
+      gone: { [field]: false, updatedAt: 3 },
+    });
+
+    expect(await write("alpha", false)).toEqual(["beta"]);
+    expect(records.get(coordinate)?.created_at).toBe(futureCreatedAt + 2);
+    expect(decodeHead().channels.alpha).toEqual({
+      [field]: false,
+      updatedAt: future + 2,
+    });
+
+    // Absent unstar is a no-op; absent unmute writes an explicit tombstone.
+    const beforeAbsent = records.get(coordinate);
+    await write("unseen", false);
+    if (field === "starred") {
+      expect(records.get(coordinate)).toBe(beforeAbsent);
+    } else {
+      expect(decodeHead().channels.unseen).toMatchObject({ muted: false });
+      expect(Number(decodeHead().channels.unseen?.updatedAt)).toBeGreaterThan(
+        0,
+      );
+    }
+  },
+);

@@ -1,49 +1,86 @@
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelayData } from "../../features/relay/service";
+import {
+  type CardLayout,
+  MAX_MESSAGE_DATA,
+  validateCardLayout,
+} from "./card-layout";
+import { monitorLayout, MONITOR_TITLE } from "./datadog";
+import { incidentLayout, INCIDENT_TITLE } from "./pagerduty";
 
 export type Message = ChannelMessage;
+
+type CardSchema = {
+  id: string;
+  title: string;
+  versions: readonly string[];
+  maxLength?: number;
+  decode: (
+    payload: Record<string, unknown>,
+    version: string,
+  ) => CardLayout | undefined;
+};
+
+// Both the editor and the channel render the same layouts. Older envelopes
+// keep their own validation rules, including dropping unsafe optional links.
+export const CARD_SCHEMAS: readonly CardSchema[] = [
+  {
+    id: "pagerduty-incident",
+    title: INCIDENT_TITLE,
+    versions: ["1"],
+    decode: incidentLayout,
+  },
+  {
+    id: "datadog-monitor",
+    title: MONITOR_TITLE,
+    versions: ["1"],
+    decode: monitorLayout,
+  },
+  {
+    id: "card-layout",
+    title: "Integration card",
+    versions: ["1", "2"],
+    decode: validateCardLayout,
+    maxLength: MAX_MESSAGE_DATA,
+  },
+];
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function nonempty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-export function httpsUrl(value: unknown): string | undefined {
-  if (typeof value !== "string") return;
-  try {
-    const url = new URL(value);
-    if (url.protocol === "https:" && !url.username && !url.password)
-      return url.href;
-  } catch {
-    return;
-  }
-}
-
-export function parseMessageDataEnvelope(message: Message, schema: string) {
-  if (message.messageData === undefined || message.forward) return;
+export function decodeCard(messageData: string) {
   let data: unknown;
   try {
-    data = JSON.parse(message.messageData);
+    data = JSON.parse(messageData);
   } catch {
     return;
   }
-  return record(data) &&
-    data.schema === schema &&
-    typeof data.version === "string" &&
-    record(data.payload)
-    ? { version: data.version, payload: data.payload }
-    : undefined;
+  if (
+    !record(data) ||
+    typeof data.version !== "string" ||
+    !record(data.payload)
+  )
+    return;
+  const schema = CARD_SCHEMAS.find(({ id }) => id === data.schema);
+  if (
+    !schema?.versions.includes(data.version) ||
+    (schema.maxLength !== undefined && messageData.length > schema.maxLength)
+  )
+    return;
+  const layout = schema.decode(data.payload, data.version);
+  return layout && { id: schema.id, layout };
 }
 
-export function parseMessageData(
-  message: Message,
-  schema: string,
-): Record<string, unknown> | undefined {
-  const data = parseMessageDataEnvelope(message, schema);
-  return data?.version === "1" ? data.payload : undefined;
+// The host checks each schema and then renders the match. Share only decoded
+// data for that immutable message. Ownership and trust can change independently.
+const decoded = new WeakMap<Message, ReturnType<typeof decodeCard>>();
+
+export function messageCard(message: Message) {
+  if (!message.messageData || message.forward) return;
+  if (!decoded.has(message))
+    decoded.set(message, decodeCard(message.messageData));
+  return decoded.get(message);
 }
 
 export const INTEGRATION_SOURCE_TAG = "buzz:integration-source";

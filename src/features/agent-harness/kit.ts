@@ -1,4 +1,3 @@
-import { readSubthread } from "../relay/subthread";
 // The Buzz side of an agent turn, for a harness a plugin brings: whether a
 // delivery is the harness's to act on and which conversation it goes to, the
 // prompts the bundled harnesses give, the agent's Buzz tools as an MCP
@@ -14,11 +13,7 @@ import {
   sessionHint,
   turnNote,
 } from "../../buzz-mcp/session-tools";
-import {
-  CONTEXT_LIMIT,
-  systemPrompt,
-  turnPrompt,
-} from "../../bundled/claude-code/prompt";
+import { systemPrompt, turnPrompt } from "../../bundled/claude-code/prompt";
 import type { McpHandler } from "../host/service";
 import type { AgentKey } from "../agents/membership";
 import { fromOwner } from "../agents/owner-attestation";
@@ -42,9 +37,9 @@ import type { RelayData } from "../relay/service";
 import { threadReference } from "../relay/thread-reference";
 import { ATTENTION_REVIEW } from "./attention-prompt";
 import { contextSize } from "./context-meter";
-import { MemoryReads, READ_TIMEOUT_MS } from "./core-memory";
+import { CommunityTools, replyTags } from "./community-tools";
 import { turnChannel, turnOf } from "./plugin-wake";
-import { readAuthorNames } from "./author-names";
+import { readConversation, unseenAfter } from "./conversation";
 import { readProject, worksElsewhere } from "./project";
 import { placeOf } from "./sections/compose";
 
@@ -198,7 +193,6 @@ type Admitted = Readonly<{
   resumed: boolean;
 }>;
 
-const CHAT = [9, 40002];
 /** Threads a channel conversation's cursor keeps a mark for; forgetting one
  * only shows that thread's context again. */
 const THREADS_LIMIT = 200;
@@ -247,7 +241,6 @@ function advance(cursor: Cursor, newest: number, contextRoot?: string) {
 const NO_TOOLS = `<buzz-tools-unavailable>
 This session has no Buzz tools: the tools named above, such as send and read, do not exist here. Your final message is posted as your reply in the conversation, so write it as that reply, and say there what you need from anyone.
 </buzz-tools-unavailable>`;
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
 const MODEL_UNAVAILABLE_MAX_LENGTH = 200;
 
 function isLocalDirectoryPath(path: string) {
@@ -280,13 +273,9 @@ function deliveryTriggerId(trigger: Delivery["trigger"]) {
 
 export function harnessKit(sources: Sources): HarnessKit {
   const admitted = new WeakMap<HarnessConversation, Admitted>();
-  const memoryReads = new MemoryReads();
-  const session = (key: AgentKey) => {
-    const snapshot = sources.relay(key)?.snapshot();
-    return snapshot?.status === "ready" ? snapshot.session : undefined;
-  };
   const reader = (key: AgentKey) =>
     sources.reads?.(key) ?? ownerReads(sources.relay(key), key.slice(0, 64));
+  const community = new CommunityTools(reader);
   const known = (conversation: HarnessConversation) => {
     const found = admitted.get(conversation);
     if (!found)
@@ -407,7 +396,7 @@ export function harnessKit(sources: Sources): HarnessKit {
       const { event, solo, dm, name, wake, resumed, invocationContext } =
         known(conversation);
       const { key, channel: channelId, topLevel } = conversation;
-      const ready = reader(agent.key);
+      const reads = reader(agent.key);
       const thread = threadReference(event);
       const rootId = conversation.sourceRoot ?? thread?.rootId ?? event.id;
       const shown = parseCursor(options.cursor);
@@ -422,85 +411,30 @@ export function harnessKit(sources: Sources): HarnessKit {
         : contextRoot
           ? (shown.threads?.[contextRoot] ?? 0)
           : shown.seen;
-      const owner = agent.owner;
+      const { sourceRoot } = conversation;
       // Only a Solo chat's Canvas is handed over.
-      const canvas = ready?.canvas;
-      const reading = solo
-        ? readProject(
-            canvas ? () => canvas(channelId, owner) : undefined,
-            // The plugin that manages the chat may say where its work happens.
-            worksElsewhere(undefined, agent.promptSections?.(channelId)),
-          )
-        : Promise.resolve(undefined);
-      const threadRead = (thread || (resumed && !dm)) && !topLevel;
-      let earlier: readonly EventData[] = [];
-      if (ready && (thread || dm || topLevel || resumed))
-        try {
-          const signal = AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS);
-          const events = await ready.read(
-            threadRead
-              ? [
-                  {
-                    ids: [
-                      ...new Set([
-                        rootId,
-                        ...(conversation.sourceRoot
-                          ? [conversation.root ?? event.id]
-                          : []),
-                      ]),
-                    ],
-                    "#h": [channelId],
-                    limit: conversation.sourceRoot ? 2 : 1,
-                  },
-                  {
-                    kinds: CHAT,
-                    "#h": [channelId],
-                    "#e": [rootId],
-                    limit: 200,
-                  },
-                ]
-              : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-            signal,
-          );
-          earlier = events
-            .filter(
-              (item) =>
-                CHAT.includes(item.kind) &&
-                item.tags.some(
-                  ([tag, value]) => tag === "h" && value === channelId,
-                ) &&
-                item.id !== event.id &&
-                (resumed || item.created_at <= event.created_at),
+      const [read, project] = await Promise.all([
+        readConversation(reads, {
+          label: "A harness",
+          event,
+          channelId,
+          channel: { dm },
+          topLevel,
+          resumed,
+          route: sourceRoot
+            ? { root: sourceRoot, parent: conversation.root ?? event.id }
+            : undefined,
+          unseen: unseenAfter(since, agent.pubkey),
+        }),
+        solo
+          ? readProject(
+              reads,
+              agent.owner,
+              channelId,
+              // The plugin that manages the chat may say where its work happens.
+              worksElsewhere(undefined, agent.promptSections?.(channelId)),
             )
-            .sort((a, b) => a.created_at - b.created_at);
-          const { root, sourceRoot } = conversation;
-          if (root && sourceRoot && event.id !== root) {
-            earlier = (
-              await readSubthread(
-                earlier,
-                { channel: channelId, root: sourceRoot, anchor: root },
-                CHAT,
-                (filters) => ready.read(filters, signal),
-              )
-            ).events;
-          }
-        } catch (error) {
-          earlier = [];
-          console.warn("A harness could not read the conversation", error);
-        }
-      const unseen = earlier.filter(
-        (item) =>
-          item.created_at > since && (!since || item.pubkey !== agent.pubkey),
-      );
-      const reads = reader(agent.key);
-      const signingAuthority = reads?.workflowAuthority();
-      const [names, project] = await Promise.all([
-        readAuthorNames(
-          reads,
-          [event, ...unseen.slice(-CONTEXT_LIMIT)],
-          signingAuthority,
-        ),
-        reading.then((read) => read?.section),
+          : undefined,
       ]);
       const delivered = wake ? ((await wakeText?.()) ?? wake.text) : "";
       // The kit adds the current Attention note below.
@@ -527,12 +461,9 @@ export function harnessKit(sources: Sources): HarnessKit {
           : thread
             ? { thread }
             : {}),
-        context: unseen,
-        total: earlier.length + 1,
-        names,
+        ...read,
         owner: agent.owner,
-        ...(signingAuthority ? { signingAuthority } : {}),
-        ...(project ? { project } : {}),
+        ...(project?.section ? { project: project.section } : {}),
         ...(wake ? { wake: { ...wake, text: wakeBody } } : {}),
       });
       const noteRoot = conversation.root;
@@ -548,7 +479,10 @@ export function harnessKit(sources: Sources): HarnessKit {
           .join("\n\n"),
         cursor: advance(
           shown,
-          Math.max(event.created_at, ...unseen.map((item) => item.created_at)),
+          Math.max(
+            event.created_at,
+            ...read.context.map((item) => item.created_at),
+          ),
           contextRoot,
         ),
         restore: () => agent.restoreNotes?.(channelId, notes, noteRoot),
@@ -576,42 +510,20 @@ export function harnessKit(sources: Sources): HarnessKit {
                   : {}),
               }
             : { channel: conversation.channel };
-      const pubkey = agent.pubkey;
-      const reads = () => reader(agent.key);
       return async (message) => {
         // Built when the call runs, and again after a reload it waits out.
-        const client = () => {
-          const ready = session(agent.key);
-          return appClient(agent, {
+        const client = () =>
+          appClient(agent, {
             ...(options.workspaceAccess && { workspaceContext: context }),
             ...(options.contextTokens
               ? { contextTokens: () => contextSize(options.contextTokens?.()) }
               : {}),
-            relayAuthor: ready?.relayAuthor,
-            signingAuthority: ready && (ready.workflowAuthority ?? null),
-            searchFrom: ready?.searchFrom,
+            ...community.options(agent.key),
             read: (path) =>
               options.read
                 ? options.read(path)
                 : Promise.reject(new Error(`This agent cannot read ${path}`)),
-            memories: (slug, strong) => {
-              const found = reads();
-              if (!found)
-                return Promise.reject(new Error("Buzz is not connected"));
-              return memoryReads.read(
-                found,
-                pubkey,
-                AbortSignal.timeout(READ_TIMEOUT_MS),
-                slug,
-                strong,
-              );
-            },
-            remembered: () => {
-              const found = reads();
-              if (found) memoryReads.forget(found.connection, pubkey);
-            },
           });
-        };
         const added = sources.added();
         return respond(client, context, message, added, {
           instructions: sessionHint(added),
@@ -669,22 +581,15 @@ export function harnessKit(sources: Sources): HarnessKit {
         kind: 9,
         content: text,
         tags: [
-          ["h", conversation.channel],
           ...(conversation.topLevel
-            ? []
-            : [
-                ...(conversation.sourceRoot
-                  ? [["e", conversation.sourceRoot, "", "root"]]
-                  : []),
-                [
-                  "e",
-                  conversation.sourceRoot
-                    ? (conversation.root ?? event.id)
-                    : (threadReference(event)?.rootId ?? event.id),
-                  "",
-                  "reply",
-                ],
-              ]),
+            ? replyTags(conversation.channel)
+            : replyTags(
+                conversation.channel,
+                conversation.sourceRoot
+                  ? (conversation.root ?? event.id)
+                  : (threadReference(event)?.rootId ?? event.id),
+                conversation.sourceRoot,
+              )),
           ...(options.notifyOwner ? [["p", agent.owner]] : []),
           ...(unavailable ? [[...unavailable]] : []),
         ],

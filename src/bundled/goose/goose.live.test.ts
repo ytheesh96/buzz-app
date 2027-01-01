@@ -752,6 +752,7 @@ describe.skipIf(!BIN)("goose-acp", () => {
             providerId: string;
             defaultModel?: string;
             configured?: boolean;
+            available?: boolean;
             acp?: boolean;
             models?: { id: string }[];
           }[];
@@ -762,7 +763,7 @@ describe.skipIf(!BIN)("goose-acp", () => {
       // default: goose needs its key to switch the model.
       const other = entries.find(
         (entry) =>
-          entry.configured &&
+          (entry.available ?? entry.configured) &&
           !entry.acp &&
           entry.defaultModel &&
           entry.providerId !== defaults.providerId &&

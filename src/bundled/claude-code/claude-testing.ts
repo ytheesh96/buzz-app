@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { type ClaudeNative, claudeNative, type NativeHost } from "./native";
+import { VERIFIED_READ_LIMIT } from "../../features/agents/transcript-tail";
 import type {
   HostProcess,
   HostProcessOptions,
@@ -422,8 +423,14 @@ export function fsHost(home: string): NativeHost {
     readFile: async (path, { cwd } = {}) =>
       new Uint8Array(readFileSync(resolve(expand(cwd ?? "~"), expand(path)))),
     readFilePage: async (path, start, end, verifiedPrefix) => {
+      if (end < start || end - start > 32 * 1024 * 1024)
+        throw new Error("A page is at most 32 MiB");
       if (verifiedPrefix !== undefined) {
         const file = readFileSync(path);
+        if (start > file.length || file.length > VERIFIED_READ_LIMIT)
+          throw new Error("Transcript size changed");
+        if (!/^[0-9a-f]{64}$/.test(verifiedPrefix))
+          throw new Error("Transcript prefix changed");
         const hash = createHash("sha256").update(file.subarray(0, start));
         if (hash.copy().digest("hex") !== verifiedPrefix)
           throw new Error("Transcript prefix changed");

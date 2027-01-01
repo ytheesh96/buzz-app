@@ -339,8 +339,332 @@ it("replaces the whole list, ignores invalid p keys and extra p elements, and ke
   await read(h, [snapshot(3, [other.pubkey])]);
   expect(h.archives.snapshot().archived).toEqual([other.pubkey]);
 });
+it("asks only for a newer snapshot while one is held, keeps an unchanged list, and reads full after cache clear", async () => {
+  const h = harness();
+  h.live.state({ status: "connected", routes: [] });
+  h.live.receive([roster(relay, "room", [viewer.pubkey], 1)]);
+  await read(h, [
+    signed(relay, {
+      kind: 13535,
+      created_at: 10,
+      content: "",
+      tags: [["-"], ["p", target.pubkey, other.pubkey]],
+    }),
+  ]);
+  const held = h.archives.snapshot();
+  expect(h.query.mock.calls[0]?.[0]).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], limit: 1 },
+  ]);
+
+  // Conditional refresh: unchanged empty answer keeps the exact cached list
+  // and survives a channel-only revocation while in flight.
+  const unchanged = h.archives.refresh();
+  const req = h.wire.next();
+  expect(req.filters).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], since: 11, limit: 1 },
+  ]);
+  h.live.receive([roster(relay, "room", [], 2)]);
+  expect(req.signal?.aborted).toBe(false);
+  req.respond([]);
+  await unchanged;
+  expect(h.archives.snapshot().status).toBe("ready");
+  expect(h.archives.snapshot().archived).toBe(held.archived);
+  expect(h.archives.snapshot().replacements).toBe(held.replacements);
+  expect(h.archives.snapshot().eventId).toBe(held.eventId);
+  expect(h.archives.snapshot().createdAt).toBe(10);
+
+  // A newer snapshot replaces the list and advances the cursor.
+  await read(h, [snapshot(15, [other.pubkey])]);
+  expect(h.query.mock.calls[2]?.[0]).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], since: 11, limit: 1 },
+  ]);
+  expect(h.archives.snapshot().archived).toEqual([other.pubkey]);
+  expect(h.archives.snapshot().createdAt).toBe(15);
+
+  // Cache clear forces a full read without `since`.
+  await h.clearCache();
+  await read(h, [snapshot(15, [other.pubkey])]);
+  expect(h.query.mock.calls[3]?.[0]).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], limit: 1 },
+  ]);
+  expect(h.archives.state(other.pubkey)).toBe("archived");
+
+  // At MAX_SAFE_INTEGER, `createdAt + 1` loses precision so it reads full.
+  await read(h, [snapshot(Number.MAX_SAFE_INTEGER, [other.pubkey])]);
+  const full = h.archives.refresh();
+  const maxReq = h.wire.next();
+  expect(maxReq.filters).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], limit: 1 },
+  ]);
+  maxReq.respond([snapshot(Number.MAX_SAFE_INTEGER, [other.pubkey])]);
+  await full;
+});
+it("a late empty full response preserves a concurrent first snapshot without weakening the clear fence", async () => {
+  const h = harness();
+  // No list is held yet: an app refresh and a tool read both start full reads.
+  const appRefresh = h.archives.refresh();
+  const appReq = h.wire.next();
+  const lateTool = h.archives.read({ deadline: Date.now() + 5_000 });
+  const lateToolReq = h.wire.next();
+  const firstArchive = h.archives.read({ deadline: Date.now() + 5_000 });
+  const firstArchiveReq = h.wire.next();
+
+  // The first archive snapshot lands before the earlier empty responses arrive.
+  firstArchiveReq.respond([snapshot(10, [target.pubkey])]);
+  expect(await firstArchive).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+    createdAt: 10,
+  });
+
+  // Both late empty full responses preserve the verified first list instead of
+  // overwriting it with an error.
+  lateToolReq.respond([]);
+  expect(await lateTool).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+    createdAt: 10,
+  });
+  appReq.respond([]);
+  await appRefresh;
+  expect(h.archives.snapshot()).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+    createdAt: 10,
+  });
+  expect(h.archives.state(target.pubkey)).toBe("archived");
+
+  // After a cache clear, an empty full response still trips the rollback fence.
+  await h.clearCache();
+  const afterClear = h.archives.read({ deadline: Date.now() + 5_000 });
+  h.wire.next().respond([]);
+  expect((await afterClear).status).toBe("error");
+});
+it("read() runs its own foreground request immediately, keeps newer snapshots, and never interferes with app reads", async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  await read(h, [snapshot(10, [])]);
+
+  // Fill all four background slots so background reads queue.
+  const background = Array.from({ length: 4 }, (_, index) =>
+    h.session.read([{ kinds: [1], limit: index + 1 }], {
+      priority: "background",
+    }),
+  );
+  const heldBackground = Array.from({ length: 4 }, () => h.wire.next());
+
+  // A UI background refresh queues behind the 4 background reads.
+  const uiRefresh = h.archives.refresh();
+  expect(h.wire.pending).toHaveLength(0);
+
+  // Two tool reads start their own foreground requests immediately without
+  // waiting on the queued UI refresh or each other.
+  const first = h.archives.read({ deadline: Date.now() + 5_000 });
+  const second = h.archives.read({ deadline: Date.now() + 5_000 });
+  const firstReq = h.wire.next();
+  const secondReq = h.wire.next();
+  expect(h.query.mock.calls.at(-2)?.[3]).toBe("foreground");
+  expect(h.query.mock.calls.at(-1)?.[3]).toBe("foreground");
+  expect(firstReq.filters).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], since: 11, limit: 1 },
+  ]);
+
+  // Second finishes first with a newer snapshot; late older response from
+  // first must not replace it, and UI refresh stays loading until it settles.
+  secondReq.respond([snapshot(12, [target.pubkey])]);
+  expect(await second).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+    createdAt: 12,
+  });
+  expect(h.archives.snapshot().status).toBe("loading");
+  expect(h.archives.snapshot().createdAt).toBe(12);
+
+  firstReq.respond([snapshot(11, [])]);
+  expect(await first).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+    createdAt: 12,
+  });
+  expect(h.archives.snapshot().archived).toEqual([target.pubkey]);
+  expect(h.archives.snapshot().createdAt).toBe(12);
+
+  // A tool read with a short remaining deadline aborts only itself and never
+  // cancels the in-flight UI refresh or marks the shared snapshot errored.
+  const shortRead = h.archives.read({ deadline: Date.now() + 20 });
+  const shortReq = h.wire.next();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(shortReq.signal?.aborted).toBe(true);
+  expect((await shortRead).status).toBe("error");
+  expect(h.archives.snapshot().status).toBe("loading");
+
+  // Releasing background work lets the UI refresh finish cleanly with an
+  // empty conditional answer without reverting the newer head 12 snapshot.
+  for (const req of heldBackground) req.respond([]);
+  await Promise.all(background);
+  const uiReq = h.wire.next();
+  expect(uiReq.signal?.aborted).toBe(false);
+  uiReq.respond([]);
+  await uiRefresh;
+  expect(h.archives.snapshot()).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+    createdAt: 12,
+  });
+});
+it("read() bounds its own stalled requests, survives repeated reconnects, retries once on clear, and stops on dispose", async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.live.state({ status: "connected", routes: [] });
+  await read(h, [snapshot(10, [target.pubkey])]);
+
+  // A stalled read (even after a transient 503 retry) ends at its deadline
+  // without blocking a concurrent read started right after it.
+  const stalled = h.archives.read({ deadline: Date.now() + 5_000 });
+  const attempt1 = h.wire.next();
+  const healthy = h.archives.read({ deadline: Date.now() + 5_000 });
+  const healthyReq = h.wire.next();
+  healthyReq.respond([]);
+  expect(await healthy).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+  });
+
+  attempt1.fail(new ReadError("unavailable", "offline", 503));
+  await vi.advanceTimersToNextTimerAsync();
+  const attempt2 = h.wire.next();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(attempt2.signal?.aborted).toBe(true);
+  expect((await stalled).status).toBe("error");
+  // Shared snapshot stays ready; the stalled tool read did not poison it.
+  expect(h.archives.snapshot().status).toBe("ready");
+
+  // Two live reconnects during read() keep the tool's own verified HTTP
+  // answer ready while retiring the UI snapshot to idle for reconciliation.
+  const onReconnect = h.archives.read({ deadline: Date.now() + 5_000 });
+  const reconnectReq = h.wire.next();
+  for (let flap = 0; flap < 2; flap++) {
+    h.live.state({ status: "retrying", routes: [] });
+    h.live.state({ status: "connected", routes: [] });
+  }
+  reconnectReq.respond([snapshot(12, [target.pubkey, other.pubkey])]);
+  expect(await onReconnect).toMatchObject({
+    status: "ready",
+    archived: [other.pubkey, target.pubkey].sort(),
+  });
+  expect(h.archives.snapshot()).toMatchObject({
+    status: "idle",
+    createdAt: 12,
+  });
+
+  // Repeated cache clears during read() keep retrying full reads until deadline.
+  const onClear = h.archives.read({ deadline: Date.now() + 5_000 });
+  const firstBeforeClear = h.wire.next();
+  await h.clearCache();
+  expect(firstBeforeClear.signal?.aborted).toBe(true);
+  await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+  const secondBeforeClear = h.wire.next();
+  await h.clearCache();
+  expect(secondBeforeClear.signal?.aborted).toBe(true);
+  await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+  const afterClear = h.wire.next();
+  expect(afterClear.filters).toEqual([
+    { kinds: [13535], authors: [relay.pubkey], limit: 1 },
+  ]);
+  afterClear.respond([snapshot(13, [target.pubkey])]);
+  expect(await onClear).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+  });
+
+  // Dispose during read() returns unavailable without retrying.
+  const callsBeforeDispose = h.query.mock.calls.length;
+  const onDispose = h.archives.read({ deadline: Date.now() + 5_000 });
+  h.dispose();
+  expect((await onDispose).status).toBe("unavailable");
+  expect(h.query).toHaveBeenCalledTimes(callsBeforeDispose + 1);
+});
+it("read() started before a failed app refresh preserves its error status and retryAt", async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  await read(h, [snapshot(10, [target.pubkey])]);
+
+  // Subcase 1: unchanged conditional answer from an earlier read() must not
+  // promote a newer app refresh failure back to ready or drop retryAt.
+  const earlierUnchanged = h.archives.read({ deadline: Date.now() + 60_000 });
+  const unchangedReq = h.wire.next();
+  const failedFirst = h.archives.refresh();
+  h.wire.next().fail(new ReadError("unavailable", "quota", 429, 30_000));
+  await failedFirst;
+  const firstError = h.archives.snapshot();
+  expect(firstError).toMatchObject({
+    status: "error",
+    transient: true,
+    retryAt: expect.any(Number),
+  });
+  unchangedReq.respond([]);
+  expect(await earlierUnchanged).toMatchObject({
+    status: "ready",
+    archived: [target.pubkey],
+  });
+  expect(h.archives.snapshot()).toMatchObject({
+    status: "error",
+    transient: true,
+    retryAt: firstError.retryAt,
+  });
+  expect(h.archives.state(target.pubkey)).toBe("unknown");
+
+  // Automatic recovery still respects retryAt and runs once the delay elapses.
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(h.wire.pending).toHaveLength(0);
+  for (let tick = 0; tick < 10 && !h.wire.pending.length; tick++)
+    await vi.advanceTimersToNextTimerAsync();
+  expect(h.wire.pending).toHaveLength(1);
+  h.wire.next().respond([]);
+  await vi.waitFor(() => expect(h.archives.snapshot().status).toBe("ready"));
+
+  // Subcase 2: a newer verified event from an earlier read() updates the cached
+  // list monotonically while still preserving the newer failure's error/retryAt.
+  const earlierNewer = h.archives.read({ deadline: Date.now() + 60_000 });
+  const newerReq = h.wire.next();
+  const failedSecond = h.archives.refresh();
+  h.wire.next().fail(new ReadError("unavailable", "quota", 429, 45_000));
+  await failedSecond;
+  const secondError = h.archives.snapshot();
+  expect(secondError.retryAt).toBeDefined();
+  newerReq.respond([snapshot(12, [other.pubkey])]);
+  expect(await earlierNewer).toMatchObject({
+    status: "ready",
+    archived: [other.pubkey],
+    createdAt: 12,
+  });
+  expect(h.archives.snapshot()).toMatchObject({
+    status: "error",
+    transient: true,
+    retryAt: secondError.retryAt,
+    archived: [other.pubkey],
+    createdAt: 12,
+  });
+  expect(h.archives.state(other.pubkey)).toBe("unknown");
+
+  // A fresh read() started after the failure (once the relay admits it)
+  // promotes the snapshot back to ready and clears retryAt.
+  await vi.advanceTimersByTimeAsync(45_000);
+  const afterFailure = h.archives.read({ deadline: Date.now() + 60_000 });
+  h.wire.next().respond([]);
+  expect(await afterFailure).toMatchObject({
+    status: "ready",
+    archived: [other.pubkey],
+    createdAt: 12,
+  });
+  expect(h.archives.snapshot()).toMatchObject({
+    status: "ready",
+    archived: [other.pubkey],
+    createdAt: 12,
+  });
+  expect(h.archives.snapshot().retryAt).toBeUndefined();
+});
 it.each([
-  ["empty", () => []],
   [
     "wrong author",
     () => [signed(other, { kind: 13535, tags: [["-"]], content: "" })],
@@ -700,6 +1024,24 @@ it("channel-only revocation preserves the pending relay-wide archive read", asyn
     ),
   ).toHaveLength(1);
 });
+it.each([[{}], [{ consistency: "strong" as const }]])(
+  "a relay-wide roster read %j survives a live reconnect",
+  async (consistency) => {
+    const h = harness();
+    h.live.state({ status: "connected", routes: [] });
+    const pending = h.session.read(
+      [{ kinds: [13534], authors: [relay.pubkey], limit: 1, ...consistency }],
+      { fresh: true },
+    );
+    await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+    const req = h.wire.next();
+    h.live.state({ status: "retrying", routes: [] });
+    h.live.state({ status: "connected", routes: [] });
+    expect(req.signal?.aborted).toBe(false);
+    req.respond([]);
+    await expect(pending).resolves.toEqual([]);
+  },
+);
 it("owner path attaches the target's exact live auth tag and confirms by re-read", async () => {
   const head = attested(target, viewer);
   const fixture = archiveRelay(viewer, relay, [head]);
@@ -774,6 +1116,39 @@ it("an accepted but unconfirmed request fails instead of presenting the new stat
   expect(fixture.published).toHaveLength(1);
   expect(archives.state(target.pubkey)).toBe("not-archived");
 });
+it("confirmation falls back to one full read when a same-second change misses since", async () => {
+  const fixture = archiveRelay(viewer, relay, [attested(target, viewer)]);
+  let first!: RelayEvent;
+  let second!: RelayEvent;
+  // Find a timestamp where the replacement's NIP-01 id wins at equal created_at.
+  for (let time = 10; ; time++) {
+    first = snapshot(time, [target.pubkey]);
+    second = snapshot(time, []);
+    if (second.id < first.id) break;
+  }
+  const baseQuery = fixture.transport.query.bind(fixture.transport);
+  const archiveFilters: (readonly { since?: number }[])[] = [];
+  fixture.transport.query = async (filters, signal, id, priority) => {
+    if (filters.some((f) => f.kinds?.includes(13535))) {
+      archiveFilters.push(filters);
+      const current = fixture.published.length >= 2 ? second : first;
+      const since = filters[0]?.since;
+      return since !== undefined && current.created_at < since ? [] : [current];
+    }
+    return baseQuery(filters, signal, id, priority);
+  };
+  const archives = writable(fixture);
+  await archives.request("archive", target.pubkey);
+  expect(archives.state(target.pubkey)).toBe("archived");
+
+  await archives.request("unarchive", target.pubkey);
+  expect(archives.state(target.pubkey)).toBe("not-archived");
+  expect(archiveFilters.map((f) => f[0]?.since)).toEqual([
+    undefined,
+    first.created_at + 1,
+    undefined,
+  ]);
+});
 it("confirms from its own read even when another read starts right after it settles", async () => {
   const fixture = archiveRelay(viewer, relay, [attested(target, viewer)]);
   const archives = writable(fixture);
@@ -792,6 +1167,46 @@ it("confirms from its own read even when another read starts right after it sett
   }
   expect(started).toBeGreaterThan(0);
   expect(fixture.published).toHaveLength(1);
+});
+it("a short-deadline tool read does not abort an in-flight archive confirmation", async () => {
+  vi.useFakeTimers();
+  const fixture = archiveRelay(viewer, relay, [attested(target, viewer)]);
+  const baseQuery = fixture.transport.query.bind(fixture.transport);
+  let releaseConfirm!: () => void;
+  const confirmGate = new Promise<void>((resolve) => {
+    releaseConfirm = resolve;
+  });
+  let archiveReads = 0;
+  fixture.transport.query = async (filters, signal, id, priority) => {
+    if (filters.some((f) => f.kinds?.includes(13535))) {
+      archiveReads++;
+      if (archiveReads === 1) {
+        await new Promise<void>((resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+          void confirmGate.then(resolve);
+        });
+      } else {
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      }
+    }
+    return baseQuery(filters, signal, id, priority);
+  };
+  const archives = writable(fixture);
+  const outcome = archives.request("archive", target.pubkey);
+  await vi.waitFor(() => expect(archiveReads).toBe(1));
+  const toolRead = archives.read({ deadline: Date.now() + 20 });
+  await vi.waitFor(() => expect(archiveReads).toBe(2));
+  await vi.advanceTimersByTimeAsync(20);
+  expect((await toolRead).status).toBe("error");
+  releaseConfirm();
+  await expect(outcome).resolves.toBeUndefined();
+  expect(archives.state(target.pubkey)).toBe("archived");
 });
 it("offers no writer without an archive authority", () => {
   const fixture = archiveRelay(viewer, relay);

@@ -1,24 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { docKey, docTextBytes, MAX_DOC_BYTES, type Doc } from "./model";
-import { DocCreationUnconfirmed, type DocsWorkspace } from "./workspace";
+import { ARTIFACT_SAVE_LIMIT_ERROR } from "../../features/relay/artifact-event-limits";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  MenuItem,
+  MenuPopup,
   MenuRoot,
   MenuTrigger,
-  MenuPopup,
-  MenuItem,
 } from "../../shared/design-system/ui/Menu";
 import { Select } from "../../shared/design-system/ui/Select";
-import { DocEditor, type DocEditorHandle } from "./DocEditor";
 import type { CreatedDoc, DocFocus } from "./DocDocument";
+import {
+  AUTO_SAVE_IDLE_MS,
+  DocEditor,
+  type DocEditorHandle,
+} from "./DocEditor";
 import { DocSaveAction } from "./DocSaveAction";
 import { DocTitle } from "./DocTitle";
-import { DocImageNotice, useDocImages } from "./doc-images";
+import { useDocImages } from "./doc-images";
 import readerStyles from "./DocsPage.module.css";
-import styles from "./WorkingDocs.module.css";
-
-const AUTO_SAVE_IDLE_MS = 1500;
+import { type Doc, docKey, docTextBytes, MAX_DOC_BYTES } from "./model";
+import { DocCreationUnconfirmed, type DocsWorkspace } from "./workspace";
 
 export type NewDraft = {
   id: string;
@@ -26,25 +28,30 @@ export type NewDraft = {
   markdown: string;
 };
 
-/** Creation uses the document editor; storage is allocated only after typing. */
+/** Creation uses the shared document editor; storage is allocated only after typing. */
 export function NewDocDocument({
   workspace,
   initial,
   active,
+  headerActionsTarget,
   onDraftChange,
   onCreated,
 }: {
   workspace: DocsWorkspace;
   initial: NewDraft;
   active: boolean;
+  headerActionsTarget?: HTMLElement | null;
   onDraftChange(draft: NewDraft): void;
   onCreated(created: CreatedDoc): void;
 }) {
   const [title, setTitle] = useState(initial.title);
   const [markdown, setMarkdown] = useState(initial.markdown);
+  const markdownBytes = useMemo(() => docTextBytes(markdown), [markdown]);
+  const overSizeLimit = markdownBytes > MAX_DOC_BYTES;
   const [source, setSource] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
+  const [sizeNoticeOpen, setSizeNoticeOpen] = useState(false);
   const [composing, setComposing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState<{
@@ -63,12 +70,7 @@ export function NewDocDocument({
   const handedOff = useRef(false);
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const [error, setError] = useState("");
-  const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(
-    null,
-  );
   const editor = useRef<DocEditorHandle>(null);
-  const body = useRef<HTMLDivElement>(null);
-  const blankPress = useRef(false);
   const lastEditAt = useRef(-Infinity);
   const attempt = useRef<NewDraft | undefined>(undefined);
   const draft = useMemo(
@@ -84,6 +86,10 @@ export function NewDocDocument({
     accepted?.doc.title === (title.trim() || "Untitled doc") &&
     accepted.doc.markdown === markdown;
   useEffect(() => {
+    if (!dirty && !attempt.current && error === ARTIFACT_SAVE_LIMIT_ERROR)
+      setError("");
+  }, [dirty, error]);
+  useEffect(() => {
     callbacks.current.onDraftChange(draft);
   }, [draft]);
   useEffect(() => {
@@ -92,7 +98,14 @@ export function NewDocDocument({
     return () => cancelAnimationFrame(frame);
   }, [active]);
   useEffect(() => {
-    if (!accepted || composing || actionsOpen || linkOpen || handedOff.current)
+    if (
+      !accepted ||
+      composing ||
+      actionsOpen ||
+      linkOpen ||
+      sizeNoticeOpen ||
+      handedOff.current
+    )
       return;
     const { doc, editAtStart } = accepted;
     const handOff = () => {
@@ -133,23 +146,14 @@ export function NewDocDocument({
     actionsOpen,
     composing,
     linkOpen,
+    sizeNoticeOpen,
     title,
     markdown,
     source,
     temporarilyShown,
     workspace,
   ]);
-  useEffect(() => {
-    if (!dirty) return;
-    const prevent = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", prevent);
-    return () => window.removeEventListener("beforeunload", prevent);
-  }, [dirty]);
-  const oversized = useMemo(
-    () => docTextBytes(markdown) > MAX_DOC_BYTES,
-    [markdown],
-  );
-  const saveBlockedBySize = oversized && !attempt.current;
+  const saveBlockedBySize = overSizeLimit && !attempt.current;
   const save = async () => {
     if (
       pending.current ||
@@ -186,67 +190,37 @@ export function NewDocDocument({
       setBusy(false);
     }
   };
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  useEffect(() => {
-    if (
-      !active ||
-      !(title.trim() || markdown.trim()) ||
-      accepted ||
-      oversized ||
-      error ||
-      composing ||
-      linkOpen ||
-      busy
-    )
-      return;
-    const timer = window.setTimeout(
-      () => void saveRef.current(),
-      AUTO_SAVE_IDLE_MS,
-    );
-    return () => window.clearTimeout(timer);
-  }, [
-    active,
-    accepted,
-    oversized,
-    error,
-    composing,
-    linkOpen,
-    busy,
-    title,
-    markdown,
-  ]);
   return (
-    <article className={styles.documentPane} aria-label="New doc">
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: blank-space clicks extend the existing textbox hit area; keyboard users reach that textbox with Tab. */}
-      <section
-        className={readerStyles.document}
-        aria-label="Doc contents"
-        onCompositionStart={() => setComposing(true)}
-        onCompositionEnd={() => {
-          lastEditAt.current = Date.now();
-          setComposing(false);
-        }}
-        onPointerDown={(event) => {
-          blankPress.current = event.target === event.currentTarget;
-        }}
-        onClick={(event) => {
-          const blank = blankPress.current;
-          blankPress.current = false;
-          if (
-            blank &&
-            event.target === event.currentTarget &&
-            event.button === 0 &&
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.altKey &&
-            !event.shiftKey &&
-            body.current &&
-            event.clientY >= body.current.getBoundingClientRect().bottom
-          )
-            editor.current?.focusEnd();
-        }}
-      >
+    <DocEditor
+      editorRef={editor}
+      label="New doc"
+      title={title}
+      value={markdown}
+      markdownBytes={markdownBytes}
+      onChange={(next) => {
+        lastEditAt.current = Date.now();
+        setMarkdown(next);
+      }}
+      source={source}
+      onSourceChange={setSource}
+      editing
+      active={active}
+      dirty={dirty}
+      saveError={error}
+      autoSave={active && dirty && !accepted && !busy}
+      onAutoSave={() => void save()}
+      onSave={() => {
+        if (error && !saveBlockedBySize) void save();
+      }}
+      linkOpen={active && linkOpen}
+      onLinkOpenChange={setLinkOpen}
+      onSizeNoticeOpenChange={setSizeNoticeOpen}
+      onComposingChange={(next) => {
+        if (!next) lastEditAt.current = Date.now();
+        setComposing(next);
+      }}
+      headerActionsTarget={headerActionsTarget}
+      heading={
         <DocTitle
           ref={titleInput}
           placeholder="Untitled doc"
@@ -256,20 +230,24 @@ export function NewDocDocument({
             setTitle(next);
           }}
         />
-        {(busy || dirty) && (
+      }
+      byline={
+        (busy || dirty) && (
           <p className={`${readerStyles.byline} text-caption text-secondary`}>
             <span role="status">
               {busy
                 ? "Saving…"
-                : oversized || error
+                : overSizeLimit || error
                   ? "Save paused"
                   : saved
                     ? "Saved"
                     : "Unsaved changes"}
             </span>
           </p>
-        )}
-        <div className={styles.actions}>
+        )
+      }
+      actions={
+        <>
           <Select
             label="Doc mode"
             variant="compact"
@@ -309,42 +287,10 @@ export function NewDocDocument({
               </MenuItem>
             </MenuPopup>
           </MenuRoot>
-        </div>
-        {oversized && (
-          <p role="alert">
-            This draft exceeds the {MAX_DOC_BYTES / 1024} KiB save limit.
-            Shorten it to resume saving.
-          </p>
-        )}
-        {error && (
-          <p role="alert">Auto-save is paused. Your draft is kept. {error}</p>
-        )}
-        <div ref={body} className={source ? styles.sourceBody : styles.stack}>
-          {notice && !source && <DocImageNotice {...notice} />}
-          <DocEditor
-            ref={editor}
-            images={images}
-            value={markdown}
-            editing
-            disabled={false}
-            onChange={(next) => {
-              lastEditAt.current = Date.now();
-              setMarkdown(next);
-            }}
-            linkOpen={active && linkOpen}
-            onLinkOpenChange={setLinkOpen}
-            onSave={() => {
-              if (error && !saveBlockedBySize) void save();
-            }}
-            toolbarTarget={toolbarTarget}
-            source={source}
-            onSourceChange={setSource}
-          >
-            {null}
-          </DocEditor>
-        </div>
-      </section>
-      <div ref={setToolbarTarget} className={styles.editorDock} />
-    </article>
+        </>
+      }
+      images={images}
+      imageNotice={notice}
+    />
   );
 }

@@ -53,6 +53,7 @@ import {
 import { renderToStaticMarkup } from "react-dom/server";
 import { forwardBody, forwardTag } from "../relay/forwarded-message";
 import { foldMessages } from "../relay/fold";
+import { emojiMatches } from "../relay/emoji";
 import { eventDto } from "../relay/events";
 import { createProfileDirectory } from "../relay/profile-directory";
 import {
@@ -1109,7 +1110,7 @@ it("draws a thread title's inline content, such as custom emoji, on its line", (
     cleanup();
   }
 });
-it("keeps a thread title's spoilers hidden, and the full row when it holds more than a title", () => {
+it("flattens multiline titles, hides spoilers and keeps renderer cards", () => {
   const subscribe = () => () => {};
   const empty: never[] = [];
   const title = { ...row, threadTitle: true as const };
@@ -1133,31 +1134,30 @@ it("keeps a thread title's spoilers hidden, and the full row when it holds more 
     }).parentElement;
     expect(line?.textContent).toContain("Release details [Spoiler]");
     expect(line?.textContent).not.toContain("surprise");
-    // An edit that adds a body shows the whole message.
+    // An ordinary edit keeps the original title claim, even with a new body.
+    for (const edit of [{}, { edited: true as const }]) {
+      rerender(
+        <MessageRow
+          row={{ ...title, ...edit, content: "Release\n\nThe details" }}
+          {...props}
+        />,
+      );
+      expect(
+        screen.getByRole("button", {
+          name: edit.edited
+            ? /^Thread by Alex: Release The details \(edited\), /
+            : /^Thread by Alex: Release The details, /,
+        }),
+      ).toBeInTheDocument();
+    }
     rerender(
       <MessageRow
-        row={{ ...title, content: "Release\n\nThe details", edited: true }}
+        row={{ ...title, content: "Release\n\nThe details" }}
         {...props}
+        layout="thread"
       />,
     );
-    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
-    expect(screen.getByText("The details")).toBeInTheDocument();
-    // A claim made in an edit covers the whole body, flattened onto the line.
-    rerender(
-      <MessageRow
-        row={{
-          ...title,
-          threadTitleFromEdit: true,
-          content: "Release\n\nThe details",
-        }}
-        {...props}
-      />,
-    );
-    expect(
-      screen.getByRole("button", {
-        name: /^Thread by Alex: Release The details, /,
-      }),
-    ).toBeInTheDocument();
+    expect(screen.getByText("The details")).toBeVisible();
     // A message renderer that claims the root keeps its card.
     const cards = [
       {
@@ -1422,8 +1422,6 @@ it("shows attachment-bearing and file-only thread titles safely, and opens their
       }),
     ).toBeInTheDocument();
 
-    // Original claim with single-line text + attachment collapses; multi-line
-    // text + attachment on an original claim stays expanded.
     rerender(
       <MessageRow
         row={{
@@ -1442,21 +1440,6 @@ it("shows attachment-bearing and file-only thread titles safely, and opens their
         name: /^Thread by Alex: One line, 1 attachment, /,
       }),
     ).toBeInTheDocument();
-
-    rerender(
-      <MessageRow
-        row={{
-          ...row,
-          threadTitle: true,
-          content: "First line\nSecond line",
-          sourceContent:
-            "First line\nSecond line\n\n![shot.png](<https://relay.test/media/shot.png>)",
-          attachments: [shot],
-        }}
-        {...props}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
   } finally {
     cleanup();
   }
@@ -1920,10 +1903,12 @@ it("links the forward note, preserves mention boundaries and shows the copied pr
       component: ({ url }: { url: string }) => <span>Preview {url}</span>,
     },
   ];
+  const noInline: never[] = [];
   const view = renderMessage({
     row: folded,
     participantProfiles: new Map([[recipient.pubkey, { name: "Mic" }]]),
     extensions: {
+      inline: { snapshot: () => noInline, subscribe: () => () => {} },
       linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
     } as never,
   });
@@ -2869,7 +2854,7 @@ it.each(["peer", "own"] as const)(
         subscribeList: () => () => {},
         window: () => ({ rows: [row] }),
       },
-      messages: { report: vi.fn(async () => {}) },
+      messages: { report: vi.fn(async () => {}), inChannel: () => false },
       profiles: { subscribe: () => () => {}, event: () => undefined },
       read: async () => [],
       subscribeLive: () => () => {},
@@ -3571,7 +3556,11 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     channels: { list: () => channels, subscribeList: subscribe },
     messages: {},
     emoji: { snapshot: () => catalog, subscribe },
-    profiles: { snapshot: () => profiles, subscribe },
+    profiles: {
+      snapshot: () => profiles,
+      subscribe,
+      ensure: () => Promise.resolve(),
+    },
     agentChoices: { snapshot: () => library, subscribe },
     typing: { snapshot: () => noTyping, subscribe },
     // A focused avatar opens its profile preview, which reads this.
@@ -4764,7 +4753,15 @@ it("opens the exact source thread from a shared message", () => {
   }
 });
 
-it.each(["own", "other", "root", "pending", "archived", "read-only"])(
+it.each([
+  "own",
+  "other",
+  "root",
+  "pending",
+  "archived",
+  "read-only",
+  "in-channel",
+])(
   "offers Send to channel only for a writable authored reply: %s",
   async (scenario) => {
     const snapshot = {
@@ -4777,12 +4774,15 @@ it.each(["own", "other", "root", "pending", "archived", "read-only"])(
       ],
       status: "ready",
     };
-    const send = vi.fn();
+    let inChannel = scenario === "in-channel";
+    const send = vi.fn(() => {
+      inChannel = true;
+    });
     const getThreadRoot = vi.fn(() => row);
     const session = {
       viewer: row.authorId,
       channels: { list: () => snapshot, subscribeList: () => () => {} },
-      messages: { sendToChannel: send },
+      messages: { sendToChannel: send, inChannel: () => inChannel },
       outbox: { supports: () => true },
       read: async () => [],
       subscribeLive: () => () => {},
@@ -4828,6 +4828,15 @@ it.each(["own", "other", "root", "pending", "archived", "read-only"])(
         fireEvent.click(item);
         expect(getThreadRoot).toHaveBeenCalledOnce();
         expect(send).toHaveBeenCalledWith(reply, row);
+        // The row has not rendered since; its reopened menu still knows.
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        fireEvent.click(
+          screen.getByRole("button", { name: "More message actions" }),
+        );
+        await screen.findByRole("menu");
+        expect(
+          screen.queryByRole("menuitem", { name: "Send to channel" }),
+        ).toBeNull();
       }
     } finally {
       cleanup();
@@ -8447,6 +8456,84 @@ it.each([true, false])(
     }
   },
 );
+
+it("draws inline renderers, such as custom emoji, in a forward's note and quote", () => {
+  const empty: never[] = [];
+  // Mirrors the bundled emoji renderer: each section reads its own row's emoji.
+  const inline = [
+    {
+      key: "emoji:custom",
+      pluginId: "emoji",
+      revision: "1",
+      id: "custom",
+      title: "Custom emoji",
+      matches: (content: {
+        text: string;
+        message: { emoji?: readonly { shortcode: string; url: string }[] };
+      }) => [...emojiMatches(content.text, content.message.emoji ?? [])],
+      component: ({
+        text,
+        content,
+      }: {
+        text: string;
+        content: {
+          message: { emoji?: readonly { shortcode: string; url: string }[] };
+        };
+      }) => {
+        const emoji = content.message.emoji?.find(
+          (entry) => `:${entry.shortcode}:` === text,
+        );
+        return emoji ? <img alt={text} src={emoji.url} /> : text;
+      },
+    },
+  ];
+  const note = "look :party: and :wave:";
+  const snapshot = {
+    id: "a".repeat(64),
+    channelId: "source",
+    authorId: "b".repeat(64),
+    authorName: "Original Author",
+    createdAt: 1,
+    content: "quoted :ship: and :wave:",
+    emoji: [
+      { shortcode: "ship", url: "https://emoji.test/ship.png" },
+      { shortcode: "wave", url: "https://emoji.test/quote-wave.png" },
+    ],
+  };
+  const view = renderMessage({
+    row: {
+      ...row,
+      content: `${note}\n\nForwarded message from Original Author\n\n> ${snapshot.content}`,
+      emoji: [
+        { shortcode: "party", url: "https://emoji.test/party.png" },
+        { shortcode: "wave", url: "https://emoji.test/note-wave.png" },
+      ],
+      forward: { note, snapshot },
+    },
+    extensions: {
+      tools: { snapshot: () => empty, subscribe: () => () => {} },
+      inline: { snapshot: () => inline as never, subscribe: () => () => {} },
+    },
+  });
+  try {
+    const images = [...view.container.querySelectorAll("img")].map((image) => [
+      image.alt,
+      image.getAttribute("src"),
+    ]);
+    expect(images).toEqual(
+      expect.arrayContaining([
+        [":party:", "https://emoji.test/party.png"],
+        [":wave:", "https://emoji.test/note-wave.png"],
+        [":ship:", "https://emoji.test/ship.png"],
+        [":wave:", "https://emoji.test/quote-wave.png"],
+      ]),
+    );
+    expect(view.container).not.toHaveTextContent(":party:");
+    expect(view.container).not.toHaveTextContent(":ship:");
+  } finally {
+    view.unmount();
+  }
+});
 
 it.each([true, false])(
   "keeps an emoji forward note in a normal bubble with timestamp=%s",

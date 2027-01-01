@@ -3,42 +3,11 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { Input } from "../../shared/design-system/ui/Input";
-import { Textarea } from "../../shared/design-system/ui/Textarea";
+import { CodeField } from "./fields";
 import { CardPreview } from "./Cards";
 import type { PreviewInput, PreviewResult } from "./preview";
+import { samplePayload } from "./providers";
 import styles from "./Webhooks.module.css";
-
-function samplePayload(provider: string) {
-  if (provider === "pagerduty")
-    return {
-      event: {
-        event_type: "incident.triggered",
-        data: {
-          id: "PABC123",
-          status: "triggered",
-          title: "Elevated error rate",
-          html_url: "https://example.org/incidents/PABC123",
-          service: {
-            summary: "Checkout",
-            html_url: "https://example.org/services/checkout",
-          },
-          urgency: "high",
-        },
-      },
-    };
-  if (provider === "github")
-    return {
-      action: "opened",
-      repository: { full_name: "example-org/app" },
-      pull_request: {
-        title: "Update the checkout page",
-        html_url: "https://example.org/pulls/42",
-        number: 42,
-      },
-      sender: { login: "alex" },
-    };
-  return { message: "Deployment complete", data: { channel: "releases" } };
-}
 
 function Preview({ expression, provider, sample, githubEvent }: PreviewInput) {
   const [result, setResult] = useState<PreviewResult>();
@@ -138,17 +107,13 @@ export function MessageDataPreview({
           </Field>
         )}
         {editing && (
-          <Field
+          <CodeField
             label="Sample payload (JSON)"
             description="Used only for this preview. Buzz won’t save or send it."
-          >
-            <Textarea
-              variant="code"
-              rows={6}
-              value={sample}
-              onChange={(event) => setSample(event.target.value)}
-            />
-          </Field>
+            rows={6}
+            value={sample}
+            onChange={setSample}
+          />
         )}
         <div aria-live="polite">
           <Preview

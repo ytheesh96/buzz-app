@@ -23,7 +23,7 @@ import {
   generateSecretKey,
 } from "nostr-tools";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { SIDEBAR_UPLOAD_SLOTS } from "./sidebar-preferences.mjs";
+import { SIDEBAR_UPLOAD_SLOTS } from "./sidebar-signing.mjs";
 import {
   createSignatureVerifierPool,
   verifySignatureClaims,
@@ -505,6 +505,33 @@ test("saved community presentation survives join-policy failure without changing
     await h.close();
   }
 });
+
+test.each([
+  ["legacy", {}],
+  ["grants-only", { supported_extensions: ["buzz-community-maintainers"] }],
+  [
+    "policy-serving",
+    {
+      channel_creation: "maintainers",
+      supported_extensions: ["buzz-community-maintainers"],
+    },
+  ],
+])(
+  "saved-community discovery forwards only the grants signal for a %s relay",
+  async (_name, discovery) => {
+    const h = await harness(() => Response.json(discovery));
+    try {
+      const response = await h.get("icon-info");
+      expect(response.status).toBe(200);
+      const { supported_extensions } = discovery;
+      expect(await response.json()).toEqual(
+        supported_extensions ? { supported_extensions } : {},
+      );
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test("GIF discovery retries unsupported relays and caches confirmed support", async () => {
   let supported = false;
@@ -2351,7 +2378,7 @@ test("agent profile saves publish owner-signed listings through the broker outbo
     expect(published).toMatchObject({
       kind: 30177,
       pubkey: transport.viewer,
-      content: JSON.stringify(record.content),
+      content: JSON.stringify(record.prior.content),
     });
     expect(JSON.parse(published.content)).toEqual({
       name: entry.name,
@@ -3276,6 +3303,7 @@ test("member changes sign exact NIP-43 admin kinds and reject malformed changes 
     Response.json({ accepted: true, event_id: call.body.id, message: "" }),
   );
   const target = "a".repeat(64);
+  const nonce = ["client_nonce", expect.stringMatching(/^[0-9a-f-]{36}$/)];
   try {
     for (const [change, kind, tags] of [
       [
@@ -3302,6 +3330,11 @@ test("member changes sign exact NIP-43 admin kinds and reject malformed changes 
           ["p", target],
           ["role", "admin"],
         ],
+      ],
+      [
+        { action: "grant", pubkey: target, grant: "maintainer", enabled: true },
+        9034,
+        [["p", target], ["grant", "maintainer", "true"], nonce],
       ],
     ]) {
       const response = await post("member", change);
@@ -3330,12 +3363,28 @@ test("member changes sign exact NIP-43 admin kinds and reject malformed changes 
       { action: "add", pubkey: "A".repeat(64), role: "member" },
       { action: "add", pubkey: "a".repeat(63), role: "member" },
       { kind: 9030, tags: [["p", target]] },
+      { action: "grant", pubkey: target, grant: "maintainer" },
+      { action: "grant", pubkey: target, grant: "owner", enabled: true },
+      // The merged relay defines only the Maintainer grant.
+      { action: "grant", pubkey: target, grant: "moderator", enabled: true },
+      {
+        action: "grant",
+        pubkey: target,
+        role: "member",
+        grant: "maintainer",
+        enabled: true,
+      },
+      { channel_creation: "maintainers" },
     ])
       expect((await post("member", change)).status).toBe(400);
+    // Channel creation policy has no route until the relay change lands.
+    expect(
+      (await post("settings", { channel_creation: "members" })).status,
+    ).toBe(404);
     expect(
       (await h.post("member", { action: "remove", pubkey: target })).status,
     ).toBe(400);
-    expect(h.calls).toHaveLength(4);
+    expect(h.calls).toHaveLength(5);
   } finally {
     await h.close();
   }
@@ -4379,14 +4428,6 @@ test("member administration uses isolated shape-limited routes and the current c
     const invalid = [
       { ...template, kind: 9002 },
       { ...template, content: "metadata" },
-      {
-        ...template,
-        tags: [
-          ["h", id],
-          ["p", target],
-          ["role", "owner"],
-        ],
-      },
       {
         ...template,
         tags: [

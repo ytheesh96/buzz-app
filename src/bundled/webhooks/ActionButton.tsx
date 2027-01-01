@@ -51,25 +51,26 @@ async function activate(id: string, revision: string, run: RunAction) {
   set(id, { state: error ? "idle" : "done", error, revision });
 }
 
-export function ActionButton({
-  id,
-  revision,
-  label,
-  name,
-  preview = false,
-  run,
-}: {
-  id: string;
-  revision: string;
+type ActionButtonProps = {
   label: string;
   /** The accessible name, where the label alone doesn't say what it acts on. */
   name?: string | undefined;
-  preview?: boolean;
-  run?: RunAction | undefined;
-}) {
+} & (
+  | { preview: true }
+  | {
+      preview?: false;
+      id: string;
+      revision: string;
+      run?: RunAction | undefined;
+    }
+);
+
+export function ActionButton(props: ActionButtonProps) {
+  const { label, name, preview } = props;
   const { state, error } = useSyncExternalStore(subscribe, () =>
-    read(id, revision),
+    preview ? idle : read(props.id, props.revision),
   );
+  const run = !preview && props.run;
   const status = preview
     ? undefined
     : !run
@@ -88,7 +89,7 @@ export function ActionButton({
         aria-label={name}
         loading={state === "pending"}
         disabled={preview || !run || state === "done"}
-        onClick={() => run && void activate(id, revision, run)}
+        onClick={() => run && void activate(props.id, props.revision, run)}
       >
         {label}
       </Button>

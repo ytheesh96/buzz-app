@@ -96,7 +96,7 @@ test("watch catch-up survives one rejected history read and shows recovery in At
         (filter) =>
           filter["#h"]?.includes(blocked) &&
           filter.kinds?.includes(9) &&
-          filter.limit === 16 &&
+          filter.limit === 128 &&
           filter.until !== undefined,
       )
     ) {

@@ -30,6 +30,8 @@ import type { CommunityReader } from "../../features/communities/service";
 import { AgentSaveButton } from "../../features/agents/AgentSaveButton";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Button } from "../../shared/design-system/ui/Button";
+import { memoryStorage } from "../../features/agents/test-fakes";
+import { openAgentSettings } from "./settings-testing";
 import { AgentDetails } from "./AgentDetails";
 import {
   AccountRecoverySheet,
@@ -44,6 +46,31 @@ vi.mock("../builderlab/oauth/browser", async (original) => ({
 }));
 
 afterEach(cleanup);
+
+it("saves shared channel switches immediately and explains a failed save", async () => {
+  const storage = memoryStorage();
+  const { user, toggle: parent } = await openAgentSettings(undefined, {
+    storage,
+  });
+  const child = { name: "Keep expanded for me" };
+  expect(parent).not.toBeChecked();
+  expect(screen.queryByRole("switch", child)).toBeNull();
+  await user.click(parent);
+  const keep = await screen.findByRole("switch", child);
+  expect(keep).not.toBeChecked();
+  await user.click(keep);
+  await waitFor(() => expect(keep).toBeChecked());
+  const failed = deferred<void>();
+  vi.spyOn(storage, "set").mockReturnValueOnce(failed.promise);
+  await user.click(parent);
+  expect(keep).toHaveAttribute("aria-disabled", "true");
+  await act(async () => failed.reject(new Error("Offline")));
+  expect(screen.getByRole("alert")).toHaveTextContent("Offline");
+  expect(parent).toBeChecked();
+  await user.click(parent);
+  await waitFor(() => expect(parent).not.toBeChecked());
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 
 it("keeps one provider footer across tabs and measures its changing height for the scroll area", async () => {
   const signedIn = deferred<void>();

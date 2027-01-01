@@ -158,6 +158,17 @@ export const startedSections = (
   parts: StartedSections["parts"],
 ): StartedSections => ({ layout: LAYOUT, parts });
 
+/** Whether a session's base contains different text in any locked section. */
+export const lockedSectionsChanged = (
+  started: StartedSections,
+  facts: Facts,
+  choices?: SectionChoices,
+) =>
+  bodies(facts, choices).some(
+    ({ section, body }) =>
+      locked(section) && started.parts[section.id] !== hash(body),
+  );
+
 /** The current text of each section that differs from what a session
  * `started` with, for a turn of that session; empty when none does. It is
  * the complete current set each time. A locked section is never in it: a

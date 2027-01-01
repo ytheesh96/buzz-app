@@ -1,6 +1,7 @@
 import { test, expect } from "./fixture.mjs";
 import {
   clickSidebarHeadingAction,
+  isSidebarPublish,
   openPage,
   settleShellToggle,
 } from "./navigation.mjs";
@@ -137,7 +138,9 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
     await route.continue();
   });
   const loseCreationResponse = async (route) => {
-    creations.push(route.request().postDataJSON().intent);
+    if (!isSidebarPublish(route.request(), "channel-workspaces"))
+      return route.fallback();
+    creations.push(route.request().postDataJSON());
     // API forwarding pools sockets across the reload. Close each response so
     // the next mutation cannot reuse one as the fixture broker expires it.
     const response = await route.fetch({
@@ -158,10 +161,10 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
       });
     } else await route.fulfill({ response });
   };
-  await page.route("**/sidebar-assignment", loseCreationResponse);
+  await page.route("**/publish", loseCreationResponse);
   await field.press("Enter");
   await expect(dialog.getByRole("alert")).toContainText(
-    "Relay request failed (502)",
+    "Relay delivery could not be confirmed (502)",
   );
   expect(writerReads).toBe(1);
   await expect.poll(() => app.report.sidebarPublications?.length ?? 0).toBe(1);
@@ -180,12 +183,15 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
   ).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog).toHaveCount(0);
-  expect(creations).toHaveLength(2);
-  expect(creations[1]).toEqual(creations[0]);
-  await page.unroute("**/sidebar-assignment");
+  // The retry reads back the accepted head and exits without re-publishing.
+  expect(creations).toHaveLength(1);
+  await page.unroute("**/publish", loseCreationResponse);
   await expect(trigger).toBeFocused();
-  const createdId = creations[0].createSection.id;
-  expect(creations[0].createSection.icon).toBe("🚌");
+  const createdSection = app.report.sidebarPublications[0].blob.sections.find(
+    ({ name }) => name === "Launch",
+  );
+  const createdId = createdSection.id;
+  expect(createdSection.icon).toBe("🚌");
   const created = page.locator(`[data-sidebar-section="group:${createdId}"]`);
   await expect(created.locator("summary")).toHaveAccessibleName("Launch");
   await expect(created.locator("summary")).toContainText("🚌");
@@ -207,7 +213,7 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
   // retrying. Reopening the form must not hide that confirmed section.
   lostResponse = false;
   failWriterRead = true;
-  await page.route("**/sidebar-assignment", loseCreationResponse);
+  await page.route("**/publish", loseCreationResponse);
   await clickSidebarHeadingAction(trigger);
   await page
     .getByRole("menuitem", { name: "Create workspace", exact: true })
@@ -215,7 +221,7 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
   await field.fill("Cancel check");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText(
-    "Relay request failed (502)",
+    "Relay delivery could not be confirmed (502)",
   );
   expect(writerReads).toBeGreaterThanOrEqual(2);
   await expect(
@@ -231,7 +237,7 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
     dialog.getByRole("button", { name: "Retry", exact: true }),
   ).toBeEnabled();
   expect(writerReads).toBe(deniedReads + 1);
-  expect(creations).toHaveLength(3);
+  expect(creations).toHaveLength(2);
   const accepted = page
     .locator("summary")
     .filter({ hasText: /^Cancel check$/ });
@@ -250,9 +256,9 @@ test("Team offers empty-workspace creation with keyboard focus, emoji and confir
   await expect(accepted).toHaveCount(1);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  expect(creations).toHaveLength(3);
+  expect(creations).toHaveLength(2);
   expect(app.report.sidebarPublications).toHaveLength(2);
-  await page.unroute("**/sidebar-assignment");
+  await page.unroute("**/publish", loseCreationResponse);
   await page.reload();
   await openPage(page, "Messages");
   await expect(accepted).toHaveCount(1);

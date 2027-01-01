@@ -18,6 +18,7 @@ import type {
   RegisteredAgentType,
 } from "../../features/agents/service";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
+import { openAgentSettings } from "../agents/settings-testing";
 import { AgentTabs } from "../agents/AgentTabs";
 import { type Config, DEFAULT_CONFIG, type Place } from "./runtime";
 import { type Provider, type Providers, PiSetup } from "./setup";
@@ -617,6 +618,20 @@ it("keeps Try again's providers for what the dialog's Use allows", async () => {
   );
 });
 
+it("leaves Pi settings without a discard prompt after a shared channel switch", async () => {
+  const { SettingsTab } = createTabs({
+    setup: new PiSetup(fakePi()),
+    runtime: fakeRuntime(),
+  });
+  const { user, toggle } = await openAgentSettings(SettingsTab);
+  await user.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  const memory = screen.getByRole("tab", { name: "Memory" });
+  await user.click(memory);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(memory).toHaveAttribute("aria-selected", "true");
+});
+
 it("guards an invalid Pi provider draft through an agent tab switch", async () => {
   const user = userEvent.setup();
   const { SettingsTab } = createTabs({
@@ -729,11 +744,14 @@ it("shows the provider, model and thinking level in Identity, and the provider's
   expect(screen.getByRole("button", { name: "Test connection" })).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Workspace" })).toBeVisible();
   await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenCalledWith({
-    ...DEFAULT_CONFIG,
-    model: "claude-x",
-    effort: "off",
-  });
+  expect(save).toHaveBeenCalledWith(
+    {
+      ...DEFAULT_CONFIG,
+      model: "claude-x",
+      effort: "off",
+    },
+    { base: {} },
+  );
 });
 
 it("saves a key on Enter without saving the agent's settings", async () => {
@@ -758,7 +776,7 @@ it("saves a key on Enter without saving the agent's settings", async () => {
   expect(save).not.toHaveBeenCalled();
 });
 
-it("settles a transcript request without opening it once Pi's late listing arrives", async () => {
+it("opens the requested transcript once Pi's late listing arrives", async () => {
   const runtime = fakeRuntime();
   const { ActivityTab } = createTabs({ setup: new PiSetup(fakePi()), runtime });
   const done = vi.fn();
@@ -769,15 +787,12 @@ it("settles a transcript request without opening it once Pi's late listing arriv
       initialTranscript={{ opening: 1, done }}
     />,
   );
-  expect(done).toHaveBeenCalled();
-  const here = await screen.findByRole("region", { name: "This thread" });
   expect(
-    within(here).getByRole("button", { name: /^View transcript/ }),
+    await screen.findByText("Hello from chan/root", {
+      selector: "summary span",
+    }),
   ).toBeVisible();
-  expect(runtime.transcript).not.toHaveBeenCalled();
-  expect(
-    screen.queryByText("Hello from chan/root", { selector: "summary span" }),
-  ).toBeNull();
+  expect(done).toHaveBeenCalled();
 });
 
 it("shows a channel's lock as soon as the community makes it private, without reading Pi again", async () => {
@@ -988,5 +1003,6 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
   await user.click(submit);
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ model: "", effort: "" }),
+    { base: {} },
   );
 });

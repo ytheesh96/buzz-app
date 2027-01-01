@@ -1,6 +1,6 @@
-// Mention turns that were working when the app closed or reloaded, for a type
-// whose turns end with the page (`AgentType.resumes`), kept until the owner
-// resumes or forgets them. The event is read again from the relay. Each agent
+// Mention turns that were working or still waiting when the app closed or
+// reloaded, for a type whose turns end with the page (`AgentType.resumes`),
+// kept until the owner resumes or forgets them. The event is read again from the relay. Each agent
 // membership has its own key, so a program writes only the agents it changed.
 import { AGENT_KEY, type AgentKey } from "./membership";
 import type { MentionPlacement } from "./mention-placement";
@@ -26,11 +26,19 @@ type InterruptedEntry =
       mention?: InterruptedMention;
       /** A change of harness stopped it, so any harness takes it again. */
       switched?: true;
+      /** A lost connection stopped it, in this conversation
+       * (`RunnerHost.conversation`) when it was known. */
+      cutOff?: Readonly<{ conversation?: string }>;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
 
 const ID = /^[0-9a-f]{64}$/;
+
+const cutOffMark = (value: unknown) =>
+  !!value &&
+  typeof value === "object" &&
+  (!("conversation" in value) || typeof value.conversation === "string");
 
 function interruptedMention(value: unknown): value is InterruptedMention {
   if (!value || typeof value !== "object") return false;
@@ -59,6 +67,7 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       typeof value.channel === "string" &&
       (!("placement" in value) || value.placement === "pending") &&
       (!("switched" in value) || value.switched === true) &&
+      (!("cutOff" in value) || cutOffMark(value.cutOff)) &&
       (!("mention" in value) || interruptedMention(value.mention)))
   );
 }
@@ -74,6 +83,17 @@ export const switchedEntry = (entry: InterruptedEntry): InterruptedEntry =>
   typeof entry === "string"
     ? { channel: entry, switched: true }
     : { ...entry, switched: true };
+/** How a lost connection stopped the turn, if one did. */
+export const interruptedCutOff = (entry: InterruptedEntry | undefined) =>
+  typeof entry === "object" ? entry.cutOff : undefined;
+/** The entry, marked as stopped by a lost connection. */
+export const cutOffEntry = (
+  entry: InterruptedEntry,
+  conversation: string | undefined,
+): InterruptedEntry => ({
+  ...(typeof entry === "string" ? { channel: entry } : entry),
+  cutOff: conversation === undefined ? {} : { conversation },
+});
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;

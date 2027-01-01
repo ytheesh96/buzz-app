@@ -166,12 +166,12 @@ jobs:
         with:
           key: agent-protection
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Native approval-state, window-state, Writing Tools and device-bound tests
+      - name: Native approval-state, window-state, Writing Tools, device-bound and browser platform tests
         if: steps.native-changes.outputs.native == 'true'
         run: |
           mkdir -p test-results/protection
           set -o pipefail
-          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command managed::tests window_state::tests writing_tools_affordance::tests federated_identity:: dpop:: 2>&1 | tee test-results/protection/native.log
+          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --test wry_message_handler -- host_process host_command managed::tests window_state::tests writing_tools_affordance::tests federated_identity:: dpop:: browser::platform 2>&1 | tee test-results/protection/native.log
       - name: Protection test evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -333,7 +333,7 @@ jobs:
             echo native=true >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && [ "$(git rev-parse HEAD^1)" != "$BEFORE" ]; then
             echo native=true >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/plugin-manager|crates/agent-controller|crates/credential-store|src/bundled/mesh-compute/compute|src/bundled/claude-code)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/fs|crates/plugin-manager|crates/agent-controller|crates/credential-store|src/bundled/mesh-compute/compute|src/bundled/claude-code)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
             echo native=true >> "$GITHUB_OUTPUT"
           else
             echo native=false >> "$GITHUB_OUTPUT"
@@ -377,11 +377,11 @@ jobs:
         if: inputs.ffmpeg_acceptance
         run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
-        run: cargo clippy -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
-      # None of these five crates define doctests; nextest avoids compiling a
+        run: cargo clippy -p Buzz -p buzz-fs -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
+      # None of these six crates define doctests; nextest avoids compiling a
       # separate non-test Buzz rlib for zero doctests and runs test binaries in parallel.
       - name: All native package tests
-        run: cargo nextest run -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
+        run: cargo nextest run -p Buzz -p buzz-fs -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
     if: github.event_name != 'workflow_dispatch'
@@ -464,6 +464,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
+        with:
+          pnpm: "false"
       - uses: $/.github/actions/rust-cache
         with:
           key: browser-fixture

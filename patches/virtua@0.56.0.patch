@@ -1,4 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
+index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f0cf38f27 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -15,21 +16,22 @@ diff --git a/lib/index.js b/lib/index.js
  var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t, d(o, e)), m = e => e.sort((e, t) => e - t), w = setTimeout, _ = clearTimeout, S = "function" == typeof queueMicrotask ? queueMicrotask : e => {
      Promise.resolve().then(e);
  }, v = () => {
-@@ -17,16 +24,42 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
+@@ -17,22 +24,59 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
  a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      const r = e.l(), s = t.i(r);
      t.u(o, n) && e.h(6, t.i(r) - s);
 -}, b = ({$: e, p: t, i: o, m: n, _: r, t: s, S: l, v: i, I: c}, f = 0) => {
 +}, b = ({$: e, p: t, i: o, m: n, _: r, t: s, S: l, v: i, I: c, L: unmeasured}, f = 0) => {
      let a = !!f, u = 1, $ = 0, p = 0, m = 0, w = 0, _ = 0, S = 0, v = 0, z = 0, x = null, I = [ 0, a ? h(f - 1, 0) : -1 ], b = !1;
+-    const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w, k = (e, t) => {
 +    // Several sizes can flush before one scroll event. A final small gutter
-+    // adjustment must not make the earlier corrections look like a reversal
-+    // and evict the buffer ahead of the reader. S still holds just one flush.
++    // adjustment must not make the earlier corrections look like a reversal:
++    // direction decides which resized rows move the reader. S holds one flush.
 +    let corrections = 0;
 +    // A shift compensates every resize until scroll-end, a 150ms timer from
 +    // its jump's scroll event, but the rows it prepends measure in the frame
 +    // after that jump. Count the rows it awaits so a late frame cannot lose them.
-+    let shiftEnd = 0, shiftIdle = !1, wheel = !1;
++    let shiftEnd = 0, shiftIdle = !1, wheel = !1, wheelShift = !1, page = !1, pageRows = 0;
 +    // Mac trackpad scrolling keeps the native range in the same coordinates
 +    // as the translated rows. Otherwise a run of zero-height titles can
 +    // shrink the end past the reader and clamp the very next wheel step.
@@ -38,10 +40,14 @@ diff --git a/lib/index.js b/lib/index.js
 +        for (let e = h(I[0], 0), t = d(I[1], shiftEnd - 1, l() - 1); e <= t; e++) if (unmeasured(e)) return !0;
 +        return !1;
 +    };
-     const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w, k = (e, t) => {
++    // A page that lands during a wheel does so in a write the scroll event
++    // has yet to report. Rows measuring in between anchor to where that
++    // write puts the reader, not to the offset before it, above the page.
++    const landing = () => wheelShift ? corrections : 0;
++    const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w + landing(), k = (e, t) => {
          const r = o(e), s = n(e);
          return 1 !== v && 0 === z ? r + s <= t : r < t && r + s < t + $;
-+    }, shiftAnchor = e => {
++    }, rowStart = e => o(e), shiftAnchor = e => {
 +        // A shift corrects rows above the viewport end; buffered rows
 +        // wholly below it cannot move the reading position.
 +        const end = T() + $;
@@ -57,30 +63,51 @@ diff --git a/lib/index.js b/lib/index.js
      }, M = e => {
          const o = l();
 -        if (2 === z) return o;
-+        if (2 === z) return shiftAnchor(o);
++        // Rows a shift moved to a new index anchor as in shift mode when a
++        // wheel took the shift, such as the former first row losing its header.
++        if (2 === z || e && wheelShift) return shiftAnchor(o);
          if (e) return 0;
          if (x && 1 === z) return d(x[0], o);
          const n = T();
-@@ -41,7 +74,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         let r = t(n);
+         for (;r > 0 && !k(r - 1, n); ) r--;
+         for (;r < o && k(r, n); ) r++;
++        // A page a wheel took lands above the reader's rows. While the first
++        // of those, the row below the latest page, is on screen it is the
++        // anchor: a page row across the top edge, under a start margin,
++        // would otherwise push them down.
++        if (wheelShift && r < pageRows && pageRows < o && rowStart(pageRows) < n + $) return pageRows;
+         return r;
+     };
+     return {
+@@ -41,7 +85,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              let o, n;
              if (!b || a || S) [o, n] = I; else {
                  let r = T(), l = r + $;
 -                c() || (t = h(0, t), 1 !== v && (r -= t), 2 !== v && (l += t)), [o, n] = I = !x && (l <= 0 || r >= s()) ? [ 0, -1 ] : e(h(0, r), h(0, l)), 
-+                // Direction is frozen outside native scrolling, such as after a
-+                // shift until inferred idle; it cannot choose one buffered side.
-+                c() || (t = h(0, t), (1 !== v || z) && (r -= t), (2 !== v || z) && (l += t)), [o, n] = I = !x && (l <= 0 || r >= s()) ? [ 0, -1 ] : e(h(0, r), h(0, l)), 
++                // Buffer both sides in every state: mounting the side behind the
++                // reader only at rest is one long render, and a quick reversal is blank.
++                c() || (t = h(0, t), r -= t, l += t), [o, n] = I = !x && (l <= 0 || r >= s()) ? [ 0, -1 ] : e(h(0, r), h(0, l)), 
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
-@@ -54,30 +89,70 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -52,32 +98,81 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         T: () => 0 !== v,
+         o: () => $,
          k: () => p,
 -        t: s,
-+        t: () => s() - held(),
-+        index: e => t(e - p + held()),
 -        C: () => (S = w, w = 0, [ S, 2 === z ]),
-+        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z ]),
++        t: () => s() - (wheel ? _ : 0),
++        index: e => t(e - p + held()),
++        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z, page && !(page = !1) ]),
 +        // Keep resizing rows anchored without interrupting a native wheel.
 +        W: e => {
++            // A wheel that starts, or goes on, after a shift takes over from
++            // shift mode: it holds the rows still measuring above the reader,
++            // where shift mode would write the offset for each until idle.
++            e && 2 === z && !x && isMacWebKit() && (z = 0, shiftIdle = !1, wheelShift = !0);
++            // An imperative jump that moved nothing raises no scroll to end it.
++            e && 1 === z && !x && (z = 0);
 +            e ? wheel = 0 === z && !x : release(null === e);
 +        },
          M: e => (R.add(e), () => {
@@ -96,10 +123,10 @@ diff --git a/lib/index.js b/lib/index.js
 +                    corrections = 0;
                      if (null != c && (p = c), n === m && 0 === z) break;
 -                    const e = n - m, t = g(e), o = S && t < g(S) + 1;
-+                    const e = n - m, t = g(e), o = e * correction > 0 && t < g(correction) + 1;
 -                    S = 0, o || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
-+                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 -                    const r = O();
++                    const e = n - m, t = g(e), o = e * correction > 0 && t < g(correction) + 1;
++                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 +                    const hold = held(), r = O() + hold;
 +                    // Clamp shrinkage before rendering. Growth still anchors a swipe, but not Home.
 +                    if (hold && (r <= 0 || O() <= 0)) {
@@ -122,6 +149,9 @@ diff --git a/lib/index.js b/lib/index.js
                case 2:
 -                d = 8, 0 !== v && (w += _, _ = 0, d += 1), v = 0, z = 0, x = null;
 +                d = 8, 0 !== v && (w += _, _ = 0, d += 1), v = 0, x = null;
++                // Rows of a page a wheel took can still be unmeasured: shift
++                // mode awaits them from here.
++                wheelShift && (wheelShift = !1, shiftPending() && (z = 2));
 +                // A wheel's released hold is pending even if the direction is idle.
 +                w && (d |= 1);
 +                // Keep shift policy while mounted rows the shift prepended are
@@ -140,7 +170,7 @@ diff --git a/lib/index.js b/lib/index.js
 -                    r(n, $), C(o(e) - t), d = 3, f = !0;
 +                    r(n, $);
 +                    const delta = o(e) - t;
-+                    const offset = O() + held(delta);
++                    const offset = O() + held(delta) + landing();
 +                    // A resize below the reader can arrive while Home reveals
 +                    // the start margin. Flushing the shrink there stops Home.
 +                    const start = !delta && held() < 0 ? -p : 0;
@@ -151,14 +181,18 @@ diff --git a/lib/index.js b/lib/index.js
                  }
                  break;
  
-@@ -88,6 +163,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -88,8 +183,30 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                case 5:
                  if (n !== l()) {
                      if (c) {
 +                        // Rows a shift prepends measure after its jump; remember
 +                        // how many so scroll-end can tell whether it awaits them.
 +                        const delta = n - l();
-+                        shiftEnd = (2 === z ? shiftEnd : 0) + Math.max(delta, 0), shiftIdle = !1;
++                        // The reader's rows start below the page a wheel took. A
++                        // later page of the same wheel lands above that one: keep the
++                        // earlier boundary unless the reader has left it below the
++                        // viewport.
++                        shiftEnd = (2 === z || wheelShift ? shiftEnd : 0) + Math.max(delta, 0), pageRows = delta > 0 ? delta + (wheelShift && pageRows < l() && rowStart(pageRows) < T() + $ ? pageRows : 0) : 0, shiftIdle = !1;
 +                        // A flushed jump keeps the last range until its scroll event
 +                        // arrives, in the indices before this shift: move it with the
 +                        // rows so the same ones stay mounted instead of churning. A
@@ -167,25 +201,63 @@ diff --git a/lib/index.js b/lib/index.js
 +                        // offset lands at the top, so hold as many rows from there.
 +                        S && (I = I[0] + delta < 0 ? [ 0, I[1] - I[0] ] : [ I[0] + delta, I[1] + delta ]);
                          const e = s();
-                         i(n, !0), C(s() - e), z = 2;
+-                        i(n, !0), C(s() - e), z = 2;
++                        i(n, !0);
++                        // A page that lands above a Mac trackpad wheel takes
++                        // what the wheel holds with it, in one write that
++                        // leaves the wheel running. The wheel stays armed and
++                        // holds the page's rows as they measure: shift mode
++                        // would write for each of them until idle.
++                        wheel && isMacWebKit() && 0 === z && delta > 0 ? (wheelShift = page = !0, w += s() - e + _, 
++                        _ = 0) : (C(s() - e), z = 2);
                      } else i(n);
-@@ -104,11 +190,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+                     d = 1;
+                 }
+@@ -104,11 +221,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                  break;
  
                case 8:
 -                z = 1;
 +                // Restore the full extent before an imperative jump to the end.
-+                held() && (d = 1, f = !0);
-+                release(!0), z = 1;
++                wheel && _ && (d = 1, f = !0);
++                release(!0), z = 1, wheelShift = !1;
                  break;
  
                case 9:
 -                x = e(n, n + $), d = 1;
-+                release(!0), x = e(n, n + $), d = 1;
++                release(!0), wheelShift = !1, x = e(n, n + $), d = 1;
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -415,26 +503,58 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -126,10 +245,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         e(t) <= o ? (s = t, n = t + 1) : r = t - 1;
+     }
+     return s;
+-}, T = (e, t, o) => {
++}, T = (e, t, o, empty) => {
+     let n = o && o[1] || t || 40, r = 0, s = !t;
+     const l = o ? o[0].slice(0, e) : [];
+     R(l, e - l.length);
++    // An item the app knows renders nothing starts at 0, not at the estimate.
++    // A run of them would otherwise add its estimates to the list and take
++    // them back as each one measures, moving the reader every time.
++    const seed = (from, to) => {
++        if (empty) for (let x = from; x < to; x++) -1 === l[x] && empty(x) && (l[x] = 0);
++    };
++    seed(0, e);
+     const i = [ 0 ], c = e => {
+         const t = l.length + 1;
+         for (let o = e; o < t; o++) {
+@@ -171,7 +297,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         S: () => e,
+         v: (t, o) => {
+             const n = t - e;
+-            e = t, n >= 0 ? R(l, n, o) : l.splice(o ? 0 : n, -n), c(o ? 1 : i.length);
++            e = t, n >= 0 ? (R(l, n, o), seed(o ? 0 : e - n, o ? n : e)) : l.splice(o ? 0 : n, -n), c(o ? 1 : i.length);
+         },
+         I: () => s,
+         A: () => [ l.slice(), n ]
+@@ -415,26 +541,64 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -207,12 +279,13 @@ diff --git a/lib/index.js b/lib/index.js
 +        a || u ? (a = !1, x()) : (d = !1, wheeling = !1, armed = null, layoutAdjust = !1, m() !== e.O() && observe(), home = null, e.W(!1), e.h(2));
      }, x = () => {
 -        _(f), f = w(z, 150);
-+        // A Linux wheel can pause mid-animation; wait longer before inferring idle.
-+        _(f), f = w(z, wheeling && !mac ? 400 : 150);
++        // A Linux wheel can start late or pause mid-animation; wait longer before idle.
++        _(f), f = w(z, (wheeling || null != armed) && !mac ? 400 : 150);
      }, I = () => {
 -        a = !1, d && (h = !0), e.h(1, m(), i && i()), x();
 +        const adjusting = layoutAdjust;
-+        layoutAdjust = !1, jumped = 0, a = !1, d && (h = !0), wheeling || null == armed || m() === armed || Date.now() - armedAt > 150 || (wheeling = !0, e.W(!0)), observe(adjusting), x();
++        // A busy Linux page can raise a wheel's first scroll well after 150ms.
++        layoutAdjust = !1, jumped = 0, a = !1, d && (h = !0), wheeling || null == armed || m() === armed || Date.now() - armedAt > (mac ? 150 : 400) || (wheeling = !0, e.W(!0)), observe(adjusting), x();
      }, b = t => {
 -        e.T() && !t.ctrlKey && (r ? t.deltaX : t.deltaY) && (a = !0);
 +        layoutAdjust = !1;
@@ -228,6 +301,10 @@ diff --git a/lib/index.js b/lib/index.js
 +        if (!r && t.deltaY && (trackpad || isLinuxWebKit())) {
 +            wheelDelta = t.deltaY;
 +            if (!wheeling) armed = trackpad ? e.O() : m();
++            // A flush at either end of the range, or a row that resized past it,
++            // releases the store's hold while this wheel goes on. Arm it again
++            // or every later resize writes the offset until idle.
++            else if (trackpad && !home) e.W(!0);
 +            armedAt = Date.now(), a = !0;
 +        }
 +    }, ended = t => {
@@ -241,9 +318,10 @@ diff --git a/lib/index.js b/lib/index.js
          u = !1, y() && (d = !0);
 +    }, adjusted = () => {
 +        // The app is about to move the offset for layout outside the list, such
-+        // as a footer that grew. Limit the adjustment to that single scroll
-+        // event so neither buffered side unmounts, without setting jump state
-+        // that would block a reader wheel starting before idle.
++        // as a footer that grew. Read that single scroll event as layout, not
++        // as the reader's: it sets no scroll direction, which decides which
++        // resized rows move the reading position, and no jump state that
++        // would block a reader wheel starting before idle.
 +        layoutAdjust = !0;
      };
 -    return o.addEventListener("scroll", I), o.addEventListener("wheel", b, {
@@ -251,7 +329,7 @@ diff --git a/lib/index.js b/lib/index.js
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +566,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +610,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -266,14 +344,18 @@ diff --git a/lib/index.js b/lib/index.js
              c && c();
          },
          F: () => {
-             const [t, o] = e.C();
+-            const [t, o] = e.C();
++            const [t, o, page] = e.C();
              if (t) {
 -                h && l && l(), h = !1;
 -                const r = e.O(), s = r + t, i = e.k() + e.t() - e.o();
 -                s <= 0 || s >= i || r >= i ? v(p(s)) : n.scrollBy({
 -                    [$]: p(t),
 +                const before = m();
-+                l && l(h), h = !1;
++                // A page landing above a wheel moves no row on screen, so the
++                // wheel can go on. At the start the browser may be pulling
++                // the offset back to 0, which would undo the write.
++                l && !(page && wheeling && t > 0 && before > e.k()) && l(h), h = !1;
 +                // Sizes can flush another jump before an earlier one's scroll
 +                // event reaches the store. Count it, but not a browser clamp.
 +                const base = e.O();
@@ -303,7 +385,7 @@ diff --git a/lib/index.js b/lib/index.js
              }
              return o;
          },
-@@ -488,7 +634,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +681,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -332,7 +414,7 @@ diff --git a/lib/index.js b/lib/index.js
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +668,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +715,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -347,7 +429,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +682,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +729,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -357,7 +439,7 @@ diff --git a/lib/index.js b/lib/index.js
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +785,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +832,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -367,7 +449,22 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -713,7 +887,7 @@
+@@ -678,10 +899,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         return N(e, t), t;
+     })(e);
+     return [ e => o[e], o.length ];
+-}, [ e, t ]), oe = /*#__PURE__*/ e(({children: e, data: t, bufferSize: o, itemSize: r, shift: s, horizontal: a, keepMounted: u, cache: d, startMargin: h = 0, ssrCount: g, as: $ = "div", item: p = "div", scrollRef: w, onScroll: _, onScrollEnd: v, onResize: z}, y) => {
++}, [ e, t ]), oe = /*#__PURE__*/ e(({children: e, data: t, bufferSize: o, itemSize: r, shift: s, horizontal: a, keepMounted: u, cache: d, startMargin: h = 0, ssrCount: g, as: $ = "div", item: p = "div", scrollRef: w, onScroll: _, onScrollEnd: v, onResize: z, emptyItem}, y) => {
+     "use no memo";
++    const empty = i(emptyItem);
++    empty.current = emptyItem;
+     const [I, R] = te(e, t), O = i(null), k = i(!!g), C = Z(_), M = Z(v), E = Z(z), [L, A, H, W] = U(() => {
+-        const e = !!a, t = T(R, r, d), o = b(t, g);
++        const e = !!a, t = T(R, r, d, e => !!empty.current && empty.current(e)), o = b(t, g);
+         return [ o, t, G(o, t, e), e ];
+     });
+     L.h(5, R, s), L.h(7, h);
+@@ -713,7 +936,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -376,12 +473,24 @@ diff --git a/lib/index.js b/lib/index.js
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1267,5 +1441,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
-     });
+@@ -1268,4 +1491,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
--export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };
+ export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };
 -//# sourceMappingURL=index.js.map
 \ No newline at end of file
-+export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };
-\ No newline at end of file
+diff --git a/lib/react/Virtualizer.d.ts b/lib/react/Virtualizer.d.ts
+index f4267aeaca9ab2c30dee45d745abd85fd0b8a2a7..5b6264cb5d53e32b99b73d4920c19e28c948c761 100644
+--- a/lib/react/Virtualizer.d.ts
++++ b/lib/react/Virtualizer.d.ts
+@@ -85,6 +85,10 @@ export interface VirtualizerProps<T = unknown> {
+      * **Do not set true in any other case, as it can cause unexpected behavior.**
+      */
+     shift?: boolean;
++    /**
++     * Says which items the app knows render nothing. Their size starts at 0 instead of the estimate, so a run of them never adds height that is taken back when they measure. An item that does render is measured as usual.
++     */
++    emptyItem?: (index: number) => boolean;
+     /**
+      * If true, rendered as a horizontally scrollable list. Otherwise rendered as a vertically scrollable list.
+      */

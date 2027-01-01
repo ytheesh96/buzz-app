@@ -148,18 +148,6 @@ test("search, composer and split-pane keyboard focus preserve both drafts", asyn
   await expect(alpha).toHaveText("Alpha draft");
   await expect(sideBeta).toHaveText("Beta draft");
 
-  // A collapsed pane keeps its draft mounted but cannot receive shortcut focus.
-  const toggle = page.getByRole("button", {
-    name: "Toggle tab pane",
-    exact: true,
-  });
-  await toggle.click();
-  await expect(side).toBeHidden();
-  await page.keyboard.press(keys.main);
-  await expect(alpha).toBeFocused();
-  await toggle.click();
-  await expect(sideBeta).toHaveText("Beta draft");
-
   // Existing shortcut journeys cover storage/reload/reset. Here the real
   // capture must reach a focus action from a selected ProseMirror range.
   const title = keys.apple ? "Focus main pane" : "Focus next pane";
@@ -764,22 +752,21 @@ test.extend({ companionFixture: true })(
     await expect(companion).toBeFocused();
     await expect(closeCompanion).not.toBeFocused();
 
-    // Collapsing the tab pane remounts its toggle in the conversation header,
-    // which the companion still covers, so the companion takes focus again.
+    // The pane's close button closes the same way: its opener is covered,
+    // so the companion takes focus again.
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(conversation).not.toHaveAttribute("inert");
     await openChannelDetails(page);
-    const collapse = page.locator(
-      '[data-tab-pane-toggle][aria-expanded="true"]',
-    );
-    await expect(collapse).toBeVisible();
+    const closePane = page.getByRole("button", {
+      name: "Close all tabs in side pane",
+      exact: true,
+    });
+    await expect(closePane).toBeVisible();
     await page.setViewportSize({ width: 600, height: 900 });
     await settlePanelMotion(page);
     await expect(conversation).toHaveAttribute("inert", "");
-    await collapse.click();
-    // The companion keeps the dock, so the workspace hides rather than unmounts.
-    await expect(collapse).toBeHidden();
-    await expect(conversation).toHaveAttribute("inert", "");
+    await closePane.click();
+    await expect(closePane).toHaveCount(0);
     await expect(companion).toBeFocused();
     await expect(closeCompanion).not.toBeFocused();
   },

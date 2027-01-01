@@ -132,7 +132,7 @@ it("updates a mounted profile from the shared name view without replacing its id
       screen.getByRole("img", { name: `${name} avatar, online` }),
     ).toBeTruthy();
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
-    expect(screen.getByText("Online", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Online", { exact: true })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Info" }));
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
     expect(screen.getByText("Online", { exact: true })).toBeVisible();
@@ -375,7 +375,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, thinking" }),
     ).toBeVisible();
-    expect(screen.getByText("Online", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Online", { exact: true })).toBeNull();
     await userEvent
       .setup()
       .click(screen.getByRole("tab", { name: "Channels" }));
@@ -385,7 +385,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, thinking" }),
     ).toBeVisible();
-    expect(screen.getByText("Online", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Online", { exact: true })).toBeNull();
     act(() => {
       activity = { ...activity, turns: [] };
       for (const listener of listeners) listener();
@@ -401,7 +401,15 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
       status.mockReturnValue("offline");
       for (const listener of presenceListeners) listener();
     });
-    expect(screen.getByText("Offline", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Offline", { exact: true })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Enlarge profile photo" }),
+    ).toHaveAccessibleDescription("Thinking agent, offline");
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Info" }));
+    const about = screen.getByRole("region", { name: "About" });
+    expect(
+      within(about).getByRole("button", { name: "Copy npub" }),
+    ).toBeVisible();
     expect(screen.queryByText("Online", { exact: true })).toBeNull();
   } finally {
     cleanup();
@@ -764,6 +772,29 @@ it.each([
     }
   },
 );
+
+it("gives the Activity tab no conversation when opened outside one, as from a new message", () => {
+  const dispose = renderAgentActivity(
+    [{ title: "Activity", role: "activity" }],
+    undefined,
+    false,
+    undefined,
+    undefined,
+    false,
+    {
+      body: "",
+      context: { channelId: "", canOpen: () => true, open: () => true },
+      dirty: false,
+      saving: false,
+    },
+  );
+  try {
+    expect(screen.getByText("Echo activity")).toBeVisible();
+    expect(screen.queryByText(/^Opened from/)).toBeNull();
+  } finally {
+    dispose();
+  }
+});
 
 it("lets the Activity tab open a turn's channel or thread in this community, only with navigation", () => {
   const navigate = vi.fn(async () => ({ status: "opened" as const }));
@@ -1250,7 +1281,7 @@ it("links an owned agent whose type's plugin is off to Plugins", async () => {
   }
 });
 
-it("shows historical verification time and issuer, discloses cache, and hides disabled marks", async () => {
+it("keeps the key through retries and drops the username when verification ends", async () => {
   const { eventDto } = await import("../../features/relay/events");
   const person = keypair();
   const relayKey = keypair();
@@ -1334,12 +1365,11 @@ it("shows historical verification time and issuer, discloses cache, and hides di
       );
       sink?.eose();
     });
-    expect(await screen.findByRole("heading", { name: "Alice" })).toBeVisible();
-    expect(screen.getByText(/Name verified by Example.*@alice/)).toBeVisible();
-    expect(screen.getByText("Alice Example")).toBeVisible();
     expect(
-      screen.getByText("Alice Example").closest("p")?.querySelector("svg"),
-    ).not.toBeNull();
+      await screen.findByRole("heading", { name: "Alice Example" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Alice", { exact: true })).toBeNull();
+    expect(screen.queryByText(/Name verified by/)).toBeNull();
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Info" }));
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -1370,21 +1400,19 @@ it("shows historical verification time and issuer, discloses cache, and hides di
     expect(
       screen.getByRole("region", { name: "Profile details" }),
     ).toHaveFocus();
-    expect(screen.getByText("Name verified by Example")).toBeVisible();
-    expect(screen.getByText(/Last verified/)).toHaveTextContent(/1970/);
-    expect(screen.getByText(/current issuer endorsement/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy npub" })).toBeVisible();
+    const username = screen.getByRole("button", { name: "Copy username" });
+    expect(username).toBeVisible();
     act(() => live.state({ status: "connecting", routes: [] }));
-    expect(await screen.findByText(/Cached verification/)).toBeVisible();
-    expect(
-      screen.getByText("Alice Example").closest("p")?.querySelector("svg"),
-    ).toBeNull();
-    expect(screen.getByText(/Cached evidence/)).toBeVisible();
+    expect(username).toBeVisible();
+    expect(screen.queryByText(/Cached verification/)).toBeNull();
     await act(async () => live.state({ status: "connected", routes: [] }));
     await waitFor(() =>
-      expect(screen.queryByText("Name verified by Example")).toBeNull(),
+      expect(
+        screen.queryByRole("button", { name: "Copy username" }),
+      ).toBeNull(),
     );
-    expect(screen.queryByText("Alice Example")).toBeNull();
-    expect(screen.queryByText(/Cached verification/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy npub" })).toBeVisible();
   } finally {
     for (const read of profileReads) read.resolve();
     cleanup();

@@ -14,10 +14,9 @@ import { purgeSoloModelPicks } from "../messages/solo-model-picks-storage";
 
 type Attempt = (store: string, work: () => Promise<void>) => Promise<void>;
 
-/** Clears what the relay saved for one partition that it can read again:
- * Clear cache and an access refusal forget only this, leaving forgets it with
- * the rest of the partition. */
-export async function purgeRelayCache(
+/** `purgeRelayCache` without waiting for the usage purge, which waits for the
+ * usage loads under way: hands that wait back. */
+async function startRelayCachePurge(
   origin: string,
   viewer: string,
   attempt: Attempt,
@@ -34,10 +33,25 @@ export async function purgeRelayCache(
     }
   });
   await attempt("saved images", () => clearNativeMedia(origin));
-  await attempt("usage", () => purgeUsageCache(relayPartition(origin, viewer)));
+  const usage = attempt("usage", () =>
+    purgeUsageCache(relayPartition(origin, viewer)),
+  );
   await attempt("relay activity list", async () =>
     forgetActivityList(relayPartition(origin, viewer)),
   );
+  return { usage };
+}
+
+/** Clears what the relay saved for one partition that it can read again:
+ * Clear cache and an access refusal forget only this, leaving forgets it with
+ * the rest of the partition. */
+export async function purgeRelayCache(
+  origin: string,
+  viewer: string,
+  attempt: Attempt,
+) {
+  const { usage } = await startRelayCachePurge(origin, viewer, attempt);
+  await usage;
 }
 
 /** The bytes `purgeRelayCache` would free on disk. */
@@ -66,7 +80,7 @@ export async function purgeRelayPartition(
   attempt: Attempt,
 ) {
   const partition = relayPartition(origin, viewer);
-  await purgeRelayCache(origin, viewer, attempt);
+  const { usage } = await startRelayCachePurge(origin, viewer, attempt);
   await attempt("read state", () => purgeReadStateStorage(partition));
   await attempt("relay read state", async () =>
     purgeActivityStorage(partition),
@@ -76,4 +90,5 @@ export async function purgeRelayPartition(
   await attempt("model and effort choices", () =>
     purgeSoloModelPicks(partition),
   );
+  await usage;
 }

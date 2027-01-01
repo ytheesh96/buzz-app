@@ -185,12 +185,20 @@ it("keeps an agent's Canvas folder paths from posing as ranked instructions", ()
 
 it("reports an unread Canvas as unknown rather than empty", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  expect(await readProject(undefined)).toBeUndefined();
+  expect(await readProject(undefined, "owner", "chat")).toBeUndefined();
   expect(
-    await readProject(() => Promise.reject(new Error("offline"))),
+    await readProject(
+      { canvas: () => Promise.reject(new Error("offline")) },
+      "owner",
+      "chat",
+    ),
   ).toBeUndefined();
   vi.useFakeTimers();
-  const slow = readProject(() => new Promise(() => {}));
+  const slow = readProject(
+    { canvas: () => new Promise(() => {}) },
+    "owner",
+    "chat",
+  );
   await vi.advanceTimersByTimeAsync(CANVAS_TIMEOUT_MS);
   expect(await slow).toBeUndefined();
 });

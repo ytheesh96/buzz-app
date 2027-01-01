@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { ReadError } from "../../features/relay/errors";
+import { isRetryableRead } from "../../features/relay/read-retry";
 import { keypair, message, signed } from "../../features/relay/testing";
 import { conversationHistory } from "./history";
 
@@ -75,6 +77,36 @@ it("shows no files for an edited message whose edit cleared them", async () => {
   );
   expect(history).toContain(`"content":"Cleared"}`);
   expect(history).not.toContain("old.png");
+});
+
+it("costs the turn only its history when an edited agent's owner can't be read", async () => {
+  const alice = keypair();
+  const answer = message(keypair(), "c", "Maybe stale", 10);
+  const edit = signed(alice, {
+    kind: 40003,
+    content: "Corrected",
+    created_at: 15,
+    tags: [
+      ["h", "c"],
+      ["e", answer.id],
+    ],
+  });
+  // The runtime goes on without history only after a retryable failure.
+  await expect(
+    conversationHistory(
+      message(alice, "c", "Now", 20),
+      { channelId: "c", name: "c" },
+      async (filters) =>
+        filters[0]?.kinds?.includes(40003) ? [edit] : [answer],
+      {
+        profiles: async () => {
+          throw new ReadError("denied", "Relay read failed (403)", 403);
+        },
+        profile: () => undefined,
+        authorNames: () => undefined,
+      },
+    ),
+  ).rejects.toSatisfy(isRetryableRead);
 });
 
 it("gives a Codex thread only the messages it was not given yet", async () => {

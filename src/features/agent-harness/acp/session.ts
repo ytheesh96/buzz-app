@@ -38,6 +38,14 @@ export type ConfigValue = { value?: string; options?: ConfigValue[] };
 /** A prompt the harness took in: it received every message in it. */
 const SUCCESS = new Set(["end_turn", "max_tokens", "max_turn_requests"]);
 
+const LIMITS = {
+  max_tokens: "output token limit",
+  max_turn_requests: "turn limit",
+};
+/** Why a prompt that stopped at a limit failed. */
+export const stopFailure = (label: string, limit: keyof typeof LIMITS) =>
+  `${label} stopped after reaching its ${LIMITS[limit]}`;
+
 /** The request signal still ends tool authority on successful completion. */
 export const ACP_NORMAL_COMPLETION = "The ACP turn completed normally";
 
@@ -164,6 +172,15 @@ export class AcpSession {
   >();
   /** The burst's latest error, with the JSON-RPC code of that same error. */
   private lastFailure: { error: string; code?: number } | undefined;
+  /** The latest prompt: the messages it took and their receipts, whether a
+   * final reply answered them, and the limit it hit, which its last message
+   * says once no steer is on its way to it. */
+  private running: {
+    waiters: Waiter[];
+    receipts: Set<ActivityReceipt>;
+    finalized?: boolean;
+    limit?: Settled;
+  } = { waiters: [], receipts: new Set() };
   /** Whether this work answered in Buzz, and what the harness wrote meanwhile: a
    * provider failure comes back as text, and text is never posted. */
   private acted = false;
@@ -388,6 +405,8 @@ export class AcpSession {
    * turn of tool call `call` ends, unless another message is still waiting
    * for its answer. */
   finished(call?: string) {
+    if (this.running.waiters.length === 1 && !this.steering.size)
+      this.running.finalized = true;
     if (this.pending !== 1 || this.queue.length || this.steering.size) return;
     this.settle({ ok: true, answered: true }, this.normalCompletion !== false);
     if (this.prompting && call) this.ending = call;
@@ -558,6 +577,7 @@ export class AcpSession {
               this.runWaiters.push(resolve),
             )
           : undefined);
+      const { running } = this;
       let said = text;
       try {
         if (activity.refresh) said = steerPrompt(await activity.refresh());
@@ -580,6 +600,11 @@ export class AcpSession {
           await steering.steer(this.acp, this.id, runId, said);
           if (live()) {
             activity.delivered?.();
+            // The turn it joined says the failure, if a run took it.
+            if (took) running.waiters.unshift(waiter);
+            else running.waiters.push(waiter);
+            running.receipts.add(activity);
+            running.finalized = false;
             const owner = this.owner;
             this.acknowledge(activity, waiter);
             if (took) this.owner = owner;
@@ -665,6 +690,7 @@ export class AcpSession {
     try {
       while (this.queue.length && !this.handingOff && !this.closed) {
         this.ending = undefined;
+        this.endLimited();
         // Stopped work has ended, and messages sent since run as new work.
         if (this.stopped) this.endStopped();
         if (!this.work || this.work.signal.aborted) this.beginWork();
@@ -684,7 +710,10 @@ export class AcpSession {
         } = this.queue.shift() ?? { text: "" };
         // Built from what the harness has, so a failed turn's messages go again.
         const from = this.covered;
+        let committed = from;
         let through: Mark | undefined;
+        let limited: Mark | undefined;
+        let starting: Mark | undefined;
         let prompted = false;
         // Signed out says nothing of whether a resumed session still loads.
         let signedOut = false;
@@ -720,7 +749,7 @@ export class AcpSession {
               if (waiter) this.discard(waiter);
               continue;
             }
-            ({ text: prompt, through } = built);
+            ({ text: prompt, through, limited, starting } = built);
           } else if (refresh) prompt = await refresh();
           // The owner stopped it while its provider switch was going.
           if (this.stopped) {
@@ -745,12 +774,22 @@ export class AcpSession {
             continue;
           }
           accepted?.();
+          if (starting !== undefined && committed === this.covered) {
+            this.covered = starting;
+            committed = starting;
+            this.parity?.commit(starting);
+          }
           this.confirmPrompt = () => {
             this.confirmPrompt = undefined;
             delivered?.();
           };
           prompted = true;
           if (waiter) this.sent(waiter);
+          const running: typeof this.running = {
+            waiters: waiter ? [waiter] : [],
+            receipts: new Set(this.actionReceipt ? [this.actionReceipt] : []),
+          };
+          this.running = running;
           const lead = this.preamble;
           const { stopReason } = (await this.prompt(
             lead ? `${lead}\n\n${prompt}` : prompt,
@@ -765,15 +804,29 @@ export class AcpSession {
             this.lastFailure = {
               error: `${this.acp.hooks.label} refused the request`,
             };
+          if (
+            stopReason === "max_tokens" ||
+            stopReason === "max_turn_requests"
+          ) {
+            const text = this.acted ? "" : this.written.trim();
+            running.limit = {
+              ok: false,
+              error: stopFailure(this.acp.hooks.label, stopReason),
+              limitStop: true,
+              ...(text ? { text } : {}),
+              ...(this.acted ? { answered: true } : {}),
+            };
+          }
           // A stop wins over the answer, whatever it says.
           // Buzz's own cancel after a final send ends the turn as done.
           const ended = stopReason === "cancelled" && this.ending === true;
           if ((SUCCESS.has(stopReason ?? "") || ended) && !this.stopped) {
             this.succeeded = true;
+            const next = running.limit && limited ? limited : through;
             // Only when nothing else committed since this turn was built.
-            if (through !== undefined && from === this.covered) {
-              this.covered = through;
-              this.parity?.commit(through);
+            if (next !== undefined && committed === this.covered) {
+              this.covered = next;
+              this.parity?.commit(next);
             }
           }
         } catch (error) {
@@ -802,7 +855,10 @@ export class AcpSession {
       this.runId = undefined;
       this.ranAs(undefined);
     }
-    if (!this.steering.size && !this.closed) this.done();
+    if (!this.steering.size && !this.closed) {
+      this.endLimited();
+      this.done();
+    }
     this.wake();
   }
 
@@ -965,6 +1021,22 @@ export class AcpSession {
       },
       this.normalCompletion === true,
     );
+  }
+  /** Settles the messages of a prompt that stopped at a limit, before the next
+   * prompt supersedes their receipts or a later result hides the failure. */
+  private endLimited() {
+    const { waiters, receipts, finalized, limit } = this.running;
+    if (!limit || finalized || this.stopped) return;
+    this.running = { waiters: [], receipts: new Set() };
+    if (this.owner && waiters.includes(this.owner)) this.owner = undefined;
+    this.waiters = this.waiters.filter((waiter) => !waiters.includes(waiter));
+    this.pending = this.waiters.length;
+    for (const [scope, receipt] of this.active)
+      if (receipts.has(receipt)) this.active.delete(scope);
+    for (const entry of this.displaced.values())
+      if (entry.prior && receipts.has(entry.prior)) entry.prior = undefined;
+    for (const resolve of waiters)
+      resolve(resolve === waiters.at(-1) ? limit : { ok: false });
   }
   /** The owner's cancel ended the turn, if it was stopping it. */
   private cancelEnded() {

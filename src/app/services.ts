@@ -24,6 +24,7 @@ import {
   type UnreadGates,
 } from "../features/notifications/community-unread";
 import { NavigationToolbarService } from "../features/navigation/toolbar";
+import { WorkflowPageViewsService } from "../features/workflows/page-views";
 import { provideNavigation } from "../features/navigation/service";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
@@ -57,6 +58,7 @@ import {
 } from "../features/agents/service";
 import { deviceSettings, provideDeviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
+import { messagePreviewText } from "../features/conversation/MessagePreviewContent";
 import { ConversationService } from "../features/conversation/service";
 import { createAppearance } from "../shared/theme/service";
 import { createCommunities } from "../features/communities/service";
@@ -171,6 +173,7 @@ export function createServices() {
   });
   const navigation = navigationHost.navigation;
   const navigationToolbar = new NavigationToolbarService(ctx);
+  new WorkflowPageViewsService(ctx);
   const browser = new BrowserService(ctx);
   const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);
   const commands = new CommandsService(ctx);
@@ -307,6 +310,7 @@ export function createServices() {
   // An automatic install also waits for queued agent work, and holds new
   // turns from starting between its last check and the restart.
   const agentRestart = agentRestartControls(agents);
+  updates.keepOnRestart(agentRestart.restartMark);
   const automaticInstalls = createAutomaticInstalls(
     updates,
     {
@@ -347,7 +351,13 @@ export function createServices() {
     bind(notifications.subscribeGates(listener));
   pendingGateListeners.clear();
   ctx.effect(() =>
-    bindMessageNotifications(notifications, communities, localActivity.reader),
+    bindMessageNotifications(
+      notifications,
+      communities,
+      localActivity.reader,
+      (message) =>
+        messagePreviewText(conversation.messages.snapshot(), message),
+    ),
   );
   const inviteIntent = createInviteIntent();
   // Every visit of one opening carries its token: the opening's in-memory

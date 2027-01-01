@@ -12,6 +12,16 @@
 .mentionContent > :not(.mentionChoices) {
   flex-shrink: 0;
 }
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.searchRow > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
 .mentionContent label {
   display: grid;
   gap: var(--space-1h);
@@ -39,6 +49,12 @@
   padding: 0;
   margin: 0;
   min-width: 0;
+}
+/* The addressed agent's name shortens where its row has less room. */
+.audienceName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* Inside the name, so the row keeps one text baseline (as message bylines). */
 .agentMark {

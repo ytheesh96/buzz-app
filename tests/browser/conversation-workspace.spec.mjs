@@ -935,6 +935,8 @@ test.describe("reply hold", () => {
 
     // A denied target shows no composer; another item never sees the text.
     await hold(page, true);
+    // The held box takes over after a render; text typed during it is lost.
+    await expect(alpha).toHaveJSProperty("value", "");
     await alpha.fill("Unconfirmed");
     await select(page, { channelId: "revoked" });
     await expect(
@@ -950,6 +952,8 @@ test.describe("reply hold", () => {
     await expect(alpha).toHaveJSProperty("value", "Alpha saved");
     // The original item gets it back when it holds again.
     await hold(page, true);
+    // Opening the item before this renders would release its held text.
+    await expect(alpha).toHaveJSProperty("value", "");
     await select(page, { channelId: "alpha" });
     await expect(alpha).toHaveJSProperty("value", "Unconfirmed");
     await expect(sendButton(page)).toBeDisabled();

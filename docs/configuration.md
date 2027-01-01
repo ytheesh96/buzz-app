@@ -23,6 +23,7 @@ token or other secret in one**. Open-source builds leave them all unset.
 | Input | What it sets |
 | --- | --- |
 | `BUZZ_DEFAULT_COMMUNITY_URL` | A `wss://` or `https://` relay origin selected once on a fresh install. Any saved choice, including Personal space, wins. It also picks a [packaged gateway](#packaged-gateway-descriptors). |
+| `BUZZ_BUILDKITE_RELAYS` | Space- or comma-separated community origins where the gateway supports Buildkite. Empty hides Buildkite creation. Enable an origin only after every gateway replica supports signed Buildkite webhooks. |
 | `BUZZ_EXTERNAL_MCP_COMMUNITIES` | Space-separated community origins where external MCP apps may connect. Empty disables external MCP everywhere. |
 | `BUZZ_AGENT_GATEWAY` | An [agent gateway](#agent-gateway) descriptor. |
 | `BUZZ_RECOMMENDED_AGENT` | The [recommended agent](#recommended-agent) setup offered as **Automatic**. |

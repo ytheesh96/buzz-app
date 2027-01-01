@@ -57,6 +57,27 @@ const thread = (page) => titled(page, "Thread");
 const profile = (page) => titled(page, "Profile");
 const github = (page) => titled(page, "GitHub");
 const side = (page) => page.locator("[data-panel-workspace]");
+const main = (page) => page.locator("[data-main-workspace]");
+const routePins = (page, app, ids) =>
+  page.route("**/api/relay/primary/query", async (route) => {
+    const filters = route.request().postDataJSON();
+    if (!filters.every((filter) => filter.kinds?.includes(30623)))
+      return route.continue();
+    return route.fulfill({
+      json: [
+        app.signRelay({
+          kind: 30623,
+          content: "",
+          tags: [
+            ["d", "alpha"],
+            ["h", "alpha"],
+            ...ids().map((id) => ["e", id]),
+          ],
+          created_at: Math.floor(Date.now() / 1000),
+        }),
+      ],
+    });
+  });
 const close = (sheet) =>
   sheet.getByRole("button", { name: "Close", exact: true }).first();
 const composer = (page) =>
@@ -96,6 +117,66 @@ test.describe("Side panel", () => {
     await expect(
       page.getByRole("complementary", { name: "Profile", exact: true }),
     ).toBeVisible();
+    await expect(sheets(page)).toHaveCount(0);
+  });
+
+  test("Go to message in Pinned opens a pinned reply in the side pane", async ({
+    page,
+    app,
+  }) => {
+    const [root] = roots(app);
+    const pinnedReply = () =>
+      app.histories
+        .get("primary/alpha")
+        .find((row) => row.content === "Broadcast reply");
+    await routePins(page, app, () => [pinnedReply().id]);
+    await open(page, app);
+    await page
+      .getByRole("button", { name: "Pinned messages", exact: true })
+      .click();
+    await side(page)
+      .getByRole("list", { name: "Pinned messages" })
+      .getByRole("button", { name: /^Go to message/ })
+      .click();
+    await expect(
+      side(page).getByRole("tab", { selected: true }),
+    ).toHaveAttribute("data-tab-value", `thread:alpha:${root.id}`);
+    await expect(side(page).getByRole("tab")).toHaveCount(1);
+    await expect(side(page).getByText("Broadcast reply")).toBeVisible();
+    await expect(sheets(page)).toHaveCount(0);
+  });
+});
+
+test.describe("Main pane", () => {
+  test.use({ threadPlacement: "main" });
+
+  test("Go to message in Pinned opens a pinned reply in the main pane", async ({
+    page,
+    app,
+  }) => {
+    const [root] = roots(app);
+    const pinnedReply = () =>
+      app.histories
+        .get("primary/alpha")
+        .find((row) => row.content === "Broadcast reply");
+    await routePins(page, app, () => [pinnedReply().id]);
+    await open(page, app);
+    await page
+      .getByRole("button", { name: "Pinned messages", exact: true })
+      .click();
+    await side(page)
+      .getByRole("list", { name: "Pinned messages" })
+      .getByRole("button", { name: /^Go to message/ })
+      .click();
+    await expect(
+      main(page).getByRole("tab", { selected: true }),
+    ).toHaveAttribute("data-tab-value", `thread:alpha:${root.id}`);
+    await expect(
+      main(page)
+        .getByRole("tabpanel", { name: /^Thread root/ })
+        .getByText("Broadcast reply"),
+    ).toBeVisible();
+    await expect(side(page).getByRole("tab")).toHaveCount(0);
     await expect(sheets(page)).toHaveCount(0);
   });
 });
@@ -395,6 +476,29 @@ test.describe("Inline", () => {
     await expect(side(page).getByRole("tab")).toHaveCount(1);
   });
 
+  test("Open link from a message menu focuses the inline thread reply box", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    const message = app.append(
+      "primary",
+      "alpha",
+      `See <buzz://message?channel=alpha&id=${root.id}&thread=${root.id}>`,
+    );
+    const link = page
+      .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
+      .getByRole("link", { name: /Alpha$/ });
+    await link.focus();
+    await link.press("Shift+F10");
+    await page
+      .getByRole("menuitem", { name: "Open link", exact: true })
+      .click();
+    await expect(thread(page)).toBeVisible();
+    await expect(reply(thread(page))).toBeFocused();
+  });
+
   test("a thread link in a side-pane thread opens beside it; the same link in the conversation opens inline", async ({
     page,
     app,
@@ -531,7 +635,7 @@ test.describe("Inline", () => {
     // Closing that tab is the side pane's business too.
     await tab(third).hover();
     await side(page)
-      .getByRole("button", { name: /^Close .*tab/ })
+      .getByRole("button", { name: /^Close .+ tab$/ })
       .last()
       .click();
     await expect(tab(third)).toHaveCount(0);
@@ -582,7 +686,7 @@ test.describe("Inline", () => {
     await expect(pin).toHaveCount(0);
   });
 
-  test("a pinned reply opens from the Pinned panel without pin writes", async ({
+  test("Go to message in Pinned follows Inline while links inside a pinned message stay in the side pane", async ({
     page,
     app,
   }) => {
@@ -599,64 +703,114 @@ test.describe("Inline", () => {
         },
       });
     });
+    const [root, other] = roots(app);
     const own = app.append(
       "primary",
       "alpha",
-      "Pinned launch checklist",
+      `Pinned launch checklist <buzz://message?channel=alpha&id=${other.id}&thread=${other.id}>`,
       false,
     );
-    // The relay's pin list names a reply from the seeded history.
-    const reply = () =>
+    // The relay's pin list names a reply from the seeded history and a top-level message.
+    const pinnedReply = () =>
       app.histories
         .get("primary/alpha")
         .find((row) => row.content === "Broadcast reply");
-    await page.route("**/api/relay/primary/query", async (route) => {
-      const filters = route.request().postDataJSON();
-      if (!filters.every((filter) => filter.kinds?.includes(30623)))
-        return route.continue();
-      return route.fulfill({
-        json: [
-          app.signRelay({
-            kind: 30623,
-            content: "",
-            tags: [
-              ["d", "alpha"],
-              ["h", "alpha"],
-              ["e", reply().id],
-              ["e", own.id],
-            ],
-            created_at: Math.floor(Date.now() / 1000),
-          }),
-        ],
-      });
-    });
+    await routePins(page, app, () => [pinnedReply().id, own.id]);
     await open(page, app);
     const ownRow = page.locator(`[data-message-id="${own.id}"]`);
     await ownRow.getByText("Pinned launch checklist").hover();
     await ownRow.getByRole("button", { name: "View pinned messages" }).click();
-    await expect(
-      side(page).getByRole("list", { name: "Pinned messages" }),
-    ).toBeVisible();
+    const list = side(page).getByRole("list", { name: "Pinned messages" });
+    await expect(list).toBeVisible();
     await expect(
       side(page).getByRole("button", { name: /^Unpin message/ }),
     ).toHaveCount(0);
-    // The panel sits in the side pane, so the thread opens there.
+    // Go to message leaves the Pinned list and opens the reply's thread inline.
+    await list
+      .getByRole("button", { name: /^Go to message/ })
+      .first()
+      .click();
+    await expect(thread(page)).toBeVisible();
+    const revealedReply = thread(page).locator(
+      `[data-message-id="${pinnedReply().id}"]`,
+    );
+    await expect(revealedReply).toBeVisible();
+    await expect(revealedReply).toBeFocused();
+    await expect(side(page).getByRole("tab")).toHaveCount(0);
+    expect(await address(page)).toMatchObject({
+      channelId: "alpha",
+      inline: root.id,
+      inlineMessage: pinnedReply().id,
+    });
+    // Back, Forward and Close behave as for any inline thread.
+    await page.goBack();
+    await expect(sheets(page)).toHaveCount(0);
+    expect((await address(page)).inline).toBeUndefined();
+    await page.goForward();
+    await expect(thread(page)).toBeVisible();
+    await expect(thread(page).getByText("Broadcast reply")).toBeVisible();
+    await close(thread(page)).click();
+    await expect(sheets(page)).toHaveCount(0);
+    // A pinned top-level message is revealed in the conversation.
     await page
-      .getByRole("list", { name: "Pinned messages" })
-      .getByRole("button")
+      .getByRole("button", { name: "Pinned messages", exact: true })
+      .click();
+    await list
+      .getByRole("button", { name: /^Go to message/ })
+      .nth(1)
+      .click();
+    await expect(side(page).getByRole("tab")).toHaveCount(0);
+    await expect(sheets(page)).toHaveCount(0);
+    await expect(ownRow).toBeVisible();
+    // When the reply's thread already has a tab, Go to message selects that tab.
+    await clickRow(page, viewThread(page, root));
+    await expect(thread(page)).toBeVisible();
+    await thread(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(
+      side(page).getByRole("tab", { selected: true }),
+    ).toHaveAttribute("data-tab-value", `thread:alpha:${root.id}`);
+    // A link inside a pinned message's text still opens in the side pane.
+    await page
+      .getByRole("button", { name: "Pinned messages", exact: true })
+      .click();
+    await list.getByRole("link", { name: /Alpha$/ }).click();
+    await expect(
+      side(page).getByRole("tab", { selected: true }),
+    ).toHaveAttribute("data-tab-value", `thread:alpha:${other.id}`);
+    await expect(sheets(page)).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Pinned messages", exact: true })
+      .click();
+    await list
+      .getByRole("button", { name: /^Go to message/ })
       .first()
       .click();
     await expect(
       side(page).getByRole("tab", { selected: true }),
-    ).toHaveAttribute("data-tab-value", /^thread:alpha:/);
+    ).toHaveAttribute("data-tab-value", `thread:alpha:${root.id}`);
     await expect(side(page).getByText("Broadcast reply")).toBeVisible();
+    await expect(sheets(page)).toHaveCount(0);
+    // Closing Pinned lands on the last tab; repeating Go to message reselects the reply's.
+    await page
+      .getByRole("button", { name: "Pinned messages", exact: true })
+      .click();
+    await list
+      .getByRole("button", { name: /^Go to message/ })
+      .first()
+      .click();
+    await expect(
+      side(page).getByRole("tab", { selected: true }),
+    ).toHaveAttribute("data-tab-value", `thread:alpha:${root.id}`);
+    await expect(sheets(page)).toHaveCount(0);
+    // The pinned marker inside a side-pane thread tab still opens Pinned.
     await side(page)
       .getByRole("button", { name: "View pinned messages", exact: true })
       .click();
     await expect(
       side(page).getByRole("tab", { name: "Pinned", selected: true }),
     ).toBeVisible();
-    await expect(sheets(page)).toHaveCount(0);
   });
 
   // A panel in the side column hands a link to its host, as a Huddle's
@@ -890,6 +1044,9 @@ test.describe("Inline", () => {
     }
     expect((await address(page)).layer).toMatchObject({ rootId: root.id });
     await expect(thread(page)).toHaveAttribute("data-tall", "true");
+    // The profile takes focus a frame after it shows; a link focused before
+    // that would lose it.
+    await expect(profile(page)).toBeFocused();
     // From the mounted thread, the pull request replaces the profile.
     await activate(pullLink(thread(page)));
     await expect(pullHeading(github(page))).toBeVisible();

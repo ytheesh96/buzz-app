@@ -454,13 +454,13 @@ test.describe("Side-pane thread placement", () => {
         .and(page.locator(":focus")),
     ).toBeVisible();
 
-    // Closing the side pane while a page decides is a choice too: the late
-    // answer opens the thread's tab behind it, with the pane still closed.
+    // Closing the side pane's tabs while a page decides is a choice too: the
+    // late answer opens the thread's tab with the pane still closed.
     const fourth = app.append("primary", "alpha", "Fourth root");
     app.threadSummary(fourth.id, [app.viewer], 1);
     await holdOffer(page, () => activate(viewThread(page, fourth)));
     await page
-      .getByRole("button", { name: "Toggle tab pane", exact: true })
+      .getByRole("button", { name: "Close all tabs in side pane", exact: true })
       .click();
     await expect(tab(/Thread root 1/)).toHaveCount(0);
     expect(await aborted(page)).toBe(true);
@@ -475,12 +475,6 @@ test.describe("Side-pane thread placement", () => {
     await expect(tab(/Fourth root/)).toBeVisible();
 
     // A page out of time gets nothing; the thread's tab draws.
-    await tab(/Thread root 0/).click();
-    await page
-      .locator(
-        '.buzz-tabs-item:has([role="tab"][aria-selected="true"]) > button:not([role="tab"])',
-      )
-      .click();
     await expect(tab(/Thread root 0/)).toHaveCount(0);
     await hold();
     await activate(viewThread(page, first));

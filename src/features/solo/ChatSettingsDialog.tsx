@@ -1,9 +1,9 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
-import { DiscardChanges } from "../agents/AgentSaveButton";
 import { workspaceCanvas, type Workspace } from "./workspace";
 import { WorkspaceFields } from "./WorkspaceFields";
 import styles from "./WorkspaceSettings.module.css";

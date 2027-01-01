@@ -62,11 +62,7 @@ function CopyTile({
   );
 }
 
-export function ProfileTimeRows({
-  timeZone,
-}: {
-  timeZone: string | undefined;
-}) {
+function ProfileTimeRows({ timeZone }: { timeZone: string | undefined }) {
   const { localTimeDetails } = useClockPreference();
   const zone = profileTimeZone(timeZone);
   if (!zone) return null;
@@ -86,31 +82,39 @@ export function ProfileTimeRows({
           <ClockIcon size={24} />
         </span>
         <span className="sr-only">Local time</span>
-        <ProfileLocalTime
-          timeZone={zone}
-          className="text-body-sm"
-          inlineDetails
-        />
+        <ProfileLocalTime timeZone={zone} className="text-body-sm" />
       </div>
     </>
   );
 }
 
 export function ProfileInfoBento({
+  ownerRow,
+  publicKeyRow,
   username,
   about,
   timeZone,
 }: {
+  ownerRow?: ReactNode;
+  publicKeyRow?: ReactNode;
   username: string | undefined;
   about: string | undefined;
   timeZone: string | undefined;
 }) {
-  if (!username && !about?.trim() && !profileTimeZone(timeZone)) return null;
+  if (
+    !publicKeyRow &&
+    !username &&
+    !about?.trim() &&
+    !profileTimeZone(timeZone)
+  )
+    return null;
   return (
     <section className={styles.grid} aria-label="Profile information">
       <section aria-label="About">
         <InlineHeader title="About" />
-        {about?.trim() && <p className="text-body">{about}</p>}
+        {about?.trim() && (
+          <p className={`text-body ${styles.about}`}>{about}</p>
+        )}
         <div className={styles.aboutFacts}>
           {username && (
             <CopyTile
@@ -119,7 +123,9 @@ export function ProfileInfoBento({
               icon={<AtIcon size={24} />}
             />
           )}
+          {ownerRow}
           <ProfileTimeRows timeZone={timeZone} />
+          {publicKeyRow}
         </div>
       </section>
     </section>

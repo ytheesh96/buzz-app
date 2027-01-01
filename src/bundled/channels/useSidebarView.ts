@@ -181,8 +181,11 @@ function scroll(viewport: HTMLElement, top: number) {
 
 /**
  * `location` keys the main pane's destination. A new destination reveals its
- * sidebar entry once, when that entry first renders, unless the user scrolls
- * first. Remounting at the saved destination keeps the saved position.
+ * sidebar entry when that entry first renders, unless the user scrolls first.
+ * If a plugin's list (`data-plugin-list`) then takes over the host's entry that
+ * was revealed first, its entry is revealed once. Using the sidebar first, or a
+ * later destination, ends that.
+ * Remounting at the saved destination keeps the saved position.
  */
 export function useSidebarView(
   scope: string,
@@ -225,9 +228,17 @@ export function useSidebarView(
     | {
         location: string;
         explicit?: true;
+        replaced?: true;
         sectionKey?: string | undefined;
       }
     | undefined
+  >(undefined);
+  // Only startup is followed: the first reveal, with the sidebar untouched.
+  const followable = useRef(true);
+  // The host's own revealed entry and the list's last offset, until a plugin's
+  // list takes the entry over or the user uses the sidebar.
+  const shown = useRef<
+    { target: Element; location: string; top: number } | undefined
   >(undefined);
   // Until the first reveal or scroll, the saved destination keeps the
   // restored position.
@@ -245,7 +256,16 @@ export function useSidebarView(
     const scrolled = () => {
       const own = moved.current === viewport.scrollTop;
       moved.current = undefined;
-      if (own) return;
+      const last = shown.current;
+      // An event that moved nothing, such as after position holding.
+      const still = last?.top === viewport.scrollTop;
+      const end = viewport.scrollHeight - viewport.clientHeight;
+      // A list that gets shorter pulls its offset back to the new end itself.
+      const clamped = last && end < last.top && viewport.scrollTop >= end - 1;
+      if (last) last.top = viewport.scrollTop;
+      if (own || clamped || still) return;
+      followable.current = false;
+      shown.current = undefined;
       pending.current = false;
       // The user's position now belongs to the destination they navigated
       // to, so returning there keeps it instead of revealing again.
@@ -276,6 +296,9 @@ export function useSidebarView(
   // only if the user scrolls there.
   useLayoutEffect(() => {
     latestLocation.current = location;
+    // Startup restored this destination's position, so no reveal is followed.
+    if (location !== undefined && location === restored.current)
+      followable.current = false;
     reveal.current =
       preserve || location === undefined || location === restored.current
         ? undefined
@@ -312,7 +335,8 @@ export function useSidebarView(
     if (
       !viewport ||
       pending.current ||
-      reveal.current ||
+      // A replacement that is slow to render must not stop position holding.
+      (reveal.current && !reveal.current.replaced) ||
       viewport.querySelector("[data-sidebar-page]")
     )
       return;
@@ -320,6 +344,15 @@ export function useSidebarView(
   }, []);
   useLayoutEffect(() => {
     attempt.current = () => {
+      const last = shown.current;
+      if (
+        last &&
+        !last.target.isConnected &&
+        !reveal.current &&
+        !committed.current.preserve &&
+        committed.current.location === last.location
+      )
+        reveal.current = { location: last.location, replaced: true };
       if (!ready || !reveal.current || !list.current) return;
       const destination = revealCurrent(
         list.current,
@@ -327,17 +360,29 @@ export function useSidebarView(
       );
       if (!destination) return;
       const { target, top, viewport } = destination;
-      const { explicit, location } = reveal.current;
-      if (viewport === list.current) {
-        moved.current = scroll(viewport, top) ?? moved.current;
-      } else {
-        scroll(viewport, top);
+      const { explicit, location, replaced } = reveal.current;
+      const plugin = !!target.closest("[data-plugin-list]");
+      // An entry that only moved within the host's own lists leaves the sidebar
+      // where it is.
+      if (!replaced || plugin) {
+        if (viewport === list.current) {
+          moved.current = scroll(viewport, top) ?? moved.current;
+        } else {
+          scroll(viewport, top);
+        }
+        // An already visible destination still establishes the new viewport.
+        captureScrollAnchor.current?.();
       }
-      // An already visible destination still establishes the new viewport.
-      captureScrollAnchor.current?.();
       intent.current = { ...intent.current, location };
       reveal.current = undefined;
       restored.current = undefined;
+      const follow = !plugin && (replaced || followable.current);
+      // A new entry can ask for the last destination's reveal before this hook's
+      // own pass runs, which must not use up the follow.
+      if (location === committed.current.location) followable.current = false;
+      shown.current = follow
+        ? { target, location, top: list.current.scrollTop }
+        : undefined;
       if (explicit) focusWithKeyboard(target);
     };
     attempt.current();
@@ -351,6 +396,38 @@ export function useSidebarView(
     observer.observe(viewport);
     return () => observer.disconnect();
   }, []);
+  // Anything the user does in the sidebar, such as collapsing a section or
+  // dragging a row, ends the following of the revealed entry.
+  useLayoutEffect(() => {
+    const viewport = list.current;
+    if (!viewport) return;
+    const release = () => {
+      followable.current = false;
+      shown.current = undefined;
+      if (reveal.current?.replaced) reveal.current = undefined;
+    };
+    const inputs = [
+      "pointerdown",
+      "keydown",
+      "click",
+      "wheel",
+      "touchstart",
+    ] as const;
+    const options = { capture: true, passive: true };
+    for (const input of inputs)
+      viewport.addEventListener(input, release, options);
+    // A plugin's rows can change without rerendering the list's owner.
+    const observer = new MutationObserver(() => {
+      if (shown.current && !shown.current.target.isConnected) attempt.current();
+    });
+    observer.observe(viewport, { childList: true, subtree: true });
+    return () => {
+      for (const input of inputs)
+        viewport.removeEventListener(input, release, options);
+      observer.disconnect();
+    };
+  }, []);
+
   useLayoutEffect(() => {
     const save = () => {
       if (!pending.current && list.current)

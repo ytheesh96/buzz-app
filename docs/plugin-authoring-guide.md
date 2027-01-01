@@ -55,7 +55,7 @@ Pages appear in Search and Voice Jump by default. Set `searchable: false` to omi
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `workflowPageViews`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced. A plugin whose agent execution sessions have work running keeps its old revision running beside the new one until that work ends, for at most an hour (an update that changes its declared host access stops it at once), so code that must run once per device (a poller, a migration, a publisher) must tolerate a second copy for that window.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
@@ -110,31 +110,32 @@ Each line is the main call. Read the types for every field.
 | Inject | For | Main call |
 | --- | --- | --- |
 | `pages` | A page, optionally in navigation | `ctx.pages.register({ id, title, component, primary?, searchable? })` |
-| `pages` | A quick view: a body in the host's search-style palette | `ctx.pages.registerQuickView({ id, title, component })`, then `ctx.pages.openQuickView(id)`, for example from a shortcut. The component gets `close()`; call it after opening something. Check that `registerQuickView` exists first; older hosts lack it. |
+| `pages` | A quick view: a body in the host's search-style palette | `ctx.pages.registerQuickView({ id, title, component })`, then `ctx.pages.openQuickView(id)`, for example from a shortcut. The component gets `close()`; call it after opening something. Check that `registerQuickView` exists first; older hosts lack it. Pass `height: "content"` to fit the dialog to a short body, such as a small form; a body taller than the window scrolls. This frame has no bottom padding, so add your own. Check `ctx.pages.quickViewHeight === true` for support; older hosts ignore the field and keep the tall frame, which doesn't scroll, so a tall body needs its own scroller there. |
 | `pages` | A group of your rows in Buzz search | `ctx.pages.registerSearchSupplement?.({ id, title, search(request), subscribe? })`, below. Older hosts lack it. |
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, state?, collapsible?, header?, padding? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send); a narrow composer folds from the end of the row, see [Narrow toolbars](#narrow-toolbars)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), [`registerOutgoingTitlePolicy`](#request-a-thread-title-on-send), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) and `draftMessage` (see [Deliver a composer draft](#deliver-a-composer-draft)) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings and keymap scopes | `ctx.shortcuts.register({ id, title, binding, run })`, `ctx.shortcuts.pushScope(handler)` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
 | `commands` | Public host commands | `ctx.commands.run(id)`, `ctx.commands.canRun(id)`, `ctx.commands.ids()` |
 | `uiContext` | Read-only UI state (`modalOpen`, `menuOpen`, `suggestionOpen`, `activePane`) | `ctx.uiContext.snapshot()`, `ctx.uiContext.subscribe(fn)` |
 | `navigationToolbar` (optional) | An icon button beside Back and Forward | `ctx.reflect.get("navigationToolbar")?.register({ id, title, icon, content })`. Buzz uses the title as the accessible name and tooltip, orders controls by plugin and contribution ID (the order may change), fits visible controls before moving the rest into one overflow menu, and mounts `content({ close })` only while its popover is open. Supply a decorative React icon element. Import the `NavigationToolbar` and `NavigationToolbarControl` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. |
+| `workflowPageViews` (optional) | Another way to list workflows on the Workflows page, beside Buzz's own list, such as a calendar or a board | `ctx.reflect.get("workflowPageViews")?.register({ id, title, component, pageBadge? })`. The view draws the rows, in its own order and look. Buzz keeps the rest of the page: the header, filters, notices, empty states, details, editor, saving and permissions. A switcher under the header lists Buzz's own list first and then views by plugin and contribution ID (the order may change). While the view is chosen and a workflow matches the filters, Buzz mounts `component({ items, open, refreshRequest, Controls })`. Each of `items` has the `definition` with its full text, its `channel`, Buzz's `name` and `description` for it, and whether it is `enabled`, `pending`, `selected` and `canEdit`; the list and its entries stay the same objects until something in them changes. `open(item.definition)` opens or closes Buzz's details. Escape closes them too, also from a text field in your view, unless you call `preventDefault()` on that key press. `<Controls item={item} />` draws Buzz's on/off switch, Run now, menu and status, with their confirmations; to place them yourself, pass a function that receives `{ toggle, actions, status }` and render all three. Actions Buzz adds later arrive in `actions`. Render `Controls` once per workflow, beside rather than inside anything clickable. `refreshRequest` goes up when the page's Refresh button is pressed. The page scrolls the view, so let it grow with its content. Keep state that must survive an empty filter result outside the component. Buzz remembers the chosen view on this device, and shows its own rows if the view throws while rendering or its plugin stops. `pageBadge` is a component drawn beside the page in navigation, not on the view's tab, also while the page is closed; return `null` for none. The view shows only while the Workflows plugin is on and connected to a community with channels. Workflows can use triggers, steps and settings your plugin doesn't know, so show those too. Import the `WorkflowPageView`, `WorkflowPageViewProps`, `WorkflowPageItem` and `WorkflowPageViews` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. On older hosts the service is missing: keep your own page. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
 | `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. Always name the `community` (its relay URL): it picks the provider, and the bundled ones refuse a request without one. `status(community)` says whether that community's provider can answer; `status()` without one says whether any joined community's can. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
-| `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
+| `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel; see [Browser view parking](#browser-view-parking) |
 | `pluginInstaller` (optional) | Inspect an installed package digest or [request review of several updates](#request-one-review-for-several-package-updates) | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)`, `ctx.reflect.get("pluginInstaller")?.requestUpdateBatchWithResults?.(offers)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `deviceSettings` (optional) | Buzz's own preferences on this device: appearance, clock, names, conversations | `const settings: DeviceSettings \| undefined = ctx.reflect.get("deviceSettings")`, with `DeviceSettings` from `@buzz/author`; `settings?.list()` gives each `{ key, description, schema, value, saved }`; `settings.get(key)`; `settings.set(key, value)` needs `host.deviceSettingWrites: true` in the manifest, takes exactly a schema value, and throws otherwise; reading and subscribing need no grant; `ctx.effect(() => settings.subscribe(listener))` calls `listener()` on any change, including from Settings and other windows, and the effect stops it with the plugin. These are the settings agents change with `settings_set`; change them only when the person asks. Omit `deviceSettingWrites` rather than set it to `false`: a host that doesn't know the key refuses the manifest. The grant tells the owner at install and gates `set`; it is a disclosure and review gate, not a sandbox, since plugins run in the app's JavaScript. It guards against other plugins only as far as they can't reach a granted plugin's scope. A plugin that provides an agent type can also change these settings through its agents' `settings_set`, without the grant. |
 | `githubPulls` (optional) | Pull request states the bundled GitHub plugin holds | Take it with `ctx.inject(["githubPulls"], …)` so you start without it and rebind when GitHub is turned off and on. `prState(url, { details? })` gives what `github_pr_state` would answer, from what the app already read, or `undefined`; `subscribe(listener)` calls back when any held state changes. Neither reads GitHub. `watch(url, listener)` keeps a pull request read while you show it, as a link in a message is, and returns the release; call it when the pull request leaves the screen. Every watch ends when GitHub is turned off. Check that `watch` exists first; older hosts lack it. `addManualChecks(names)` names checks that stay pending until a person acts, such as an approval gate or a contributor agreement. Give each check run's `name` or commit status's `context` exactly, without the workflow GitHub's pages can put in front (`review-gate`, not `CI / review-gate`). Agents' pull request watches then report CI without waiting for them, and still don't call the pull request ready to merge. It returns the release, so wrap it: `scope.effect(() => scope.githubPulls.addManualChecks(["review-gate"]))`. Check that `addManualChecks` exists first; on older hosts those watches wait for every check. |
-| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`; on newer hosts `Menu` (check `ui.Menu`), and with `ui.Select` also `Avatar`, `Badge`, `CountBadge`, `Tabs`, `Tooltip`, `PreviewCard`, `Checkbox`, `RadioGroup`, `SettingsGroup`, `SettingsGroupExpand`, `PreferenceRow`, `EmptyState` and `LoadingRegion`; with `ui.Accordion` also `AlertDialog`, `Popover`, `SearchField`, `AvatarStack`, `IconButton`, `SplitButton`, `ValueChip`, `KeyboardShortcut`, `PanelHeader` (for a page, not a panel) and `SwitchPreferenceRow`; with `ui.MessageListRow` also Buzz's composite views: `MessageListRow` (a message in a list, as Activity draws it), `NavigationItem`, `IdentityRow`, `UserStatus` (a person's status by `pubkey`, read from the current community) and `RelativeTime`. For in-page navigation use `Tabs variant="navigation"`, or `NavigationItem` rows with `selected` on the current one. `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. An icon-only `Menu` or `Popover` trigger shows its name as the host's tooltip. Pass `tooltip` (a string or element, such as the name and what it does) to show that instead, rather than wrapping the control in your own `Tooltip`: the host hides the trigger's tooltip while the popup is open and gives it to screen readers. `tooltip: false` shows none. Older hosts show the name. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). `SplitButton` takes the same `items`. Props are in `PluginUi` in the author types; values of the wrong type fall back to the default. Fall back to plain elements when a control is missing. On hosts with `ui.toast`, `Button` also takes `size: "xs"`, `variant: "outline-subtle"` and `shape` (`capsule` or `control`), and `IconButton` takes `size: "xs"`; older hosts draw the defaults. `ui.toast({ message, tone?, action?: { label, onClick }, duration? })` shows a host toast, such as one with Undo, and returns a function that closes it, or `undefined` when nothing showed. |
+| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`; on newer hosts `Menu` (check `ui.Menu`), and with `ui.Select` also `Avatar`, `Badge`, `CountBadge`, `Tabs`, `Tooltip`, `PreviewCard`, `Checkbox`, `RadioGroup`, `SettingsGroup`, `SettingsGroupExpand`, `PreferenceRow`, `EmptyState` and `LoadingRegion`; with `ui.Accordion` also `AlertDialog`, `Popover`, `SearchField`, `AvatarStack`, `IconButton`, `SplitButton`, `ValueChip`, `KeyboardShortcut`, `PanelHeader` (for a page, not a panel) and `SwitchPreferenceRow`; with `ui.MessageListRow` also Buzz's composite views: `MessageListRow` (a message in a list, as Activity draws it), `NavigationItem`, `IdentityRow`, `UserStatus` (a person's status by `pubkey`, read from the current community) and `RelativeTime`. In the macOS app also `ScriptFrame`, which [runs a script in its own frame](#scripts-in-their-own-frame). For in-page navigation use `Tabs variant="navigation"`, or `NavigationItem` rows with `selected` on the current one. `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. An icon-only `Menu` or `Popover` trigger shows its name as the host's tooltip. Pass `tooltip` (a string or element, such as the name and what it does) to show that instead, rather than wrapping the control in your own `Tooltip`: the host hides the trigger's tooltip while the popup is open and gives it to screen readers. `tooltip: false` shows none. Older hosts show the name. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). `SplitButton` takes the same `items`. Props are in `PluginUi` in the author types; values of the wrong type fall back to the default. Fall back to plain elements when a control is missing. On hosts with `ui.toast`, `Button` also takes `size: "xs"`, `variant: "outline-subtle"` and `shape` (`capsule` or `control`), and `IconButton` takes `size: "xs"`; older hosts draw the defaults. `ui.toast({ message, tone?, action?: { label, onClick }, duration? })` shows a host toast, such as one with Undo, and returns a function that closes it, or `undefined` when nothing showed. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 Keymap scopes see keys first, in capture phase, newest scope first; return
@@ -337,6 +338,14 @@ In a Solo channel group, entries follow **View channel details**. An optional
 `icon` supplies decorative artwork and `hint` adds short help on focus or hover.
 The host rechecks the row’s channel membership before calling `onSelect`.
 
+While a menu is open, Buzz keeps your items in place so a click can't land on
+the wrong one. An item you stop offering, or give a new label, becomes
+unavailable and does nothing. An item you add shows the next time the menu
+opens. Other items run the callback from your latest render. This covers
+`menuActions` on `ui.Conversation`, the menu items from `headerMenuActions`,
+`headerLeading` and `headerCreateAction` on `ui.Workspace` and
+`ui.ChannelGroup`, and those from `rowControls` on `ui.ChannelGroup`.
+
 Check `teamRowChannelGroups === true` on the region handle that
 `registerSource` returns before passing `placement: "team-row"` to
 `ui.ChannelGroup`. The group's disclosure, create action and content
@@ -371,6 +380,13 @@ the disclosure control, leaves the group's body unmounted even if `expanded` is
 channel icon visible on hover and focus. Older hosts omit the marker and ignore
 `expandable`, so they still show a disclosure button; plugins targeting older
 hosts should keep `expanded` `false` and ignore `onToggle` when not expandable.
+
+When `ctx.conversation.workspaceSlots?.labelContent === true`, a page can pass
+`labelContent` to `ui.Workspace` for a noninteractive main tab label, such as
+a document name and a publication badge. Keep the full accessible name in
+`label`. Older hosts use that string alone. For a long name, use a flex row
+with `minWidth: 0`, set `overflow: "hidden"` and `textOverflow: "ellipsis"` on
+the name, and set `flexShrink: 0` on the badge. Embedded readers have no tab.
 
 Check `ctx.conversation.workspaceSlots?.headerActions === true` when you
 render, before passing `headerActions` to `ui.Workspace`. The Channels
@@ -664,6 +680,36 @@ if (ctx.conversation.sendTools)
   margins or positioning of your own; keep it to one toolbar-height row.
 - Props are those of other composer tools.
 
+### Narrow toolbars
+
+When a composer is too narrow for every control on one row, the host folds
+controls into a "More tools" menu one at a time from the end of the row, so a
+lower `order` keeps a control on the row longer. The host's attach
+button sits at `order` -30 and its formatting toggle at -20, and Buzz's own
+tools sit below 0, so the default of 0 puts a tool after them, first to leave.
+If the row still doesn't fit once nothing more can fold, it wraps. Keep your
+control to one toolbar-height row.
+
+Your tool needs nothing for this. Folded, it is hidden and the menu lists it by
+its `title`. A tool that draws several buttons gets a row for each, in order,
+named by both, such as "Polls: More options", so give every button an
+accessible name. Don't count on the tool staying mounted while folded: keep what
+it must not lose outside the component, and register its key bindings in `apply`
+with `ctx.shortcuts`, with `allowInEditable: true` for one that works while
+writing.
+Picking a row puts the tool back on the toolbar and presses that button. The
+tool stays while it shows something of its own, then leaves once focus has left
+it too. So:
+
+- Draw a real `button`; a tool without one stays on the row. A disabled
+  button's row is dimmed. Buttons inside the tool's own popup get no row.
+- Set `aria-expanded` on the button while a popup is open and `aria-pressed`
+  while a mode is on. Use `ui.IconButton` or a plain `button` for these:
+  `ui.Button` drops both. `ui.Menu`, `ui.Popover` and `ui.SplitButton` set
+  theirs. An open `dialog` or `popover`, or a `role="alert"` with
+  content, inside the tool counts too. A popup drawn elsewhere without
+  `aria-expanded` lets the tool leave.
+
 ### Read an agent's instruction blocks
 
 With `host.agentInstructionReads: true` in the manifest,
@@ -918,6 +964,41 @@ model ID (up to 200 characters). Buzz attaches the model-unavailable tag so the
 owner can switch models inline from the reply; older hosts ignore
 `modelUnavailable` and post `text` without the tag.
 
+### Request a thread title on send
+
+The optional method `ctx.conversation.registerOutgoingTitlePolicy` is the
+capability marker. Older hosts omit it and send as usual.
+
+```ts
+ctx.conversation.registerOutgoingTitlePolicy?.({
+  id: "summaries",
+  requestTitle: ({ scope, channelId, recipients }) =>
+    isSummaryChannel(scope, channelId) && recipients.length === 0,
+});
+```
+
+For a new top-level post in a stream or forum, the main composer supplies a
+frozen snapshot of the relay session's `scope`, the `viewer` public key,
+`channelId`, and unique notification `recipients` after removing references. Check
+the scope before looking up channel state. Replies, forwards, edits, DMs,
+Solo chats and huddles are excluded.
+
+After the composer's prompts, Buzz calls policies synchronously in ascending
+`pluginId/id` order. The first active policy returning exactly `true` requests
+the signed `["thread-title", "1"]` tag. Use only state you already have and
+return `false` when unsure. Buzz ignores exceptions and non-boolean results,
+including promises. Disabling the plugin withdraws its policies.
+
+The host still checks the draft revision, runs send gates and signs the message.
+A policy cannot change content, recipients or other tags, hold a message,
+or force delivery. A gate can save the request in `OutgoingMessage.threadTitle`.
+When the gate releases the post, Buzz includes the tag only if channel metadata
+confirms eligibility. Buzz signs scheduled posts when you schedule them.
+Editing a scheduled post keeps its original title decision without consulting
+policies again.
+Each viewer's client decides how to display the title. Clients that require
+a single line can show a multiline post in full even when it carries the tag.
+
 ### Minimize a rendered message
 
 Check `ctx.conversation.minimizedMessages === true` before relying on minimized
@@ -979,6 +1060,52 @@ Read local state synchronously and return an unsubscribe function from
 `subscribe`. Notify listeners when the answer changes, for example when an
 invitation receives a reply.
 
+### Supply preview text for a rendered message
+
+Check `ctx.conversation.messagePreviews === true` before relying on this. Older
+hosts ignore `preview` and show the message's own text.
+
+A message renderer can supply the text Buzz shows where a message appears as a
+short preview: Activity, its sidebar card, the channel activity card and
+desktop notifications.
+
+```tsx
+ctx.conversation.registerMessage({
+  id: "invitation",
+  title: "Invitation",
+  matches: isInvitation,
+  component: Invitation,
+  preview: {
+    text: ({ content }) => {
+      const invitation = parseInvitation(content);
+      return invitation && `Invitation: ${invitation.name}`;
+    },
+    subscribe: listener => calendar.subscribe(listener),
+  },
+});
+```
+
+- `text` receives `{ scope, messageId, channelId, authorId, content }`, not a
+  full message, and `matches` isn't called. Return `undefined` for messages that
+  aren't yours. In contribution-key order, the first non-blank string wins; a
+  throw counts as no answer.
+- `scope` is the message's community and viewer, the same string as
+  `session.scope`. Look up per-community state by it, not by the selected
+  community: notifications cover every community Buzz has open.
+- `content` is what that surface would preview, so it can differ between them.
+  An ordinary text message's is its body. A details message gives its brief, and
+  attachments can be Markdown or a label such as "Image".
+- Read local state synchronously. Buzz calls it for every preview it draws.
+- Buzz flattens the string as Markdown, hides spoilers and cuts it. Mentions
+  and links in it stay plain text.
+- Notify `subscribe` listeners when an answer changes. Lists redraw. A
+  notification keeps the text it was shown with, so return something suitable
+  when the real text isn't ready.
+- Notifications can show on a locked screen, so return text that is fine to
+  read there.
+- This is presentation only. Search, pins, forwards, Copy, Edit, saved
+  reminders and agents keep using the message's own text.
+
 ### Customize a thread-title gutter mark
 
 On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind
@@ -1000,8 +1127,9 @@ Among active matching contributions, the lowest contribution key
 make other messages eligible. Thread-title lines show the badge and use the
 kind title in their accessible label in both **Compact rows** and the expanded gutter tray.
 
-When **Minimized messages** is set to **Gutter marks** (the default) in the
-channel menu, single marks and each hover row also show the kind badge.
+In the conversation menu, **Minimized messages** defaults to **Compact rows**
+in Solo chats and **Gutter marks** elsewhere. With **Gutter marks**, single
+marks and each hover row also show the kind badge.
 A plain click or Enter expands any mark. `open` runs when the viewer clicks
 a hover row or a title line in the expanded tray, or Command/Control-clicks
 a single mark. In **Compact rows**, it runs only for plain Solo titles
@@ -1015,8 +1143,7 @@ On hosts with `minimizedMessages`, `badge` also receives the matching
 
 Ship your own artwork for `badge`, such as an inline `svg` drawn in
 `currentColor` at `1em`, as you do for other icons. The host doesn't supply
-badge icons. `ctx.conversation.ui.SubtaskIcon` is deprecated: it remains only
-so plugins that already use it keep their badge, and may be absent.
+badge icons.
 
 ### Route a message link to your page
 
@@ -1231,7 +1358,7 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 - `await ctx.host.runCommand("status", input?)` runs a declared command with no shell and a 5 s deadline. It returns stdout, or `null` on failure. The command's environment has `BUZZ_PLUGIN_ID`, the calling plugin's manifest id. It names a well-behaved plugin, not proof: an unsandboxed plugin can call the host command with another plugin's id.
 - `await ctx.host.request({ url, method?, headers?, body? })` calls a declared HTTPS origin and returns `{ status, headers, body }`. Plain `fetch` to other origins is blocked, so use this.
 - `await ctx.host.writeClipboardText?.(text)` copies plain text the way Buzz does. It needs no grant; check it exists.
-- `ctx.host.spawn?.(id, { args?, onStdout? })` starts a declared process (desktop only). The host runs at most 64 processes across all plugins, and a start at that limit fails with "Too many processes are running". Pass `makeRoom: { signal }` only for a process someone is waiting on now, such as the one a mention's turn runs in: at the limit the start then asks plugins that registered `onProcessLimit` to stop an idle process and tries again. If `signal` is already aborted, the start fails before the first attempt, even below the limit. Aborting while waiting for room stops further requests and retries. The host relies on you to omit `makeRoom` for background starts and processes started ahead of need.
+- `ctx.host.spawn?.(id, { args?, onStdout? })` starts a declared process (desktop only). The host runs at most 96 processes across all plugins, and a start at that limit fails with "Too many processes are running". Pass `makeRoom: { signal }` only for a process someone is waiting on now, such as the one a mention's turn runs in: at the limit the start then asks plugins that registered `onProcessLimit` to stop an idle process and tries again. If `signal` is already aborted, the start fails before the first attempt, even below the limit. Aborting while waiting for room stops further requests and retries. The host relies on you to omit `makeRoom` for background starts and processes started ahead of need.
 - `ctx.host.onProcessLimit?.(stopIdle)` registers how your plugin stops one of its idle processes when another plugin's start hits the limit. Resolve `true` once one has stopped, or `false` when none is idle; never stop one that is working. The host asks the next plugin after 10 seconds. One start takes at most 3 answers that may have stopped a process (`true`, a throw or a timeout) and waits at most 30 seconds in all. It returns a function that removes it, and is removed when your plugin unloads. An older host lacks it, and starts there just fail at the limit.
 - Setting `"agentEnv": true` on an entry in `host.processes` lets `ctx.host.spawn` pass `secrets: ["agent-env"]` on unprotected launches for the device-wide agent environment variables and, with `envAgent: agent.pubkey`, the saved variables of an unprotected local agent of the plugin's own type. Buzz derives the per-agent **Environment variables** editor automatically from that manifest grant (no separate `AgentType` flag). Each agent's saved per-agent list is tagged with the plugin it was saved for (and legacy untagged lists stay bundled-only): switching between bundled harnesses continues to share the list, while switching to, from, or between external harness plugins keeps keys saved without sharing them until the person shares or clears the list in **Environment variables** (or switches back to restore it). `mcpSlots` and including saved agent variables in `envPresence`/`proxyEnvironment` (`spawn_environment`) remain bundled-only. As with other host grants, plugins run full-trust: Buzz passes values into the child environment rather than returning a JavaScript map, but a plugin granted `agentEnv` can read those values through the processes it spawns, and an unsandboxed plugin can call native host commands with another plugin's id. Older hosts refuse `agent-env` for non-bundled plugins and hide the per-agent editor for non-bundled types.
 - `files: true` enables `ctx.host.readFile`, `ctx.host.resolveDirectory`, and `ctx.host.probeDirectory` (which resolves an existing directory to a canonical path, returns `null` only for confirmed absence, and rejects on any other check failure).
@@ -1325,6 +1452,81 @@ Handle failures as follows:
 - **Missing or unreachable relay page:** `buzz-embed:ready` never arrives and the handshake stays unanswered; keep a preview visible until `buzz-embed:mounted`.
 - **Failure after `mounted`:** the relay confirms insertion only and sends no further load status (a provider may show its own error, or a network failure or blocked cross-origin redirect can leave the frame empty), so keep the original link usable.
 
+## Scripts in their own frame
+
+`ui.ScriptFrame` runs a script that arrives as text, such as a chart a person
+wrote or picked, in a frame apart from Buzz's page. Only the macOS app has it:
+read `ctx.reflect.get("ui")?.ScriptFrame`, and when it is absent, say so or use
+your own fallback. The other desktop hosts can't tell which frame asks for a
+navigation or a native message. It needs macOS 26.2 or later: on an older one the
+control is there, but every frame ends as `unavailable`.
+
+```jsx
+<ScriptFrame
+  title="Release chart"
+  code={source}
+  interactive
+  onConnect={(port) => {
+    port.onmessage = ({ data }) => {
+      if (data?.type === "select" && known.has(data.id)) select(data.id);
+    };
+    port.postMessage({ type: "rows", rows });
+  }}
+  onFailure={(reason) => setFailure(reason)}
+/>
+```
+
+- `code` is the body of a function that gets `port`. It starts with an empty
+  document, so send everything it needs: libraries inside `code`, data and theme
+  colors through the port. Host styles, tokens and components don't reach it.
+- Images load only from `data:` addresses, so put their bytes in `code` or send
+  them through the port. An image with a web address doesn't load.
+- Buzz blocks the frame's network requests, storage, desktop commands, nested
+  frames, popups, forms and navigation. `history.back`, `forward`, `go`, `pushState` and
+  `replaceState`, and `navigation`, don't exist there, because the frame shares
+  the history of Buzz's page. A `#fragment` link or `location.hash` can still
+  add entries to that history, with no limit on how many. Each is one more
+  press of Back, and can remove the frame as one that left its page, so scroll
+  with `scrollIntoView` instead. Nor do `document.open`, `write` and `writeln`,
+  and a right-click on what `code` draws opens no menu.
+- Don't give the frame secrets. `code` can still post what it gets to other
+  frames on the page, such as an embed, and those can reach the network.
+- Treat every message on the port as a stranger's input: accept known types,
+  look IDs up in your own current data, and never act on an address or command
+  the frame supplies. Frames on the page can also post to each other's windows,
+  so `code` should listen on `port` and not on `window`.
+- The frame gets no presses, scrolling, keys or focus unless you pass
+  `interactive`. Without it, screen readers skip the frame too, so say what it
+  shows in text of your own. Changing it starts a new frame and closes the port,
+  so set it from the start if you can.
+- In an `interactive` frame, once a person presses something, `code` can take
+  the keyboard focus at any time, and gets what they type until they move it
+  back. Right after a press it can also:
+  - replace the clipboard, so copy buttons work. It can't read the clipboard,
+    or write it without a press.
+  - open the system's file or folder picker. It gets the name, size and date of
+    each file the person chooses, or of every file in a chosen folder. Reading a
+    `File` or any `Blob` fails in the frame, but `code` can send the file through
+    the port, and your plugin can read it.
+- A person can also drag a link or a `draggable` element out of an `interactive`
+  frame into another app, with the address `code` gave it. Buzz itself takes no
+  drops from the frame.
+- `code` can play sound and speak with `speechSynthesis` without a press, in any
+  frame.
+- A frame opened while Buzz starts waits until those blocks are in place.
+- `onFailure` gets `unavailable` (the frame can't start, or didn't within 10
+  seconds), `script` (`code` threw as it first ran) or `left` (the frame left
+  its page, or tried to). The host removes the frame and shows nothing, so draw
+  your own message.
+- The frame shares Buzz's process. A script that never yields blocks the app,
+  and the host can't stop it.
+- New `code`, a change of `interactive`, or unmounting the control ends the
+  frame and closes the port.
+  Keep outside it whatever should survive.
+- Moving the control within the page, as React can when a keyed list is
+  re-sorted, loads the frame again, so it ends as `left`. Order such a list with
+  CSS, or mount the control again with a new `key`.
+
 ## UI
 
 - The host supplies the shell, navigation, error boundaries, and the outer surface of panels and Settings. Don't add your own page frame, overlays, global styles or theme. Panels sit in a host card, so render only the body. Pages own their padding and scrolling.
@@ -1350,6 +1552,19 @@ Handle failures as follows:
 - Call `ctx.panels.useTabTitle(label, icon?, actions?)` inside a panel to set
   its tab title. Optional `{ label, run }` actions appear in its context menu
   while the panel is mounted. Keep the actions array stable across renders.
+  When `ctx.panels.supportsInlineTitle === true`, the same hook names an
+  inline sheet or dialog. Only the text applies there. For example, a build
+  viewer can show the current build number as it loads. Call the hook once
+  in the mounted panel and pass an empty string while the name is unknown or
+  access is lost. A nonblank name replaces any rich tab label. Clearing it
+  restores the original label and keeps the mounted panel's tab actions.
+  Unmounting removes the override and its actions.
+  On older hosts without the marker, inline calls can rename an enclosing
+  tab. `PanelProps` does not tell you the placement. If the same component
+  can open inline or in a tab and you cannot tell which, omit the hook on
+  those hosts and rely on the registered title in both places. A known
+  tab-only component can still call `ctx.panels.useTabTitle?.(label)` with
+  a nonblank name on older hosts.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
 
 ### Menu items
@@ -1402,6 +1617,30 @@ hosts without the marker. Omitted, null and detached refs use the normal action
 bounds. Wheel input over floating actions follows their nearest scroll
 container, independently of this prop.
 
+## Agent working indicator
+
+A conversation preview or a support inbox can show chat's working bubble for
+one agent. Check for `ctx.conversation.ui.TypingIndicator` before rendering.
+Older hosts omit it, so keep your existing status display there.
+
+```tsx
+const { TypingIndicator } = ctx.conversation.ui;
+return TypingIndicator ? (
+  <TypingIndicator
+    channelId={channelId}
+    threadRootId={threadRootId}
+    agentPubkey={agentPubkey}
+  />
+) : null;
+```
+
+Omit `threadRootId` for the channel conversation alone. A top-level post that
+starts a thread uses that post’s ID as `threadRootId`. The host uses the
+current session and renders nothing without matching activity. Place the
+raised bubble directly, outside other buttons. Buzz owns its label, Activity
+panel and Stop controls, including which work the viewer can interrupt.
+The component exposes no interrupt callback.
+
 ## Raised message previews
 
 A workspace can float a recent message over its content. A notification
@@ -1434,22 +1673,48 @@ Pass the original loaded message and its session. Set `own` for the viewer's
 own messages, accounting for verified relay attribution. The bubble supplies
 the raised fill, ink, padding and shadow in either chat density. It adds no
 actions. The caller decides which messages to show and owns placement,
-attachments and controls. Clip inside the bubble and keep clipped anchors
-out of the tab order. The ordinary body's `lines` clamp does not apply here.
+attachments and controls. By default, clip inside the bubble and keep
+clipped anchors out of the tab order. The ordinary body's `lines` clamp
+does not apply here.
 
-Preview uses message Markdown, keeps spoilers masked and shows only the brief
-of a details message. It uses displayable fallback text or a neutral label
-for structured messages. Above 4,096 UTF-16 code units of Markdown source,
+Preview uses message Markdown, keeps spoilers masked and uses displayable
+fallback text or a neutral label for structured messages. By default it
+shows only the brief of a details message and omits any forwarded copy
+on that message. Above 4,096 UTF-16 code units of source,
 it shows a neutral label without parsing the message. This limit applies
 before extracting a brief and counts a forward's note and copy together.
 Links with blank labels are omitted.
 
-Preview mounts no plugin renderers, media, copy controls
+Person and agent tags can show a loaded profile picture. Remote avatars use
+the supplied `media` resolver at small size. Tags stay noninteractive.
+Preview mounts no plugin renderers, message media, copy controls
 or hover cards. Links use local access evidence without requesting lookups.
 On activation, `onOpenLink` can handle a link by returning true. Otherwise
 Buzz routes valid internal destinations in the session and leaves ordinary
 web links to the browser. Unavailable references stay text. Without
 `preview`, the ordinary body can still show interactive plugin content.
+
+When `MessageBody.supportsCollapsiblePreview === true`, pass both `preview`
+and `collapsible` to let Buzz offer **Show more** and **Show less** in place.
+Ordinary messages collapse by rendered height. Details start at the opening
+brief, regardless of chat preferences or details policies. Expanding reveals
+the rest of the safe body, including any forwarded copy. Folding brings the
+opening back into view. Wide tables scroll sideways, even when the message
+is short enough to need no toggle.
+
+Let the body grow inside a scrollable surface. Keep the same message mounted
+with a stable key to preserve expansion. Body clicks remain available to
+the caller. Exclude links and buttons from surrounding click and keyboard
+actions. The button's `aria-controls` identifies the body and `aria-expanded`
+reports its state. Tabbing to a link in a clipped body expands it. Clicking
+a visible link keeps the body folded so the link stays under the pointer.
+
+This mode accepts up to 32,768 UTF-16 code units under the same counting
+rules. Longer messages show “Message too long to preview”. Excessive inline
+Markdown work or long autolink candidates can also produce a neutral label.
+The note and copy share a budget, checked before and after removing
+attachments. Buzz never cuts the source to fit. Older hosts with preview
+support ignore `collapsible` and keep the default limit.
 
 ## Message cards
 
@@ -1741,10 +2006,8 @@ the Team row, and narrow rows hide it. The Team row's native menu has no item
 for the action, so offer another way in, such as an item in your own content,
 if the action must stay reachable there.
 
-Older hosts lack the flag and take only `onNewTask()`, which they show as
-"New task". Pass `onNewTask` there if you need the action on those hosts. It
-is deprecated: newer hosts still accept it, but ignore it when
-`headerCreateAction` is set.
+Hosts without the flag ignore `headerCreateAction` and show no create action
+for it.
 
 ## Solo workspace content labels
 
@@ -1752,9 +2015,9 @@ Check `ui.workspaceContentLabel === true` before passing `contentLabel` to
 `ui.Workspace`. It is a short plural noun in lower case for what your content
 holds, such as "docs". The host names the workspace's disclosure "Show docs in
 <name>" or "Hide docs in <name>", and "Show docs and chats in <name>" when it
-composes the workspace with its chats. Older hosts lack the flag and call the
-content "tasks", and so does this host when `contentLabel` is missing; that
-fallback is deprecated.
+composes the workspace with its chats. Without `contentLabel`, it says
+"content", as in "Show content in <name>". Hosts without the flag ignore the
+prop and say "tasks".
 
 ## Sidebar row menu items
 
@@ -2060,12 +2323,99 @@ runs the tool on this device and posts through the provider as the agent.
   Call it as `ctx.agents.callHostedTool?.(call)` and treat a missing method as
   no hosted tools.
 
+## Deliver a composer draft
+
+A plugin can show Buzz's composer and deliver what is written itself, such as
+the comment box on an issue form or the note on an approval card. Give
+`conversation.ui.Composer` a `submission`, then turn the draft into a message
+with `conversation.ui.draftMessage`.
+
+```tsx
+const { Composer, draftMessage } = ctx.conversation.ui;
+if (!draftMessage) return <PlainTextBox />;
+
+const send = (draft: MentionDraft) => {
+  const { text, mentions, references, tags } = draftMessage(draft);
+  // Publish or store all four.
+};
+
+<Composer
+  session={session}
+  scope={session.scope}
+  channelId={channelId}
+  channelName="review"
+  submission={{
+    draftKey: `my-plugin:${recordId}`,
+    locked: false,
+    disabled: false,
+    onDraftChange: setDraft,
+    onDraftRestore: setDraft,
+    submit: send,
+  }}
+/>;
+```
+
+Buzz saves the draft under `draftKey`. `submit` runs when the composer's Send or
+Enter sends. To use your own button, set `sendButton: false` and keep the latest
+draft from `onDraftChange`. `onDraftRestore` reports the draft the composer
+opens with, such as one saved before a reload, so your button can be enabled.
+A composer that opens empty reports nothing, so keep your copy per `draftKey`,
+for example by keying the component that holds it by `draftKey`. Clearing it in
+an effect when the key changes would erase the restored draft. A mention the
+composer adds itself from `defaultMention` is reported only with the viewer's
+next edit, so your button sends without it until then.
+
+A delivered draft stays saved under its `draftKey`, so use a new one after
+delivering.
+
+`draftMessage` returns what Send takes from the draft:
+
+- `text`: the message body.
+- `mentions`: pubkeys to notify.
+- `references`: people named with `@.`, who are not notified.
+- `tags`: signed tags for skill, folder and team chips.
+
+With `conversation.publish`, pass `mentions` as `recipients`. It has no field for
+`tags`, which are for an event you sign or store yourself.
+
+Unlike Send, `draftMessage` accepts an empty draft, so check `text` first.
+
+It throws an `Error` with a message you can show when the draft can't be sent
+whole, such as a forwarded message or a name still being looked up. Keep the
+draft. It doesn't ask about mentioning someone outside the channel, check that a
+recipient can be reached, upload attachments or add custom emoji tags. In a DM,
+`mentions` still lists someone outside it whom the composer shows as not
+notified.
+
+Hosts without `draftMessage` don't call `onDraftRestore`.
+
 ## Embedded New chat
 
 Pass the page's navigation visit and any initial workspace or agent to
 `ctx.conversation.ui.NewChat`. Drafts are shared with Messages. On confirmation,
 `onCreated` reports the chat ID and workspace chosen at Send. Wait for the chat
 and any requested filing before opening it. If `NewChat` is absent, use Messages' `solo-draft` route.
+
+## Browser view parking
+
+With `storage` set, `ctx.browser.View` parks a guest briefly on unmount by
+default (`park` omitted or `true`) so remounting the same `storage` and `url`
+resumes without reloading.
+
+Check `ctx.browser.supportsPark === true` before relying on `park={false}` to
+open a `storage`-backed page fresh instead of resuming a parked guest, such as
+a live report or a read-only preview reopened after an edit:
+
+- `park={false}` closes any guest already parked for that `storage` and `url`,
+  opens `url` fresh, and closes the guest on unmount instead of parking it.
+- Changing `park` on a mounted view updates its unmount policy without
+  reloading the live guest. A page being replaced in the same update still uses
+  its previous `park` value, so to close an outgoing guest instead of parking
+  it, set `park={false}` first and change `url` or `key` in a later update.
+- `park` has no effect when `storage` is omitted.
+- Older hosts omit `ctx.browser.supportsPark` and ignore `park`, so
+  `storage`-backed guests always park on unmount and remounts adopt the parked
+  guest until it expires or is evicted.
 
 ## Common mistakes
 

@@ -1,3 +1,4 @@
+import activityStyles from "../../features/agents/ActivityLayout.module.css";
 import { sessionScope } from "../../features/agent-harness/session-scope";
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 import {
@@ -6,20 +7,13 @@ import {
   type AgentModelSettingsContext,
 } from "../../features/agents/model-settings";
 import type { AgentKey } from "../../features/agents/membership";
-import activityStyles from "../../features/agents/ActivityLayout.module.css";
-import { formatItemTimestamp } from "../../shared/datetime";
-import { useClockFormat } from "../../shared/clock-preference";
-import { InlineHeader } from "../../shared/design-system/ui/Header";
 import {
   CaretRightIcon,
   CodexLogoIcon,
 } from "../../shared/design-system/icons";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { ProviderDialogActions } from "../../features/agents/ProviderDialogActions";
-import {
-  AgentSaveButton,
-  ClearModelOverrides,
-} from "../../features/agents/AgentSaveButton";
+import { ClearModelOverrides } from "../../features/agents/AgentSaveButton";
 // The type's tabs: Codex's setup on this computer, and the agent's settings;
 // and its part of the New agent dialog.
 import {
@@ -51,25 +45,28 @@ import {
   candidatesFor,
   followRecommended,
   offRecommended,
+  onAutomatic,
   onRecommended,
   type RecommendedCandidate,
   recommendationFinal,
   recommendationReady,
   withRecommended,
 } from "../../features/agents/recommended";
+import { AgentConversations } from "../../features/agents/AgentConversations";
+import { useOpenedSession } from "../../features/agents/OpenedConversation";
 import {
-  ConversationName,
-  OpenedConversation,
-  useOpenedSession,
-  useOpenTranscript,
-} from "../../features/agents/OpenedConversation";
+  COMMON_SETTINGS,
+  type Setting,
+  SettingConflict,
+  SettingsForm,
+  useSettingsForm,
+} from "../../features/agents/SettingsForm";
 import type {
   AgentCreateProps,
   AgentProviderSnapshot,
   AgentViewProps,
 } from "../../features/agents/service";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import { PanelSubview } from "../../features/panels/PanelSubview";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -103,11 +100,6 @@ import {
   type PreviewHost,
 } from "./voice-preview";
 
-const label = ({ channelId, name, root, community }: SavedConversation) =>
-  community
-    ? "Community session"
-    : `${name || channelId.slice(0, 8)} · ${root ? `thread ${root.slice(0, 8)}` : "channel"}`;
-
 type Catalog = {
   previews?: Record<string, string> | undefined;
   accents?: Record<string, string> | undefined;
@@ -125,14 +117,25 @@ type ProviderState = AgentProviderSnapshot &
     error: string;
     defaults: ProviderDefaults;
   }>;
-function voiceConfig(current: Config, voice: Config["voice"]): Config {
-  const next = readConfig({ ...current, voice });
-  return onRecommended(next) ? next : offRecommended(next);
-}
+
+const SETTINGS = {
+  ...COMMON_SETTINGS,
+  model: { label: "Model and thinking", keys: ["model", "effort", "preset"] },
+  voice: {
+    label: "Huddle voice",
+    keys: ["voice"],
+    describe: ({ voice }) => voice ?? "Codex default",
+  },
+  apps: {
+    label: "Codex apps and plugins",
+    keys: ["apps"],
+    describe: ({ apps }) => (apps ? "On" : "Off"),
+  },
+} as const satisfies Record<string, Setting<Config>>;
+
 const STORAGE_KEY = "buzz.codex.provider-defaults.v1";
 const SIGN_IN_ERROR = "Codex needs you to sign in.";
 const NOT_INSTALLED = "The Codex integration isn't installed yet.";
-const CONVERSATION_LIMIT = 30;
 
 const PREVIEW_ITEMS = 128;
 type TranscriptViewState = {
@@ -1446,16 +1449,11 @@ export function createTabs(
     close?: AgentViewProps<Config>["close"];
     listed?: SavedConversation[];
   }) {
-    useClockFormat();
     const sessions = useSyncExternalStore(runtime.subscribe, () =>
       runtime.sessions(agent.key),
     );
     const conversations = listed ?? runtime.conversations(agent.key);
-    const {
-      session: here,
-      searching,
-      error: lookupError,
-    } = useOpenedSession(
+    const opened = useOpenedSession(
       conversations,
       conversation,
       (place, signal) =>
@@ -1469,29 +1467,12 @@ export function createTabs(
       (channelId) => runtime.channelLabel(agent.key, channelId),
       readConfig(agent.config).scope,
     );
-    const recent = conversations
-      .filter((item) => item.key !== here?.key)
-      .slice(0, CONVERSATION_LIMIT);
-    const {
-      open: selected,
-      show,
-      back,
-    } = useOpenTranscript(
-      conversation,
-      label,
-      initialTranscript && { initial: here, searching, ...initialTranscript },
-      close,
-    );
-    const open =
-      selected &&
-      (conversations.find((row) => row.key === selected.key) ?? selected);
     const saved = new Set(conversations.map((row) => row.key));
     const views = new Map(sessions.map((view) => [view.key, view]));
     const unbound = sessions.filter(
       (view) =>
         !saved.has(view.key) && runtime.readableSession(agent.key, view.key),
     );
-    const current = here && views.get(here.key);
     const detail = (view: SessionView | undefined) =>
       view?.detail && runtime.readableDetail(agent.key, view.key)
         ? text(view.detail, view.status)
@@ -1511,116 +1492,42 @@ export function createTabs(
         </details>
       );
     return (
-      <div className={activityStyles.activity}>
-        {conversation && (
-          <OpenedConversation
-            conversation={conversation}
-            harness="Codex"
-            session={here}
-            searching={searching}
-            error={lookupError}
-            status={current?.status}
-            detail={detail(current)}
-            onView={() => here && show(here)}
+      <AgentConversations
+        harness="Codex"
+        conversation={conversation}
+        initialTranscript={initialTranscript}
+        close={close}
+        opened={opened}
+        rows={conversations}
+        // Work that failed before Codex started a thread has no binding.
+        unlisted={unbound.map((view) => (
+          <li key={view.key} className={activityStyles.entry}>
+            <p className="m-0 break-words text-body-sm">
+              <code>{view.key}</code> · {view.status}
+            </p>
+            {detail(view)}
+          </li>
+        ))}
+        status={(row) => views.get(row.key)?.status}
+        detail={(row) => detail(views.get(row.key))}
+        empty="No other conversations saved in this app yet."
+        transcript={(row) => (
+          <TranscriptView
+            key={JSON.stringify([agent.key, row.key])}
+            agent={agent}
+            conversation={row}
+            working={views.get(row.key)?.status === "Working"}
           />
         )}
-        <section className={activityStyles.section}>
-          <InlineHeader title="Recent conversations" />
-          <SettingsGroup layout="form">
-            {recent.length || unbound.length ? (
-              <ul className={activityStyles.list}>
-                {/* Work that failed before Codex started a thread has no binding. */}
-                {unbound.map((view) => (
-                  <li key={view.key} className={activityStyles.entry}>
-                    <p className="m-0 break-words text-body-sm">
-                      <code>{view.key}</code> · {view.status}
-                    </p>
-                    {detail(view)}
-                  </li>
-                ))}
-                {recent.map((conversation) => {
-                  const view = views.get(conversation.key);
-                  return (
-                    <li key={conversation.key} className={activityStyles.entry}>
-                      <div className={activityStyles.row}>
-                        <div className={activityStyles.copy}>
-                          <ConversationName
-                            session={conversation}
-                            title={label(conversation)}
-                            className="text-label-sm"
-                          />
-                          <p className="m-0 text-body-sm text-subtle">
-                            {[
-                              conversation.root
-                                ? `Thread ${conversation.root.slice(0, 8)}`
-                                : "Channel",
-                              view?.status,
-                              conversation.at
-                                ? formatItemTimestamp(conversation.at / 1000, {
-                                    withTime: true,
-                                  })
-                                : undefined,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="subtle"
-                          size="sm"
-                          aria-label={`View transcript: ${label(conversation)}`}
-                          onClick={() => show(conversation)}
-                        >
-                          View transcript
-                        </Button>
-                      </div>
-                      {detail(view)}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="m-0 text-body-sm text-subtle">
-                No other conversations saved in this app yet.
-              </p>
-            )}
-          </SettingsGroup>
-        </section>
-        {open && (
-          <PanelSubview
-            title={label(open)}
-            backLabel="Back to profile"
-            onBack={back}
-          >
-            <TranscriptView
-              key={JSON.stringify([agent.key, open.key])}
-              agent={agent}
-              conversation={open}
-              working={views.get(open.key)?.status === "Working"}
-            />
-          </PanelSubview>
-        )}
-      </div>
+      />
     );
   }
 
   /** What the agent runs with. Saving applies to the next turn. */
-  function SettingsTab({
-    agent,
-    save,
-    settingsHost,
-    settingsSection,
-  }: AgentViewProps<Config>) {
-    const form = useId();
-    const saved = readConfig(agent.config);
-    const [draft, setDraft] = useState(saved);
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState("");
-    const saveErrorRef = useRef<HTMLParagraphElement>(null);
-    useEffect(() => {
-      if (error) saveErrorRef.current?.focus();
-    }, [error]);
+  function SettingsTab(props: AgentViewProps<Config>) {
+    const { agent, settingsHost, settingsSection } = props;
+    const form = useSettingsForm(props, readConfig, SETTINGS);
+    const { draft, setDraft, latest, saving } = form;
     const {
       data,
       error: catalogError,
@@ -1633,19 +1540,6 @@ export function createTabs(
     useEffect(() => {
       if (local && agent.key) void provider.check();
     }, [local, agent.key]);
-    const voiceSave = useRef<Config | undefined>(undefined);
-    const configRevision = useRef(0);
-    useEffect(() => {
-      const next = readConfig(agent.config);
-      configRevision.current++;
-      if (
-        voiceSave.current &&
-        JSON.stringify(next) === JSON.stringify(voiceSave.current)
-      ) {
-        setDraft((current) => voiceConfig(current, next.voice));
-        voiceSave.current = undefined;
-      } else setDraft(next);
-    }, [agent.config]);
     // Inert in a build that recommends nothing for Codex.
     const following = onRecommended(draft) && candidatesFor("codex").length > 0;
     // The route Automatic runs on, while a plugin offers one.
@@ -1663,16 +1557,9 @@ export function createTabs(
       data,
       true,
     );
-    const configChanged = JSON.stringify(draft) !== JSON.stringify(saved);
-    const changed = configChanged || Boolean(settingsHost?.pendingSave);
-    const submit = async () => {
-      setSaving(true);
-      setError("");
-      try {
-        const settings = readConfig({
-          ...draft,
-          workspace: draft.workspace,
-        });
+    const submit = () =>
+      form.submit(() => {
+        const settings = readConfig(draft);
         if (!validWorkspace(settings.workspace))
           throw new Error("Enter an absolute or ~/… workspace path.");
         // A verified execution target accepts custom model IDs. Its runtime
@@ -1709,19 +1596,11 @@ export function createTabs(
           if (!data.voices.includes(settings.voice))
             throw new Error("Choose an available Huddle voice.");
         }
-        // A Custom agent's save drops a mark left from before, which a later
-        // blank synced model would otherwise turn back on.
-        await save(
-          onRecommended(settings) ? settings : offRecommended(settings),
-        );
-      } catch (reason) {
-        setError(message(reason));
-      } finally {
-        setSaving(false);
-      }
-    };
+        return settings;
+      });
     const customization = (
       <>
+        {settingsHost?.typeControl?.(form.configChanged)}
         {catalogError && (
           <div className="grid justify-items-start gap-2">
             <p role="alert" className="m-0">
@@ -1790,27 +1669,24 @@ export function createTabs(
       </>
     );
     return (
-      <form
-        id={form}
-        className="grid gap-4 [container-type:inline-size]"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        {error && (
-          <p
-            ref={saveErrorRef}
-            tabIndex={-1}
-            role="alert"
-            className="buzz-field-error"
-          >
-            {error}
-          </p>
-        )}
+      <SettingsForm form={form} onSubmit={submit}>
         {settingsSection !== "runtime" && (
           <>
             <SettingsGroup>
+              <SettingConflict
+                form={form}
+                group="model"
+                describe={(config) => {
+                  if (onAutomatic(config, "codex")) return "Automatic";
+                  const { model, effort } = config;
+                  return [
+                    model
+                      ? (catalogModel(model, data)?.displayName ?? model)
+                      : "Codex default",
+                    `${effort ? effortName(effort) : "Default"} thinking`,
+                  ].join(" · ");
+                }}
+              />
               {candidatesFor("codex").length ? (
                 <AISettings
                   automatic={following}
@@ -1839,21 +1715,19 @@ export function createTabs(
                     )
                   }
                 >
-                  {settingsHost?.typeControl?.(configChanged)}
                   {customization}
                 </AISettings>
               ) : (
-                <>
-                  {settingsHost?.typeControl?.(configChanged)}
-                  {customization}
-                </>
+                customization
               )}
               <CompactionField
                 value={draft.compactAt}
                 disabled={saving}
                 onChange={(value) => setDraft(withCompactAt(draft, value))}
               />
+              <SettingConflict form={form} group="compactAt" />
             </SettingsGroup>
+            <SettingConflict form={form} group="instructions" />
             <AgentInstructions
               value={draft.instructions}
               disabled={saving}
@@ -1863,6 +1737,7 @@ export function createTabs(
         )}
         {settingsSection !== "identity" && (
           <>
+            <SettingConflict form={form} group="workspace" />
             <Field
               label="Workspace"
               description={
@@ -1881,6 +1756,7 @@ export function createTabs(
                 onValueChange={(workspace) => setDraft({ ...draft, workspace })}
               />
             </Field>
+            <SettingConflict form={form} group="scope" />
             <Select
               label="Session scope"
               description="Choose how your agent uses sessions to keep context."
@@ -1895,6 +1771,7 @@ export function createTabs(
                 })
               }
             />
+            <SettingConflict form={form} group="voice" />
             <VoicePreview
               key={agent.key}
               host={provider.previewHost}
@@ -1908,33 +1785,21 @@ export function createTabs(
               }
               defaultVoice={data?.defaultVoice}
               disabled={
-                saving || checking || !!provider.snapshot().voiceChecking
+                saving ||
+                form.unavailable ||
+                checking ||
+                !!provider.snapshot().voiceChecking
               }
               previewDisabled={!!bound}
               previewLoading={provider.snapshot().previewChecking ?? false}
-              onCommit={async (voice) => {
-                if (settingsHost?.pendingSave) {
+              onCommit={(voice) => {
+                if (settingsHost?.pendingSave)
                   setDraft(readConfig({ ...draft, voice }));
-                  return;
-                }
-                if (voice === (saved.voice ?? "")) return;
-                const next = voiceConfig(saved, voice);
-                voiceSave.current = next;
-                const revision = configRevision.current;
-                setError("");
-                setSaving(true);
-                try {
-                  await (agent.configBase
-                    ? save(next, { base: agent.configBase })
-                    : save(next));
-                  if (configRevision.current === revision)
-                    setDraft((current) => voiceConfig(current, voice));
-                } catch (reason) {
-                  // An unconfirmed write can still arrive through sync.
-                  setError(message(reason));
-                } finally {
-                  setSaving(false);
-                }
+                // Saved alone; the other edits stay in the form.
+                else if (voice !== (latest.voice ?? ""))
+                  void form.run(() =>
+                    form.write(() => readConfig({ ...latest, voice })),
+                  );
               }}
               onShown={() => {
                 if (local) provider.check();
@@ -1954,6 +1819,7 @@ export function createTabs(
                   </Button>
                 </div>
               )}
+            <SettingConflict form={form} group="apps" />
             {!bound && (
               <SwitchPreferenceRow
                 label="Codex apps and plugins"
@@ -1981,8 +1847,7 @@ export function createTabs(
               }
             />
           )}
-        <AgentSaveButton form={form} saving={saving} disabled={!changed} />
-      </form>
+      </SettingsForm>
     );
   }
 

@@ -10,8 +10,7 @@ pub(crate) fn path(home: &Path, instance: &str) -> PathBuf {
 
 #[cfg(unix)]
 pub(crate) fn write(home: &Path, instance: &str, url: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let file = path(home, instance);
     let dir = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::DirBuilder::new()
@@ -19,17 +18,8 @@ pub(crate) fn write(home: &Path, instance: &str, url: &str) -> std::io::Result<(
         .mode(0o700)
         .create(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    let temp = dir.join(format!(".{instance}.{}.tmp", std::process::id()));
     let body = serde_json::json!({ "instance": instance, "url": url }).to_string();
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temp)?;
-    out.write_all(body.as_bytes())?;
-    out.sync_all()?;
-    std::fs::rename(&temp, &file)
+    buzz_fs::atomic_write(&file, body.as_bytes())
 }
 
 pub(crate) fn remove(home: &Path, instance: &str) {

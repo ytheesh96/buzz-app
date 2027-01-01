@@ -637,13 +637,20 @@ it("previews the newest unread reply of a channel unread only through threads an
   }
 });
 
-it("leads with DMs, then mentions of you, then threads, then the rest, showing a muted channel only for a mention or a marked message", async () => {
+it("leads with DMs, then mentions of you, then threads, then the rest, showing a muted channel for a mention, followed thread, or marked message", async () => {
   const relay = keypair(),
     viewer = keypair(),
     larry = keypair();
   const discovery = [
     profile(larry, { name: "Larry" }),
-    ...["chatter", "thread", "ping", "quiet-ping", "quiet"].flatMap((id) => [
+    ...[
+      "chatter",
+      "thread",
+      "ping",
+      "quiet-ping",
+      "quiet-thread",
+      "quiet",
+    ].flatMap((id) => [
       metadata(relay, id, id),
       roster(relay, id, [viewer.pubkey, larry.pubkey]),
     ]),
@@ -674,7 +681,7 @@ it("leads with DMs, then mentions of you, then threads, then the rest, showing a
         sections: [],
         assignments: {},
         starred: [],
-        muted: ["quiet-ping", "quiet"],
+        muted: ["quiet-ping", "quiet-thread", "quiet"],
       }),
     },
     {
@@ -692,6 +699,7 @@ it("leads with DMs, then mentions of you, then threads, then the rest, showing a
   );
   const mention = [["p", viewer.pubkey]];
   const threadRoot = message(viewer, "thread", "thread root", 10);
+  const quietThreadRoot = message(viewer, "quiet-thread", "quiet root", 10);
   const quiet = message(larry, "quiet", "muted chatter", 15);
   const rowsOf = (group: string) =>
     within(screen.getByRole("group", { name: group })).getAllByRole("option");
@@ -718,13 +726,17 @@ it("leads with DMs, then mentions of you, then threads, then the rest, showing a
         message(larry, "thread", "a reply", 12, [
           ["e", threadRoot.id, "", "reply"],
         ]),
+        quietThreadRoot,
+        message(larry, "quiet-thread", "a muted thread reply", 12, [
+          ["e", quietThreadRoot.id, "", "reply"],
+        ]),
         message(larry, "ping", "can you look at this", 13, mention),
         message(larry, "quiet-ping", "you too", 14, mention),
         quiet,
         message(larry, "solo", "hey there", 16),
       ]),
     );
-    await waitFor(() => expect(rowsOf("Unread")).toHaveLength(5));
+    await waitFor(() => expect(rowsOf("Unread")).toHaveLength(6));
     const rows = rowsOf("Unread").map((row) => row.textContent ?? "");
     expect(rows[0]).toMatch(/Larry.*DM$/);
     expect(rows.slice(1, 3).sort()).toEqual([
@@ -733,17 +745,20 @@ it("leads with DMs, then mentions of you, then threads, then the rest, showing a
       ),
       expect.stringMatching(/^quiet-ping.*Larry: you too.*Mentioned$/),
     ]);
-    expect(rows[3]).toMatch(/^thread.*Thread$/);
-    expect(rows[4]).toMatch(/^chatter/);
-    expect(rows[4]).not.toMatch(/(DM|Mentioned|Thread)$/);
+    expect(rows.slice(3, 5).sort()).toEqual([
+      expect.stringMatching(/^quiet-thread.*Thread$/),
+      expect.stringMatching(/^thread.*Thread$/),
+    ]);
+    expect(rows[5]).toMatch(/^chatter/);
+    expect(rows[5]).not.toMatch(/(DM|Mentioned|Thread)$/);
     // A DM shows its newest unread message; a channel with only its own
     // messages unread keeps naming what it is.
     expect(rows[0]).toMatch(/Larry.*hey there.*DM$/);
     expect(rows[0]).not.toMatch(/Direct message/);
-    expect(rows[4]).toMatch(/Conversation/);
-    // Muted without a mention stays quiet.
-    expect(rows.some((row) => row.startsWith("quiet "))).toBe(false);
-    expect(rows.filter((row) => row.startsWith("quiet"))).toHaveLength(1);
+    expect(rows[5]).toMatch(/Conversation/);
+    // Muted without a mention or followed thread stays quiet.
+    expect(rows.some((row) => row.startsWith("quietConversation"))).toBe(false);
+    expect(rows.filter((row) => row.startsWith("quiet"))).toHaveLength(2);
     // A message marked unread lets a muted channel in, in the last tier.
     await act(() => owner.session.unread.markMessageRead("quiet", quiet.id));
     await act(() =>
@@ -753,10 +768,10 @@ it("leads with DMs, then mentions of you, then threads, then the rest, showing a
         messageId: quiet.id,
       }),
     );
-    await waitFor(() => expect(rowsOf("Unread")).toHaveLength(6));
+    await waitFor(() => expect(rowsOf("Unread")).toHaveLength(7));
     const marked = rowsOf("Unread").map((row) => row.textContent ?? "");
-    expect(marked.slice(0, 4)).toEqual(rows.slice(0, 4));
-    expect(marked.slice(4).sort()).toEqual([
+    expect(marked.slice(0, 5)).toEqual(rows.slice(0, 5));
+    expect(marked.slice(5).sort()).toEqual([
       expect.stringMatching(/^chatter/),
       expect.stringMatching(/^quietConversation/),
     ]);

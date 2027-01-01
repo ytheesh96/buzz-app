@@ -207,7 +207,13 @@ export function createBrowserHoldCollector(
   list.addEventListener("focusin", onChange, { signal });
   list.addEventListener(
     "focusout",
-    () => {
+    (event) => {
+      if (
+        event.relatedTarget instanceof Node &&
+        list.contains(event.relatedTarget)
+      ) {
+        return;
+      }
       queueMicrotask(() => {
         if (!signal.aborted) onChange();
       });
@@ -229,6 +235,7 @@ export function createBrowserHoldCollector(
     "focusout",
     (event) => {
       if (!rootFocused && !inThreadRoot(event.target as Node | null)) return;
+      if (inThreadRoot(event.relatedTarget as Node | null)) return;
       queueMicrotask(() => {
         if (signal.aborted) return;
         const next = inThreadRoot(doc.activeElement);
@@ -253,8 +260,15 @@ export function createBrowserHoldCollector(
   doc.addEventListener("focusin", checkPortalFocus, { signal });
   doc.addEventListener(
     "focusout",
-    () => {
+    (event) => {
       if (!portalFocus) return;
+      if (
+        portalFocus.element.isConnected &&
+        event.relatedTarget instanceof Node &&
+        portalFocus.element.contains(event.relatedTarget)
+      ) {
+        return;
+      }
       queueMicrotask(() => {
         if (!signal.aborted) checkPortalFocus();
       });

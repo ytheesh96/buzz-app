@@ -12,9 +12,11 @@
 /* Over a conversation the profile is its sheet: no card of its own, and its
    colours run to the sheet's edges, under the sheet's header. Its tab keeps
    the card. */
+[data-details-sheet-surface][data-reader-only]:has(.root) {
+  background: var(--surface-panel);
+}
 [data-details-sheet-surface] .root {
   padding-top: 0;
-  background: transparent;
 }
 [data-details-sheet-surface] .root .hero {
   margin: 0 calc(-1 * var(--space-5));
@@ -64,10 +66,6 @@
 .root p {
   margin: 0;
 }
-.about {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .status {
   overflow-wrap: anywhere;
 }
@@ -91,13 +89,6 @@
 .channelNote {
   padding: var(--space-4);
 }
-.agentIdentity {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
 .profileContents {
   display: flex;
   flex-direction: column;
@@ -133,6 +124,21 @@
 .profileContents[data-photo-instant] > *,
 .profileContents[data-photo-instant] > [data-profile-hero] > * {
   transition: none;
+}
+/* Keep the header's space while the enlarged portrait covers its actions. */
+[role="dialog"]:has(.profileContents) > header,
+[data-details-sheet-surface]:has(.profileContents) > div > header {
+  transition:
+    opacity 160ms ease-out,
+    visibility 160ms;
+}
+[role="dialog"]:has(.profileContents[data-photo-open]) > header,
+[data-details-sheet-surface]:has(.profileContents[data-photo-open])
+  > div
+  > header {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 .photoViewer {
   position: absolute;
@@ -171,31 +177,16 @@
   right: var(--space-4);
 }
 @media (prefers-reduced-motion: reduce) {
+  [role="dialog"]:has(.profileContents) > header,
+  [data-details-sheet-surface]:has(.profileContents) > div > header,
   .profileContents > *,
   .profileContents > [data-profile-hero] > * {
     transition: none;
   }
 }
-.verifiedName {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-}
-.verifiedName > span {
-  min-width: 0;
-}
-.verificationIcon {
-  flex-shrink: 0;
-  width: 1em;
-  height: 1em;
-}
 .keyValue {
   display: block;
   overflow-wrap: anywhere;
   user-select: text;
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  line-height: var(--text-mono--line-height);
-  letter-spacing: var(--text-mono--letter-spacing);
+  font-family: var(--font-sans);
 }

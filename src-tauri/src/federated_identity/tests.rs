@@ -2266,9 +2266,24 @@ async fn each_sign_out_is_remembered_across_a_restart_until_erased() {
         .contains("fixture-session-token"));
     assert_eq!(open(store.clone()).snapshot().endings, endings);
     drop(first);
-    // No session is saved now; erasing still removes the list.
+    // Interrupted writes from both current (`atomic_write`) and older builds
+    // must be wiped alongside the saved list.
+    let (_, leftover_temp) = tempfile::Builder::new()
+        .prefix(buzz_fs::TEMP_PREFIX)
+        .tempfile_in(dir.path())
+        .unwrap()
+        .keep()
+        .unwrap();
+    let leftover_legacy = dir.path().join("account.endings-new");
+    let unrelated_temp = dir.path().join(".tmp-unrelated");
+    std::fs::write(&leftover_legacy, b"partial").unwrap();
+    std::fs::write(&unrelated_temp, b"keep").unwrap();
+    // No session is saved now; erasing still removes the list and leftovers.
     store::remove_all(dir.path().into()).unwrap();
     assert!(!saved.exists());
+    assert!(!leftover_temp.exists());
+    assert!(!leftover_legacy.exists());
+    assert!(unrelated_temp.exists());
     assert!(open(store).snapshot().endings.is_empty());
 }
 

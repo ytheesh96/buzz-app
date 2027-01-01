@@ -18,6 +18,7 @@ hmac = "0.13"
 base64 = "0.23"
 nostr = { version = "=0.45.10", default-features = false, features = ["std", "nip44", "os-rng"] }
 getrandom = "0.4"
+buzz-fs = { path = "../fs" }
 buzz-credential-store = { path = "../credential-store" }
 url = "2"
 secp256k1 = { version = "0.33", default-features = false, features = ["std"] }

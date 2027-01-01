@@ -1,4 +1,5 @@
 import { ReadError, transientStatus } from "../relay/errors.ts";
+import { readBoundedText } from "../relay/read-bounded-text.ts";
 import { isRetryableRead, retryRead } from "../relay/read-retry.ts";
 import { entityDtag, entityHex, gitHash } from "./routes.ts";
 
@@ -90,25 +91,11 @@ export function parseGitRead(input: unknown): GitRead {
 }
 
 /** Byte-bound before JSON parsing, on both sides of the development bridge. */
-export async function gitReadText(response: Response) {
-  if (!response.body) throw new Error("Git response missing");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0,
-    text = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > GIT_READ_BYTES)
-        throw new Error("Git response exceeds the size limit");
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+export function gitReadText(response: Response): Promise<string> {
+  return readBoundedText(response, GIT_READ_BYTES, {
+    missing: "Git response missing",
+    tooLarge: "Git response exceeds the size limit",
+  });
 }
 
 const usableBranch = (branch: unknown) =>

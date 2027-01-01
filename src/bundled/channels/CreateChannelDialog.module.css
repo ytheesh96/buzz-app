@@ -27,6 +27,27 @@
   cursor: not-allowed;
 }
 
+.templateField {
+  display: grid;
+}
+
+/* The status shares the label's line, so nothing moves when it comes and goes. */
+.templateField > * {
+  grid-area: 1 / 1;
+}
+
+.templateField > .templateStatus {
+  place-self: start end;
+}
+
+/* Without hover the reason shows as text, which needs its own line. */
+@media (hover: none) {
+  .templateField > .templateStatus {
+    grid-area: auto;
+    justify-self: start;
+  }
+}
+
 .error {
   margin: 0;
   color: var(--text-danger);

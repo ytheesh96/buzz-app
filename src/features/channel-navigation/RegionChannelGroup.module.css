@@ -51,7 +51,8 @@
   align-items: start;
 }
 
-.teamRowSlot {
+.teamRowSlot,
+.unclaimedRow {
   display: contents;
 }
 

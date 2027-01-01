@@ -10,6 +10,7 @@ import type { Profile } from "../relay/contracts";
 import { validVerifiedName } from "../relay/verified-profile";
 import type { AuthorNames } from "../agent-harness/turn-records";
 import type { EventData, ReadFilter, RelayEvent } from "../relay/events";
+import type { IdentityArchives } from "../relay/identity-archives";
 import type { RelayData } from "../relay/service";
 import { type OwnerCanvas, ownerCanvas } from "../agent-harness/project";
 import type { ChannelLabel } from "../channels/channel-icon";
@@ -65,6 +66,8 @@ export type AgentReads = Readonly<{
   subscribeChannels(listener: () => void): () => void;
   /** The key the community signs workflow messages with, if known. */
   workflowAuthority(): string | undefined;
+  /** The community's shared NIP-IA archive store, when connected. */
+  readonly archives?: IdentityArchives;
   /** The connected relay signing its channel metadata. */
   relayAuthor?(): string | undefined;
   /** Whether the relay advertises `buzz-search-from`. */
@@ -178,6 +181,7 @@ export function ownerReads(
     subscribeChannels: (listener: () => void) =>
       session.channels.subscribeList(listener),
     workflowAuthority: () => session.workflowAuthority,
+    archives: session.archives,
     relayAuthor: () => session.relayAuthor,
     searchFrom: () => session.searchFrom,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>
@@ -192,6 +196,31 @@ export function ownerReads(
     memoryListing: (signal: AbortSignal, slug?: string, strong?: boolean) =>
       session.agentMemories.read(pubkey, signal, slug, strong),
   });
+}
+
+/** Tells `listener` when what `reads` lists may differ: the community's channel
+ * list changed, or the connection it is read through did, which brings another
+ * list. The listener follows that connection, whose changes `subscribeRelay`
+ * tells, as it comes, goes and is replaced. */
+export function followChannels(
+  reads: () => AgentReads | undefined,
+  subscribeRelay: (listener: () => void) => () => void,
+  listener: () => void,
+) {
+  let followed = reads();
+  let stop = followed?.subscribeChannels(listener);
+  const stopFollowing = subscribeRelay(() => {
+    const current = reads();
+    if (current?.connection === followed?.connection) return;
+    stop?.();
+    followed = current;
+    stop = current?.subscribeChannels(listener);
+    listener();
+  });
+  return () => {
+    stop?.();
+    stopFollowing();
+  };
 }
 
 /** Whether a mention says a workflow wrote it, rather than the owner. The

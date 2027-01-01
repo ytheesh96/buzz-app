@@ -848,20 +848,19 @@ impl AppAgents {
                 defaults: binding,
             };
             let path = self.defaults_path();
-            let temp = path.with_extension("tmp");
             let bytes =
                 serde_json::to_vec(&saved).map_err(|_| "Could not encode protection defaults")?;
             // Install the fail-closed barrier before another build could see defaults
-            // it does not understand. Failure keeps the previous defaults authoritative.
+            // it does not understand. A barrier failure keeps the previous defaults authoritative.
             let (agents, format) = self.read()?;
             if format.version != PROTECTED_IDENTITIES {
                 return Err(PROTECTION_UPGRADE_REQUIRED.into());
             }
             self.write(&agents, format)?;
-            std::fs::write(&temp, bytes).map_err(|_| "Could not save protection defaults")?;
             #[cfg(test)]
             tests::before_rename()?;
-            std::fs::rename(&temp, &path).map_err(|_| "Could not save protection defaults".into())
+            buzz_fs::atomic_write(&path, &bytes)
+                .map_err(|_| "Could not save protection defaults".into())
         })
     }
     /// Compare and replace under the identity file's cross-process lock.
@@ -1435,11 +1434,9 @@ fn read_rows(path: &Path) -> Result<Option<serde_json::Value>> {
 /// Replaces the rows saved at `path` whole.
 fn save_rows<T: Serialize + ?Sized>(path: &Path, rows: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(rows).map_err(|_| "Could not encode agent identities")?;
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, bytes).map_err(|_| "Could not save agent identities")?;
     #[cfg(test)]
     tests::before_rename()?;
-    std::fs::rename(&temp, path).map_err(|_| "Could not save agent identities".into())
+    buzz_fs::atomic_write(path, &bytes).map_err(|_| "Could not save agent identities".into())
 }
 
 fn valid_name(name: &str) -> Result<String> {

@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { brokerSocket, openBrokerSocket } from "../tests/broker-socket.mjs";
 import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools";
-import { SIDEBAR_HEAD_BYTES } from "./sidebar-preferences.mjs";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { prepareSidebarMute } from "./sidebar-toggle.mjs";
+import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-signing.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { fixtureRelayUrl, fixtureAliases } from "../tests/relay-config.ts";
 
@@ -118,7 +117,7 @@ async function harness({ connected = true } = {}) {
     conflict() {
       conflict = true;
     },
-    post(value, origin, route = "sidebar-mute", liveId = live?.identity()) {
+    post(value, origin, route = "sidebar-sign", liveId = live?.identity()) {
       return fetch(`${base}/api/relay/${route}`, {
         method: "POST",
         headers: {
@@ -136,7 +135,17 @@ it("real broker Mute roundtrip signs scoped requests and confirms before project
     signal = new AbortController().signal;
   h.heads.set(
     "channel-mutes",
-    prepareSidebarMute([], { channelId: "other", muted: true }, h.key).event,
+    signSidebar(
+      {
+        coordinate: "channel-mutes",
+        payload: {
+          version: 1,
+          channels: { other: { muted: true, updatedAt: 1 } },
+        },
+        createdAt: 1,
+      },
+      h.key,
+    ),
   );
   expect(
     await h.transport.writeSidebarMute(
@@ -174,27 +183,49 @@ it("real broker Mute roundtrip signs scoped requests and confirms before project
   expect(queries).toHaveLength(5);
   for (const { body } of queries) expect(body).toEqual(h.calls[0].body);
 });
-it("refuses invalid intent and foreign origins without upstream requests", async () => {
+it("refuses invalid signing requests and foreign origins without upstream requests", async () => {
   const h = await harness();
-  const post = (value, origin) => h.post(value, origin, "sidebar-mute");
-  expect((await post({ channelId: "alpha", muted: "true" })).status).toBe(400);
+  const valid = {
+    coordinate: "channel-mutes",
+    payload: {
+      version: 1,
+      channels: { alpha: { muted: true, updatedAt: 1 } },
+    },
+    createdAt: 100,
+  };
   expect(
-    (await post({ channelId: "alpha", muted: true }, "https://foreign.invalid"))
-      .status,
-  ).toBe(403);
+    (
+      await h.post({
+        ...valid,
+        payload: {
+          version: 1,
+          channels: { alpha: { muted: "true", updatedAt: 1 } },
+        },
+      })
+    ).status,
+  ).toBe(400);
+  expect((await h.post(valid, "https://foreign.invalid")).status).toBe(403);
   expect(
-    (await post({ channelId: "x".repeat(2100), muted: true })).status,
+    (
+      await h.post({
+        ...valid,
+        payload: {
+          version: 1,
+          channels: {
+            ["x".repeat(SIDEBAR_EVENT_BYTES)]: { muted: true, updatedAt: 1 },
+          },
+        },
+      })
+    ).status,
   ).toBe(413);
   expect(h.calls).toEqual([]);
 });
-it.each(["query", "oversized", "rejection", "disconnect", "conflict"])(
+it.each(["query", "rejection", "disconnect", "conflict"])(
   "does not claim a saved Mute after %s failure",
   async (failure) => {
     const h = await harness();
     if (failure === "query")
       h.failQuery(new Response("failed", { status: 503 }));
-    if (failure === "oversized")
-      h.failQuery(new Response(`[${" ".repeat(SIDEBAR_HEAD_BYTES)}]`));
     if (["rejection", "disconnect"].includes(failure))
       h.failPublication(failure);
     if (failure === "conflict") h.conflict();
@@ -204,30 +235,42 @@ it.each(["query", "oversized", "rejection", "disconnect", "conflict"])(
         new AbortController().signal,
       ),
     ).rejects.toThrow();
-    if (["query", "oversized"].includes(failure))
+    if (failure === "query")
       expect(h.calls.filter((call) => call.url === "socket:EVENT")).toEqual([]);
   },
 );
 
-it("refuses missing, stale and cross-community live owners without reads or writes", async () => {
+it("refuses missing, stale and cross-community live owners without socket publication", async () => {
   const h = await harness({ connected: false });
   const intent = { channelId: "alpha", muted: true };
   await expect(
     h.transport.writeSidebarMute(intent, new AbortController().signal),
-  ).rejects.toThrow();
-  expect(h.calls).toEqual([]);
+  ).rejects.toThrow("Relay request failed (503)");
+  expect(h.calls.filter((call) => call.url === "socket:EVENT")).toEqual([]);
   const ready = await harness();
+  const signedMute = signSidebar(
+    {
+      coordinate: "channel-mutes",
+      payload: {
+        version: 1,
+        channels: { alpha: { muted: true, updatedAt: 1 } },
+      },
+      createdAt: 100,
+    },
+    ready.key,
+  );
   for (const [route, id] of [
-    ["sidebar-mute", "f".repeat(32)],
-    ["secondary/sidebar-mute", ready.liveId()],
+    ["publish", "f".repeat(32)],
+    ["secondary/publish", ready.liveId()],
   ]) {
-    const response = await ready.post(intent, undefined, route, id);
+    const response = await ready.post(signedMute, undefined, route, id);
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ sent: false });
   }
+  expect(ready.calls).toEqual([]);
   ready.disconnect();
   await expect(
     ready.transport.writeSidebarMute(intent, new AbortController().signal),
-  ).rejects.toThrow();
-  expect(ready.calls).toEqual([]);
+  ).rejects.toThrow("Relay request failed (503)");
+  expect(ready.calls.filter((call) => call.url === "socket:EVENT")).toEqual([]);
 });

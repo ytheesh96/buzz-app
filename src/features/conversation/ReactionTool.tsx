@@ -5,6 +5,7 @@ import type { EventData } from "../relay/events";
 import type { ComposerTool, ContributionReader } from "./contracts";
 import type { Contribution } from "../../plugins/contributions";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
+import { isBundledContribution } from "../../plugins/provenance";
 import { messageViewKey } from "../messages/view-key";
 import type { OutgoingEvent } from "../relay/outbox";
 
@@ -17,6 +18,7 @@ export function selectReactionTool(
     .filter((tool) => tool.reactionComponent)
     .sort(
       (a, b) =>
+        Number(isBundledContribution(a)) - Number(isBundledContribution(b)) ||
         toolOrder(a) - toolOrder(b) ||
         (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     )[0];

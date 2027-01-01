@@ -166,7 +166,7 @@ test.describe("workspace settings loading", () => {
     });
     const writes = [];
     page.on("request", (request) => {
-      if (/\/(channel-kit-prepare|sidebar-section-rename)$/.test(request.url()))
+      if (/\/(channel-kit-prepare|sidebar-sign)$/.test(request.url()))
         writes.push(request.url());
     });
     const publications = [...(app.report.sidebarPublications ?? [])];

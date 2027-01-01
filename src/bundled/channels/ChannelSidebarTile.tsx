@@ -1,7 +1,6 @@
-import { useMemo, useSyncExternalStore } from "react";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfiles } from "../../features/relay/react";
 import { ChannelAvatar } from "../../features/channels/ChannelAvatar";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -63,16 +62,7 @@ function GroupTile({
   session: RelaySession;
 }) {
   // Follow only the people drawn; anyone else's profile arriving renders nothing.
-  const key = people.join(":");
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, key.split(":")),
-    [session.profiles, key],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, people, { ensure: false });
   return (
     <AvatarStack
       size="cluster"

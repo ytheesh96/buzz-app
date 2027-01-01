@@ -1,7 +1,9 @@
 import { assert, afterEach, expect, it, vi } from "vitest";
 import type { EventTemplate } from "nostr-tools";
 import { createRelaySession } from "./session";
-import { PublishRejected, type OutgoingEvent } from "./outbox";
+import { foldMessages } from "./fold";
+import { PublishNotSent, PublishRejected, type OutgoingEvent } from "./outbox";
+import { ReadError, RelayReadTooLarge } from "./errors";
 import type { RelayEvent } from "./events";
 import {
   bounds,
@@ -49,16 +51,19 @@ function fixture(
     result: ReturnType<typeof deferred<void>>;
   }[] = [];
   let resetTraffic = () => {};
+  let retrying = () => {};
   let incoming!: (events: readonly RelayEvent[]) => void;
   const stop = vi.fn();
   const accepted = new Map<string, RelayEvent>();
   let stale: ReturnType<typeof deferred<RelayEvent[]>> | undefined;
+  let failure: unknown;
   const transport = {
     viewer: viewer.pubkey,
     relayAuthor: relay.pubkey,
     media: () => undefined,
     subscribe(callbacks: import("./live").LiveCallbacks) {
       incoming = callbacks.receive;
+      retrying = () => callbacks.state({ status: "retrying", routes: [] });
       resetTraffic = () => {
         callbacks.state({ status: "connected", routes: [] });
         callbacks.state({ status: "retrying", routes: [] });
@@ -95,6 +100,7 @@ function fixture(
           roster(relay, "other", [viewer.pubkey]),
           metadata(relay, "other", "Other"),
         ];
+      if (failure) throw failure;
       if (stale) {
         const pending = stale;
         stale = undefined;
@@ -150,7 +156,9 @@ function fixture(
     stop,
     emit: (events: readonly RelayEvent[]) => incoming(events),
     reconnect: () => resetTraffic(),
+    retrying: () => retrying(),
     staleRead: () => (stale = deferred<RelayEvent[]>()),
+    failReads: (error: unknown) => (failure = error),
     async open() {
       owner.session.channels.ensureList();
       await flush();
@@ -494,6 +502,44 @@ it("merges incoming traffic, stale reads, own echoes, and edit rollback through 
   expect(h.stop).toHaveBeenCalledTimes(1);
 });
 
+it.each([PublishNotSent, PublishRejected])(
+  "preserves Retry after %s during a thread title read",
+  async (Failure) => {
+    const root = message(
+      viewer,
+      "c",
+      "Original",
+      Math.floor(Date.now() / 1000) - 60,
+    );
+    const h = fixture([root]);
+    await h.open();
+    const overlays = h.staleRead();
+    const claim = h.session.messages.setThreadTitle(root, true);
+    await flush();
+    const edit = h.session.messages.edit(root.id, "Unsent correction", root.id);
+    const correction = await h.sign();
+    const publication = h.publications.shift();
+    assert.exists(publication);
+    publication.result.reject(new Failure("Rate limited"));
+    await flush();
+    overlays.resolve([]);
+    await expect(claim).rejects.toThrow();
+    assert.exists(h.session.outbox);
+    expect(h.session.outbox.snapshot().map((item) => item.event.id)).toEqual([
+      edit,
+    ]);
+    h.session.outbox.retry(edit);
+    await flush();
+    expect(h.publications.map((item) => item.event.id)).toEqual([edit]);
+    await h.acknowledge(correction);
+    h.emit([correction]);
+    await flush();
+    expect(h.session.channels.window("c").rows[0]?.content).toBe(
+      "Unsent correction",
+    );
+  },
+);
+
 it("makes a thread title from the body the relay holds, never an edit the relay refused", async () => {
   const now = Math.floor(Date.now() / 1000);
   const root = message(viewer, "c", "Find the flaky test\n\nLogs", now - 100);
@@ -509,7 +555,7 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
   };
   // The relay refused an edit made here; no other client shows it, and the
   // refusal survives a restart.
-  h.session.messages.edit(root.id, "Refused before", root.id);
+  const before = h.session.messages.edit(root.id, "Refused before", root.id);
   await refuse();
   h.dispose();
   // Device storage loads asynchronously, as the hosts' does.
@@ -522,6 +568,12 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
   restored.session.channels.ensure("c");
   await flush();
   await flush();
+  // Even after restart, publishing a newer title would supersede a retry.
+  await expect(
+    restored.session.messages.setThreadTitle(root, true),
+  ).rejects.toThrow();
+  assert.exists(restored.session.outbox);
+  await restored.session.outbox.dismiss(before);
   // Another device corrected it while this window's stream was down.
   const corrected = signed(viewer, {
     kind: 40003,
@@ -556,7 +608,6 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
   const removals = h.staleRead();
   overlays.resolve([root, corrected]);
   await flush();
-  assert.exists(restored.session.outbox);
   await restored.session.outbox.dismiss(during);
   await flush();
   removals.resolve([]);
@@ -569,6 +620,132 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
   });
   expect(claim.created_at).toBeGreaterThan(corrected.created_at);
 });
+
+it.each([
+  [5, "", /deleted/, "open"],
+  [40003, "Redacted", /changed/, "open"],
+  [5, "", /deleted/, "closed"],
+])(
+  "does not copy a reply to its channel when kind %i of it arrives during the check (thread %s)",
+  async (kind, content, error, view) => {
+    const root = message(other, "c", "A thread", 10);
+    const reply = message(viewer, "c", "Draft", 11, [
+      ["e", root.id, "", "reply"],
+    ]);
+    const edit = signed(viewer, {
+      kind: 40003,
+      content: "Edited",
+      created_at: 12,
+      tags: [
+        ["h", "c"],
+        ["e", reply.id],
+      ],
+    });
+    const h = fixture([root, reply, edit]);
+    await h.open();
+    h.reconnect();
+    const thread = h.session.thread("c", root.id);
+    await flush();
+    await flush();
+    const row = foldMessages("c", relay.pubkey, [root, reply, edit], {
+      includeReplies: true,
+    }).find((item) => item.id === reply.id);
+    assert.exists(row);
+    // The copy lookup is still out when another device's change arrives;
+    // the relay's later reads don't have it yet.
+    const lookup = h.staleRead();
+    const sending = h.session.messages.sendToChannel(row);
+    await flush();
+    h.emit([
+      signed(viewer, {
+        kind,
+        content,
+        created_at: 13,
+        tags: [
+          ["h", "c"],
+          ["e", reply.id],
+        ],
+      }),
+    ]);
+    if (view === "closed") thread.dispose();
+    lookup.resolve([]);
+    await expect(sending).rejects.toThrow(error);
+    expect(h.signings).toHaveLength(0);
+    thread.dispose();
+  },
+);
+
+it("copies the original reply to the channel while a refused edit awaits retry", async () => {
+  const root = message(other, "c", "A thread", 10);
+  const reply = message(viewer, "c", "Original", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const h = fixture([root, reply]);
+  await h.open();
+  const row = foldMessages("c", relay.pubkey, [root, reply], {
+    includeReplies: true,
+  }).find((item) => item.id === reply.id);
+  assert.exists(row);
+  h.session.messages.edit(reply.id, "Refused correction", reply.id);
+  await h.sign();
+  const publication = h.publications.shift();
+  assert.exists(publication);
+  publication.result.reject(new PublishRejected("blocked"));
+  await flush();
+
+  await h.session.messages.sendToChannel(row);
+  const copy = await h.sign();
+  expect(copy.content).toBe("Original");
+  expect(copy.tags).toContainEqual(["buzz:copy-of", reply.id]);
+});
+
+it("finds a reply's channel copy over HTTP while the socket retries", async () => {
+  const root = message(other, "c", "A thread", 10);
+  const reply = message(viewer, "c", "Draft", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const history = [root, reply];
+  const h = fixture(history);
+  await h.open();
+  const row = foldMessages("c", relay.pubkey, [root, reply], {
+    includeReplies: true,
+  }).find((item) => item.id === reply.id);
+  assert.exists(row);
+  // Another device's copy, which this session never loaded.
+  history.push(message(viewer, "c", "Draft", 12, [["buzz:copy-of", reply.id]]));
+  h.retrying();
+  await flush();
+  await expect(h.session.messages.sendToChannel(row)).rejects.toThrow(
+    /already in the channel/,
+  );
+  expect(h.signings).toHaveLength(0);
+});
+
+it.each([
+  ["an over-budget read", new RelayReadTooLarge()],
+  ["an HTTP 503", new ReadError("unavailable", "query timed out", 503, 60_000)],
+])(
+  "asks for a retry when %s fails while the socket retries",
+  async (_, failure) => {
+    const root = message(other, "c", "A thread", 10);
+    const reply = message(viewer, "c", "Draft", 11, [
+      ["e", root.id, "", "reply"],
+    ]);
+    const h = fixture([root, reply]);
+    await h.open();
+    const row = foldMessages("c", relay.pubkey, [root, reply], {
+      includeReplies: true,
+    }).find((item) => item.id === reply.id);
+    assert.exists(row);
+    h.retrying();
+    await flush();
+    h.failReads(failure);
+    await expect(h.session.messages.sendToChannel(row)).rejects.toThrow(
+      /Try again/,
+    );
+    expect(h.signings).toHaveLength(0);
+  },
+);
 
 it("removes a visible h-less reaction when its owner deletion arrives from live traffic", async () => {
   const root = message(other, "c", "reacted", 1);

@@ -9,6 +9,7 @@ import {
 import type { Context } from "@deepseek-ai/cordis";
 import type {
   ChannelLauncherProps,
+  PanelContext,
   PanelProps,
 } from "../../features/panels/service";
 import type { ChannelMessage } from "../../features/relay/contracts";
@@ -18,7 +19,18 @@ import { PIN_KIND, pinLists } from "../../features/relay/pins";
 import { useRelayConnection, useRowProfiles } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
+import type { MediaSize } from "../../features/relay/transport";
+import { useAttachmentRenderers } from "../../features/conversation/AttachmentView";
+import type { ConversationExtensions } from "../../features/conversation/contracts";
+import { TargetOpenerProvider } from "../../features/conversation/opener";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
+import { LinkPreviews } from "../../features/messages/LinkPreviews";
+import {
+  attachmentCards,
+  inRail,
+  MessageAttachments,
+  useAttachmentGroups,
+} from "../../features/messages/MessageAttachments";
 import { MessageMarkdown } from "../../features/messages/MessageMarkdown";
 import { MessageTimestamp } from "../../features/messages/MessageTimestamp";
 import { useReferenceDirectory } from "../../features/messages/ReferenceText";
@@ -37,7 +49,11 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
+import {
+  openFromPanel,
+  openFromTab,
+  PanelPane,
+} from "../../features/panels/opening-pane";
 import styles from "./PinsPanel.module.css";
 
 function Launcher({
@@ -80,13 +96,16 @@ function PinBody({ children }: { children: ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const contentId = useId();
-  const measure = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
+  const measure = useCallback((content: HTMLDivElement | null) => {
+    const body = content?.parentElement;
+    if (!content || !body) return;
     const update = () =>
-      setOverflows(node.scrollHeight > node.clientHeight + 1);
+      setOverflows(body.scrollHeight > body.clientHeight + 1);
     update();
+    // The body's height is fixed, so an image that loads grows only the content.
     const observer = new ResizeObserver(update);
-    observer.observe(node);
+    observer.observe(body);
+    observer.observe(content);
     return () => observer.disconnect();
   }, []);
   const toggles = overflows || expanded;
@@ -94,13 +113,12 @@ function PinBody({ children }: { children: ReactNode }) {
     <>
       <div
         id={contentId}
-        ref={measure}
         className={styles.pinBody}
         data-expanded={expanded || undefined}
         data-overflows={overflows || undefined}
         onFocusCapture={() => setExpanded(true)}
       >
-        {children}
+        <div ref={measure}>{children}</div>
       </div>
       {/* Keeps its room when hidden, so every card is the same size. */}
       <span
@@ -123,16 +141,77 @@ function PinBody({ children }: { children: ReactNode }) {
   );
 }
 
+/** A pin's attachments, as its row in the channel lists them. */
+function PinAttachments({
+  row,
+  session,
+  scope,
+  extensions,
+  context,
+  openLink,
+}: {
+  row: ChannelMessage;
+  session: RelaySession;
+  scope: string;
+  extensions: ConversationExtensions;
+  context: PanelContext | undefined;
+  openLink(url: string): boolean;
+}) {
+  const renderers = useAttachmentRenderers(extensions.attachments);
+  const { groups } = useAttachmentGroups(row, extensions, {
+    claimed: () => false,
+    gallery: !!context?.openMedia,
+  });
+  const media = (url: string, size?: MediaSize) =>
+    session.media(url, size, row.channelId);
+  const cards = attachmentCards({
+    row,
+    attachments: groups.filter((group) => inRail(group, renderers)).flat(),
+    extensions,
+    renderers,
+    media,
+    onOpenLink: openLink,
+  });
+  return (
+    // A file opens as its own tab, as from the channel, keeping this one.
+    <TargetOpenerProvider canOpen={context?.canOpen} open={context?.push}>
+      <MessageAttachments
+        row={row}
+        groups={groups.filter((group) => !inRail(group, renderers))}
+        masonry
+        session={session}
+        scope={scope}
+        media={media}
+        onOpenLink={openLink}
+        onOpenMediaReview={context?.openMedia}
+      />
+      {cards.length > 0 && (
+        <LinkPreviews
+          links={[]}
+          messageId={row.id}
+          registry={undefined}
+          onOpenLink={openLink}
+          attachments={cards}
+        />
+      )}
+    </TargetOpenerProvider>
+  );
+}
+
 function PinnedList({
   session,
   channelId,
   scope,
+  extensions,
+  context,
   open,
   openLink,
 }: {
   session: RelaySession;
   channelId: string;
   scope: string;
+  extensions: ConversationExtensions;
+  context: PanelContext | undefined;
   open(row: ChannelMessage): void;
   openLink(url: string): boolean;
 }) {
@@ -204,7 +283,6 @@ function PinnedList({
             row.authorId,
             profile?.name ?? row.authorId.slice(0, 10),
           );
-          const attachments = row.attachments.length;
           return (
             <li key={row.id} className={styles.card}>
               <div className={styles.head}>
@@ -263,13 +341,14 @@ function PinnedList({
                     participantProfiles={profiles}
                   />
                 )}
-                {attachments > 0 && (
-                  <p className="text-body-sm text-subtle">
-                    {attachments === 1
-                      ? "1 attachment"
-                      : `${attachments} attachments`}
-                  </p>
-                )}
+                <PinAttachments
+                  row={row}
+                  session={session}
+                  scope={scope}
+                  extensions={extensions}
+                  context={context}
+                  openLink={openLink}
+                />
               </PinBody>
             </li>
           );
@@ -280,7 +359,7 @@ function PinnedList({
 }
 
 export function registerPins(ctx: Context) {
-  function Panel({ channelContext, close }: PanelProps) {
+  function Panel({ channelContext, close, context }: PanelProps) {
     const state = useSyncExternalStore(ctx.relay.subscribe, ctx.relay.snapshot);
     const pane = useContext(PanelPane);
     const ready =
@@ -296,6 +375,8 @@ export function registerPins(ctx: Context) {
               session={state.session}
               channelId={channelContext.channelId}
               scope={state.scope}
+              extensions={ctx.conversation}
+              context={context}
               openLink={(url) => {
                 const target = buzzLinkTarget(url, {
                   viewer: state.viewer ?? "",
@@ -307,9 +388,12 @@ export function registerPins(ctx: Context) {
                 return true;
               }}
               open={(row) => {
-                // As a message link does: the message replaces the list.
+                // Go to message leaves the list, so it follows the channel's
+                // thread-opening setting instead of staying in the side pane.
+                // Uses openFromTab rather than navigation.open so a repeated
+                // press for the visit already on screen still reselects its tab.
                 close();
-                openFromPanel(
+                openFromTab(
                   ctx.navigation,
                   {
                     version: 1,
@@ -324,7 +408,7 @@ export function registerPins(ctx: Context) {
                       ? { threadRootId: row.threadRootId }
                       : {}),
                   },
-                  pane,
+                  undefined,
                 );
               }}
             />

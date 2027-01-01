@@ -11,7 +11,12 @@ import {
 } from "../../features/agents/attention-sources";
 import type { Agent, AgentAttention } from "../../features/agents/service";
 import type { AttentionValue } from "../../features/agents/attention";
-import { GitHubError, type GitHubCli } from "./gh";
+import {
+  PROCESS_LIMIT,
+  type Host,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import { GhProcessLimit, gitHubCli, GitHubError, type GitHubCli } from "./gh";
 import { createManualChecks } from "./manual-checks";
 import { createPullStates } from "./pull-states";
 import { gitHubPulls } from "./service";
@@ -29,7 +34,12 @@ type Pull = ReturnType<typeof answer>;
 /** A pull request as GitHub holds it. */
 const answer = ({
   head = "1111111111",
-  checks = [] as { name: string; conclusion: string | null }[],
+  checks = [] as {
+    name: string;
+    conclusion: string | null;
+    /** When it finished; long ago unless given. */
+    at?: string;
+  }[],
   comments = [] as Comment[],
   reviews = [] as (Comment & { inline: (Comment & { path: string })[] })[],
   state = "OPEN",
@@ -104,11 +114,17 @@ function respond(
                     : "SUCCESS",
                   contexts: {
                     totalCount: checks.length,
-                    nodes: checks.map(({ name, conclusion }) => ({
+                    nodes: checks.map(({ name, conclusion, at }) => ({
                       __typename: "CheckRun",
                       name,
                       status: conclusion ? "COMPLETED" : "IN_PROGRESS",
                       conclusion,
+                      // Long ago, so done ones are done.
+                      ...(query.includes("completedAt") && {
+                        completedAt: conclusion
+                          ? (at ?? "2000-01-01T00:00:00Z")
+                          : null,
+                      }),
                     })),
                   },
                 },
@@ -170,12 +186,13 @@ const asks = (app: ReturnType<typeof setup>, login: string) =>
 function setup(
   initial: Pull | null = answer(),
   present?: AttentionSource["present"],
+  hostSpawn?: Host["spawn"],
 ) {
   let gh = initial;
   let texts = true;
   let members: readonly string[] | null = [];
   /** GitHub through gh, as the store reads it. */
-  const github = vi.fn(
+  const mockGithub = vi.fn(
     async (query: string, variables: Record<string, unknown>) => {
       if (membershipRead(query)) {
         if (!members) throw new Error("gh did not answer");
@@ -187,6 +204,9 @@ function setup(
       return respond(gh, query, variables);
     },
   );
+  const github = hostSpawn
+    ? (gitHubCli({ spawn: hostSpawn }) ?? mockGithub)
+    : mockGithub;
   const states = createPullStates(github as unknown as GitHubCli);
   const woke = vi.fn();
   /** Each wake's text as sent, with the status line `woke` leaves out. */
@@ -321,6 +341,7 @@ function setup(
     isManual: manual.has,
   });
   const tool = tools[0] as AddedTool;
+  let toolSignal: AbortSignal | undefined;
   const call = (
     args: Record<string, unknown>,
     topLevel = false,
@@ -332,14 +353,21 @@ function setup(
       type: "interest",
       instructions: "Land the pull request",
     };
+    toolSignal = new AbortController().signal;
     return tool.call(
-      { key, pubkey: agent, attention: attention(key) } as BuzzClient,
+      {
+        key,
+        pubkey: agent,
+        attention: attention(key),
+        signal: toolSignal,
+      } as BuzzClient,
       topLevel ? { channel: "c", topLevel } : { channel: "c", root },
       { interest: "pr", ...args },
     );
   };
   return {
     call,
+    toolSignal: () => toolSignal,
     records,
     save,
     attention: attention(agent),
@@ -355,10 +383,11 @@ function setup(
     /** The text of each wake, in order. */
     texts: () =>
       woke.mock.calls.map(([, wake]) => (wake as { text: string }).text),
-    github,
+    github: mockGithub,
     /** GitHub's listings of pull requests, not feedback text. */
     listings: () =>
-      github.mock.calls.filter(([, variables]) => !("ids" in variables)).length,
+      mockGithub.mock.calls.filter(([, variables]) => !("ids" in variables))
+        .length,
     states,
     /** What other plugins use. */
     pulls: gitHubPulls(states, undefined, manual),
@@ -839,6 +868,110 @@ describe("github_watch_pr", () => {
     next.dispose();
   });
 
+  /** A check that finishes now. */
+  const done = (name: string, conclusion = "SUCCESS") => ({
+    name,
+    conclusion,
+    at: new Date().toISOString(),
+  });
+  const going = (name: string) => ({ name, conclusion: null });
+  /** A push whose first read lists only the check that finishes at once. */
+  const pushed = async () => {
+    const app = setup(answer({ checks: [going("unit")] }));
+    await app.call({ url });
+    const dco = done("dco");
+    app.gh(answer({ head: "2222222222", checks: [dco] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    return { app, dco };
+  };
+
+  it.each([
+    ["pass", "SUCCESS", [/^CI passed on 222222222 [^\n]*$/]],
+    // A failure is told at once, and that it was the last once that holds.
+    ["fail", "FAILURE", [/^CI failed on 222222222 /, /^CI finished /]],
+  ])(
+    "waits for the checks listed after the first one finished, which %s",
+    async (_, conclusion, told) => {
+      const { app, dco } = await pushed();
+      const rest = (checks: ReturnType<typeof answer>["checks"]) =>
+        app.gh(answer({ head: "2222222222", checks: [dco, ...checks] }));
+      rest([going("unit")]);
+      await vi.advanceTimersByTimeAsync(SPACING_MS);
+      expect(app.woke).not.toHaveBeenCalled();
+      rest([done("unit", conclusion)]);
+      await vi.advanceTimersByTimeAsync(2 * SPACING_MS);
+      expect(app.texts()).toEqual(
+        told.map((text) => expect.stringMatching(text)),
+      );
+      app.dispose();
+    },
+  );
+
+  it("waits again for a check listed late that had finished earlier", async () => {
+    const { app, dco } = await pushed();
+    const late = { ...done("unit"), at: "2000-01-01T00:00:00Z" };
+    app.gh(answer({ head: "2222222222", checks: [dco, late] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.texts()).toEqual([expect.stringMatching(/^CI passed/)]);
+    app.dispose();
+  });
+
+  it("tells CI passed once checks have stayed done, though the app restarts meanwhile", async () => {
+    const { app, dco } = await pushed();
+    app.dispose();
+    const next = setup(answer({ head: "2222222222", checks: [dco] }));
+    await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+    expect(next.texts()).toEqual([expect.stringMatching(/^CI passed/)]);
+    next.dispose();
+  });
+
+  it("does not take checks as done while no newer read says so", async () => {
+    const { app } = await pushed();
+    // gh stops answering, so the one read is all there is.
+    app.github.mockImplementation(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(3 * POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
+  it("tells that CI finished when the failed check was the first one listed", async () => {
+    const gate = { name: "gate", conclusion: "FAILURE" };
+    const app = setup(answer({ checks: [gate] }));
+    expect(await app.call({ url })).toContain("Already there:\nCI failed");
+    // It may be the only check, so nothing more is told of it alone.
+    await vi.advanceTimersByTimeAsync(SPACING_MS + POLL_MS);
+    app.gh(answer({ checks: [gate, { name: "unit", conclusion: null }] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    app.gh(answer({ checks: [gate, { name: "unit", conclusion: "SUCCESS" }] }));
+    await vi.advanceTimersByTimeAsync(2 * SPACING_MS);
+    expect(app.woke.mock.calls.map(([, wake]) => wake.text)).toEqual([
+      expect.stringMatching(/^CI finished .*\n> gate$/),
+    ]);
+    app.dispose();
+  });
+
+  it("tells after a restart that CI finished, when a failure was told before it", async () => {
+    const gate = { name: "gate", conclusion: "FAILURE" };
+    const app = setup(answer({ checks: [{ name: "unit", conclusion: null }] }));
+    await app.call({ url });
+    app.gh(answer({ checks: [gate, { name: "unit", conclusion: null }] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).toHaveBeenCalledTimes(1);
+    app.dispose();
+    const next = setup(
+      answer({ checks: [gate, { name: "unit", conclusion: "SUCCESS" }] }),
+    );
+    await vi.advanceTimersByTimeAsync(SPACING_MS + POLL_MS);
+    expect(next.woke.mock.calls.map(([, wake]) => wake.text)).toEqual([
+      expect.stringMatching(/^CI finished .*\n> gate$/),
+    ]);
+    next.dispose();
+  });
+
   it("reads, after a restart, the text of only the feedback the watch has not seen", async () => {
     const before = [{ id: "R1", login: "wes", body: "Looks off", inline: [] }];
     const app = setup(answer({ reviews: before }));
@@ -961,6 +1094,18 @@ describe("github_watch_pr", () => {
     expect(app.texts()).toHaveLength(2);
     expect(app.texts()[1]).toContain(`Stopped watching ${url}`);
     expect([...app.completed]).toHaveLength(1);
+    app.dispose();
+  });
+
+  it("names the process limit in its hour warning", async () => {
+    const app = setup();
+    await app.call({ url });
+    app.github.mockRejectedValue(new GhProcessLimit());
+    await vi.advanceTimersByTimeAsync(61 * POLL_MS);
+    expect(app.texts()).toEqual([
+      expect.stringContaining("Buzz was running too many programs."),
+    ]);
+    expect(app.texts()[0]).not.toMatch(/check that gh is signed in/i);
     app.dispose();
   });
 
@@ -1598,6 +1743,23 @@ allow org:example-org author:/^ada_/`);
     expect(await app.call({ url }, true)).toContain(
       "no longer in the conversation that asked before",
     );
+    app.dispose();
+  });
+
+  it("says the host is out of processes, not that gh needs a sign-in", async () => {
+    const starts: (HostProcessOptions | undefined)[] = [];
+    const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+      starts.push(options);
+      throw PROCESS_LIMIT;
+    });
+    const app = setup(answer(), undefined, spawn);
+    const failed = app.call({ url });
+    await expect(failed).rejects.toThrow(/as many programs as it can/);
+    await expect(failed).rejects.not.toThrow(/sign/i);
+    expect(starts).toHaveLength(2);
+    expect(starts[0]?.makeRoom).toBeUndefined();
+    expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+    expect(starts[1]?.makeRoom?.signal).not.toBe(app.toolSignal());
     app.dispose();
   });
 });

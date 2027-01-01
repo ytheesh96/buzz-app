@@ -120,7 +120,7 @@ import type {
 import type { MentionRefusal } from "./owner-attestation";
 import type { AgentKey } from "./membership";
 import type { AgentStore } from "./state";
-import type { AgentRecord, SkippedObject, Team } from "./store";
+import type { AgentRecord, SharedChannels, SkippedObject, Team } from "./store";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import type { DefaultAgentControl } from "../solo/default-agent";
 import type { AgentPlugins } from "../../plugins/requests";
@@ -186,6 +186,8 @@ export type Agent<Config = unknown> = Readonly<{
   attentionProblem?: string;
   /** Its type's settings, the same in each of its communities. */
   config: Config;
+  /** How the owner sends and views mentions of this agent on this device. */
+  sharedChannels?: SharedChannels | undefined;
   /** The synced head each synced side's editor opens; Save revises it. */
   configBase?: ConfigBase;
   /** Why a synced side can't be read here; its field is then not shown. */
@@ -688,8 +690,6 @@ export type AgentHandle = Readonly<{
   threadsApart?(channel: string): boolean | undefined;
   /** Whether `root` in `channel` is a saved routed-subthread anchor for this agent. */
   isRoutedSubthread?(channel: string, root: string): boolean;
-  /** @deprecated Use `isRoutedSubthread`; kept for plugins written against older hosts. */
-  isTaskThread?(channel: string, root: string): boolean;
   /** On a run's handle only: as `BuzzClient.quietOwnerMentions`. */
   quietOwnerMentions?(
     channel: string,
@@ -995,7 +995,8 @@ export type Delivery<Config = unknown> = Readonly<{
    * resolving `{ ok: false, error }` fails the request (with `errorCode`
    * carrying a path-free `TurnFolderErrorCode`, and `signedOut: true` saying
    * it failed because the harness was signed out,
-   * `AgentType.credentialsRenewed`); `{ ok: true, stopped: true }` says the
+   * `AgentType.credentialsRenewed`, or `connectionLost: true` saying the
+   * harness lost its own connection); `{ ok: true, stopped: true }` says the
    * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
@@ -1322,10 +1323,19 @@ export type AgentType<Config = unknown> = {
    * device with activity since `since` (milliseconds). `since` only bounds
    * activity time; it is no checkpoint, and a session last active before it
    * that the harness later corrected is not read again. Reading never starts,
-   * stops or changes a session; rejects when `signal` aborts. */
+   * stops or changes a session; rejects when `signal` aborts. A type whose
+   * reads can be long may call `partial` meanwhile with every snapshot it has
+   * so far, some of which the result may replace. `waiting` says the owner
+   * is waiting for this read, so a process it starts may make room at the
+   * host's process limit (`HostProcessOptions.makeRoom`). */
   usage?(
     agent: Agent<Config>,
-    options: Readonly<{ since: number; signal: AbortSignal }>,
+    options: Readonly<{
+      since: number;
+      signal: AbortSignal;
+      partial?: (sessions: readonly SessionUsage[]) => void;
+      waiting?: boolean;
+    }>,
   ): Promise<readonly SessionUsage[]>;
   /** How many days back, today included, `usage` can still read: the
    * harness deletes older sessions. Absent, it keeps them all. */
@@ -1419,8 +1429,8 @@ export type AgentType<Config = unknown> = {
   /** Per-run deadline in milliseconds, up to 30 minutes; defaults to 60 seconds. */
   timeoutMs?: number;
   /** Its turns run in this page, so closing or reloading the app stops them.
-   * With this, a mention turn still working then is kept, and given to `run`
-   * again marked `resumed` if the owner chooses to resume it, to carry on in
+   * With this, a mention turn still working or waiting then is kept, and given
+   * to `run` marked `resumed` if the owner chooses to resume it, to carry on in
    * the conversation's saved session, or in a new one shown the conversation. */
   resumes?: boolean;
   /** Calls `listener` when the harness can sign in again, such as after a
@@ -1767,6 +1777,9 @@ export type AgentsSnapshot = Readonly<{
   /** Whether the selected community's config channels are up, so a new team
    * made there syncs. What `teamHere` says of a new team changes with it. */
   syncsTeams?: boolean;
+  /** Whether the viewer's agent records in the selected community have been
+   * read. Until then `agents` may lack hosted ones and ones on other devices. */
+  agentsRead?: boolean;
   error?: string;
 }>;
 export type { Carry, Team };
@@ -2147,6 +2160,9 @@ export type Agents = {
   /** Whether some of an `interrupted` agent's turns failed because its
    * harness was signed out. */
   interruptedBySignIn?(agent: Agent): boolean;
+  /** Whether some of an `interrupted` agent's turns failed because the
+   * connection was lost while the app stayed open. */
+  interruptedByConnection?(agent: Agent): boolean;
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
@@ -2253,6 +2269,8 @@ export type Agents = {
   /** Saves the owner's change. Its name and config change in every
    * community the agent is in; its picture and attention only in this one. */
   save(agent: AgentKey, change: AgentChange): Promise<void>;
+  /** Saves only this owner's device preference, independently of Save. */
+  setSharedChannels?(agent: AgentKey, value: SharedChannels): Promise<void>;
   /** Saves `list` as the agent's MCP servers with its settings, which sync
    * it. */
   setMcp?(agent: AgentKey, list: McpList): Promise<void>;

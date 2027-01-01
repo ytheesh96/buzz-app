@@ -19,6 +19,13 @@ export type BrowserViewProps = Readonly<{
    * and restarts (1-64 of a-z, 0-9, `-`, `_`, `.`), where the platform can hold
    * them apart from Buzz's own. Without it each open is a private session. */
   storage?: string;
+  /** Keeps a `storage`-backed guest parked briefly after unmount so remounting
+   * the same `storage` and `url` resumes without reloading. Defaults to `true`
+   * when `storage` is set; `false` closes the guest on unmount, closes any
+   * guest already parked for that `storage` and `url`, and opens `url` fresh.
+   * Changing `park` on a mounted view updates its unmount policy without
+   * reloading the live guest. Has no effect without `storage`. */
+  park?: boolean | undefined;
   /** Names the view's tab until the website has a title, and while a hidden
    * tab has not opened it yet. */
   label?: string | undefined;
@@ -30,6 +37,9 @@ export type BrowserViewProps = Readonly<{
 export interface Browser {
   readonly available: boolean;
   readonly View: ComponentType<BrowserViewProps>;
+  /** Whether `View` honors `park`. Older hosts omit this marker and always
+   * park `storage`-backed guests on unmount. */
+  readonly supportsPark?: true;
 }
 
 declare module "@deepseek-ai/cordis" {

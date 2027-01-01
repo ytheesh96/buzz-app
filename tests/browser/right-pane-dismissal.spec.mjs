@@ -5,7 +5,6 @@ import { openChannelDetails } from "./channel-details.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 
 test.use({
-  video: "on",
   productionBroker: true,
   readState: true,
   threadUnread: true,
@@ -453,25 +452,22 @@ test("both panes restore after a full browser restart", async ({
     .toEqual(expectedMain.slice(1));
   await close(restored.first()).click();
   await expect.poll(() => tabIds(restored)).toEqual(expectedSide.slice(1));
-  const toggle = reopened.getByRole("button", { name: "Toggle tab pane" });
-  await toggle.click();
-  // Hide is the last change. Reopen immediately with no storage poll or wait.
+  await reopened
+    .getByRole("button", { name: "Close all tabs in side pane" })
+    .click();
+  // Closing the pane's tabs is the last change. Reopen immediately with no storage poll or wait.
   const again = await disk.open();
   await again.goto(app.origin);
   await expect
     .poll(() => tabIds(mainThreads(again)))
     .toEqual(expectedMain.slice(1));
   await expect(conversation(again)).toHaveAttribute("aria-selected", "true");
-  const restoredToggle = again.getByRole("button", {
-    name: "Toggle tab pane",
-  });
-  await expect(restoredToggle).toHaveAttribute("aria-expanded", "false");
-  const againSide = again.getByRole("tablist", { name: "Panel tabs" });
-  await expect(againSide).toBeHidden();
-  await restoredToggle.click();
-  const againTabs = againSide.getByRole("tab");
-  await expect.poll(() => tabIds(againTabs)).toEqual(expectedSide.slice(1));
-  await expect(againTabs.last()).toHaveAttribute("aria-selected", "true");
+  await expect(again.getByRole("tablist", { name: "Panel tabs" })).toHaveCount(
+    0,
+  );
+  await expect(
+    again.getByRole("button", { name: "Toggle tab pane" }),
+  ).toHaveCount(0);
 });
 
 test("a cold thread closes to its own channel in place", async ({

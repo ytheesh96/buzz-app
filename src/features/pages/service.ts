@@ -123,6 +123,9 @@ export type QuickView = Readonly<{
   /** The dialog's accessible name. The palette shows no visible header. */
   title: string;
   component: ComponentType<QuickViewProps>;
+  /** "content" fits the dialog to its body, which scrolls once it reaches the
+   * window's limit. Omit it for the tall palette frame, which suits lists. */
+  height?: "content";
 }>;
 export type RegisteredQuickView = Contribution<QuickView>;
 /** One row a search supplement offers for the open query. */
@@ -182,6 +185,8 @@ export type Pages = PagesReader & {
     snapshot: () => readonly RegisteredSearchSupplement[];
     subscribe: (listener: () => void) => () => void;
   }>;
+  /** Whether this host honors QuickView.height. */
+  readonly quickViewHeight?: true;
   registerQuickView(view: QuickView): void;
   /** Open one of the calling plugin's own quick views, replacing any other. */
   openQuickView(id: string): void;
@@ -209,6 +214,7 @@ const dataImageUrl = /^data:image\/[\w.+-]+(?:;[^,]*)?,/i;
 
 export class PagesService extends Service implements Pages {
   readonly pageSearchVisibility = true as const;
+  readonly quickViewHeight = true as const;
   private readonly contributions;
   private readonly overlayContributions;
   private readonly quickViewContributions;

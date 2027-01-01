@@ -1,6 +1,7 @@
 import { installedPluginsTarget } from "../../features/marketplace/installed-plugins";
 import { isTauri } from "@tauri-apps/api/core";
 import { writeClipboardText } from "../../shared/clipboard";
+import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import type { Context } from "@deepseek-ai/cordis";
 import { Dialog as SharedDialog } from "../../shared/design-system/ui/Dialog";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
@@ -496,7 +497,9 @@ export function createViews(
   }
 
   function Copy({ value }: { value: string }) {
-    const [copied, setCopied] = useState(false);
+    const { copied, failed, copy, status } = useCopyFeedback({
+      reportsRefusal: true,
+    });
     return (
       <div className="bm-copy">
         <code title={value}>{value}</code>
@@ -505,34 +508,33 @@ export function createViews(
           className="bm-button"
           data-variant="quiet"
           data-size="sm"
-          onClick={() => {
-            void writeClipboardText(value).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            });
-          }}
+          aria-label="Copy"
+          onClick={() => void copy(() => writeClipboardText(value))}
         >
-          {copied ? "Copied" : "Copy"}
+          <CopyLabel label="Copy" copied={copied} failed={failed} />
         </button>
+        {status}
       </div>
     );
   }
 
   function CopyLink({ slug }: { slug: string }) {
-    const [copied, setCopied] = useState(false);
+    const label = "Copy link to this plugin";
+    const { copied, failed, copy, status } = useCopyFeedback({
+      reportsRefusal: true,
+    });
     return (
-      <button
-        type="button"
-        className="bm-link-button"
-        onClick={() => {
-          void writeClipboardText(listingLink(slug)).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          });
-        }}
-      >
-        {copied ? "Link copied" : "Copy link to this plugin"}
-      </button>
+      <>
+        <button
+          type="button"
+          className="bm-link-button"
+          aria-label={label}
+          onClick={() => void copy(() => writeClipboardText(listingLink(slug)))}
+        >
+          {copied ? "Link copied" : failed ? "Couldn’t copy" : label}
+        </button>
+        {status}
+      </>
     );
   }
 

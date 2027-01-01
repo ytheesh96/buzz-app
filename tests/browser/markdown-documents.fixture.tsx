@@ -108,6 +108,7 @@ const profiles = {
 };
 
 const params = new URLSearchParams(location.search);
+const previewContent = params.get("preview");
 const html = document.documentElement;
 html.dataset.colorMode = params.get("mode") ?? "light";
 // The app's text scale, as the appearance service sets it.
@@ -204,6 +205,30 @@ createRoot(root).render(
         color: "var(--text-standard)",
       }}
     >
+      {previewContent && (
+        <section data-screen="preview" className="text-message">
+          <PluginMessageBody
+            preview
+            collapsible
+            row={{
+              id: "preview",
+              channelId: "fixture-channel",
+              authorId: "fixture-author",
+              content: previewContent,
+              ...(params.has("details") && { audience: "details" as const }),
+              createdAt: 1,
+              mentions: [],
+              participants: [],
+              attachments: [],
+              reactions: [],
+              replyCount: 0,
+            }}
+            media={() => undefined}
+            onOpenLink={() => false}
+            extensions={bodyExtensions}
+          />
+        </section>
+      )}
       <section data-screen="message" className="text-message">
         <MessageMarkdown
           row={{

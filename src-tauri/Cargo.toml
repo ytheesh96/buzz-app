@@ -14,6 +14,10 @@ native-mcp = ["dep:tauri-plugin-mcp-bridge"]
 name = "build_config"
 path = "build_test.rs"
 
+[[test]]
+name = "wry_message_handler"
+harness = false
+
 [lib]
 name = "buzz_foundation_lib"
 crate-type = ["rlib"]
@@ -44,6 +48,7 @@ qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 tauri = { version = "=2.13.1", features = [] }
 wry = { version = "=0.58.2", default-features = false, features = ["os-webview"] }
 buzzodz-plugins = { path = "../crates/plugin-manager", features = ["app"] }
+buzz-fs = { path = "../crates/fs" }
 buzz-credential-store = { path = "../crates/credential-store" }
 buzz-agent-controller = { path = "../crates/agent-controller" }
 serde = { version = "1", features = ["derive"] }
@@ -115,14 +120,14 @@ block2 = "=0.6.2"
 objc2 = { version = "=0.6.5", features = ["exception"] }
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioTime", "AVAudioTypes"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSSharingService", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSPasteboard", "NSView", "NSApplication", "NSResponder", "NSScreen", "NSWindow", "NSEvent", "NSWorkspace", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification", "NSAppearance", "NSColor", "NSColorList", "objc2-core-foundation", "block2"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSObject", "NSThread", "NSBundle", "NSString", "NSURL", "NSError", "NSUserDefaults", "NSValue", "NSFormatter", "NSDateFormatter", "NSLocale", "NSProcessInfo", "NSData", "NSProgress", "NSURLRequest", "NSURLResponse", "NSURLError", "NSNotification", "NSOperation", "NSDate", "NSTimer", "block2", "NSArray", "NSDictionary", "NSIndexSet"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSObject", "NSThread", "NSBundle", "NSString", "NSURL", "NSUUID", "NSError", "NSUserDefaults", "NSValue", "NSFormatter", "NSDateFormatter", "NSLocale", "NSProcessInfo", "NSData", "NSProgress", "NSURLRequest", "NSURLResponse", "NSURLError", "NSNotification", "NSOperation", "NSDate", "NSTimer", "block2", "NSArray", "NSDictionary", "NSIndexSet"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
 objc2-core-image = { version = "=0.3.2", default-features = false, features = ["std", "CIContext", "CIImage", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-video"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "objc2"] }
 objc2-vision = { version = "=0.3.2", default-features = false, features = ["std", "VNRequest", "VNRequestHandler", "VNGenerateForegroundInstanceMaskRequest", "VNObservation", "objc2-core-video"] }
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["UNError", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "block2"] }
 
-objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKUIDelegate", "WKFrameInfo", "WKSecurityOrigin", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "WKDownload", "WKDownloadDelegate", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKWindowFeatures"] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKUIDelegate", "WKFrameInfo", "WKSecurityOrigin", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "WKDownload", "WKDownloadDelegate", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKContentRuleList", "WKContentRuleListStore", "WKPreferences", "WKUserContentController", "WKWindowFeatures"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "=0.39.1"

@@ -12,6 +12,7 @@ import {
 } from "../conversation/ConversationHost";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { ConversationService } from "../conversation/service";
+import { InlinePanelScope } from "../panels/PanelWorkspace";
 import { PanelsService } from "../panels/service";
 import { flush } from "../relay/testing";
 import {
@@ -220,7 +221,27 @@ it("opens matching links in the conversation host panel on plain clicks and open
         id: "pulls",
         title: "Pull request",
         matches: (url) => url.startsWith("https://example.org/pulls/"),
-        component: ({ target }) => <p>Pull panel: {target}</p>,
+        component: function Pull({ target, context }) {
+          const [title, setTitle] = useState(
+            target.endsWith("/1") ? "First pull" : undefined,
+          );
+          // A JavaScript plugin can omit the title while loading.
+          ctx.panels.useTabTitle?.(title as string);
+          return (
+            <>
+              <p>Pull panel: {target}</p>
+              <button type="button" onClick={() => setTitle("Revised pull")}>
+                Rename
+              </button>
+              <button
+                type="button"
+                onClick={() => context?.open("https://example.org/pulls/2")}
+              >
+                Next pull
+              </button>
+            </>
+          );
+        },
       });
     },
   }));
@@ -292,7 +313,17 @@ it("opens matching links in the conversation host panel on plain clicks and open
     );
   }
   try {
-    render(<LocalOverrideHarness />);
+    function Sheet() {
+      const [title, setTitle] = useState<string | undefined>("Outer reader");
+      return (
+        <InlinePanelScope title={setTitle}>
+          <h2>{title}</h2>
+          <LocalOverrideHarness />
+        </InlinePanelScope>
+      );
+    }
+    render(<Sheet />);
+    const heading = screen.getByText("Outer reader");
 
     // Plain click opens the matching conversation panel.
     fireEvent.click(screen.getByRole("link", { name: "PR #1" }));
@@ -300,7 +331,15 @@ it("opens matching links in the conversation host panel on plain clicks and open
       await screen.findByText("Pull panel: https://example.org/pulls/1"),
     ).toBeVisible();
     expect(invoke).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "First pull" });
+    fireEvent.click(screen.getByText("Rename"));
+    expect(dialog).toHaveAccessibleName("Revised pull");
+    expect(heading).toHaveTextContent("Outer reader");
+    fireEvent.click(screen.getByText("Next pull"));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Pull request");
+    expect(heading).toHaveTextContent("Outer reader");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(heading).toHaveTextContent("Outer reader");
 
     // Primary-modified click on desktop bypasses the host panel and opens in browser.
     const modified = new MouseEvent("click", {

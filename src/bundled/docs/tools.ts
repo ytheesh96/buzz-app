@@ -12,6 +12,7 @@ import {
   readDocRevision,
   saveDoc,
   type Doc,
+  type DocLinkOptions,
   type DocRead,
 } from "./model";
 import {
@@ -22,24 +23,33 @@ import {
 import agentGuide from "./agent-guide.md?raw";
 
 const str = { type: "string" };
+const modeField = { type: "string", enum: ["edit", "view"] };
 const addressFields = { id: str, channel: str };
 const string = (args: Record<string, unknown>, key: string) => {
   if (typeof args[key] !== "string") throw new Error(`${key} is required.`);
   return args[key] as string;
 };
+const linkOptions = (
+  args: Record<string, unknown>,
+): DocLinkOptions | undefined => {
+  if (args.mode === undefined) return undefined;
+  if (args.mode === "view") return { edit: false };
+  if (args.mode === "edit") return { edit: true };
+  throw new Error('mode must be "edit" or "view".');
+};
 const asReader =
   (client: BuzzClient): DocRead =>
   (filters) =>
     client.query(filters);
-const format = (doc: Doc, community: string) =>
+const format = (doc: Doc, community: string, options?: DocLinkOptions) =>
   JSON.stringify({
     id: doc.id,
     channel: doc.channel,
     revision: doc.revision,
     title: doc.title,
     deleted: doc.deleted,
-    link: docUrl(doc, community),
-    message: docMarkdownLink(doc, community),
+    link: docUrl(doc, community, options),
+    message: docMarkdownLink(doc, community, options),
     markdown: doc.markdown,
   });
 
@@ -151,7 +161,13 @@ export function docTools(
               `This doc belongs to ${linked.community}; this agent is connected to ${origin}. Ask from the doc’s community.`,
             );
           const address = linked ?? docAddress(args);
-          return format(await readDoc(asReader(client), address), origin);
+          const options =
+            linked?.edit === false ? { edit: false as const } : undefined;
+          return format(
+            await readDoc(asReader(client), address),
+            origin,
+            options,
+          );
         }
         if (
           args.q !== undefined &&
@@ -188,11 +204,19 @@ export function docTools(
     ),
     tool(
       "doc_set",
-      "Create or edit a live Markdown document; prefer this to .md attachments unless a file is requested. The result’s message is a ready-to-post Doc link. Verify with doc_get, then reply using that link. To create, omit channel/revision and reuse a new UUID id on retries; only the owner and creating agent receive access. Ask the owner to use Share doc if someone else needs access. To edit, use channel/revision from doc_get; on conflict read, merge and retry. Restore deleted docs with doc_delete restore:true. Pass text or a UTF-8 path.",
-      { ...addressFields, revision: str, title: str, text: str, path: str },
+      'Create or edit a live Markdown document; prefer this to .md attachments unless a file is requested. The result’s message is a ready-to-post Doc link (pass mode:"view" to open in reading mode by default). Verify with doc_get, then reply using that link. To create, omit channel/revision and reuse a new UUID id on retries; only the owner and creating agent receive access. Ask the owner to use Share doc if someone else needs access. To edit, use channel/revision from doc_get; on conflict read, merge and retry. Restore deleted docs with doc_delete restore:true. Pass text or a UTF-8 path.',
+      {
+        ...addressFields,
+        revision: str,
+        title: str,
+        text: str,
+        path: str,
+        mode: modeField,
+      },
       ["id", "title"],
       async (client, _context, args) => {
         requireWrites(client);
+        const options = linkOptions(args);
         if (args.revision !== undefined && args.channel === undefined)
           throw new Error(
             "Editing requires channel and id from doc_get together with revision. Omit revision only when creating a new doc.",
@@ -217,7 +241,7 @@ export function docTools(
               publish: (template) => client.publish(template),
             },
           );
-          return format(doc, community(client));
+          return format(doc, community(client), options);
         }
         const address = docAddress(args);
         const read = asReader(client);
@@ -236,6 +260,7 @@ export function docTools(
             draft,
           ),
           community(client),
+          options,
         );
       },
     ),

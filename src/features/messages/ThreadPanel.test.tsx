@@ -11,6 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { StrictMode, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -20,6 +21,7 @@ import { setRememberAgentsPreference } from "./mention-preferences";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
+import { useShownThread } from "./MessageEditScope";
 import type { MessageRowProps } from "./MessageRow";
 import type { MessageComposerProps } from "./MessageComposer";
 import { createAgentLibrary } from "../agents/library";
@@ -45,6 +47,10 @@ import type {
   ChannelSummary,
 } from "../relay/contracts";
 import { formatPublicKey } from "../../shared/identity/public-key";
+import {
+  createJoinRequests,
+  idleJoin,
+} from "../../features/relay/channel-join";
 
 // Real React owns effects, refs and subscriptions. Only independent child UI is
 // reduced here; MessageRow/MessageComposer retain their own mounted suites.
@@ -66,7 +72,11 @@ vi.mock("./MessageRow", () => ({
     onOpenMediaReview,
     branchSummary,
   }: MessageRowProps & { branchSummary?: ReactNode }) => (
-    <article data-message-id={row.id} data-scope={scope}>
+    <article
+      data-message-id={row.id}
+      data-scope={scope}
+      data-shown-thread={useShownThread()}
+    >
       <span>{row.content}</span>
       <button type="button" onClick={() => onReply?.(row.id)}>
         Reply to {row.content}
@@ -102,6 +112,7 @@ vi.mock("./MessageComposer", () => ({
     placeholder,
     focusRequest,
     threadSeed,
+    replyContext,
     shown,
   }: MessageComposerProps) => (
     <section
@@ -110,6 +121,7 @@ vi.mock("./MessageComposer", () => ({
       data-seed={threadSeed?.mentions.join(",")}
       data-seed-id={threadSeed?.id}
       data-seed-stand-in={threadSeed?.standIn}
+      data-seed-awaited={threadSeed?.awaited}
       data-channel={channelId}
       data-scope={scope}
       data-own-solo={ownSoloConversation}
@@ -118,6 +130,7 @@ vi.mock("./MessageComposer", () => ({
       data-focus-request={focusRequest}
       data-shown={shown}
     >
+      {replyContext}
       <button type="button" onClick={() => onSend?.("own-reply")}>
         Send fixture reply
       </button>
@@ -220,9 +233,16 @@ function messagesHarness(
   const ensure = vi.fn(async () => {});
   const profiles = new Map();
   const agents = { snapshot: readyAgentChoices([]) };
+  let incoming: Parameters<RelaySession["subscribeIncoming"]>[0] | undefined;
   const session = {
     viewer,
     thread,
+    subscribeIncoming(listener: typeof incoming) {
+      incoming = listener;
+      return () => {
+        incoming = undefined;
+      };
+    },
     profiles: { ensure, snapshot: () => profiles, subscribe: () => () => {} },
     agentChoices: {
       ...createAgentLibrary(undefined).queries,
@@ -311,11 +331,23 @@ function messagesHarness(
     get element() {
       return element;
     },
-    render(strict = false) {
+    render(strict = false, live?: ChannelMessage) {
       act(() => {
         published = { ...snapshot };
         for (const view of views)
           for (const listener of view.listeners) listener();
+        if (live)
+          incoming?.([
+            {
+              channelId: live.channelId,
+              threadRootId: live.threadRootId ?? row.id,
+              messageId: live.id,
+              authorId: live.authorId,
+              createdAt: live.createdAt,
+              previewContent: live.content,
+              ...(live.relayedFrom && { relayedFrom: live.relayedFrom.agent }),
+            },
+          ]);
       });
       if (!mounted) {
         const panel = tree();
@@ -917,6 +949,19 @@ it("confirms a root missing only when the relay answered without it", () => {
     missing.unmount();
   }
 });
+it("tells its messages their thread when opened at a reply", () => {
+  const h = messagesHarness();
+  h.props.messageId = "reply";
+  h.snapshot.replies = [
+    { ...row, id: "reply", content: "reply", threadRootId: row.id },
+  ];
+  h.render();
+  for (const text of ["root", "reply"])
+    expect(screen.getByText(text).closest("article")).toHaveAttribute(
+      "data-shown-thread",
+      row.id,
+    );
+});
 it("scopes its reading leases to its thread while the original is unavailable", () => {
   const h = messagesHarness();
   h.resize(600);
@@ -1362,9 +1407,9 @@ it("decides the line once a hidden reader is shown, and again for each ordinary 
   ).toBeTruthy();
   expect(h.element.scrollTop).toBe(300);
 });
-it("keeps the day divider above a relayed group that starts a day, open or closed", () => {
-  setThreadTitlePresentation("scope", "channel", "rows");
+it("defaults Solo threads to compact rows and keeps the day divider above a relayed group, open or closed", () => {
   const h = messagesHarness();
+  Object.assign(h.props, { conversationKind: "solo", soloConversation: true });
   const { reply } = unreadReplies(h);
   const later = row.createdAt + 2 * 86_400;
   const relayed = ["a", "b"].map((name, index) => ({
@@ -2282,8 +2327,10 @@ it.each([
     );
   },
 );
+// A seed that tags no one reads as no seed: either way no one is tagged.
 const composerSeed = () =>
-  screen.getByRole("region", { name: "Composer" }).getAttribute("data-seed");
+  screen.getByRole("region", { name: "Composer" }).getAttribute("data-seed") ||
+  null;
 it("passes the viewer's latest message in the thread as the composer seed", () => {
   const h = messagesHarness();
   h.snapshot.root = { ...row, authorId: viewer, mentions: ["d".repeat(64)] };
@@ -2334,11 +2381,20 @@ it.each([
     expect(composerSeed()).toBeNull();
   },
 );
-it("seeds with the viewer's own agent in a thread only that agent wrote in, keyed by its root", () => {
+it("seeds with the viewer's own agent in a thread that agent started, keyed by its root", () => {
   const agent = row.authorId;
   const h = messagesHarness();
   h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
-  h.snapshot.replies = [{ ...row, id: "r1", createdAt: 2 }];
+  // Other authors' replies, and who they tag, don't change who is answered.
+  h.snapshot.replies = [
+    {
+      ...row,
+      id: "r1",
+      createdAt: 2,
+      authorId: "e".repeat(64),
+      mentions: ["f".repeat(64)],
+    },
+  ];
   h.render();
   const composer = screen.getByRole("region", { name: "Composer" });
   expect(composerSeed()).toBe(agent);
@@ -2359,6 +2415,111 @@ it("seeds with the viewer's own agent in a thread only that agent wrote in, keye
   h.render();
   expect(composer).toHaveAttribute("data-seed-id", "r3");
   expect(composer).not.toHaveAttribute("data-seed-stand-in");
+});
+it.each([
+  { thread: "the viewer never wrote in", mine: false },
+  { thread: "the viewer's latest reply tagged another agent in", mine: true },
+])(
+  "seeds only the viewer's own agent whose message the reply targets, in a thread $thread",
+  ({ mine }) => {
+    const agent = "a".repeat(64);
+    const fallback = mine ? "f".repeat(64) : null;
+    const h = messagesHarness();
+    h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+    h.snapshot.replies = [
+      { ...row, id: "bob", content: "bob asks", createdAt: 2 },
+      {
+        ...row,
+        id: "agent",
+        content: "agent adds",
+        createdAt: 3,
+        authorId: agent,
+      },
+      ...(mine
+        ? [
+            {
+              ...row,
+              id: "mine",
+              createdAt: 4,
+              authorId: viewer,
+              mentions: ["f".repeat(64)],
+            },
+          ]
+        : []),
+    ];
+    h.render();
+    expect(composerSeed()).toBe(fallback);
+    const reply = (content: string) =>
+      fireEvent.click(
+        screen.getByRole("button", { name: `Reply to ${content}` }),
+      );
+    reply("agent adds");
+    expect(composerSeed()).toBe(agent);
+    // Switching to a person's message tags no one, under a new key, so the
+    // composer withdraws the agent it prefilled.
+    const composer = screen.getByRole("region", { name: "Composer" });
+    const targeted = composer.getAttribute("data-seed-id");
+    reply("bob asks");
+    expect(composerSeed()).toBeNull();
+    expect(composer.getAttribute("data-seed-id")).not.toBe(targeted);
+    // Dropping the target goes back to whom the thread tags, again under a
+    // key of its own even when that is no one.
+    reply("agent adds");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel reply target" }),
+    );
+    expect(composerSeed()).toBe(fallback);
+    expect(composer.getAttribute("data-seed-id")).toBeTruthy();
+    expect(composer.getAttribute("data-seed-id")).not.toBe(targeted);
+  },
+);
+it("seeds the targeted agent once its message loads, under a key of its own", () => {
+  const agent = "a".repeat(64);
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+  const target = {
+    ...row,
+    id: "agent",
+    content: "agent adds",
+    createdAt: 2,
+    authorId: agent,
+  };
+  h.snapshot.replies = [target];
+  h.render();
+  fireEvent.click(screen.getByRole("button", { name: "Reply to agent adds" }));
+  const composer = screen.getByRole("region", { name: "Composer" });
+  const loaded = composer.getAttribute("data-seed-id");
+  expect(composerSeed()).toBe(agent);
+  // Reopened before the target's page lands: no one yet, then the agent.
+  h.snapshot.replies = [];
+  h.render();
+  expect(composerSeed()).toBeNull();
+  expect(composer.getAttribute("data-seed-id")).not.toBe(loaded);
+  h.snapshot.replies = [target];
+  h.render();
+  expect(composerSeed()).toBe(agent);
+  expect(composer).toHaveAttribute("data-seed-id", loaded);
+});
+it("seeds the root's agent again once a reply to someone else's message is dropped", () => {
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([
+    { pubkey: row.authorId, name: "Agent" },
+  ]);
+  h.snapshot.replies = [
+    {
+      ...row,
+      id: "bob",
+      content: "bob asks",
+      createdAt: 2,
+      authorId: "e".repeat(64),
+    },
+  ];
+  h.render();
+  expect(composerSeed()).toBe(row.authorId);
+  fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
+  expect(composerSeed()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel reply target" }));
+  expect(composerSeed()).toBe(row.authorId);
 });
 it.each([
   { case: "another author", author: "e".repeat(64) },
@@ -2415,7 +2576,6 @@ it("never seeds from the viewer's nested reply, even before its parent loads", (
   expect(composerSeed()).toBeNull();
 });
 it.each([
-  { case: "another author has replied", other: "e".repeat(64), mine: true },
   { case: "the agent is someone else's", mine: false },
   { case: "older replies are not loaded", mine: true, more: true },
   { case: "the thread hit its page cap", mine: true, limited: true },
@@ -2424,24 +2584,19 @@ it.each([
     mine: true,
     resumed: true,
   },
-])(
-  "passes no agent seed when $case",
-  ({ other, mine, more, limited, resumed }) => {
-    const h = messagesHarness();
-    if (mine)
-      h.agents.snapshot = readyAgentChoices([
-        { pubkey: row.authorId, name: "Agent" },
-      ]);
-    h.snapshot.canLoadMore = !!more;
-    h.snapshot.limited = !!limited;
-    if (resumed) h.snapshot.resumed = true;
-    h.snapshot.replies = [
-      { ...row, id: "r1", createdAt: 2, authorId: other ?? row.authorId },
-    ];
-    h.render();
-    expect(composerSeed()).toBeNull();
-  },
-);
+])("passes no agent seed when $case", ({ mine, more, limited, resumed }) => {
+  const h = messagesHarness();
+  if (mine)
+    h.agents.snapshot = readyAgentChoices([
+      { pubkey: row.authorId, name: "Agent" },
+    ]);
+  h.snapshot.canLoadMore = !!more;
+  h.snapshot.limited = !!limited;
+  if (resumed) h.snapshot.resumed = true;
+  h.snapshot.replies = [{ ...row, id: "r1", createdAt: 2 }];
+  h.render();
+  expect(composerSeed()).toBeNull();
+});
 it("seeds from the viewer's latest message beyond the loaded replies, and no one until it is known", () => {
   const h = messagesHarness();
   h.snapshot.root = { ...row, authorId: viewer, mentions: ["d".repeat(64)] };
@@ -2476,6 +2631,93 @@ it("seeds from the viewer's latest message beyond the loaded replies, and no one
     expect(composerSeed()).toBe("d".repeat(64));
   }
 });
+it("marks the seed that tags no one as awaited while the viewer's latest message is looked up", () => {
+  const h = messagesHarness();
+  const awaited = () =>
+    screen.getByLabelText("Composer").getAttribute("data-seed-awaited");
+  h.snapshot.root = { ...row, authorId: viewer, mentions: [] };
+  h.snapshot.replies = [{ ...row, id: "r9", createdAt: 9 }];
+  h.snapshot.canLoadMore = true;
+  h.snapshot.earlierOwn = "pending";
+  h.render();
+  expect(awaited()).toBe("true");
+  // The lookup found none of theirs: no one is tagged, and that is final.
+  h.snapshot.earlierOwn = "none";
+  h.render();
+  expect(composerSeed()).toBeNull();
+  expect(awaited()).toBeNull();
+});
+it("asks for the names the viewer's unloaded latest message tags while a reply target is chosen", () => {
+  const h = messagesHarness();
+  h.snapshot.replies = [
+    { ...row, id: "bob", content: "bob asks", createdAt: 9 },
+  ];
+  h.snapshot.canLoadMore = true;
+  h.snapshot.earlierOwn = "pending";
+  h.render();
+  fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
+  h.snapshot.earlierOwn = {
+    ...row,
+    id: "r2",
+    createdAt: 2,
+    authorId: viewer,
+    mentions: ["f".repeat(64)],
+  };
+  h.render();
+  expect(composerSeed()).toBeNull();
+  expect(h.ensure).toHaveBeenLastCalledWith(
+    expect.arrayContaining(["f".repeat(64)]),
+    "background",
+    { withStatuses: true },
+  );
+});
+it("tags the agent that started a partly loaded thread only once the viewer is known not to have written there", () => {
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([
+    { pubkey: row.authorId, name: "Agent" },
+  ]);
+  h.snapshot.replies = [{ ...row, id: "r9", createdAt: 9 }];
+  h.snapshot.canLoadMore = true;
+  for (const [answer, seed] of [
+    ["pending", null],
+    ["unknown", null],
+    ["none", row.authorId],
+  ] as const) {
+    h.snapshot.earlierOwn = answer;
+    h.render();
+    expect(composerSeed()).toBe(seed);
+  }
+});
+it.each(["loading", "error"] as const)(
+  "tags no one for a reply to someone else's message chosen while the thread is %s",
+  (status) => {
+    const h = messagesHarness();
+    h.agents.snapshot = readyAgentChoices([
+      { pubkey: row.authorId, name: "Agent" },
+    ]);
+    h.snapshot.replies = [
+      {
+        ...row,
+        id: "bob",
+        content: "bob asks",
+        createdAt: 2,
+        authorId: "e".repeat(64),
+      },
+    ];
+    h.render();
+    expect(composerSeed()).toBe(row.authorId);
+    h.snapshot.status = status;
+    h.render();
+    fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
+    // An empty seed, not a missing one, is what withdraws the agent.
+    expect(composerSeed()).toBeNull();
+    expect(
+      screen
+        .getByRole("region", { name: "Composer" })
+        .getAttribute("data-seed-id"),
+    ).toContain("bob");
+  },
+);
 it("passes no seed until the first page lands", () => {
   const h = messagesHarness();
   h.snapshot.status = "loading";
@@ -3004,7 +3246,14 @@ it.each([
         get: () => channel,
         subscribeList: () => () => {},
       },
-      channelLifecycle: { available: true, run: vi.fn() },
+      channelLifecycle: {
+        available: true,
+        run: vi.fn(),
+        joinState: () => idleJoin,
+        join() {},
+        watchJoin: () => () => {},
+        subscribe: () => () => {},
+      },
     });
     h.render();
     expect(
@@ -3060,7 +3309,14 @@ it("replaces an archived member thread composer and restores it on unarchive", (
         return () => listeners.delete(listener);
       },
     },
-    channelLifecycle: { available: true, run: vi.fn() },
+    channelLifecycle: {
+      available: true,
+      run: vi.fn(),
+      joinState: () => idleJoin,
+      join() {},
+      watchJoin: () => () => {},
+      subscribe: () => () => {},
+    },
   });
   h.render();
   expect(screen.getByRole("region", { name: "Composer" })).toBeInTheDocument();
@@ -3102,7 +3358,14 @@ it("keeps guest threads readable without a reply composer or Join action across 
         return () => listeners.delete(listener);
       },
     },
-    channelLifecycle: { available: true, run: vi.fn() },
+    channelLifecycle: {
+      available: true,
+      run: vi.fn(),
+      joinState: () => idleJoin,
+      join() {},
+      watchJoin: () => () => {},
+      subscribe: () => () => {},
+    },
   });
   h.render();
   expect(
@@ -3144,6 +3407,15 @@ it("keeps a thread preview until membership arrives, with failed joins retryable
     .fn()
     .mockRejectedValueOnce(new Error("Try again."))
     .mockResolvedValue(undefined);
+  const joinListeners = new Set<() => void>();
+  const joins = createJoinRequests({
+    run: (channelId, signal) => run("join", channelId, signal),
+    unconfirmed: () => false,
+    listed: () => false,
+    notify: () => {
+      for (const listener of joinListeners) listener();
+    },
+  });
   Object.assign(h.session, {
     channels: {
       list: () => list,
@@ -3153,7 +3425,17 @@ it("keeps a thread preview until membership arrives, with failed joins retryable
         return () => listeners.delete(listener);
       },
     },
-    channelLifecycle: { available: true, run },
+    channelLifecycle: {
+      available: true,
+      run,
+      joinState: joins.state,
+      join: joins.join,
+      watchJoin: joins.watch,
+      subscribe: (listener: () => void) => {
+        joinListeners.add(listener);
+        return () => joinListeners.delete(listener);
+      },
+    },
   });
   h.render();
   fireEvent.click(screen.getByRole("button", { name: "Join" }));
@@ -3173,6 +3455,122 @@ it("keeps a thread preview until membership arrives, with failed joins retryable
   expect(screen.queryByRole("region", { name: "Channel preview" })).toBeNull();
   expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
 });
+
+it.each([
+  { label: "member", access: "member", focused: "composer" },
+  { label: "guest", access: "guest", focused: "history" },
+  // Nothing to reply to or in: the history takes focus.
+  {
+    label: "member, root deleted",
+    access: "member",
+    focused: "history",
+    rootDeleted: true,
+  },
+  {
+    label: "member, root deleted while older replies load",
+    access: "member",
+    focused: "history",
+    rootDeleted: "loading",
+  },
+  {
+    label: "member, root deleted during an older page read from a reply link",
+    access: "member",
+    focused: "history",
+    rootDeleted: "older",
+  },
+  { label: "archived", access: "archived", focused: "history" },
+] as const)(
+  "moves focus within the thread when a requested join is approved while its receipt holds it ($label)",
+  async ({ access, focused, label: _, ...change }) => {
+    const h = messagesHarness();
+    const channel: ChannelSummary = {
+      id: "channel",
+      name: "General",
+      channelType: "stream",
+      readOnly: true,
+    };
+    let list: ChannelList = { status: "ready", channels: [] };
+    const listeners = new Set<() => void>();
+    const joinListeners = new Set<() => void>();
+    const joins = createJoinRequests({
+      run: async () => "requested" as const,
+      unconfirmed: () => false,
+      listed: () => list.channels.length > 0,
+      notify: () => {
+        for (const listener of joinListeners) listener();
+      },
+    });
+    Object.assign(h.session, {
+      // A connection that can write: only then is a reply box expected.
+      outbox: { supports: () => true, observeSend: () => () => {} },
+      channels: {
+        list: () => list,
+        get: () => list.channels[0] ?? channel,
+        subscribeList: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      channelLifecycle: {
+        available: true,
+        run: vi.fn(),
+        joinState: joins.state,
+        join: joins.join,
+        watchJoin: joins.watch,
+        subscribe: (listener: () => void) => {
+          joinListeners.add(listener);
+          return () => joinListeners.delete(listener);
+        },
+      },
+    });
+    h.render();
+    act(() => screen.getByRole("button", { name: "Join" }).focus());
+    await userEvent.setup().keyboard("{Enter}");
+    const receipt = await screen.findByText("Join requested");
+    expect(receipt).toHaveFocus();
+    if ("rootDeleted" in change) {
+      h.snapshot.root = undefined;
+      if (change.rootDeleted === "loading") {
+        h.snapshot.missing = true;
+        h.snapshot.status = "loading";
+      }
+      // A thread opened at a reply never learns its root is missing.
+      if (change.rootDeleted === "older") {
+        h.snapshot.status = "loading";
+        h.snapshot.readKind = "older";
+      }
+      h.render();
+      expect(receipt).toHaveFocus();
+    }
+    const requests = () =>
+      screen.queryByRole("region", { name: "Composer" })?.dataset.focusRequest;
+    expect(requests() ?? "").toBe("");
+    // Approval arrives while the receipt still holds focus.
+    act(() => {
+      list = {
+        status: "ready",
+        channels: [
+          access === "guest"
+            ? { ...channel, viewerRole: "guest", joinRole: "guest" }
+            : {
+                id: "channel",
+                name: "General",
+                channelType: "stream",
+                ...(access === "archived" && { archived: true as const }),
+              },
+        ],
+      };
+      for (const listener of listeners) listener();
+      joins.discovered();
+    });
+    expect(screen.queryByText("Join requested")).toBeNull();
+    if (focused === "composer") expect(Number(requests())).toBeGreaterThan(0);
+    else
+      expect(
+        screen.getByRole("region", { name: "Thread messages" }),
+      ).toHaveFocus();
+  },
+);
 
 it("retained navigation keeps the mounted editor when another message belongs to the open thread", async () => {
   const controller = new AbortController();
@@ -4134,6 +4532,7 @@ it("a covered reader reads no layout for live replies and is shown again at its 
   const reads = () =>
     [
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect"),
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get"),
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get"),
       vi.spyOn(HTMLElement.prototype, "scrollHeight", "get"),
     ].flatMap((spy) =>
@@ -4143,6 +4542,7 @@ it("a covered reader reads no layout for live replies and is shown again at its 
     );
   const clearReads = () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockClear();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockClear();
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockClear();
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockClear();
   };
@@ -4848,6 +5248,11 @@ it("folds first-level verified relays into gutter marks in thread gutter mode wh
   localStorage.clear();
   setThreadTitlePresentation("scope", "channel", "gutter");
   const h = messagesHarness();
+  // jsdom doesn't display native popovers.
+  const showPopover = HTMLElement.prototype.showPopover;
+  HTMLElement.prototype.showPopover = function () {
+    this.style.display = "block";
+  };
   try {
     const topRelay1 = {
       ...threadReply("1", row.id),
@@ -4894,14 +5299,53 @@ it("folds first-level verified relays into gutter marks in thread gutter mode wh
       content: "Nested branch relay",
       relayedFrom: { agent: "nova", verified: true },
     };
-    h.snapshot.replies = [topRelay1, topRelay2, branchParent, nestedRelay];
-    h.render();
+    const earlier = { ...threadReply("0", row.id), createdAt: 1 };
+    function renderRelays(relays: ChannelMessage[], live?: ChannelMessage) {
+      h.snapshot.replies = [earlier, ...relays, branchParent, nestedRelay];
+      h.render(false, live);
+    }
+    renderRelays([]);
+    // A reconnect can fill a gap without changing the thread's ready status.
+    renderRelays([topRelay1]);
+    expect(screen.queryByText(/First relayed reply/)).toBeNull();
 
-    // First-level replyless relays fold into ONE gutter mark while reply-bearing and nested relays stay visible inline.
-    const mark = screen.getByRole("button", { name: "2 updates" });
+    // Verification folds an existing reply silently.
+    const pending = {
+      ...topRelay2,
+      id: "6".repeat(64),
+      content: "Pending report",
+      relayedFrom: { agent: "nova", verified: false },
+    };
+    renderRelays([topRelay1, pending], pending);
+    expect(screen.getByText("Pending report")).toBeVisible();
+    const verified = {
+      ...pending,
+      relayedFrom: { agent: "nova", verified: true },
+    };
+    renderRelays([topRelay1, verified]);
+    expect(screen.queryByText("Pending report")).toBeNull();
+
+    const newest = { ...topRelay2, createdAt: 4 };
+    renderRelays([topRelay1, verified, newest], newest);
+    const arrival = screen.getByRole("button", {
+      name: /Show message: .*Second relayed reply/,
+    });
+    expect(arrival).toBeVisible();
+
+    // The next live update can be timestamped before the previous one.
+    const delayed = {
+      ...topRelay2,
+      id: "7".repeat(64),
+      content: "Delayed report",
+    };
+    renderRelays([topRelay1, verified, delayed, newest], delayed);
+    expect(
+      screen.getByRole("button", { name: /Show message: .*Delayed report/ }),
+    ).toBeVisible();
+    expect(arrival).toBeVisible();
+    const mark = screen.getByRole("button", { name: "4 updates" });
     expect(mark).toBeVisible();
     expect(screen.queryByText(/First relayed reply/)).toBeNull();
-    expect(screen.queryByText(/Second relayed reply/)).toBeNull();
     // Reply-bearing top-level relay remains visible inline.
     expect(screen.getByText("Relayed parent with child")).toBeVisible();
     // Expanding the branch shows the nested relay inline (never a nested gutter mark).
@@ -4911,11 +5355,12 @@ it("folds first-level verified relays into gutter marks in thread gutter mode wh
       1,
     );
 
-    // Expanding the gutter mark reveals the two relays inside the tray;
+    // Expanding the gutter mark reveals the relays inside the tray;
     // pressing Escape inside the tray collapses it without closing the thread.
     fireEvent.click(mark);
+    expect(arrival).not.toBeInTheDocument();
     expect(mark).toHaveAttribute("aria-expanded", "true");
-    const tray = screen.getByRole("region", { name: "2 updates" });
+    const tray = screen.getByRole("region", { name: "4 updates" });
     const replyButton = within(tray).getByRole("button", {
       name: /Reply to .*First relayed reply/,
     });
@@ -4929,7 +5374,43 @@ it("folds first-level verified relays into gutter marks in thread gutter mode wh
     fireEvent.keyDown(replyButton, { key: "Escape" });
     expect(mark).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("Relayed parent with child")).toBeVisible();
+
+    // Closing the tray can leave a scrollable thread at the bottom without
+    // another scroll event before the next delivery.
+    expect(h.element.scrollTop).toBeGreaterThan(0);
+    expect(h.element.scrollTop + h.element.clientHeight).toBe(
+      h.element.scrollHeight,
+    );
+    const afterClose = {
+      ...topRelay2,
+      id: "8".repeat(64),
+      createdAt: 5,
+      content: "Report after closing",
+    };
+    h.snapshot.replies = [...h.snapshot.replies, afterClose];
+    h.render(false, afterClose);
+    const preview = screen.getByRole("button", {
+      name: /Show message: .*Report after closing/,
+    });
+    expect(preview).toBeVisible();
+    act(() => preview.focus());
+    expect(preview).toHaveFocus();
+    h.scroll(1000);
+    expect(preview).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Report after closing/ }),
+    ).toHaveFocus();
+    const whileReading = {
+      ...topRelay2,
+      id: "5".repeat(64),
+      createdAt: 6,
+      content: "Newer report",
+    };
+    h.snapshot.replies = [...h.snapshot.replies, whileReading];
+    h.render(false, whileReading);
+    expect(screen.queryByText("Newer report")).toBeNull();
   } finally {
+    HTMLElement.prototype.showPopover = showPopover;
     h.unmount();
     localStorage.clear();
   }

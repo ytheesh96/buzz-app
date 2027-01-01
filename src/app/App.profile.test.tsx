@@ -174,6 +174,7 @@ async function setup(
   );
   const events: RelayEvent[] = [profile, recipient];
   if (muteWrite) events.push(...channelEvents);
+  const sidebarPayloads = new Map<string, unknown>();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
@@ -191,18 +192,69 @@ async function setup(
           writeKinds: [9],
           directMessages: true,
           sidebarPreferences: !!muteWrite,
-          sidebarMuteWrites: !!muteWrite,
         });
       }
-      if (url.endsWith("/sidebar-preferences"))
-        return Response.json({
-          sections: [],
-          assignments: {},
-          starred: [],
-          muted: [],
+      if (url.endsWith("/sidebar-decode")) {
+        const list = JSON.parse(String(options?.body)) as RelayEvent[];
+        return Response.json(
+          Object.fromEntries(
+            list.flatMap((event) => {
+              const coordinate = event.tags.find(([name]) => name === "d")?.[1];
+              const payload = sidebarPayloads.get(event.id);
+              return coordinate && payload !== undefined
+                ? [[coordinate, payload]]
+                : [];
+            }),
+          ),
+        );
+      }
+      if (url.endsWith("/sidebar-sign") && muteWrite) {
+        const { coordinate, payload, createdAt } = JSON.parse(
+          String(options?.body),
+        ) as {
+          coordinate: string;
+          payload: { channels?: Record<string, { muted: boolean }> };
+          createdAt: number;
+        };
+        const [target, entry] = Object.entries(payload.channels ?? {})[0] ?? [];
+        const response = await muteWrite({
+          channelId: target ?? "",
+          muted: !!entry?.muted,
         });
-      if (url.endsWith("/sidebar-mute") && muteWrite)
-        return muteWrite(JSON.parse(String(options?.body)));
+        if (!response.ok) return response;
+        const event = finalizeEvent(
+          {
+            kind: 30078,
+            created_at: createdAt,
+            content: JSON.stringify(payload),
+            tags: [
+              ["d", coordinate],
+              ["t", coordinate],
+            ],
+          },
+          key,
+        );
+        sidebarPayloads.set(event.id, payload);
+        return Response.json(event);
+      }
+      if (url.endsWith("/publish")) {
+        const event = JSON.parse(String(options?.body)) as RelayEvent;
+        const d = event.tags.find(([name]) => name === "d")?.[1];
+        if (event.kind === 30078 && d) {
+          const existing = events.findIndex(
+            (row) =>
+              row.kind === 30078 &&
+              row.tags.some(([name, value]) => name === "d" && value === d),
+          );
+          if (existing >= 0) events[existing] = event;
+          else events.push(event);
+        }
+        return Response.json({
+          accepted: true,
+          event_id: event.id,
+          message: "",
+        });
+      }
       if (url.endsWith("/query")) {
         const filters = JSON.parse(String(options?.body)) as ReadFilter[];
         return Response.json(

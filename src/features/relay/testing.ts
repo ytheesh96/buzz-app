@@ -495,7 +495,12 @@ export function archiveRelay(
     media: () => undefined,
     query: async (filters) =>
       filters.flatMap((filter) => {
-        if (filter.kinds?.includes(13535)) return [snapshot()];
+        if (filter.kinds?.includes(13535)) {
+          const current = snapshot();
+          return filter.since !== undefined && current.created_at < filter.since
+            ? []
+            : [current];
+        }
         if (filter.kinds?.includes(13534))
           return [
             signed(relay, {

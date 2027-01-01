@@ -191,10 +191,10 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
   ]);
   const ensure = vi.fn(async () => {});
   const open = vi.fn();
-  const markThrough = vi
+  const markReadThrough = vi
     .fn()
     .mockRejectedValueOnce(new Error("Storage unavailable"))
-    .mockResolvedValueOnce({ durability: "saved" });
+    .mockResolvedValueOnce([{ durability: "saved" }]);
   const session = {
     agentChoices: {
       snapshot: () => ({ identities: [{ pubkey: "alex" }] }),
@@ -208,7 +208,7 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
       }),
       subscribeInbox: () => () => {},
       subscribeActivity: () => () => {},
-      markThrough,
+      markReadThrough,
     },
     profiles: { snapshot: () => profiles, subscribe: () => () => {}, ensure },
     inboxFeed: settledFeed,
@@ -255,17 +255,20 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
   });
   expect(markRead.closest(".navigation-item")).toBeNull();
   await user.click(markRead);
-  expect(markThrough).toHaveBeenCalledExactlyOnceWith(
-    { kind: "thread", channelId: "studio", rootId: "thread" },
-    "message",
-  );
+  expect(markReadThrough).toHaveBeenCalledExactlyOnceWith([
+    {
+      target: { kind: "thread", channelId: "studio", rootId: "thread" },
+      messageId: "message",
+      wholeItem: true,
+    },
+  ]);
   expect(open).not.toHaveBeenCalled();
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not mark this thread as read. Try again.",
   );
   await user.click(markRead);
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  expect(markThrough).toHaveBeenCalledTimes(2);
+  expect(markReadThrough).toHaveBeenCalledTimes(2);
   await user.click(
     screen.getByRole("button", {
       name: "Open unread thread from Alex",

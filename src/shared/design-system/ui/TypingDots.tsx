@@ -1,8 +1,7 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { releaseAnimation } from "../releaseAnimation";
+import { usePrefersReducedMotion } from "../usePrefersReducedMotion";
 import styles from "./TypingDots.module.css";
-
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 const pulse: Keyframe[] = [
   { opacity: 0.35, easing: "ease-in-out" },
@@ -15,15 +14,6 @@ const timing = {
   working: { duration: 1400, stagger: 200, fill: "backwards" },
   waiting: { duration: 2400, stagger: 0, fill: "none" },
 } as const;
-
-function subscribeReducedMotion(onChange: () => void) {
-  const query = window.matchMedia?.(REDUCED_MOTION);
-  query?.addEventListener("change", onChange);
-  return () => query?.removeEventListener("change", onChange);
-}
-
-const prefersReducedMotion = () =>
-  !!window.matchMedia?.(REDUCED_MOTION).matches;
 
 /**
  * A running animation asks for a rendering update every frame, even when its
@@ -64,10 +54,7 @@ export function TypingDots({
   size?: "default" | "small" | "message";
 }) {
   const root = useRef<HTMLSpanElement>(null);
-  const reduced = useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion,
-  );
+  const reduced = usePrefersReducedMotion();
 
   useLayoutEffect(() => {
     const element = root.current;

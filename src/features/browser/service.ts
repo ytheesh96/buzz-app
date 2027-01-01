@@ -7,6 +7,7 @@ import { BrowserSessions } from "./sessions";
 
 export class BrowserService implements Browser {
   readonly View: ComponentType<BrowserViewProps>;
+  readonly supportsPark = true;
 
   constructor(
     ctx: Context,

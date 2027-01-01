@@ -567,3 +567,115 @@ it("finds an older reply people see below a nested newest one only while it is n
   expect(from(newest.id, [first, below])).toBe(false);
   expect(from(below.id, [below])).toBe(false);
 });
+
+it("projects unfolded comment lists without folded runs, with rootless day dividers and working-step stacking", () => {
+  const root = message("root", { authorId: "viewer", createdAt: DAY1 });
+  const c1 = message("c1", {
+    authorId: "agent-a",
+    createdAt: DAY1 + 10,
+    replyParentId: root.id,
+  });
+  const activeStep = message("step-active", {
+    authorId: "agent-a",
+    createdAt: DAY1 + 20,
+    replyParentId: root.id,
+    audience: "agents",
+  });
+  const finishedStep = message("step-done", {
+    authorId: "agent-a",
+    createdAt: DAY1 + 30,
+    replyParentId: root.id,
+    audience: "agents",
+  });
+  const branchHead = message("branch", {
+    authorId: "alice",
+    createdAt: DAY2,
+    replyParentId: root.id,
+  });
+  const nested = message("nested", {
+    authorId: "bob",
+    createdAt: DAY2 + 86_400,
+    replyParentId: branchHead.id,
+  });
+  const replies = [c1, finishedStep, activeStep, branchHead, nested];
+  const tree = replyTree(replies, root.id);
+  const activity: Parameters<typeof projectThreadReplyItems>[0]["activity"] = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    trimmed: 0,
+    local: [
+      {
+        scope: "https://relay.example",
+        channelId: "channel-1",
+        messageId: root.id,
+        threadRootId: root.id,
+        agent: "agent-a",
+        state: "working",
+        startedAt: DAY1,
+      },
+    ],
+  };
+
+  const collapsed = projectThreadReplyItems({
+    rootId: root.id,
+    loadedRows: [root, ...replies],
+    tree,
+    activity,
+    agents: new Set(["agent-a"]),
+    expanded: new Set(),
+    foldRuns: false,
+  });
+  // No folded runs: both agent steps remain individual top-level items.
+  expect(collapsed.items.map((item) => item.id)).toEqual([
+    c1.id,
+    finishedStep.id,
+    activeStep.id,
+    branchHead.id,
+  ]);
+  expect(collapsed.items.every((item) => item.group === undefined)).toBe(true);
+  // Root is not rendered, so the first comment and day changes get day dividers.
+  expect(collapsed.items.map((item) => item.day)).toEqual([
+    true,
+    false,
+    false,
+    true,
+  ]);
+  // A working step preceded by an earlier history step does not stack as a bubble.
+  expect(
+    collapsed.items.find((item) => item.id === finishedStep.id)
+      ?.activityContainer,
+  ).toBe("history");
+  expect(
+    collapsed.items.find((item) => item.id === activeStep.id)
+      ?.activityContainer,
+  ).toBe("standalone");
+  expect(
+    collapsed.items.find((item) => item.id === activeStep.id)
+      ?.replyContinuation,
+  ).toBe(false);
+  // Collapsed branch descendant maps transitively to its top-level owner.
+  expect(collapsed.ownerOf.get(nested.id)).toBe(branchHead.id);
+
+  // When the active working step directly follows its agent's own childless
+  // comment, it stacks as a bubble and marks stackNext on the comment above.
+  const stackedReplies = [c1, activeStep, branchHead, nested];
+  const stacked = projectThreadReplyItems({
+    rootId: root.id,
+    loadedRows: [root, ...stackedReplies],
+    tree: replyTree(stackedReplies, root.id),
+    activity,
+    agents: new Set(["agent-a"]),
+    expanded: new Set([branchHead.id]),
+    foldRuns: false,
+  });
+  expect(stacked.items[0]?.stackNext).toBe(true);
+  expect(stacked.items[1]?.replyContinuation).toBe(true);
+  expect(stacked.items[1]?.activityContainer).toBe("bubble");
+  // Nested replies inside an expanded branch never get day dividers.
+  const expandedBranch = stacked.items.find(
+    (item) => item.id === branchHead.id,
+  );
+  expect(expandedBranch?.children[0]?.day).toBe(false);
+});

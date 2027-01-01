@@ -7,6 +7,11 @@ import {
   type ChannelTemplate,
 } from "../../features/channel-templates/local";
 import {
+  loadCatalog,
+  useCatalogOutage,
+} from "../../features/channel-templates/catalog";
+import { CatalogStatus } from "../../features/channel-templates/CatalogStatus";
+import {
   channelDefaults,
   projectDefault,
   projectTemplateId,
@@ -28,6 +33,7 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { useDiscardStep } from "../../shared/design-system/ui/DiscardChanges";
 import {
   ChannelPrivacyConfirmation,
   skipPrivacyConfirmation,
@@ -81,15 +87,7 @@ function OpenCreateChannelDialog({
   initialStarred = false,
   groupsReady,
 }: Props) {
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const keepEditing = useRef<HTMLButtonElement>(null);
-  const previousDiscard = useRef(confirmDiscard);
   const input = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    if (confirmDiscard !== previousDiscard.current)
-      (confirmDiscard ? keepEditing.current : input.current)?.focus();
-    previousDiscard.current = confirmDiscard;
-  }, [confirmDiscard]);
   const privateControlId = useId();
   const privateSwitch = useRef<HTMLSpanElement>(null);
   const privacyCancel = useRef<HTMLButtonElement>(null);
@@ -125,6 +123,8 @@ function OpenCreateChannelDialog({
   const [loadingDefaults, setLoadingDefaults] = useState(loadDefaults);
   const [defaultsError, setDefaultsError] = useState("");
   const [defaultsAttempt, setDefaultsAttempt] = useState(0);
+  const outage = useCatalogOutage(session);
+  const defaultsNotice = defaultsError || outage.stalled;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry reloads the same workspace.
   useEffect(() => {
     if (!loadDefaults) return;
@@ -132,12 +132,9 @@ function OpenCreateChannelDialog({
     setLoadingDefaults(true);
     setDefaultsError("");
     void (async () => {
-      await session.channelKit.refresh();
-      const kit = session.channelKit.snapshot();
-      if (kit.status !== "ready")
-        throw new Error(kit.error ?? "Workspace defaults could not load.");
+      const entries = await loadCatalog(session.channelKit);
       const preferred = projectDefault(
-        kit.entries,
+        entries,
         await projectTemplateId(initialGroup),
         session.sidebarPreferences.snapshot().data?.legacyTemplates?.[
           initialGroup
@@ -146,7 +143,7 @@ function OpenCreateChannelDialog({
       );
       if (!active || !preferred) return;
       setWorkspaceTemplate({
-        ...channelDefaults(preferred, kit.entries),
+        ...channelDefaults(preferred, entries),
         name: "Workspace defaults",
         teams: [],
       });
@@ -177,6 +174,9 @@ function OpenCreateChannelDialog({
     (item) => item.id === (chosenTemplate ?? workspaceTemplate?.id),
   );
   const templateId = template?.id ?? "";
+  // Creation waits for the workspace's defaults unless a choice replaces them.
+  const needsDefaults =
+    chosenTemplate === undefined && (loadingDefaults || !!defaultsError);
   const usesWorkspaceDefaults = !!template && template === workspaceTemplate;
   // A template names agents and teams' members; which are the owner's agents in
   // this community is the shared selection's call, under the policy session
@@ -246,7 +246,6 @@ function OpenCreateChannelDialog({
       "None of its agents are in this community, and it has no Canvas.");
   const destination = destinations.find((g) => g.id === groupId);
   const editing = useRef(false);
-  editing.current = !busy && !privacyChoice && !confirmDiscard;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -265,7 +264,6 @@ function OpenCreateChannelDialog({
     setTemporaryTtl(DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS);
     setPrivateChannel(startPrivate);
     setPrivacyChoice(undefined);
-    setConfirmDiscard(false);
     setError("");
     setGroupId(initialGroup);
     setStarred(initialStarred);
@@ -280,9 +278,7 @@ function OpenCreateChannelDialog({
     visibility: privateChannel ? "private" : "public",
   });
   const invalid =
-    Object.values(errors).some(Boolean) ||
-    unresolved ||
-    (chosenTemplate === undefined && (loadingDefaults || !!defaultsError));
+    Object.values(errors).some(Boolean) || unresolved || needsDefaults;
 
   const dirty =
     name !== "" ||
@@ -293,16 +289,24 @@ function OpenCreateChannelDialog({
     !shareWorkspaceInstructions ||
     (chosenTemplate !== undefined &&
       chosenTemplate !== (workspaceTemplate?.id ?? ""));
+  const discard = useDiscardStep({
+    dirty,
+    returnFocus: input,
+    description: "Your channel draft has unsaved changes.",
+    backLabel: "Back to channel creation",
+    onDiscard: () => {
+      if (!busy) onOpenChange(false);
+    },
+  });
+  editing.current = !busy && !privacyChoice && !discard.active;
   const requestClose = () => {
     if (busy) return;
     if (privacyChoice) setPrivacyChoice(undefined);
-    else if (confirmDiscard) setConfirmDiscard(false);
-    else if (dirty) setConfirmDiscard(true);
-    else onOpenChange(false);
+    else discard.requestClose();
   };
 
   const submit = async () => {
-    if (invalid || busy || privacyChoice || confirmDiscard) return;
+    if (invalid || busy || privacyChoice || discard.active) return;
     editing.current = false;
     setBusy(true);
     setError("");
@@ -356,18 +360,14 @@ function OpenCreateChannelDialog({
       }}
       dismissOnOutsideClick
       step={
-        confirmDiscard
-          ? { key: "discard", scale: 0.95 }
-          : privacyChoice
-            ? { key: "privacy", scale: 0.95 }
-            : { key: "details", scale: 1.05 }
+        privacyChoice
+          ? { key: "privacy", scale: 0.95 }
+          : { key: "details", scale: 1.05 }
       }
       footerGap={privacyChoice ? "compact" : "default"}
       preventClose={busy}
       title={
-        confirmDiscard ? (
-          "Discard changes?"
-        ) : privacyChoice ? (
+        privacyChoice ? (
           privacyChoice === "private" ? (
             "Make channel private?"
           ) : (
@@ -399,32 +399,13 @@ function OpenCreateChannelDialog({
           </span>
         )
       }
-      description={
-        confirmDiscard ? "Your channel draft has unsaved changes." : undefined
-      }
       closeLabel={
-        confirmDiscard || privacyChoice
-          ? "Back to channel creation"
-          : "Close channel creation"
+        privacyChoice ? "Back to channel creation" : "Close channel creation"
       }
       initialFocus={input}
       finalFocus={finalFocus}
       actions={
-        confirmDiscard ? (
-          <>
-            <Button ref={keepEditing} onClick={() => setConfirmDiscard(false)}>
-              Keep editing
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (!busy) onOpenChange(false);
-              }}
-            >
-              Discard changes
-            </Button>
-          </>
-        ) : privacyChoice ? (
+        privacyChoice ? (
           <>
             <Button
               ref={privacyCancel}
@@ -484,8 +465,9 @@ function OpenCreateChannelDialog({
           </>
         )
       }
+      {...discard.dialogProps}
     >
-      {confirmDiscard ? null : privacyChoice ? (
+      {discard.active ? null : privacyChoice ? (
         <ChannelPrivacyConfirmation
           visibility={privacyChoice}
           checked={skipWarning}
@@ -549,32 +531,35 @@ function OpenCreateChannelDialog({
               }}
             />
           )}
-          {defaultsError && chosenTemplate === undefined && (
-            <p role="alert">
-              {defaultsError}{" "}
-              <Button
-                size="xs"
-                onClick={() => setDefaultsAttempt(defaultsAttempt + 1)}
-              >
-                Retry
-              </Button>{" "}
-              <Button size="xs" onClick={() => setTemplateId("")}>
-                Use no template
-              </Button>
-            </p>
-          )}
-          {(templates.length > 0 || loadingDefaults) && (
-            <div ref={templateField} style={{ display: "contents" }}>
+          {(templates.length > 0 || loadingDefaults || defaultsError) && (
+            <div ref={templateField} className={styles.templateField}>
               <Select
                 label="Template"
                 variant="field"
                 value={templateId}
                 description={
-                  loadingDefaults && chosenTemplate === undefined
-                    ? "Loading workspace defaults…"
-                    : checkingAgents
-                      ? "Checking which of its agents are in this community…"
-                      : templateNote
+                  needsDefaults ? (
+                    defaultsNotice ? (
+                      <Button
+                        variant="link"
+                        size="inline"
+                        // Sits on the description's line and edge.
+                        style={{
+                          margin:
+                            "calc(-1 * var(--space-half)) calc(-1 * var(--space-1))",
+                        }}
+                        onClick={() => setTemplateId("")}
+                      >
+                        Use no template
+                      </Button>
+                    ) : (
+                      "Loading workspace defaults…"
+                    )
+                  ) : checkingAgents ? (
+                    "Checking which of its agents are in this community…"
+                  ) : (
+                    templateNote
+                  )
                 }
                 error={
                   (unresolved && !checkingAgents) ||
@@ -614,6 +599,13 @@ function OpenCreateChannelDialog({
                   setError("");
                 }}
               />
+              {needsDefaults && (defaultsNotice || outage.retrying) && (
+                <CatalogStatus
+                  className={styles.templateStatus}
+                  error={defaultsNotice}
+                  onRetry={() => setDefaultsAttempt(defaultsAttempt + 1)}
+                />
+              )}
             </div>
           )}
           {usesWorkspaceDefaults && template.canvas.trim() && (

@@ -1,5 +1,6 @@
 import {
   type ReactNode,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,6 +15,7 @@ import type {
 } from "../conversation/contracts";
 import type { ChannelMessage } from "../relay/contracts";
 import { Button } from "../../shared/design-system/ui/Button";
+import { useScrollOnFold } from "./CollapsibleMessage";
 import { useDetailsDisplayPreference } from "./details-preference";
 import styles from "./Messages.module.css";
 
@@ -64,7 +66,13 @@ const briefLines = (clip: HTMLElement) =>
  * details message has one. Past a parse limit, the chat shows the body as one
  * block of text, and the brief is its first lines. */
 function holdsBack(clip: HTMLElement) {
-  const text = clip.firstElementChild;
+  let text = clip.firstElementChild;
+  // Plugin previews wrap the Markdown and an optional forwarded copy.
+  // With no note the copy's label serves as the brief.
+  if (text?.classList.contains(styles.previewBody ?? "")) {
+    if (text.childElementCount > 1) return true;
+    text = text.firstElementChild;
+  }
   if (!text) return false;
   if (text.classList.contains(styles.plainText ?? "")) {
     const lines = briefLines(clip);
@@ -104,6 +112,8 @@ export type DetailsState = {
 export function DetailsMessage({
   messageId,
   preview,
+  expandOnClick = true,
+  scrollOnFold = false,
   onExpand,
   onAutoOpen,
   kept,
@@ -117,8 +127,12 @@ export function DetailsMessage({
   /** The whole message as the chat renders it; only its brief shows until it
    * expands. */
   preview: ReactNode;
+  /** Set false to reserve body clicks for the surrounding surface. In that
+   * mode, keyboard focus in the clipped body expands it. */
+  expandOnClick?: boolean;
+  scrollOnFold?: boolean;
   /** Expanding or folding, which is reading intent. */
-  onExpand?: (() => void) | undefined;
+  onExpand?: ((messageId: string, expanded: boolean) => void) | undefined;
   /** Drawn expanded as the latest, before the list places it. */
   onAutoOpen?: ((messageId: string) => void) | undefined;
   /** Where a list that unmounts rows keeps what each one shows. */
@@ -191,10 +205,12 @@ export function DetailsMessage({
     if (autoOpen) onAutoOpen?.(messageId);
   }, [autoOpen, messageId]);
   const toggle = (next: boolean) => {
-    onExpand?.();
+    onExpand?.(messageId, next);
     setToggled(next);
   };
+  const id = useId();
   const clip = useRef<HTMLDivElement>(null);
+  useScrollOnFold(clip, expanded, scrollOnFold);
   const [clipped, setClipped] = useState(false);
   // Expanded, nothing is held back; the toggle stays for Show less. One that
   // starts expanded offers it when there is more than its brief, also once a
@@ -227,15 +243,31 @@ export function DetailsMessage({
     };
   }, [expanded]);
   return (
-    <div className={styles.detailsPreview} data-clipped={clipped || undefined}>
+    <div
+      className={styles.detailsPreview}
+      data-expand-on-click={(expandOnClick && clipped) || undefined}
+    >
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Show more is the keyboard path; this only widens the pointer target. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: Show more is the keyboard path; this only widens the pointer target. */}
       <div
+        id={id}
         ref={clip}
         className={expanded ? styles.detailsBody : styles.detailsClip}
+        onFocusCapture={(event) => {
+          // Reveal links reached by keyboard without moving a pressed link
+          // out from under the pointer before the click completes.
+          if (
+            !expandOnClick &&
+            clipped &&
+            !expanded &&
+            event.target.matches(":focus-visible")
+          )
+            toggle(true);
+        }}
         onClick={(event) => {
           // Links, mentions and selected text keep their own meaning.
           if (
+            !expandOnClick ||
             !clipped ||
             expanded ||
             (event.target instanceof Element &&
@@ -254,6 +286,7 @@ export function DetailsMessage({
             variant="link"
             size="inline"
             aria-expanded={expanded}
+            aria-controls={id}
             onClick={() => toggle(!expanded)}
           >
             {expanded ? "Show less" : "Show more"}

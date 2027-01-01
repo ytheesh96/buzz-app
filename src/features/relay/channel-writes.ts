@@ -18,7 +18,7 @@ import { withdraw } from "./withdraw";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import { RELAY_READ_TIMEOUT_MS, type RelayReader } from "./reader";
 import { ReadError, RelayReadTooLarge } from "./errors";
-import type { EventData, RelayEvent } from "./events";
+import { newer, type EventData, type RelayEvent } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 
 export const DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -79,6 +79,9 @@ export function createChannelWrites(
    * membership authority, so the relay's own lists don't cover every
    * membership. */
   membershipAuthority = false,
+  /** NIP-MA: whether the relay stored addition `id` for the channel's
+   * membership authority to decide, rather than applying it. */
+  additionRequested?: (id: string) => boolean,
 ) {
   const available = !!outbox?.supports(9007);
   function writer(addition = false) {
@@ -247,6 +250,7 @@ export function createChannelWrites(
       member?: string;
       members?: readonly string[];
       system?: boolean | undefined;
+      group?: boolean | undefined;
     } = {},
     soloOnly = true,
   ) {
@@ -255,14 +259,16 @@ export function createChannelWrites(
     // Aborted once the gate decides, so a still-running exact read releases
     // its reader slot instead of holding it until the connection closes.
     const exact = new AbortController();
-    // A system channel never lists; `get` carries it once discovery is ready.
+    // A system channel or group never lists; `get` carries it once
+    // discovery is ready.
+    const hidden = expected.system ? "system" : expected.group && "group";
     const found = (
       matches: (channel: ChannelSummary) => boolean | undefined,
     ) => {
-      if (!expected.system) return channels.list().channels.some(matches);
+      if (!hidden) return channels.list().channels.some(matches);
       const channel = channels.get?.(id);
       return (
-        channel?.channelType === "system" && !channel.cached && matches(channel)
+        channel?.channelType === hidden && !channel.cached && matches(channel)
       );
     };
     const wait = new Promise<void>((resolve, reject) => {
@@ -683,7 +689,9 @@ export function createChannelWrites(
       // A failed read says nothing about the channel: only a completed strong
       // read that came back without metadata means the owner can't read it.
       let settleFailed = false;
-      let read: ReadonlyMap<string, "confirmed" | "failed"> | undefined;
+      let read:
+        | ReadonlyMap<string, "confirmed" | "failed" | "empty">
+        | undefined;
       if (unsettled.length)
         read = await channels
           .settleMembership?.(unsettled, {
@@ -698,14 +706,14 @@ export function createChannelWrites(
       const unconfirmed: string[] = [];
       for (const [id, lists] of named) {
         const answer = channels.membership?.(id);
-        const held = channels.appliedRoster?.(id);
+        const held = channels.currentRoster?.(id)?.roster;
         if (answer?.status === "settled") {
           if (!held) unconfirmed.push(id);
           else if (names(held)) list(id, held);
         } else if (
           answer?.status === "unknown" &&
           !settleFailed &&
-          read?.get(id) === "confirmed"
+          (read?.get(id) === "confirmed" || read?.get(id) === "empty")
         ) {
           // Still no metadata after a strong read: a viewer removed from a
           // private channel can't read it. With only the relay's own lists
@@ -823,7 +831,7 @@ export function createChannelWrites(
       if (
         answer?.status === "unknown" &&
         !failed &&
-        read?.get(id) === "confirmed"
+        (read?.get(id) === "confirmed" || read?.get(id) === "empty")
       ) {
         unknown = true;
         return relayAuthor;
@@ -835,24 +843,32 @@ export function createChannelWrites(
       return answer.signer;
     };
     const signer = await settledSigner();
+    // The signer's list, and the outgoing authority's handoff, which is the
+    // list that counts until the signer publishes its own.
+    const authors =
+      unknown || !membershipAuthority
+        ? [signer]
+        : (channels.currentRoster?.(id)?.authors ?? [signer]);
     const events = await discovery.read(
       [
         {
           kinds: [39002],
-          authors: [signer],
+          authors: [...authors],
           "#d": [id],
-          limit: 1,
+          limit: authors.length,
           consistency: "strong",
         },
       ],
       { signal: asked, fresh: true, priority: "foreground" },
     );
-    const roster = events.find(
-      (event) =>
-        event.kind === 39002 &&
-        event.pubkey === signer &&
-        event.tags.some(([name, value]) => name === "d" && value === id),
-    );
+    const roster = events
+      .filter(
+        (event) =>
+          event.kind === 39002 &&
+          authors.includes(event.pubkey) &&
+          event.tags.some(([name, value]) => name === "d" && value === id),
+      )
+      .reduce<RelayEvent | undefined>(newer, undefined);
     if (!roster)
       throw new Error(
         "Could not refresh channel membership. Retry to continue.",
@@ -881,18 +897,40 @@ export function createChannelWrites(
       throw new Error(
         "Could not refresh channel membership. Retry to continue.",
       );
-    const held: RelayEvent | undefined = channels.appliedRoster?.(id);
-    if (!held || held.pubkey !== (stays ? relayAuthor : answer?.signer))
+    const held: RelayEvent | undefined = stays
+      ? channels.appliedRoster?.(id)
+      : channels.currentRoster?.(id)?.roster;
+    if (!held || (stays && held.pubkey !== relayAuthor))
       throw new Error(
         "Could not refresh channel membership. Retry to continue.",
       );
     return held;
   }
+  /** Adds `keys`, returning those the channel's membership authority must
+   * still decide (NIP-MA); every other key is confirmed in the roster. A call
+   * that fails after the relay stored some key says so on its error
+   * (`requested`), so a later failure never hides a request the relay kept. */
   async function addAgents(
     id: string,
     keys: readonly string[],
     active?: () => boolean,
-  ) {
+  ): Promise<readonly string[]> {
+    const requested: string[] = [];
+    try {
+      await admit(id, keys, active, requested);
+    } catch (error) {
+      if (error instanceof Object)
+        Object.assign(error, { requested: [...new Set(requested)] });
+      throw error;
+    }
+    return [...new Set(requested)];
+  }
+  async function admit(
+    id: string,
+    keys: readonly string[],
+    active: (() => boolean) | undefined,
+    requested: string[],
+  ): Promise<void> {
     if (active?.() === false)
       throw new DOMException("Channel addition cancelled", "AbortError");
     const original = await refreshMembership(id);
@@ -974,7 +1012,7 @@ export function createChannelWrites(
         if (active?.() === false)
           throw new DOMException("Channel addition cancelled", "AbortError");
         if (added.length) await refresh(id, { members: added }, false);
-        return addAgents(id, keys, active);
+        return admit(id, keys, active, requested);
       }
       let owned: (() => boolean) | undefined;
       if (
@@ -1005,13 +1043,30 @@ export function createChannelWrites(
           active,
         );
       await delivered(operation, active, true);
+      // The relay's `pending:` answer is the result: stored for the authority,
+      // whatever follows it. The key counts first; the local ack is cleanup that
+      // may fail, and a suspended view cannot un-ask what the relay kept.
+      const stored = !!additionRequested?.(operation);
+      if (stored) {
+        requested.push(key);
+        try {
+          await writer(true).acknowledge(operation);
+        } catch {
+          // The receipt stays; it is finished by the next Add, never resent.
+        }
+        if (active?.() === false) return;
+      }
       if (active?.() === false)
         throw new DOMException("Channel addition cancelled", "AbortError");
-      added.push(key);
+      // The authority's list shows a stored request's person once applied.
+      if (!stored) added.push(key);
     }
     if (added.length) await refresh(id, { members: added }, false);
-    if (original?.channelType === "solo")
-      await refresh(id, { members: unique });
+    // A requested key is no member until the authority decides: the gate
+    // would wait for it and time out, hiding the "requested" result.
+    const confirmable = unique.filter((key) => !requested.includes(key));
+    if (original?.channelType === "solo" && confirmable.length)
+      await refresh(id, { members: confirmable });
   }
   /** Cached discovery is not evidence for a new automatic Admin grant. A
    * `required` profile that cannot be read is unknown, not unowned. */
@@ -1183,6 +1238,8 @@ export function createChannelWrites(
         labels?: readonly string[] | undefined;
         /** NIP-CL system channel: left out of reads that do not name it. */
         system?: boolean | undefined;
+        /** A group of people: left out of reads that do not name it. */
+        group?: boolean | undefined;
         migration?: string | undefined;
       }> = {},
     ) {
@@ -1200,6 +1257,8 @@ export function createChannelWrites(
         throw new Error("Keep the channel description under 1,000 characters.");
       if (options.labels?.includes(SOLO_LABEL))
         throw new Error("Start a Solo chat from Solo instead.");
+      if (options.system && options.group)
+        throw new Error("Choose one channel type.");
       if (
         ttlSeconds !== undefined &&
         (!Number.isInteger(ttlSeconds) ||
@@ -1215,7 +1274,10 @@ export function createChannelWrites(
             ["h", id],
             ["name", name],
             ["visibility", visibility],
-            ["channel_type", options.system ? "system" : "stream"],
+            [
+              "channel_type",
+              options.system ? "system" : options.group ? "group" : "stream",
+            ],
             ...(about ? [["about", about]] : []),
             ...(ttlSeconds ? [["ttl", String(ttlSeconds)]] : []),
             ...labelTags,

@@ -83,6 +83,14 @@ it("says in history which mentions were a team, by its name", () => {
   });
 });
 
+it("keeps the video targeted by a timed comment in thread history", () => {
+  const root = "a".repeat(64);
+  const media = ["buzz:media", "https://example.org/video.mp4"];
+  expect(
+    contentFields("⏱ 0:42 — Cut", [["e", root, "", "reply"], media], root).tags,
+  ).toEqual([media]);
+});
+
 it("keeps an event's meaning tags and drops its channel and transport tags", () => {
   const tags = [
     ["h", "chan"],

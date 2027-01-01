@@ -76,6 +76,13 @@ export function focusKeyboardTarget(target: HTMLElement | undefined) {
   focusWithKeyboard(target);
 }
 
+/** Focus a sidebar item and keep it visible inside a scrollable sidebar. */
+export function focusSidebarTarget(target: HTMLElement | undefined) {
+  if (!target) return;
+  focusWithKeyboard(target);
+  target.scrollIntoView?.({ block: "nearest" });
+}
+
 /** Resume typing in a conversation; tool panes fall back to their selected tab. */
 export function paneFocusTarget(pane?: "main" | "side", direction: 1 | -1 = 1) {
   const targets = workspaces()
@@ -99,8 +106,7 @@ export function paneFocusTarget(pane?: "main" | "side", direction: 1 | -1 = 1) {
   return targets[(index + direction + targets.length) % targets.length];
 }
 
-/** The active conversation row in the sidebar, else the first visible sidebar item. */
-export function sidebarActiveTarget() {
+function sidebarContainer() {
   const sidebar =
     document.getElementById("shell-navigation") ??
     document.querySelector<HTMLElement>(
@@ -108,19 +114,76 @@ export function sidebarActiveTarget() {
     );
   if (!sidebar || sidebar.closest('[hidden], [inert], [aria-hidden="true"]'))
     return undefined;
-  const usable = (el: HTMLElement) =>
+  return sidebar;
+}
+
+function isUsableSidebarItem(el: HTMLElement) {
+  return (
     !el.matches('[disabled], [aria-disabled="true"]') &&
     !el.closest('[hidden], [inert], [aria-hidden="true"]') &&
-    (el.checkVisibility?.({ visibilityProperty: true }) ?? true);
+    (el.checkVisibility?.({ visibilityProperty: true }) ?? true)
+  );
+}
+
+const SIDEBAR_ROWS =
+  "button[data-channel-id], button[data-solo-channel-id], button[data-solo-destination-id], button[data-sidebar-row-id], [data-contribution-body] button:not([aria-haspopup]), [data-contribution-body] a[href]";
+
+/** The active conversation row in the sidebar, else the first visible sidebar item. */
+export function sidebarActiveTarget() {
+  const sidebar = sidebarContainer();
+  if (!sidebar) return undefined;
   const current = [
     ...sidebar.querySelectorAll<HTMLElement>('[aria-current="page"]'),
-  ].find(usable);
+  ].find(isUsableSidebarItem);
   if (current) return current;
   return [
     ...sidebar.querySelectorAll<HTMLElement>(
-      "button[data-channel-id], button[data-solo-channel-id], a[href], button",
+      `${SIDEBAR_ROWS}, a[href], button`,
     ),
-  ].find(usable);
+  ].find(isUsableSidebarItem);
+}
+
+/** The next or previous focusable sidebar row without activating it. */
+export function sidebarStepTarget(direction: 1 | -1) {
+  const sidebar = sidebarContainer();
+  if (!sidebar) return undefined;
+  const matched = [
+    ...sidebar.querySelectorAll<HTMLElement>(SIDEBAR_ROWS),
+  ].filter(isUsableSidebarItem);
+  const rows =
+    matched.length > 0
+      ? matched
+      : [...sidebar.querySelectorAll<HTMLElement>("a[href], button")].filter(
+          isUsableSidebarItem,
+        );
+  if (rows.length === 0) return undefined;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && sidebar.contains(active)) {
+    const focusedIndex = rows.findIndex(
+      (row) => row === active || row.contains(active),
+    );
+    if (focusedIndex !== -1) return rows[focusedIndex + direction];
+    if (direction === 1) {
+      return rows.find(
+        (row) =>
+          (active.compareDocumentPosition(row) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0,
+      );
+    }
+    return [...rows]
+      .reverse()
+      .find(
+        (row) =>
+          (active.compareDocumentPosition(row) &
+            Node.DOCUMENT_POSITION_PRECEDING) !==
+          0,
+      );
+  }
+  const current = rows.find(
+    (row) => row.getAttribute("aria-current") === "page",
+  );
+  return current ?? (direction === 1 ? rows[0] : rows.at(-1));
 }
 
 // Places a click keeps for itself: editing, embedded apps, terminals, overlays,

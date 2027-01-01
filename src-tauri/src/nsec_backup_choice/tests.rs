@@ -283,7 +283,7 @@ async fn failed_storage_does_not_report_saved_consent() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn directory_sync_failure_does_not_report_a_durable_revocation() {
+async fn unreadable_directory_does_not_report_or_apply_revocation() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();
@@ -294,17 +294,19 @@ async fn directory_sync_failure_does_not_report_a_durable_revocation() {
     set(&identity, &path, &config, &pubkey, true, false, false)
         .await
         .unwrap();
-    // Rename remains permitted, but opening the directory for its durability sync fails.
+    // Without read access to the directory, opening it for durability sync fails
+    // before replacing the file, so revocation is neither reported nor applied.
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o300)).unwrap();
     let result = set(&identity, &path, &config, &pubkey, false, false, false).await;
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
 
     assert_eq!(result.err().as_deref(), Some(FAILED));
+    assert_eq!(read(&path, &config, &pubkey).unwrap().automatic, Some(true));
+    set(&identity, &path, &config, &pubkey, false, false, false)
+        .await
+        .unwrap();
     assert_eq!(
         read(&path, &config, &pubkey).unwrap().automatic,
         Some(false)
     );
-    set(&identity, &path, &config, &pubkey, false, false, false)
-        .await
-        .unwrap();
 }

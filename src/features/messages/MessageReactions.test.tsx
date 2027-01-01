@@ -909,22 +909,42 @@ it("uses the original animated emoji in reaction emojis and previews", async () 
   expect(media).not.toHaveBeenCalledWith(url, "small");
 });
 
-it("loads names for people who only reacted after a preview opens", async () => {
+it("loads names for people who only reacted after a preview opens, and reloads them after a cache purge", async () => {
   const people = Array.from({ length: 5 }, () => keypair());
   const h = await harness(people.map((person) => react(person)));
-  render(<h.Controls />);
+  const row = h.session.channels.window("c").rows[0];
+  if (!row) throw new Error("Missing reaction row");
+  render(
+    <MessageReactions
+      row={row}
+      session={h.session}
+      scope="test"
+      disabled={false}
+      tools={tools}
+      inline={inline}
+    />,
+  );
   // Complete startup reads so the scheduler can admit background reactor names.
-  await act(async () => {
-    const completed = new Set();
+  const answered = new Set<(typeof h.wire.pending)[number]>();
+  const drainNonProfileReads = async () => {
     await flush();
-    let pending = h.wire.pending.find((entry) => !completed.has(entry));
+    let pending = h.wire.pending.find(
+      (entry) =>
+        !answered.has(entry) &&
+        !entry.filters.some((filter) => filter.kinds?.includes(0)),
+    );
     while (pending) {
-      completed.add(pending);
+      answered.add(pending);
       pending.respond([]);
       await flush();
-      pending = h.wire.pending.find((entry) => !completed.has(entry));
+      pending = h.wire.pending.find(
+        (entry) =>
+          !answered.has(entry) &&
+          !entry.filters.some((filter) => filter.kinds?.includes(0)),
+      );
     }
-  });
+  };
+  await act(drainNonProfileReads);
   const pill = screen.getByRole("button", {
     name: "👍: 5 people",
   });
@@ -932,32 +952,48 @@ it("loads names for people who only reacted after a preview opens", async () => 
   fireEvent.mouseMove(pill);
   const preview = await screen.findByRole("tooltip");
   const profileReads = () =>
-    h.wire.pending.filter((entry) =>
-      entry.filters.some((filter) => filter.kinds?.includes(0)),
+    h.wire.pending.filter(
+      (entry) =>
+        !answered.has(entry) &&
+        entry.filters.some((filter) => filter.kinds?.includes(0)),
     );
-  await waitFor(() => {
-    const requested = profileReads().flatMap((entry) =>
-      entry.filters.flatMap((filter) => filter.authors ?? []),
-    );
-    for (const person of people) expect(requested).toContain(person.pubkey);
-  });
-  await act(async () => {
-    for (const entry of profileReads()) {
-      const requested = entry.filters.flatMap((filter) => filter.authors ?? []);
-      entry.respond(
-        people.flatMap((person, index) =>
-          requested.includes(person.pubkey)
-            ? [profile(person, { name: `Fresh Reactor ${index + 1}` })]
-            : [],
-        ),
+  const answerReactorProfiles = async () => {
+    await waitFor(() => {
+      const requested = profileReads().flatMap((entry) =>
+        entry.filters.flatMap((filter) => filter.authors ?? []),
       );
-    }
-    await flush();
+      for (const person of people) expect(requested).toContain(person.pubkey);
+    });
+    await act(async () => {
+      for (const entry of profileReads()) {
+        answered.add(entry);
+        const requested = entry.filters.flatMap(
+          (filter) => filter.authors ?? [],
+        );
+        entry.respond(
+          people.flatMap((person, index) =>
+            requested.includes(person.pubkey)
+              ? [profile(person, { name: `Fresh Reactor ${index + 1}` })]
+              : [],
+          ),
+        );
+      }
+      await flush();
+    });
+    await waitFor(() => {
+      for (let index = 1; index <= people.length; index++)
+        expect(preview.textContent).toContain(`Fresh Reactor ${index}`);
+    });
+  };
+  await answerReactorProfiles();
+
+  // Purging the cache while the preview stays open reloads the reactor names.
+  await act(async () => {
+    await h.clearCache();
+    await drainNonProfileReads();
   });
-  await waitFor(() => {
-    for (let index = 1; index <= people.length; index++)
-      expect(preview.textContent).toContain(`Fresh Reactor ${index}`);
-  });
+  expect(preview.textContent).not.toContain("Fresh Reactor 1");
+  await answerReactorProfiles();
 });
 
 const tagless = (key: typeof viewer, code: string) =>

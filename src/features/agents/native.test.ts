@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, expect, it, vi } from "vitest";
+import { RelayReadTooLarge } from "../relay/errors";
 import { hasEventProof } from "../relay/events";
 import { keypair, nativeSignatureChecks, signed } from "../relay/testing";
 import { nativeAgents, unconfirmedAgentEvent } from "./native";
@@ -30,6 +31,13 @@ beforeEach(() => {
         return nativeSignatureChecks(args);
       throw new Error(`Unexpected native command: ${command}`);
     });
+});
+
+it("names a read too large, so it can be asked for again smaller", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce("Agent response is too large");
+  await expect(
+    native.query(member, [{ kinds: [9], limit: 128 }]),
+  ).rejects.toBeInstanceOf(RelayReadTooLarge);
 });
 
 it("prepares the selected source's emoji before importing and passes back native upload notes", async () => {

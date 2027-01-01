@@ -1,9 +1,11 @@
 // Buzz messages in a turn's prompt as exact JSON records, the same for every
 // runtime. A protection plugin re-encodes them exactly, which is how it finds
 // each message to check, and remember, on its own.
+import { MEDIA_TARGET_TAG } from "../relay/contracts";
 import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
+import { messageAuthor } from "../relay/fold";
 import { relayedFromClaim } from "../relay/relayed-from";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
@@ -75,8 +77,9 @@ export function withNames<T extends { id: string; pubkey: string }>(
 
 /** Tags that say what a message means: who it mentions, which of them
  * are a team its text names only by member, what it quotes or refers to,
- * the thread it came from, the message it answers, its files, topics and
- * custom emoji, and how big its agent's context was when it posted.
+ * the thread it came from, the message it answers, the media a timed comment
+ * targets, its files, topics and custom emoji, and how big its agent's
+ * context was when it posted.
  * Transport and runtime bookkeeping stays out. */
 const READABLE = new Set([
   "p",
@@ -87,6 +90,7 @@ const READABLE = new Set([
   CONTEXT_TAG,
   "buzz:sent-from-thread",
   "imeta",
+  MEDIA_TARGET_TAG,
   "t",
   "emoji",
 ]);
@@ -144,6 +148,37 @@ export const contentFields = (
     ...(fit.length ? { tags: fit } : {}),
     ...(fit.length < readable.length ? { tags_omitted: true } : {}),
   };
+};
+
+/** A message as its conversation shows it now, with the edit it shows. */
+export type ContextMessage = EventData & Readonly<{ edit?: Revision }>;
+
+/** An earlier message's record, in a turn's context. */
+export const contextRecord = (
+  message: ContextMessage,
+  {
+    owner,
+    names,
+    signingAuthority,
+  }: Readonly<{
+    owner?: string | undefined;
+    names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
+    signingAuthority?: string | undefined;
+  }>,
+  root?: string,
+) => {
+  const pubkey = messageAuthor(message, signingAuthority);
+  return withNames(
+    {
+      id: message.id,
+      pubkey,
+      // Who wrote the text shown: its edit's claim, else the original's.
+      ...relayedField(relayedSource(owner, message.edit, message), names),
+      created_at: message.created_at,
+      ...contentFields(message.content, message.tags, root),
+    },
+    names?.(pubkey),
+  );
 };
 
 /** The event a turn is for; its content is what it asks of the agent. Its

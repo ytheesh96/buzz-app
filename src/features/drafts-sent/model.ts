@@ -19,6 +19,8 @@ export type Entry = {
 };
 
 export const SENT_LIMIT = 100;
+/** Load older's limit: the most events a session read takes per filter. */
+export const SENT_MAX = 500;
 /** Recent own edits and deletions read alongside Sent. */
 export const UPDATE_LIMIT = 500;
 /** Kinds that change an own message after it's sent: deletions and edits. */
@@ -86,6 +88,7 @@ function current(events: readonly ReadEvent[], viewer: string) {
 export function sentEntries(
   events: readonly ReadEvent[],
   viewer: string,
+  limit = SENT_LIMIT,
 ): Entry[] {
   const entries = new Map<string, Entry>();
   const now = current(events, viewer);
@@ -116,7 +119,7 @@ export function sentEntries(
       (a, b) =>
         (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0) || compareIds(b.id, a.id),
     )
-    .slice(0, SENT_LIMIT);
+    .slice(0, limit);
 }
 
 /** One readable line: spoilers hidden, Markdown and media reduced to their words. */

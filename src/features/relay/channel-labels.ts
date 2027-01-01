@@ -3,7 +3,14 @@ import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** NIP-CL channel labels: grouping hints any channel admin can set. Never trust. */
 export const MAX_CHANNEL_LABELS = 8;
-const CHANNEL_TYPES = new Set(["stream", "forum", "dm", "workflow", "system"]);
+const CHANNEL_TYPES = new Set([
+  "stream",
+  "forum",
+  "dm",
+  "workflow",
+  "system",
+  "group",
+]);
 const LABEL = /^[a-z0-9.:-]{1,64}$/;
 
 /** Refusal for NIP-CL writes and lookups on a relay that does not advertise
@@ -12,6 +19,16 @@ export function channelIdentityUnsupported(): Error {
   return new Error(
     "This community's relay does not support channel labels or system channels yet.",
   );
+}
+
+export function mentionableGroupsUnsupported(): Error {
+  return new Error(
+    "This community's relay does not support mentioning groups yet.",
+  );
+}
+
+export function groupsUnsupported(): Error {
+  return new Error("This community's relay does not support groups yet.");
 }
 
 /** A label must not equal a channel type, so it cannot make a channel look like another type. */
@@ -54,7 +71,15 @@ export function channelIdentity(event: RelayEvent): Readonly<{
       : undefined;
   return Object.freeze({
     ...(type ? { type } : {}),
-    labels: freezeArray(labels.filter(validChannelLabel)),
+    // A mentionable group carries `["t","mentionable"]` so the relay can
+    // list it; that marker is not a label.
+    labels: freezeArray(
+      labels.filter(
+        (label) =>
+          validChannelLabel(label) &&
+          !(type === "group" && label === "mentionable"),
+      ),
+    ),
     ...(creator && /^[0-9a-f]{64}$/.test(creator) ? { creator } : {}),
     ...(createdAt !== undefined && Number.isSafeInteger(createdAt)
       ? { createdAt }

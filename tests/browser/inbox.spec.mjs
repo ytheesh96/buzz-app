@@ -442,6 +442,9 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
   await expect(
     direct.getByRole("textbox", { name: /^Message / }),
   ).toBeVisible();
+  await expect(
+    direct.getByRole("region", { name: "Channel message history" }),
+  ).toBeVisible();
   const geometry = await direct.evaluate((element) => {
     const history = element.querySelector(
       '[aria-label="Channel message history"]',
@@ -655,10 +658,10 @@ test("narrow Inbox keeps a rejected read save and its captured Retry behind an o
       .filter({ hasText: "Synthetic read storage failure" });
     await expect(alert).toBeVisible();
     const retry = alert.getByRole("button", { name: "Retry activity" });
-    // Closing the pane uncovers the list and its Retry; the failure survives.
-    await inbox
-      .getByRole("button", { name: "Toggle tab pane", exact: true })
-      .click();
+    // Widening the window places the tab beside the list, uncovering its
+    // Retry while the conversation stays open; the failure survives. (Closing
+    // the tab would publish its read state and clear this Retry.)
+    await page.setViewportSize({ width: 1440, height: 900 });
     await expect
       .poll(async () => {
         await page.clock.runFor(16);

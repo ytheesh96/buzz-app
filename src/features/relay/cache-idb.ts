@@ -8,6 +8,9 @@ export function createCacheDatabase(
   name: string,
   version: number,
   upgrade: (db: IDBDatabase) => void,
+  /** How long an open or a transaction may take, for a database too large to
+   * read as quickly as the others. */
+  limitMs?: number,
 ) {
   let closed = false;
   let opening: Promise<IDBDatabase> | undefined;
@@ -21,7 +24,7 @@ export function createCacheDatabase(
         const timeout = setTimeout(() => {
           expired = true;
           reject(new Error("Cache open timed out"));
-        }, 1500);
+        }, limitMs ?? 1500);
         request.onupgradeneeded = () => upgrade(request.result);
         request.onerror = () => {
           clearTimeout(timeout);
@@ -83,7 +86,7 @@ export function createCacheDatabase(
           )
             reject(error);
         }
-      }, 2000);
+      }, limitMs ?? 2000);
       tx.oncomplete = () => {
         clearTimeout(timeout);
         resolve(result);

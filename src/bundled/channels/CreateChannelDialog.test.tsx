@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   fireEvent,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -15,6 +16,8 @@ import {
   createRelaySession,
   type RelaySession,
 } from "../../features/relay/session";
+import { ReadError } from "../../features/relay/errors";
+import { keypair, scriptedTransport } from "../../features/relay/testing";
 import type { Agents } from "../../features/agents/service";
 import type { AgentChoicesSnapshot } from "../../features/agents/choices";
 import { channelTemplates } from "../../features/channel-templates/local";
@@ -110,6 +113,179 @@ it.each([false, true])(
     });
   },
 );
+
+it("retries workspace defaults quietly, says so after a long failure, and clears it on recovery", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const wire = scriptedTransport(keypair().pubkey, keypair().pubkey);
+  let failing = true;
+  const reads = vi.fn(() =>
+    failing
+      ? // Native IPC rejects with the host's plain string.
+        Promise.reject("Federated community discovery changed")
+      : Promise.resolve([]),
+  );
+  const owner = createRelaySession({
+    ...wire.transport,
+    query: (filters, signal) =>
+      filters[0]?.["#t"] ? reads() : wire.transport.query(filters, signal),
+    channelKit: { decode: async () => [], prepare: async () => "" },
+  });
+  const session = {
+    ...owner.session,
+    channelKit: { ...owner.session.channelKit, available: true },
+  };
+  try {
+    render(
+      <CreateChannelDialog
+        {...setupProps()}
+        session={session}
+        initialGroup="work"
+        destinations={[{ id: "work", name: "Work" }]}
+        open
+        onOpenChange={() => {}}
+        onCreate={async () => {}}
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(25_000));
+    expect(reads.mock.calls.length).toBeGreaterThan(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/^Reconnecting\./)).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/workspace defaults/);
+    expect(alert).not.toHaveTextContent(/discovery/);
+    expect(
+      screen.getByRole("button", { name: "Use no template" }),
+    ).toBeEnabled();
+    failing = false;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const settled = reads.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads).toHaveBeenCalledTimes(settled);
+  } finally {
+    cleanup();
+    owner.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("waits for current workspace defaults instead of applying ones loaded before a failed read", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const user = userEvent.setup();
+  const id = await projectTemplateId("work");
+  const defaults = (canvas: string): KitEntry => ({
+    eventId: canvas,
+    createdAt: 1,
+    record: {
+      version: 1,
+      community: "https://relay.example.org",
+      deleted: false,
+      value: {
+        type: "template",
+        id,
+        name: "Work defaults",
+        description: "",
+        teamIds: [],
+        agents: [],
+        canvas: workspaceCanvas({ folders: [], canvas }),
+      },
+    },
+  });
+  type Kit = RelaySession["channelKit"];
+  let kit: ReturnType<Kit["snapshot"]> = {
+    status: "ready",
+    entries: [defaults("Old checklist")],
+  };
+  const listeners = new Set<() => void>();
+  const update = (next: typeof kit) => {
+    kit = next;
+    for (const listener of listeners) listener();
+  };
+  const onCreate = vi.fn(async () => {});
+  render(
+    <CreateChannelDialog
+      {...setupProps()}
+      session={{
+        ...store.session,
+        channelKit: {
+          ...store.session.channelKit,
+          available: true,
+          snapshot: () => kit,
+          subscribe: (listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          refresh: async () =>
+            update({ ...kit, status: "error", error: "Down", transient: true }),
+        },
+      }}
+      initialGroup="work"
+      destinations={[{ id: "work", name: "Work" }]}
+      open
+      onOpenChange={() => {}}
+      onCreate={onCreate}
+    />,
+  );
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Notes");
+  const create = screen.getByRole("button", { name: "Create channel" });
+  expect(screen.getByText("Loading workspace defaults…")).toBeVisible();
+  expect(create).toBeDisabled();
+  act(() => update({ status: "ready", entries: [defaults("New checklist")] }));
+  await waitFor(() => expect(create).toBeEnabled());
+  await user.click(create);
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      setup: expect.objectContaining({ canvas: "New checklist" }),
+    }),
+  );
+});
+
+it("shows a failure that retrying cannot fix at once, and Retry loads it", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const user = userEvent.setup();
+  const wire = scriptedTransport(keypair().pubkey, keypair().pubkey);
+  let refused = true;
+  const owner = createRelaySession({
+    ...wire.transport,
+    query: (filters, signal) =>
+      !filters[0]?.["#t"]
+        ? wire.transport.query(filters, signal)
+        : refused
+          ? Promise.reject(new ReadError("denied", "Relay read failed (403)"))
+          : Promise.resolve([]),
+    channelKit: { decode: async () => [], prepare: async () => "" },
+  });
+  try {
+    render(
+      <CreateChannelDialog
+        {...setupProps()}
+        session={{
+          ...owner.session,
+          channelKit: { ...owner.session.channelKit, available: true },
+        }}
+        initialGroup="work"
+        destinations={[{ id: "work", name: "Work" }]}
+        open
+        onOpenChange={() => {}}
+        onCreate={async () => {}}
+      />,
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/refused/);
+    refused = false;
+    await user.click(
+      within(alert).getByRole("button", { name: "Retry workspace defaults" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
 
 it("shows description immediately with Name focused and creates an ongoing open channel", async () => {
   const user = userEvent.setup();

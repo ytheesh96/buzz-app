@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useAgentsSnapshot, useTeams } from "../../features/agents/react";
 import type { Agent, Agents, Team } from "../../features/agents/service";
 import {
@@ -12,6 +12,7 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { useDiscardStep } from "../../shared/design-system/ui/DiscardChanges";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Header } from "../../shared/design-system/ui/Header";
@@ -151,15 +152,7 @@ function TemplateDialog({
   );
   const [canvas, setCanvas] = useState(template?.canvas ?? "");
   const [error, setError] = useState("");
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const keepEditing = useRef<HTMLButtonElement>(null);
-  const previousDiscard = useRef(confirmDiscard);
   const input = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    if (confirmDiscard !== previousDiscard.current)
-      (confirmDiscard ? keepEditing.current : input.current)?.focus();
-    previousDiscard.current = confirmDiscard;
-  }, [confirmDiscard]);
   // Compare the raw draft with the saved template as it is now (or empty
   // fields for a new one), so a name of only spaces still counts and a box
   // unchecked then checked again (which moves it to the end) does not.
@@ -168,11 +161,13 @@ function TemplateDialog({
     canvas !== (template?.canvas ?? "") ||
     !sameSet(chosenAgents, template?.agents ?? []) ||
     !sameSet(chosen, template?.teams ?? []);
-  const requestClose = () => {
-    if (confirmDiscard) setConfirmDiscard(false);
-    else if (unsaved) setConfirmDiscard(true);
-    else onClose();
-  };
+  const discard = useDiscardStep({
+    dirty: unsaved,
+    returnFocus: input,
+    description: "Your template has unsaved changes.",
+    backLabel: "Back to template",
+    onDiscard: onClose,
+  });
   const act = (work: () => void) => {
     setError("");
     try {
@@ -186,59 +181,36 @@ function TemplateDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) requestClose();
+        if (!open) discard.requestClose();
       }}
       dismissOnOutsideClick
-      step={
-        confirmDiscard
-          ? { key: "discard", scale: 0.95 }
-          : { key: "edit", scale: 1.05 }
-      }
-      title={
-        confirmDiscard
-          ? "Discard changes?"
-          : template
-            ? "Edit template"
-            : "New template"
-      }
-      description={
-        confirmDiscard ? "Your template has unsaved changes." : undefined
-      }
-      closeLabel={confirmDiscard ? "Back to template" : "Close template"}
+      step={{ key: "edit", scale: 1.05 }}
+      title={template ? "Edit template" : "New template"}
+      closeLabel="Close template"
       initialFocus={input}
       actions={
-        confirmDiscard ? (
-          <>
-            <Button ref={keepEditing} onClick={() => setConfirmDiscard(false)}>
-              Keep editing
-            </Button>
-            <Button variant="destructive" onClick={onClose}>
-              Discard changes
-            </Button>
-          </>
-        ) : (
-          <>
-            {template && (
-              <Button
-                variant="destructive"
-                onClick={() => act(() => channelTemplates.remove(template.id))}
-              >
-                Delete
-              </Button>
-            )}
+        <>
+          {template && (
             <Button
-              variant="prominent"
-              type="submit"
-              form="channel-template-form"
-              disabled={!name.trim()}
+              variant="destructive"
+              onClick={() => act(() => channelTemplates.remove(template.id))}
             >
-              Save template
+              Delete
             </Button>
-          </>
-        )
+          )}
+          <Button
+            variant="prominent"
+            type="submit"
+            form="channel-template-form"
+            disabled={!name.trim()}
+          >
+            Save template
+          </Button>
+        </>
       }
+      {...discard.dialogProps}
     >
-      {confirmDiscard ? null : (
+      {discard.active ? null : (
         <form
           id="channel-template-form"
           className={styles.stack}

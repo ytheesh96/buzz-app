@@ -11,7 +11,9 @@ import { templateAgents, type ChannelTemplate } from "./local";
 /** Templates add members only from ready inventory and archive evidence. */
 export function templateEvidence(choices: AgentChoicesSnapshot) {
   const ready =
-    choices.templates.status === "ready" && choices.archives.status === "ready";
+    choices.templates.status === "ready" &&
+    !choices.templates.pending &&
+    choices.archives.status === "ready";
   return {
     ready,
     // Still being read, as opposed to failed or unavailable.

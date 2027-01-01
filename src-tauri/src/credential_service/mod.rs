@@ -444,13 +444,15 @@ impl CredentialService {
             .clone();
         #[cfg(unix)]
         if let Some(home) = home {
-            advertise::write(&home, &self.0.instance, &url)
-                .map_err(|_| "Could not advertise the Buzz credential service")?;
+            // Record ownership while holding the lease: `atomic_write` can
+            // fail during the final directory sync after replacing the file.
             *self
                 .0
                 .advertised
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(home);
+                .unwrap_or_else(PoisonError::into_inner) = Some(home.clone());
+            advertise::write(&home, &self.0.instance, &url)
+                .map_err(|_| "Could not advertise the Buzz credential service")?;
         }
         #[cfg(not(unix))]
         let _ = (home, url);

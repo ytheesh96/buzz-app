@@ -517,7 +517,7 @@ export interface Host {
   /** Bytes `start` to `end` of a file, at most 32 MiB, with its size measured
    * after the read. With `verifiedPrefix`, checks the SHA-256 of `0..start`
    * and returns a new prefix hash through the last complete line in the page.
-   * Verified reads are limited to files up to 50 MiB. `host.files`. */
+   * Verified reads are limited to files up to 256 MiB. `host.files`. */
   readFilePage?: (
     path: string,
     start: number,

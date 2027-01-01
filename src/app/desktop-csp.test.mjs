@@ -30,7 +30,11 @@ it.each([
     const override = parseCsp(readJson(configPath).app?.security?.csp);
 
     expect(base.get("frame-src")).toEqual(
-      new Set(["'self'", "https://block.github.io/buzz/embed/"]),
+      new Set([
+        "'self'",
+        "https://block.github.io/buzz/embed/",
+        "buzz-frame://localhost/script",
+      ]),
     );
     expect(override.has("frame-src")).toBe(false);
 

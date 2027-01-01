@@ -6,16 +6,14 @@ import {
   nip44,
 } from "nostr-tools";
 import { createSidebarPreferencesStore } from "../src/features/relay/sidebar-preferences-store.ts";
+import { sidebarHost } from "../src/features/relay/native-sidebar.ts";
 import { sidebarSections } from "../src/bundled/channels/sidebar-sections.ts";
-import {
-  decodeSidebarPreferences,
-  mutateSidebarAssignment,
-} from "./sidebar-preferences.mjs";
-import { mutateSidebarStar } from "./sidebar-toggle.mjs";
+import { decodeSidebar, signSidebar } from "./sidebar-signing.mjs";
 
 async function setup({ cachedAssignment = true } = {}) {
   const secret = generateSecretKey();
-  const key = nip44.v2.utils.getConversationKey(secret, getPublicKey(secret));
+  const viewer = getPublicKey(secret);
+  const key = nip44.v2.utils.getConversationKey(secret, viewer);
   const heads = new Map();
   for (const [coordinate, blob] of [
     [
@@ -45,45 +43,56 @@ async function setup({ cachedAssignment = true } = {}) {
       ),
     );
   key.fill(0);
+  const publications = [];
+  const publish = vi.fn(async (event) => {
+    const coordinate = event.tags.find(([tag]) => tag === "d")[1];
+    heads.set(coordinate, event);
+    publications.push(coordinate);
+    return "";
+  });
+  const host = sidebarHost(
+    {
+      viewer,
+      scope: `https://group-moves-${viewer.slice(0, 8)}.example`,
+      async query(filters, signal) {
+        signal?.throwIfAborted();
+        const coordinate = filters[0]?.["#d"]?.[0];
+        const head = coordinate ? heads.get(coordinate) : undefined;
+        return head ? [head] : [];
+      },
+      writer: {
+        sign: async () => {
+          throw new Error("Unexpected general sign");
+        },
+        publish,
+      },
+    },
+    {
+      decode: async (events, signal) => {
+        signal.throwIfAborted();
+        return decodeSidebar(events, secret);
+      },
+      sign: async (coordinate, payload, createdAt, signal) => {
+        signal.throwIfAborted();
+        return signSidebar({ coordinate, payload, createdAt }, secret);
+      },
+    },
+  );
   const read = vi.fn(async () =>
-    decodeSidebarPreferences([...heads.values()], secret),
+    host.decodeSidebarPreferences(
+      [...heads.values()],
+      new AbortController().signal,
+    ),
   );
   if (!cachedAssignment)
     read.mockResolvedValueOnce({
       ...(await read()),
       assignments: { beta: "work" },
     });
-  const publications = [];
-  const publish = vi.fn(async (event) => {
-    const coordinate = event.tags.find(([tag]) => tag === "d")[1];
-    heads.set(coordinate, event);
-    publications.push(coordinate);
-  });
   const assignment = vi.fn((intent, signal) =>
-    mutateSidebarAssignment(
-      intent,
-      secret,
-      async () => {
-        signal.throwIfAborted();
-        return [heads.get("channel-workspaces")];
-      },
-      publish,
-    ),
+    host.writeSidebarAssignment(intent, signal),
   );
-  const star = vi.fn(async (intent, signal) => {
-    const result = await mutateSidebarStar(
-      intent,
-      secret,
-      async () => {
-        signal.throwIfAborted();
-        return [heads.get("channel-stars")];
-      },
-      publish,
-    );
-    return Object.entries(result.channels)
-      .filter(([, value]) => value.starred)
-      .map(([id]) => id);
-  });
+  const star = vi.fn((intent, signal) => host.writeSidebarStar(intent, signal));
   const owner = createSidebarPreferencesStore({
     read,
     available: true,

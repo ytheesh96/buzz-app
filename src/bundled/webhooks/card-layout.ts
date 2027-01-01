@@ -1,6 +1,3 @@
-import { type Message, parseMessageDataEnvelope } from "./message-data";
-
-export const CARD_LAYOUT_SCHEMA = "card-layout";
 export const CARD_ICONS = ["pagerduty", "datadog"] as const;
 export const ACCENTS = ["danger", "warning", "success", "neutral"] as const;
 
@@ -86,16 +83,32 @@ function optionalText(value: unknown, max: number) {
   return absent(value) ? undefined : text(value, max);
 }
 
+export function cardStatus(
+  statuses: Readonly<Record<string, { label: string; accent: Accent }>>,
+  value: unknown,
+) {
+  if (typeof value === "string" && Object.hasOwn(statuses, value))
+    return statuses[value];
+}
+
+export function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+export function httpsUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password)
+      return url.href;
+  } catch {
+    return;
+  }
+}
+
 function link(value: unknown) {
   if (typeof value !== "string" || value.length > MAX_URL) fail();
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    fail();
-  }
-  if (url.protocol !== "https:" || url.username || url.password) fail();
-  return url.href;
+  return httpsUrl(value) ?? fail();
 }
 
 function optionalLink(value: unknown) {
@@ -260,11 +273,4 @@ export function validateCardLayout(
     if (error instanceof Invalid) return;
     throw error;
   }
-}
-
-export function parseCardLayout(message: Message): CardLayout | undefined {
-  if ((message.messageData?.length ?? 0) > MAX_MESSAGE_DATA) return;
-  const data = parseMessageDataEnvelope(message, CARD_LAYOUT_SCHEMA);
-  if (data?.version !== "1" && data?.version !== "2") return;
-  return validateCardLayout(data.payload, data.version);
 }

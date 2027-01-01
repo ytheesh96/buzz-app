@@ -6,6 +6,8 @@ import {
   moreActionsButton,
   openPage,
   openSortMenu,
+  routeSidebarSign,
+  waitForSidebarSave,
 } from "./navigation.mjs";
 
 /** A card's Sort choices, in its ••• menu's open Sort submenu. */
@@ -82,17 +84,21 @@ test.describe("section sort persistence", () => {
     const requestStarted = new Promise((resolve) => {
       started = resolve;
     });
-    await page.route("**/sidebar-sort", async (route) => {
-      started();
-      await held;
-      app.report.sidebarSortFailures ??= [];
-      app.report.sidebarSortFailures.push(route.request().url());
-      await route.fulfill({
-        status: 502,
-        contentType: "application/json",
-        body: JSON.stringify({ error: "sort save failed" }),
-      });
-    });
+    const stopSortFailure = await routeSidebarSign(
+      page,
+      "channel-workspace-sort",
+      async (route) => {
+        started();
+        await held;
+        app.report.sidebarSortFailures ??= [];
+        app.report.sidebarSortFailures.push(route.request().url());
+        await route.fulfill({
+          status: 502,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "sort save failed" }),
+        });
+      },
+    );
     try {
       await menu.getByRole("menuitemradio", { name: "Recent" }).click();
       await requestStarted;
@@ -119,7 +125,7 @@ test.describe("section sort persistence", () => {
       .filter({ hasText: "Couldn’t save the sort order for Team" });
     await expect(error).toContainText("Relay request failed (502)");
     await expect.poll(order).toEqual(alphaOrder);
-    await page.unroute("**/sidebar-sort");
+    await stopSortFailure();
     // Error ownership is session-scoped, not coupled to the dismissed menu/page.
     await page
       .getByRole("navigation", { name: "Pages", exact: true })
@@ -132,7 +138,7 @@ test.describe("section sort persistence", () => {
     await expect(sidebar).toBeVisible();
     await expect(error).toBeVisible();
     async function confirmedSort(action) {
-      const response = page.waitForResponse("**/sidebar-sort");
+      const response = waitForSidebarSave(page, "channel-workspace-sort");
       await action();
       expect((await response).ok()).toBe(true);
       await (await response).finished();
@@ -153,7 +159,7 @@ test.describe("section sort persistence", () => {
     const cedar = channels.locator('[data-channel-id="cedar"]');
     await cedar.click({ button: "right" });
     const rowMenu = page.getByRole("menu", { name: "Actions for Cedar" });
-    const muted = page.waitForResponse("**/sidebar-mute");
+    const muted = waitForSidebarSave(page, "channel-mutes");
     await rowMenu.getByRole("menuitem", { name: "Mute", exact: true }).click();
     expect((await muted).ok()).toBe(true);
     await (await muted).finished();
@@ -268,7 +274,7 @@ test.describe("activity read failures", () => {
     }
     async function setSort(mode) {
       await openSort();
-      const saved = page.waitForResponse("**/sidebar-sort");
+      const saved = waitForSidebarSave(page, "channel-workspace-sort");
       await menu.getByRole("menuitemradio", { name: mode }).click();
       const response = await saved;
       expect(response.ok()).toBe(true);
@@ -371,7 +377,7 @@ test.describe("cold sidebar presentation", () => {
     await page.addInitScript(() =>
       localStorage.setItem("buzz-appearance.v1", "dark"),
     );
-    await page.route("**/sidebar-preferences", async (route) => {
+    await page.route("**/sidebar-decode", async (route) => {
       const response = await route.fetch();
       preferencesStarted();
       await preferences;
@@ -422,7 +428,7 @@ test.describe("cold sidebar presentation", () => {
       releasePreferences();
       releaseActivity();
       // Remove the gates before resumed timers can start a fresh intercepted read.
-      await page.unroute("**/sidebar-preferences");
+      await page.unroute("**/sidebar-decode");
       await page.unroute("**/channel-activity");
       await page.clock.resume();
     }

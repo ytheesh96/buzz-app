@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { ComponentType } from "react";
 import type { Contribution } from "../../plugins/contributions";
+import { bundledContribution } from "../../plugins/provenance";
 import type {
   ComposerTool,
   ComposerToolProps,
@@ -36,6 +37,14 @@ it("selects the first reaction provider by declared order, then contribution key
       tool("plugin/default"),
     ])?.key,
   ).toBe("plugin/a");
+});
+
+it("prefers an installed reaction provider over a bundled one at a lower order", () => {
+  const builtin = tool("bundled/picker", -40);
+  bundledContribution(builtin);
+  expect(
+    selectReactionTool([builtin, tool("installed/picker", -10)])?.key,
+  ).toBe("installed/picker");
 });
 
 it.each([undefined, Number.NaN, Number.POSITIVE_INFINITY])(

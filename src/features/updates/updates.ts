@@ -47,6 +47,13 @@ export type AgentAdmission = {
   restart: () => Promise<(() => unknown) | null>;
 };
 
+/** What a restart needs kept so mentions sent during it are still answered. */
+export type RestartMark = {
+  save: () => Promise<unknown>;
+  /** Drops what `save` kept, when the restart does not happen. */
+  clear: () => Promise<unknown>;
+};
+
 /** A check run while an update waits; the waiting update stays installable. */
 export type RefreshStatus =
   | { state: "checking" }
@@ -98,6 +105,8 @@ export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 // The updater does not carry the check timeout over to the download.
 export const UPDATE_CHECK_TIMEOUT_MS = 30 * 1000;
 export const UPDATE_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+/** How long an install waits for the restart mark before going on without it. */
+export const RESTART_MARK_TIMEOUT_MS = 5 * 1000;
 // Neither a background nor a manual check replaces an update in progress. A
 // ready update keeps waiting while checks look for a newer one.
 const CHECK_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
@@ -209,6 +218,15 @@ export function createUpdates(
   };
   let replacement: Replacement | null = null;
   let inlineViews = 0;
+  let restartMark: RestartMark | null = null;
+  /** One save or clear at a time, so a late clear cannot drop a newer mark. */
+  let marking: Promise<unknown> = Promise.resolve();
+  const inTurn = (step: () => Promise<unknown>, failure: string) => {
+    marking = marking.then(step).catch((error: unknown) => {
+      console.warn(failure, error);
+    });
+    return marking;
+  };
   let noticeRecovery = false;
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -324,6 +342,32 @@ export function createUpdates(
 
   const superseded = (current: UpdateHandle) => disposed || update !== current;
 
+  /** Saves the restart mark, never failing or stalling the install, and
+   * returns how to drop it. */
+  const markRestart = async () => {
+    const mark = restartMark;
+    if (!mark) return () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const saving = inTurn(
+      () => mark.save(),
+      "The update restart mark was not saved",
+    );
+    await Promise.race([
+      saving.then(() => clearTimeout(timer)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn("Saving the update restart mark timed out");
+          resolve();
+        }, RESTART_MARK_TIMEOUT_MS);
+      }),
+    ]);
+    return () =>
+      void inTurn(
+        () => mark.clear(),
+        "The update restart mark was not cleared",
+      );
+  };
+
   /** The version an unattended install put in place, until Buzz restarts. */
   let installed: string | null = null;
   const awaitingRestart = () => installed !== null && !disposed;
@@ -427,6 +471,13 @@ export function createUpdates(
       replacement = null;
     }
     let adopted: Replacement | null = null;
+    let unmark = () => {};
+    // Also asked again after the save, so it keeps the last word.
+    const vetoed = () => {
+      if (!proceed || proceed()) return false;
+      setReady(current);
+      return true;
+    };
     try {
       setStatus({
         ...shown,
@@ -477,9 +528,11 @@ export function createUpdates(
           await candidate.close();
         }
       }
-      if (disposed) return;
-      if (proceed && !proceed()) {
-        setReady(current);
+      if (disposed || vetoed()) return;
+      // Before the install, which can end Buzz itself.
+      unmark = await markRestart();
+      if (disposed || vetoed()) {
+        unmark();
         return;
       }
       if (status.state !== "installing" || status.step !== "installing")
@@ -493,6 +546,7 @@ export function createUpdates(
       update = null;
       await platform.relaunch();
     } catch (err) {
+      unmark();
       failInstall(err);
     } finally {
       installInFlight = false;
@@ -715,6 +769,10 @@ export function createUpdates(
     replacing: () =>
       status.state === "ready" && replacement?.revision === revision,
     installAndRelaunch,
+    /** `installAndRelaunch` saves this before it installs. */
+    keepOnRestart(mark: RestartMark) {
+      restartMark = mark;
+    },
     installUnattended,
     restartInstalled,
     dispose() {

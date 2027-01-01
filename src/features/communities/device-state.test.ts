@@ -12,6 +12,8 @@ import { repositoriesKey } from "./repositories";
 const relay = vi.hoisted(() => ({
   calls: [] as unknown[][],
   fail: new Map<string, Error>(),
+  /** What the usage purge waits for. */
+  hold: undefined as Promise<void> | undefined,
 }));
 const record = (...call: unknown[]) => {
   relay.calls.push(call);
@@ -46,7 +48,7 @@ vi.mock("../agents/session-usage", () => ({
   purgeUsageCache: (scope: string) =>
     typeof indexedDB === "undefined"
       ? Promise.resolve()
-      : record("usage", scope),
+      : record("usage", scope).then(() => relay.hold),
 }));
 
 vi.mock("../messages/solo-model-picks-storage", () => ({
@@ -80,6 +82,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   relay.calls.splice(0);
   relay.fail.clear();
+  relay.hold = undefined;
 });
 
 it("forgets every store partitioned to the left community and viewer, and nothing else", async () => {
@@ -178,6 +181,25 @@ it("purges the relay's heads, read state and outbox for the exact partition, in 
     // The device's key for the community, whoever the viewer.
     ["TypeSafe key", origin],
   ]);
+});
+
+it("purges the rest without waiting for the usage purge", async () => {
+  vi.stubGlobal("indexedDB", {});
+  let release = () => {};
+  relay.hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const purged = vi.fn();
+  void purgeCommunityDeviceState(origin, viewer).then(purged);
+  await vi.waitFor(() =>
+    expect(relay.calls).toContainEqual([
+      "model choices",
+      `${origin}:${viewer}`,
+    ]),
+  );
+  expect(purged).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(purged).toHaveBeenCalledWith([]));
 });
 
 it("skips the head cache without IndexedDB and still purges the other relay stores", async () => {

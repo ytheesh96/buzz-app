@@ -52,8 +52,9 @@ export type ChannelSummary = Readonly<{
   hidden?: true;
   /** Relay-authored metadata; absent while metadata is unavailable. */
   /** `system` (NIP-CL): access control for app data; never in list().
+   * `group`: a named list of people managed in Settings; never in list().
    * `solo`: a stream with the Solo label (`SOLO_LABEL`), regardless of visibility. */
-  channelType?: "stream" | "forum" | "dm" | "solo" | "system";
+  channelType?: "stream" | "forum" | "dm" | "solo" | "system" | "group";
   /** Relay-authored channel visibility; private channels use restricted presentation. */
   private?: true;
   /** Relay-advertised default: the relay joins new community members here. */
@@ -157,6 +158,8 @@ export type ChannelMessage = Readonly<{
   content: string;
   /** Unprojected current body when attachment presentation removed Markdown. */
   sourceContent?: string;
+  /** Start of the forwarded quote in the projected body. */
+  quoteStart?: number;
   /** Unverified forwarded copy; the ordinary content remains readable on older clients. */
   forward?: Readonly<{ snapshot: ForwardSnapshot; note: string }>;
   /** Original kind 40002, regardless of edits; self-declared display evidence, not authority. */
@@ -258,8 +261,9 @@ export type ChannelMessage = Readonly<{
   replyParentId?: string | undefined;
   /** A signed reply marked to appear in the channel timeline. */
   channelBroadcast?: true;
-  /** Exact signed media target for a timecoded reply. */
-  mediaTargetUrl?: string | undefined;
+  /** Exact signed media target. Null marks invalid or conflicting tags.
+   * Only absent tags allow legacy seeking. */
+  mediaTargetUrl?: string | null | undefined;
   sentFromThread?:
     | Readonly<{ rootId: string; excerpt?: string | undefined }>
     | undefined;
@@ -301,6 +305,8 @@ export type ChannelWindow = Readonly<{
   rows: readonly ChannelMessage[];
   /** False only after the relay's window bounds reported no more history. */
   hasMore: boolean;
+  /** This window reaches the latest message and retains older pages, even at EOF. */
+  pagedFromHead?: boolean;
   loadingOlder: boolean;
   error: string | undefined;
   /** Cached rows are immediately readable, but not claimed fresh until revalidated. */
@@ -318,7 +324,13 @@ export type ChannelWindow = Readonly<{
  * become known to the viewer's traffic. Rechecks and agents' lookups leave
  * that as it was. */
 export type ChannelReadOptions = ReadOptions &
-  Pick<ReadFilter, "consistency"> & { viewerLookup?: boolean };
+  Pick<ReadFilter, "consistency"> & {
+    viewerLookup?: boolean;
+    /** An agent's read, whoever the channels it finds become known to: what it
+     * applies never changes the channel list's status or error. `viewerLookup:
+     * false` implies it. */
+    agentLookup?: boolean;
+  };
 export type PublicChannelSearch = Readonly<{
   channels: readonly ChannelSummary[];
   /** The metadata read stopped at its bound, so some channels were not checked. */
@@ -388,6 +400,13 @@ export interface ChannelQueries {
   /** Whether the connected relay advertises NIP-CL, so it can hold labeled
    * and system channels; undefined while there is no connection. */
   channelIdentity?(): boolean | undefined;
+  /** The community's groups (`group` channel type), oldest first, one page;
+   * or with `ids`, just those groups, by an exact read. Waits for a ready
+   * channel list. Matches become readable through `get`; they never enter
+   * list(). */
+  findGroups?(
+    options?: ChannelReadOptions & { ids?: readonly string[] },
+  ): Promise<readonly ChannelSummary[]>;
   /** Synchronous: the last `searchPublic` answer's channels, or its latest
    * `progress` rows while its read goes on, that still match `query` and are
    * still open previews. Keeps rows while the next search runs, even across
@@ -476,12 +495,41 @@ export interface ChannelQueries {
         status: "settled" | "transition" | "unknown";
       }>
     | undefined;
+  /** An agent's lookup of these channels begins: each the viewer doesn't know
+   * becomes known for agents alone, before any read of it, so what discovery
+   * then takes is not admitted as the viewer's traffic. Rejects, marking
+   * nothing, if it doesn't know one of them and the channel list isn't ready
+   * (as `resolve` with `viewerLookup: false` does). */
+  beginAgentLookup?(channelIds: readonly string[]): void;
   /** Applies signed channel metadata and rosters a read returned, as a scan
    * does, so a decision then reads what discovery took. */
-  acceptDiscovery?(events: readonly RelayEvent[]): void;
+  acceptDiscovery?(
+    events: readonly RelayEvent[],
+    /** `viewerLookup: false`: an agent's lookup, as for `resolve`. A channel
+     * the session did not know is learned for agents alone, so it is not
+     * admitted as the viewer's traffic. */
+    options?: Pick<ChannelReadOptions, "viewerLookup">,
+  ): void;
   /** The roster discovery holds for a channel: the newest it took, whoever
    * signed it. What a decision reads after a response was applied. */
   appliedRoster?(channelId: string): RelayEvent | undefined;
+  /** NIP-MA: the one answer to "which list counts now" for a decision about a
+   * channel's membership, roles or permissions. `authors`: the keys such a read
+   * asks for the channel's kind:39002 (its roster signer, the signer of the
+   * list held, and, while an upgrade is unread, who could have signed it), so a
+   * newer list from the next authority is found when one exists. `roster`: the
+   * list that counts, the held one when `status` is `settled` and its signer is
+   * among `authors`; otherwise `undefined`, which is unconfirmed, never a "no".
+   * During a handoff the outgoing authority's list is current until the next
+   * authority publishes, so it can be the answer after the chain moved on.
+   * Local evidence; never reads. Off NIP-MA the relay is the only signer. */
+  currentRoster?(channelId: string):
+    | Readonly<{
+        status: "settled" | "transition" | "unknown";
+        authors: readonly string[];
+        roster: RelayEvent | undefined;
+      }>
+    | undefined;
   /** NIP-MA: a list an earlier step of its chain signed, which a newer list
    * from another key replaced. It says who was listed then, not now. */
   superseded?(event: RelayEvent): boolean;
@@ -489,11 +537,13 @@ export interface ChannelQueries {
    * further read moves it; check `membership` afterwards. Rejects when a read
    * fails or is cancelled, which leaves the channel in transition. Resolves
    * with, per channel a strong read covered, whether it succeeded: a read
-   * another caller started counts, and its failure is reported, not hidden. */
+   * another caller started counts, and its failure is reported, not hidden.
+   * `empty`: it succeeded but returned no list from the signer it asked, and
+   * what was held for the channel was unchanged while it ran. */
   settleMembership?(
     channelIds: readonly string[],
     options?: ChannelReadOptions,
-  ): Promise<ReadonlyMap<string, "confirmed" | "failed">>;
+  ): Promise<ReadonlyMap<string, "confirmed" | "failed" | "empty">>;
   /** Lists a Solo chat this device is creating, as `pending`, until the
    * relay's signed metadata and roster for it arrive. It has no history to
    * read meanwhile. Local display and intent only; never saved. */

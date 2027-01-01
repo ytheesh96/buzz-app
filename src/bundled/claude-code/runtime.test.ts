@@ -6,9 +6,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BuzzClient } from "../../buzz-mcp/client";
-import { appClient } from "../../buzz-mcp/app-client";
-import { callTool } from "../../buzz-mcp/tools";
+import type { CommunityTools } from "../../features/agent-harness/community-tools";
 import { createAgentMemories } from "../../features/agents/memory";
 import {
   promptMessage,
@@ -69,7 +67,14 @@ import {
   TOP_LEVEL_MENTION_PROMPT,
   TOP_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
-import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
+import {
+  ClaudeRuntime,
+  config,
+  DEFAULT_CONFIG,
+  modelName,
+  SOFT_IDLE_MS,
+  SOFT_LIMIT,
+} from "./runtime";
 import { formatClaudeTurnError } from "./turn-errors";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
@@ -669,6 +674,165 @@ it("stops reclaiming idle conversations when the pending turn is interrupted", a
   }
 });
 
+/** A setup with `count` conversations to start, and its running processes. */
+const conversations = (
+  count: number,
+  options?: Parameters<typeof setup>[1],
+) => {
+  const threads = Array.from({ length: count }, (_, index) =>
+    threadMention(`n${index}`, 110 + index),
+  );
+  const f = setup(threads.flat(), options);
+  /** Mentions the agent `key` in conversation `index`. */
+  const mention = (index: number, key = self) =>
+    f.deliver(
+      { type: "mention", event: threads[index]?.[1] as RelayEvent },
+      { agent: { ...f.agent, key } as unknown as Delivery["agent"] },
+    );
+  /** Time passes without any timer firing. */
+  let elapsed = 0;
+  const now = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+  const age = (ms = SOFT_IDLE_MS) => {
+    elapsed += ms;
+  };
+  const fill = async (to: number) => {
+    for (let index = 0; index < to; index++) await mention(index);
+    await flush(10);
+    age();
+  };
+  const stopped = () =>
+    f.claudes().flatMap((process, index) => (process.killed ? [index] : []));
+  return { ...f, mention, fill, age, stopped };
+};
+
+it("stops the longest-idle conversation of any agent only at the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.mention(0, `${self}@other.example`);
+  for (let index = 1; index < SOFT_LIMIT; index++) await f.mention(index);
+  await flush(10);
+  f.age();
+  expect(f.stopped()).toEqual([]);
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+});
+
+it("starts a conversation at the soft limit when every other one is working", async () => {
+  const f = conversations(SOFT_LIMIT + 1, { hold: true });
+  for (let index = 0; index <= SOFT_LIMIT; index++) void f.mention(index);
+  await flush(50);
+  expect(f.stopped()).toEqual([]);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+});
+
+it("counts conversations still starting, and stops one for each past the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.fill(SOFT_LIMIT - 2);
+  await Promise.all(
+    [-2, -1, 0, 1].map((offset) => f.mention(SOFT_LIMIT + offset)),
+  );
+  await flush(10);
+  expect(f.stopped()).toEqual([0, 1]);
+});
+
+it("keeps every conversation used within the idle minimum, then stops one past it", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.mention(0);
+  await flush(10);
+  f.age(60_000);
+  for (let index = 1; index <= SOFT_LIMIT; index++) await f.mention(index);
+  await flush(10);
+  expect(f.stopped()).toEqual([]);
+  // Only the first has now been idle that long.
+  f.age(SOFT_IDLE_MS - 60_000);
+  await f.mention(SOFT_LIMIT + 1);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+});
+
+it("starts the new conversation without waiting for the stopped one to exit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT);
+  const [idle] = f.claudes();
+  if (idle) idle.exitOnKill = false;
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(idle?.killed).toBe(true);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+  idle?.exit(null);
+});
+
+it("waits for the early stop when the host is full, and stops no other", async () => {
+  const f = conversations(SOFT_LIMIT + 1, { claudeLimit: SOFT_LIMIT });
+  await f.fill(SOFT_LIMIT);
+  const [idle] = f.claudes();
+  if (idle) idle.exitOnKill = false;
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  idle?.exit(null);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+});
+
+it("starts the conversation and keeps its count when the stop fails", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.fill(SOFT_LIMIT);
+  vi.spyOn(AgentSessions.prototype, "idlest").mockReturnValueOnce({
+    used: 0,
+    stop: () => Promise.reject(new Error("stuck")),
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+  // Two exits leave room for exactly one more without a stop.
+  f.claudes()[1]?.exit(null);
+  f.claudes()[2]?.exit(null);
+  await flush(10);
+  await f.mention(SOFT_LIMIT + 1);
+  await flush(10);
+  // Only the two the test ended: the new one stopped none.
+  expect(f.stopped()).toEqual([1, 2]);
+});
+
+it("resumes a conversation it stopped at the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT);
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+  const args = () => f.claudes().at(-1)?.options.args ?? [];
+  const first = f.claudes()[0]?.options.args ?? [];
+  await f.mention(0);
+  await flush(10);
+  expect(args()[args().indexOf("--resume") + 1]).toBe(
+    first[first.indexOf("--session-id") + 1],
+  );
+});
+
+it("starts no spare at the soft limit after stopping it to make room", async () => {
+  const f = conversations(SOFT_LIMIT);
+  await f.fill(SOFT_LIMIT - 1);
+  f.runtime.sync([{ ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent]);
+  await flush(10);
+  const spare = f.claudes().length - 1;
+  await f.mention(SOFT_LIMIT - 1);
+  await flush(10);
+  expect(f.stopped()).toEqual([spare]);
+  // The stopped spare's replacement is the conversation's process alone.
+  expect(f.claudes()).toHaveLength(SOFT_LIMIT + 1);
+});
+
 /** Holds the next spawn, as the host prepares it, until refused. */
 const heldSpawn = (f: ReturnType<typeof setup>) => {
   let refuse: (() => void) | undefined;
@@ -1023,6 +1187,167 @@ it("launches unprotected once an agent's protection is cleared", async () => {
   await vi.waitFor(() =>
     expect(claudes().flatMap((process) => process.prompts)).toHaveLength(1),
   );
+});
+
+it("restarts protected agents when their instructions and memory change", async () => {
+  const f = setup([]);
+  const protection = {
+    key: "policy",
+    stateKey: "revision",
+    processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+    assertAvailable() {},
+    check: async () => undefined,
+    spawn: async () => {
+      throw new Error("Unused protected runtime");
+    },
+  };
+  const protectedAgent = {
+    ...f.agent,
+    protection,
+  } as unknown as Delivery["agent"];
+  const events = [
+    message("1", "Start", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    }),
+    message("2", "Update instructions", {
+      tags: [
+        ["h", channel],
+        ["e", "1".repeat(64), "", "reply"],
+        ["p", self],
+      ],
+    }),
+    message("3", "Update memory", {
+      tags: [
+        ["h", channel],
+        ["e", "1".repeat(64), "", "reply"],
+        ["p", self],
+      ],
+    }),
+  ];
+  const run = async (index: number, instructions: string) => {
+    const config = { ...DEFAULT_CONFIG, instructions };
+    f.runtime.sync([{ ...f.agent, config, protection } as unknown as Agent]);
+    const event = events[index];
+    if (!event) throw new Error("Missing test event");
+    await f.deliver(
+      { type: "mention", event },
+      { agent: protectedAgent, config },
+    );
+    await flush(10);
+  };
+  const prompt = (process: FakeClaude | undefined) => {
+    const args = process?.options.args ?? [];
+    const index = args.indexOf("--system-prompt");
+    return index >= 0 ? args[index + 1] : undefined;
+  };
+  try {
+    f.core.mockResolvedValue("Old rules.");
+    await run(0, "Old instructions.");
+    const first = f.claudes().find((process) => process.prompts.length);
+    expect(prompt(first)).toContain("Old instructions.");
+    expect(prompt(first)).toContain("Old rules.");
+
+    await run(1, "New instructions.");
+    const second = f
+      .claudes()
+      .find((process) => process !== first && process.prompts.length);
+    expect(first?.killed).toBe(true);
+    expect(prompt(second)).toContain("New instructions.");
+    expect(prompt(second)).toContain("Old rules.");
+
+    f.core.mockResolvedValue("New rules.");
+    await run(2, "New instructions.");
+    const third = f
+      .claudes()
+      .find(
+        (process) =>
+          process !== second && process !== first && process.prompts.length,
+      );
+    expect(second?.killed).toBe(true);
+    expect(prompt(third)).toContain("New instructions.");
+    expect(prompt(third)).toContain("New rules.");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("restarts with a protected prompt when an existing entry becomes protected", async () => {
+  const f = setup([]);
+  let choices: SectionChoices = {};
+  const protection = {
+    key: "policy",
+    stateKey: "revision",
+    processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+    assertAvailable() {},
+    check: async () => undefined,
+    spawn: async () => {
+      throw new Error("Unused protected runtime");
+    },
+  };
+  const event = (id: string, root?: string) =>
+    message(id, "Start", {
+      tags: [
+        ["h", channel],
+        ...(root ? [["e", root, "", "reply"]] : []),
+        ["p", self],
+      ],
+    });
+  const config = { ...DEFAULT_CONFIG, instructions: "Current instructions." };
+  try {
+    f.runtime.sync([{ ...f.agent, config } as unknown as Agent]);
+    await f.deliver({ type: "mention", event: event("1") }, { config });
+    await flush(10);
+    const first = f.claudes().find((process) => process.prompts.length);
+    expect(first?.options.args).not.toContain("--system-prompt");
+
+    f.runtime.sync([{ ...f.agent, config, protection } as unknown as Agent]);
+    const protectedAgent = {
+      ...f.agent,
+      protection,
+      promptSections: () => choices,
+    } as unknown as Delivery["agent"];
+    choices = { owner: { etiquette: { mode: "custom", text: "Be clear." } } };
+    await f.deliver(
+      { type: "mention", event: event("2", "1".repeat(64)) },
+      { agent: protectedAgent, config },
+    );
+    await flush(10);
+    const next = f
+      .claudes()
+      .find((process) => process !== first && process.prompts.length);
+    const args = next?.options.args ?? [];
+    const promptIndex = args.indexOf("--system-prompt");
+    expect(first?.killed).toBe(true);
+    expect(promptIndex).toBeGreaterThanOrEqual(0);
+    expect(args[promptIndex + 1]).toContain("Current instructions.");
+    expect(args[promptIndex + 1]).toContain('<owner-section id="etiquette">');
+    expect(args[promptIndex + 1]).toContain("Be clear.");
+
+    choices = { owner: { etiquette: { mode: "custom", text: "Be brief." } } };
+    await f.deliver(
+      { type: "mention", event: event("3", "1".repeat(64)) },
+      { agent: protectedAgent, config },
+    );
+    await flush(10);
+    const updated = f
+      .claudes()
+      .find(
+        (process) =>
+          process !== first && process !== next && process.prompts.length,
+      );
+    const updatedArgs = updated?.options.args ?? [];
+    const updatedPrompt = updatedArgs.indexOf("--system-prompt");
+    expect(next?.killed).toBe(true);
+    expect(updatedArgs[updatedPrompt + 1]).toContain(
+      '<owner-section id="etiquette">',
+    );
+    expect(updatedArgs[updatedPrompt + 1]).toContain("Be brief.");
+  } finally {
+    f.runtime.dispose();
+  }
 });
 
 it("keeps the protection backstop for an entry a control makes before sync", async () => {
@@ -1647,7 +1972,7 @@ it("checks a watch's synced effort against a model synced during the check", asy
   expect(ran?.models).toEqual([expect.stringContaining("opus")]);
   runtime.dispose();
 });
-it("puts the agent's teams in its system prompt, resuming idle sessions when they change", async () => {
+it("adds changed instructions and team to the next message", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
       ["h", channel],
@@ -1662,18 +1987,33 @@ it("puts the agent's teams in its system prompt, resuming idle sessions when the
       ["p", self],
     ],
   });
-  const mention = (id: string) => (id === "2" ? root : reply);
-  const { runtime, claudes, agent } = setup([root, reply]);
-  const run = (id: string, team?: string) =>
-    runtime.run({
+  const third = message("4", "@Claude one more", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const mention = (id: string) =>
+    id === "2" ? root : id === "3" ? reply : third;
+  const { runtime, claudes, agent } = setup([root, reply, third]);
+  const run = (id: string, team: string, instructions: string) => {
+    runtime.sync([
+      {
+        ...agent,
+        config: { ...DEFAULT_CONFIG, instructions },
+      } as unknown as Agent,
+    ]);
+    return runtime.run({
       trigger: { type: "mention", event: mention(id) },
       channelId: channel,
       agent,
-      config: DEFAULT_CONFIG,
-      ...(team ? { team } : {}),
+      config: { ...DEFAULT_CONFIG, instructions },
+      team,
       signal: new AbortController().signal,
       workingUntil: () => undefined,
     } as unknown as Delivery);
+  };
   const system = (process: ReturnType<typeof claudes>[number] | undefined) =>
     String(
       (
@@ -1684,16 +2024,36 @@ it("puts the agent's teams in its system prompt, resuming idle sessions when the
         )?.request as { appendSystemPrompt?: string } | undefined
       )?.appendSystemPrompt,
     );
-  await run("2", "<team>\nCrew roster\n</team>");
+  await run("2", "<team>\nCrew roster\n</team>", "Old instructions.");
   await flush(10);
   const first = claudes().find((process) => process.prompts.length);
   expect(system(first)).toContain("<team>\nCrew roster\n</team>");
-  await run("3");
+  expect(system(first)).toContain("Old instructions.");
+  await run("3", "", "New instructions.");
   await flush(10);
-  const second = claudes().filter((process) => process.prompts.length)[1];
-  expect(first?.killed).toBe(true);
-  expect(second?.options.args).toContain("--resume");
-  expect(system(second)).not.toContain("<team>");
+  expect(first?.killed).toBe(false);
+  expect(claudes().filter((process) => process.prompts.length)).toHaveLength(1);
+  expect(first?.prompts[1]).toContain(
+    "Current Buzz custom instructions replace all prior Buzz custom instructions.",
+  );
+  expect(first?.prompts[1]).toContain(
+    "<agent-instructions>\nNew instructions.\n</agent-instructions>",
+  );
+  expect(first?.prompts[1]).toContain(
+    "Current team sections replace all prior team sections. None means no team.",
+  );
+  expect(first?.prompts[1]).toContain("<team>\n</team>");
+  expect(first?.prompts[1]).not.toContain("Old instructions.");
+  expect(first?.prompts[1]).not.toContain("Crew roster");
+  await run("4", "", "");
+  await flush(10);
+  expect(first?.prompts[2]).toContain(
+    "An empty section means no custom instructions apply.",
+  );
+  expect(first?.prompts[2]).toContain(
+    "<agent-instructions>\n\n</agent-instructions>",
+  );
+  expect(first?.prompts[2]).not.toContain("New instructions.");
   runtime.dispose();
 });
 
@@ -1731,12 +2091,114 @@ it("refreshes core memory after a queued community wake acquires ownership", asy
       .claudes()
       .find((p) => p.prompts.some((text) => text.includes("queued wake")));
     if (!current) throw new Error("Missing queued wake worker");
-    expect(systemPromptOf(current)).toContain("NEW_CORE");
+    expect(systemPromptOf(current)).toContain("OLD_CORE");
+    expect(
+      current.prompts.find((text) => text.includes("queued wake")),
+    ).toContain("Current core memory replaces all prior core memory.");
+    expect(
+      current.prompts.find((text) => text.includes("queued wake")),
+    ).toContain("NEW_CORE");
     current.finish();
     await wake;
   } finally {
     for (const p of f.claudes()) p.finish();
     await wake;
+    f.runtime.dispose();
+  }
+});
+
+it("sends the instructions saved while a mention's new session starts", async () => {
+  let launching = false;
+  const root = message("1", "@Claude start", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const f = setup([root], {
+    readFile: async () => {
+      // The launch reads this file after it has read the old instructions.
+      if (launching) {
+        launching = false;
+        instruct("NEW_INSTRUCTIONS");
+      }
+      throw new Error("missing");
+    },
+  });
+  const instruct = (instructions: string) =>
+    f.runtime.sync([
+      {
+        ...f.agent,
+        key: self,
+        config: { ...DEFAULT_CONFIG, instructions },
+      } as unknown as Agent,
+    ]);
+  f.core.mockImplementationOnce(async () => {
+    launching = true;
+    return "MEMORY";
+  });
+  try {
+    instruct("OLD_INSTRUCTIONS");
+    await f.deliver(
+      { type: "mention", event: root },
+      { config: { ...DEFAULT_CONFIG, instructions: "OLD_INSTRUCTIONS" } },
+    );
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(systemPromptOf(process)).toContain("OLD_INSTRUCTIONS");
+    expect(process?.prompts[0]).toContain("NEW_INSTRUCTIONS");
+    expect(process?.prompts[0]).not.toContain("OLD_INSTRUCTIONS");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("sends memory and instructions changed while a wake's new session starts", async () => {
+  let launching = false;
+  const f = setup([], {
+    readFile: async () => {
+      // The launch reads this file after it has read the old instructions.
+      if (launching) {
+        launching = false;
+        instruct("NEW_INSTRUCTIONS");
+      }
+      throw new Error("missing");
+    },
+  });
+  const instruct = (instructions: string) =>
+    f.runtime.sync([
+      {
+        ...f.agent,
+        key: self,
+        config: { ...DEFAULT_CONFIG, instructions },
+      } as unknown as Agent,
+    ]);
+  f.core
+    .mockImplementationOnce(async () => {
+      // This read comes just before the launch.
+      launching = true;
+      return "OLD_WAKE_MEMORY";
+    })
+    .mockResolvedValueOnce("NEW_WAKE_MEMORY");
+  try {
+    instruct("OLD_INSTRUCTIONS");
+    await f.deliver({ ...pluginWake(), topLevel: true }, {
+      wakeText: async () => "wake request",
+    } as unknown as Partial<Delivery>);
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(systemPromptOf(process)).toContain("OLD_WAKE_MEMORY");
+    expect(process?.prompts[0]).toContain(
+      "Current core memory replaces all prior core memory.",
+    );
+    expect(process?.prompts[0]).toContain("NEW_WAKE_MEMORY");
+    expect(process?.prompts[0]).not.toContain("OLD_WAKE_MEMORY");
+    expect(systemPromptOf(process)).toContain("OLD_INSTRUCTIONS");
+    expect(process?.prompts[0]).toContain("NEW_INSTRUCTIONS");
+    expect(process?.prompts[0]).not.toContain(
+      "Current base instructions replace all prior base instructions.",
+    );
+  } finally {
     f.runtime.dispose();
   }
 });
@@ -1782,7 +2244,7 @@ it("runs a timer on the core memory as it is then, after an ordinary turn read i
   expect(systemPromptOf(standalone)).not.toContain("Old rules.");
 });
 
-it("resumes an idle session on the agent's new core memory", async () => {
+it("uses only the latest core memory edit in the next turn", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
       ["h", channel],
@@ -1804,17 +2266,348 @@ it("resumes an idle session on the agent's new core memory", async () => {
   const [first] = prompted();
   expect(systemPromptOf(first)).toContain("Old rules.");
   // Written from another conversation: the host's copy is all that changed.
-  core.mockResolvedValue("New rules.");
+  let memory = "Old rules.";
+  core.mockImplementation(async () => memory);
+  memory = "An intermediate edit.";
+  memory = "Newest rules.";
   await deliver({ type: "mention", event: reply });
   await flush(10);
-  const second = prompted()[1];
-  expect(first?.killed).toBe(true);
-  expect(second?.options.args).toContain("--resume");
-  expect(systemPromptOf(second)).toContain("New rules.");
-  expect(systemPromptOf(second)).not.toContain("Old rules.");
+  expect(first?.killed).toBe(false);
+  expect(prompted()).toHaveLength(1);
+  expect(first?.prompts[1]).toContain(
+    "Current core memory replaces all prior core memory.",
+  );
+  expect(first?.prompts[1]).toContain(
+    "<core-memory>\nNewest rules.\n</core-memory>",
+  );
+  expect(first?.prompts[1]).not.toContain("An intermediate edit.");
+  expect(first?.prompts[1]).not.toContain("Old rules.");
 });
 
-it("resumes an idle session on the base sections the owner chose since", async () => {
+it("preserves unread core memory until its next successful read, and adds no notes mid-process", async () => {
+  const events = Array.from({ length: 6 }, (_, index) =>
+    message(String(index + 1), `@Claude ${index + 1}`, {
+      tags: [
+        ["h", channel],
+        ["p", self],
+        ...(index ? [["e", "1".repeat(64), "", "reply"]] : []),
+      ],
+    }),
+  );
+  const { deliver, claudes, core, memoryRead } = setup(events);
+  let coreValue: string | null | undefined = "Old rules.";
+  let notesValue = "Old note.";
+  let notesUnread = false;
+  core.mockImplementation(async () => coreValue);
+  memoryRead.mockImplementation(async (_pubkey, _signal, slug) => {
+    if (notesUnread) throw new Error("temporary notes read failure");
+    return {
+      entries: slug
+        ? [{ slug, body: notesValue, eventId: "e".repeat(64), createdAt: 1 }]
+        : [],
+      partial: false,
+    };
+  });
+  const run = async (id: number) => {
+    const event = events[id - 1];
+    if (!event) throw new Error("Missing test event");
+    await deliver({ type: "mention", event });
+    await flush(10);
+  };
+  await run(1);
+  const first = claudes().find((process) => process.prompts.length);
+  expect(systemPromptOf(first)).toContain("Old rules.");
+  expect(systemPromptOf(first)).toContain("Old note.");
+
+  coreValue = undefined;
+  notesUnread = true;
+  await run(2);
+  expect(first?.prompts[1]).not.toContain("Current core memory replaces");
+  expect(first?.prompts[1]).not.toContain("Current recent notes replace");
+
+  coreValue = "Old rules.";
+  notesUnread = false;
+  notesValue = "Old note.";
+  await run(3);
+  expect(first?.prompts[2]).not.toContain("Current core memory replaces");
+  expect(first?.prompts[2]).not.toContain("Current recent notes replace");
+
+  coreValue = undefined;
+  notesUnread = true;
+  await run(4);
+  coreValue = "New rules.";
+  notesValue = "New note.";
+  notesUnread = false;
+  await run(5);
+  expect(first?.prompts[4]).toContain(
+    "<core-memory>\nNew rules.\n</core-memory>",
+  );
+  expect(first?.prompts[4]).not.toContain("<recent-notes>");
+
+  coreValue = null;
+  notesValue = "";
+  await run(6);
+  expect(first?.prompts[5]).toContain("<core-memory>\n</core-memory>");
+  expect(first?.prompts[5]).not.toContain("<recent-notes>");
+});
+
+it.each([
+  ["without", true],
+  ["with", false],
+])(
+  "handles memory and notes unread at a resume %s Claude's saved prompt",
+  async (_, off) => {
+    const events = Array.from({ length: 4 }, (_, index) =>
+      message(String(index + 1), `@Claude ${index + 1}`, {
+        tags: [
+          ["h", channel],
+          ["p", self],
+          ...(index ? [["e", "1".repeat(64), "", "reply"]] : []),
+        ],
+      }),
+    );
+    const data = new Map<string, string>();
+    const known = new Set<string>();
+    const start = (readable: () => boolean) => {
+      const f = setup(events, { data, known });
+      f.core.mockImplementation(async () =>
+        readable() ? "Same rules." : undefined,
+      );
+      f.memoryRead.mockImplementation(async (_pubkey, _signal, slug) => {
+        if (!readable()) throw new Error("temporary read failure");
+        return {
+          entries: slug
+            ? [
+                {
+                  slug,
+                  body: "Same note.",
+                  eventId: "e".repeat(64),
+                  createdAt: 1,
+                },
+              ]
+            : [],
+          partial: false,
+        };
+      });
+      return {
+        ...f,
+        run: async (index: number) => {
+          const event = events[index];
+          if (!event) throw new Error("Missing test event");
+          await f.deliver({ type: "mention", event });
+          await flush(10);
+          return f.claudes().find((item) => item.prompts.length);
+        },
+      };
+    };
+    const before = start(() => true);
+    await before.run(0);
+    before.runtime.dispose();
+    if (off) {
+      const saved = [...data].filter(([, value]) =>
+        value.includes('"promptContext":'),
+      );
+      expect(saved).toHaveLength(1);
+      for (const [key, value] of saved)
+        data.set(
+          key,
+          value.replace(
+            '"promptContext":',
+            '"snapshotOff":true,"promptContext":',
+          ),
+        );
+    }
+
+    let readable = false;
+    const after = start(() => readable);
+    try {
+      const process = await after.run(1);
+      const args = process?.options.args ?? [];
+      expect(args).toContain("--resume");
+      expect(args[args.indexOf("--system-prompt-snapshot") + 1]).toBe(
+        off ? "off" : "on",
+      );
+      expect(systemPromptOf(process)).not.toContain("Same rules.");
+      readable = true;
+      await after.run(2);
+      await after.run(3);
+      expect(
+        process?.prompts.map((prompt) => [
+          prompt.includes("Same rules."),
+          prompt.includes("Same note."),
+        ]),
+      ).toEqual([
+        [false, false],
+        [off, off],
+        [false, false],
+      ]);
+    } finally {
+      after.runtime.dispose();
+    }
+  },
+);
+
+it("resends current memory after manual compaction", async () => {
+  const root = message("1", "@Claude start", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const update = message("2", "@Claude update", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const after = message("3", "@Claude after compact", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const f = setup([root, update, after]);
+  try {
+    f.core.mockResolvedValue("Old rules.");
+    await f.deliver({ type: "mention", event: root });
+    await flush(10);
+    f.core.mockResolvedValue("New rules.");
+    await f.deliver({ type: "mention", event: update });
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(process?.prompts[1]).toContain("New rules.");
+    const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+    await f.runtime.session(
+      agent,
+      { channelId: channel, root: root.id },
+      "compact",
+    );
+    await f.deliver({ type: "mention", event: after });
+    await flush(10);
+    expect(process?.prompts.at(-1)).toContain(
+      "Current core memory replaces all prior core memory.",
+    );
+    expect(process?.prompts.at(-1)).toContain(
+      "<core-memory>\nNew rules.\n</core-memory>",
+    );
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+const contextSize = (input_tokens: number) => ({
+  type: "assistant",
+  message: { usage: { input_tokens }, content: [] },
+});
+
+it.each([
+  ["a boundary", { type: "system", subtype: "compact_boundary" }, 100_000],
+  [
+    "a successful result",
+    { type: "system", subtype: "status", compact_result: "success" },
+    100_000,
+  ],
+  ["only a large context-size drop", contextSize(280_000), 279_000],
+])(
+  "resends current memory once after automatic compaction reports %s",
+  async (_, signal, nextSize) => {
+    const root = message("1", "@Claude start", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+    const update = message("2", "@Claude update", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const after = message("3", "@Claude after compact", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const later = message("4", "@Claude later", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const f = setup([root, update, after, later]);
+    try {
+      f.core.mockResolvedValue("Old rules.");
+      await f.deliver({ type: "mention", event: root });
+      await flush(10);
+      f.core.mockResolvedValue("New rules.");
+      await f.deliver({ type: "mention", event: update });
+      await flush(10);
+      const process = f.claudes().find((item) => item.prompts.length);
+      process?.emit(contextSize(400_000));
+      process?.emit(signal);
+      await f.deliver({ type: "mention", event: after });
+      await flush(10);
+      expect(process?.prompts.at(-1)).toContain(
+        "Current core memory replaces all prior core memory.",
+      );
+      expect(process?.prompts.at(-1)).toContain(
+        "<core-memory>\nNew rules.\n</core-memory>",
+      );
+      process?.emit(contextSize(nextSize));
+      await f.deliver({ type: "mention", event: later });
+      await flush(10);
+      expect(process?.prompts.at(-1)).toContain("@Claude later");
+      expect(process?.prompts.at(-1)).not.toContain(
+        "Current core memory replaces all prior core memory.",
+      );
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
+it.each([
+  ["a small context-size change", 390_000],
+  ["a message with no usage", 0],
+])("does not resend prompt fields after %s", async (_, size) => {
+  const root = message("1", "@Claude start", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const next = message("2", "@Claude next", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const f = setup([root, next]);
+  try {
+    f.core.mockResolvedValue("Current rules.");
+    await f.deliver({ type: "mention", event: root });
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    process?.emit(contextSize(400_000));
+    process?.emit(contextSize(size));
+    await f.deliver({ type: "mention", event: next });
+    await flush(10);
+    expect(process?.prompts[1]).not.toContain(
+      "Current core memory replaces all prior core memory.",
+    );
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("updates base sections in the live session and restores defaults when they are cleared", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
       ["h", channel],
@@ -1829,7 +2622,12 @@ it("resumes an idle session on the base sections the owner chose since", async (
         ["p", self],
       ],
     });
-  const { deliver, claudes, agent, storage } = setup([root, reply("3")]);
+  const { deliver, claudes, agent, storage } = setup([
+    root,
+    reply("3"),
+    reply("4"),
+    reply("5"),
+  ]);
   const prompted = () => claudes().filter((process) => process.prompts.length);
   let choices: SectionChoices = {};
   Object.assign(agent, { promptSections: () => choices });
@@ -1852,27 +2650,32 @@ it("resumes an idle session on the base sections the owner chose since", async (
   };
   await deliver({ type: "mention", event: reply("3") });
   await flush(10);
-  const second = prompted()[1];
-  expect(first?.killed).toBe(true);
-  expect(second?.options.args).toContain("--resume");
-  expect(systemPromptOf(second)).not.toContain("## Progress");
-  expect(systemPromptOf(second)).toContain(
-    '\n\n## Etiquette\n<owner-section id="etiquette">\nBe brief.\n</owner-section>\n\n## ',
+  expect(first?.killed).toBe(false);
+  expect(prompted()).toHaveLength(1);
+  expect(first?.prompts[1]).toContain(
+    "<base-section-updates>\nThese sections replace the sections with the same titles in your base instructions.",
   );
-  // The saved prompt shows the base the session runs on now.
-  expect(saved().map(({ label }) => label)).toEqual([
-    "",
-    expect.stringMatching(/^base \d{4}-/),
-  ]);
-  expect(saved()[1]?.text).toContain('<owner-section id="etiquette">');
-  expect(saved()[1]?.text).not.toContain("<identity>");
+  expect(first?.prompts[1]).toContain(
+    '<owner-section id="etiquette">\nBe brief.\n</owner-section>',
+  );
+  expect(first?.prompts[1]).toContain("## Progress\n\n");
 
-  // The same choices keep the session and add nothing.
+  // The same choices keep the session and add no second section update.
   await deliver({ type: "mention", event: reply("4") });
   await flush(10);
-  expect(second?.killed).toBe(false);
-  expect(prompted()).toHaveLength(2);
-  expect(saved()).toHaveLength(2);
+  expect(first?.killed).toBe(false);
+  expect(prompted()).toHaveLength(1);
+  expect(first?.prompts[2]).not.toContain("<base-section-updates>");
+  expect(saved().map(({ label }) => label)).toEqual([""]);
+
+  choices = {};
+  await deliver({ type: "mention", event: reply("5") });
+  await flush(10);
+  expect(first?.killed).toBe(false);
+  expect(prompted()).toHaveLength(1);
+  expect(first?.prompts[3]).toContain("<base-section-updates>");
+  expect(first?.prompts[3]).toContain("## Progress\n\n");
+  expect(first?.prompts[3]).not.toContain("Be brief.");
 });
 
 it("shows the base sections chosen since on a session that resumes after the app starts again", async () => {
@@ -1962,18 +2765,19 @@ it("builds a conversation's prompt with the sections of the plugin that manages 
   expect(systemPromptOf(there)).not.toContain("<plugin-section id=");
   expect(systemPromptOf(there)).toContain("Make file changes on a new branch");
 
-  // The plugin clears its sections: the idle session resumes on the default.
+  // The plugin clears its sections: the live session receives the default.
   managed = {};
   await deliver({ type: "mention", event: reply });
   await flush(10);
-  const again = prompted()[2];
-  expect(here?.killed).toBe(true);
+  expect(here?.killed).toBe(false);
   expect(there?.killed).toBe(false);
-  expect(again?.options.args).toContain("--resume");
-  expect(systemPromptOf(again)).not.toContain("<plugin-section id=");
+  expect(prompted()).toHaveLength(2);
+  expect(here?.prompts.at(-1)).toContain("<base-section-updates>");
+  expect(here?.prompts.at(-1)).not.toContain("<plugin-section id=");
+  expect(here?.prompts.at(-1)).toContain("Make file changes on a new branch");
 });
 
-it("starts each session from the host's core memory, reading only recent notes from the relay", async () => {
+it("starts without core memory when the host cannot read it", async () => {
   const { deliver, claudes, core, memoryRead } = setup();
   const mention = (id: string) =>
     deliver({
@@ -1985,16 +2789,13 @@ it("starts each session from the host's core memory, reading only recent notes f
         ],
       }),
     });
-  const asked = (id: string) =>
-    systemPromptOf(
-      claudes().find(
-        (process) => promptContent(process.prompts[0]) === `@Claude ${id}`,
-      ),
-    );
   core.mockResolvedValueOnce("I am Claude.");
   await mention("1");
   await flush(10);
-  expect(asked("1")).toContain("<core-memory>\nI am Claude.\n</core-memory>");
+  const session = claudes().find((process) => process.prompts.length);
+  expect(systemPromptOf(session)).toContain(
+    "<core-memory>\nI am Claude.\n</core-memory>",
+  );
   expect(core).toHaveBeenCalledWith(self);
   // Core memory comes from the host; the relay reads are yesterday's and
   // today's notes, each by its slug.
@@ -2003,12 +2804,16 @@ it("starts each session from the host's core memory, reading only recent notes f
     expect(pubkey).toBe(self);
     expect(slug).toMatch(/^mem\/notes\/\d{4}-\d{2}-\d{2}$/);
   }
-  // The host could not read it: the session starts without it.
+  // A new conversation cannot use a value from the previous conversation.
   core.mockResolvedValueOnce(undefined);
   await mention("2");
   await flush(10);
-  expect(asked("2")).toContain("## Agent Memory");
-  expect(asked("2")).not.toContain("<core-memory>");
+  const fresh = claudes().find(
+    (process) =>
+      promptContent(process.prompts[0]) === "@Claude 2" && process !== session,
+  );
+  expect(systemPromptOf(fresh)).toContain("## Agent Memory");
+  expect(systemPromptOf(fresh)).not.toContain("<core-memory>");
 });
 
 it("starts a session without recent notes the relay is slow to give", async () => {
@@ -2093,12 +2898,9 @@ it("stops a stalled startup notes read when its budget runs out, so another agen
     await vi.advanceTimersByTimeAsync(0);
     const read = (
       f.runtime as unknown as {
-        memories(
-          pubkey: string,
-          slug?: string,
-        ): ReturnType<BuzzClient["memories"]>;
+        community: CommunityTools;
       }
-    ).memories(other, "core");
+    ).community.memories(other, "core");
     // The start gives up on its notes at two seconds, and both reads stop.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(stopped).toHaveLength(2);
@@ -2149,7 +2951,102 @@ it("starts each session with the agent's recent notes after its core memory", as
   );
 });
 
-it("names the agent in its system prompt, resuming idle sessions when it is renamed", async () => {
+it("reads current notes for a standalone run instead of reusing chat notes", async () => {
+  const f = setup([
+    message("1", "@Claude chat", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    }),
+  ]);
+  let note = "CHAT_ONLY_NOTE";
+  f.memoryRead.mockImplementation(async (_pubkey, _signal, slug) => ({
+    entries: slug?.startsWith("mem/notes/")
+      ? [{ slug, body: note, eventId: "e".repeat(64), createdAt: 1 }]
+      : [],
+    partial: false,
+  }));
+  try {
+    await f.deliver({ type: "mention", event: message("1", "@Claude chat") });
+    await flush(10);
+    const chat = f.claudes().find((process) => process.prompts.length);
+    expect(systemPromptOf(chat)).toContain("CHAT_ONLY_NOTE");
+
+    note = "STANDALONE_ONLY_NOTE";
+    await f.runtime.runOnce({
+      delivery: { agent: f.agent, config: DEFAULT_CONFIG, current: () => true },
+      key: "watch",
+      signal: new AbortController().signal,
+      prompt: () => "check this watch",
+    } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+    const standalone = f
+      .claudes()
+      .find(
+        (process) =>
+          process !== chat &&
+          process.prompts.some((text) => text.includes("watch")),
+      );
+    expect(systemPromptOf(standalone)).toContain("STANDALONE_ONLY_NOTE");
+    expect(systemPromptOf(standalone)).not.toContain("CHAT_ONLY_NOTE");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("updates, reapplies, and clears the repositories section", async () => {
+  const root = message("1", "@Claude start", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = (id: string) =>
+    message(id, `@Claude ${id}`, {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+  let repositories =
+    "<community-repositories>/code/old</community-repositories>";
+  const f = setup([root, reply("2"), reply("3"), reply("4")], {
+    repositories: () => repositories,
+  });
+  const prompts = () => f.claudes().flatMap((item) => item.prompts);
+  const mention = (event: RelayEvent) => f.deliver({ type: "mention", event });
+  try {
+    await mention(root);
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(systemPromptOf(process)).toContain("/code/old");
+
+    repositories = "<community-repositories>/code/new</community-repositories>";
+    await mention(reply("2"));
+    await flush(10);
+    expect(process?.prompts[1]).toContain(
+      "Current repositories folder replaces the prior repositories folder.",
+    );
+    expect(process?.prompts[1]).toContain("/code/new");
+
+    process?.emit({ type: "system", subtype: "compact_boundary" });
+    await mention(reply("3"));
+    await flush(10);
+    expect(prompts().at(-1)).toContain("/code/new");
+
+    repositories = "";
+    await mention(reply("4"));
+    await flush(10);
+    expect(prompts().at(-1)).toContain(
+      "<community-repositories>\n</community-repositories>",
+    );
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("sends an agent rename in its tagged section on the next turn", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
       ["h", channel],
@@ -2195,10 +3092,15 @@ it("names the agent in its system prompt, resuming idle sessions when it is rena
   expect(system(first)).toContain(`You are Claude (pubkey ${self}).`);
   await run("3", "Pollen");
   await flush(10);
-  const second = claudes().filter((process) => process.prompts.length)[1];
-  expect(first?.killed).toBe(true);
-  expect(second?.options.args).toContain("--resume");
-  expect(system(second)).toContain(`You are Pollen (pubkey ${self}).`);
+  expect(first?.killed).toBe(false);
+  expect(claudes().filter((process) => process.prompts.length)).toHaveLength(1);
+  expect(first?.prompts[1]).toContain(
+    "Current identity replaces all prior identity text.",
+  );
+  expect(first?.prompts[1]).toContain(
+    `<identity>\nYou are Pollen (pubkey ${self}).\n</identity>`,
+  );
+  expect(first?.prompts[1]).not.toContain("You are Claude");
   runtime.dispose();
 });
 
@@ -3503,12 +4405,12 @@ it("always offers attention tools, on search, and says in each turn whether atte
 it("offers the tools plugins add, runs them as the agent, and replaces an idle session when they change", async () => {
   const { runtime, claudes, deliver, added } = setup();
   const call = vi.fn(async () => "created");
-  added.push({
+  const taskTool = {
     name: "tasks_create",
     description: "Create a task.",
     inputSchema: { type: "object", properties: { title: { type: "string" } } },
     call,
-  });
+  };
   // Both in the thread the first starts, so one session answers them.
   const root = "6".repeat(64);
   const mention = (id: string) =>
@@ -3538,27 +4440,35 @@ it("offers the tools plugins add, runs them as the agent, and replaces an idle s
   await mention("6");
   await flush(10);
   const first = asked("6");
-  expect(await names(first, 1)).toEqual(
-    expect.arrayContaining(["send", "tasks_create"]),
-  );
-  const reply = (await mcp(first, 2, "tools/call", {
-    name: "tasks_create",
-    arguments: { title: "Ship it" },
-  })) as { content: { text: string }[] } | undefined;
-  expect(reply?.content[0]?.text).toBe("created");
-  expect(call).toHaveBeenCalledWith(
-    expect.objectContaining({ pubkey: self }),
-    { channel, root },
-    { title: "Ship it" },
-  );
-  // The process keeps the list it started with, so it is replaced.
-  added.length = 0;
+  expect(await names(first, 1)).not.toContain("tasks_create");
+  const initialPrompt = systemPromptOf(first);
+  added.push(taskTool);
   await mention("7");
   await flush(10);
   const second = asked("7");
   expect(first?.killed).toBe(true);
   expect(second).not.toBe(first);
-  expect(await names(second, 3)).not.toContain("tasks_create");
+  expect(await names(second, 3)).toContain("tasks_create");
+  expect(systemPromptOf(second)).toBe(initialPrompt);
+  const addedReply = (await mcp(second, 4, "tools/call", {
+    name: "tasks_create",
+    arguments: { title: "Ship it" },
+  })) as { content: { text: string }[] } | undefined;
+  expect(addedReply?.content[0]?.text).toBe("created");
+  expect(call).toHaveBeenCalledWith(
+    expect.objectContaining({ pubkey: self }),
+    { channel, root },
+    { title: "Ship it" },
+  );
+  // The process keeps the list it started with, so removal also replaces it.
+  added.length = 0;
+  await mention("8");
+  await flush(10);
+  const third = asked("8");
+  expect(second?.killed).toBe(true);
+  expect(third).not.toBe(second);
+  expect(await names(third, 6)).not.toContain("tasks_create");
+  expect(systemPromptOf(third)).toBe(initialPrompt);
 });
 
 it("keeps one spare for all its agents, and none once they are gone", async () => {
@@ -3826,105 +4736,6 @@ it("finishes a Solo turn under its policy when the chat is converted mid-turn, a
     ],
   ]);
   runtime.dispose();
-});
-
-it("gives a tool the partial listing a slow native read answers", async () => {
-  vi.useFakeTimers();
-  // AbortSignal.timeout runs on real time; put it on the fake clock.
-  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(
-      () => controller.abort(new DOMException("", "TimeoutError")),
-      ms,
-    );
-    return controller.signal;
-  });
-  try {
-    // A native read that pages until its deadline and answers partial at 9.5
-    // seconds, behind the session's real serialized memory reads.
-    const agentMemories = createAgentMemories(
-      () =>
-        new Promise((done) =>
-          setTimeout(
-            () =>
-              done({
-                entries: [
-                  {
-                    slug: "mem/a",
-                    body: "a",
-                    eventId: "e".repeat(64),
-                    createdAt: 1,
-                  },
-                ],
-                partial: true,
-              }),
-            9_500,
-          ),
-        ),
-      alice,
-      () => true,
-    ).capability;
-    const relay = {
-      snapshot: () => ({ status: "ready", session: { agentMemories } }),
-    } as unknown as RelayData;
-    const runtime = new ClaudeRuntime(
-      {} as Host,
-      (key) => ownerReads(relay, pubkeyOf(key)),
-      async () => null,
-    ) as unknown as {
-      memories(
-        pubkey: string,
-        slug?: string,
-      ): ReturnType<BuzzClient["memories"]>;
-    };
-    const client = {
-      memories: (slug?: string) => runtime.memories(self, slug),
-    } as unknown as BuzzClient;
-    const reply = callTool(client, {}, "mem_get", {});
-    await vi.advanceTimersByTimeAsync(9_500);
-    await expect(reply).resolves.toMatch(
-      /^mem\/a .*\nThis list is incomplete: some memory could not be read\.$/,
-    );
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  }
-});
-
-it("dates a recreated memory entry after the tombstone the native read reports", async () => {
-  // The in-app path end to end: the host's listing, the session's memory
-  // reads, the runtime's shared reads and the app client, into mem_set.
-  const agentMemories = createAgentMemories(
-    async () => ({
-      entries: [],
-      deleted: [{ slug: "mem/gone", createdAt: 4_000_000_001 }],
-      partial: false,
-    }),
-    alice,
-    () => true,
-  ).capability;
-  const relay = {
-    snapshot: () => ({ status: "ready", session: { agentMemories } }),
-  } as unknown as RelayData;
-  const runtime = new ClaudeRuntime(
-    {} as Host,
-    (key) => ownerReads(relay, pubkeyOf(key)),
-    async () => null,
-  ) as unknown as {
-    memories(pubkey: string, slug?: string): ReturnType<BuzzClient["memories"]>;
-  };
-  const remember = vi.fn<AgentHandle["remember"]>();
-  const client = appClient(
-    { pubkey: self, remember } as unknown as AgentHandle,
-    {
-      read: vi.fn(),
-      memories: (slug) => runtime.memories(self, slug),
-    },
-  );
-  await expect(
-    callTool(client, {}, "mem_set", { slug: "gone", text: "back" }),
-  ).resolves.toMatch(/^saved; version /);
-  expect(remember).toHaveBeenCalledWith("mem/gone", "back", 4_000_000_001);
 });
 
 it("method calls: a session launch makes no call on the relay session (launch-boundary.test.ts runs the real service path)", async () => {
@@ -5159,6 +5970,69 @@ describe("a conversation given its own folder", () => {
     expect(claudes().find((process) => process.prompts.length)).toBeDefined();
     await expect(assign(data, "/repos/worktree")).rejects.toThrow(
       "already started in the agent's workspace",
+    );
+  });
+
+  it("still takes a folder after a turn that never ran", async () => {
+    const { deliver, claudes, data, core } = setup([root, mention], {
+      resolveDirectory: folders(),
+    });
+    let current = true;
+    core.mockImplementation(async () => {
+      current = false;
+      return null;
+    });
+    await deliver(
+      { type: "mention", event: mention },
+      { current: () => current },
+    );
+    await flush(10);
+    expect(core).toHaveBeenCalled();
+    expect(claudes().some((process) => process.prompts.length)).toBe(false);
+    await expect(assign(data, "/repos/worktree")).resolves.toBe(
+      "/repos/worktree",
+    );
+  });
+
+  it("does not name the workspace when given a folder as its turn starts", async () => {
+    const { deliver, claudes, data, core } = setup([root, mention], {
+      resolveDirectory: folders(),
+    });
+    let checks = -1;
+    core.mockImplementation(async () => {
+      checks = 0;
+      return null;
+    });
+    await deliver(
+      { type: "mention", event: mention },
+      {
+        // Assigned once the turn is prepared, before its process launches.
+        current: () => {
+          if (checks >= 0 && ++checks === 2) void assign(data, "/repos/late");
+          return true;
+        },
+      },
+    );
+    await flush(10);
+    const claude = claudes().find((process) => process.prompts.length);
+    expect(claude?.options.cwd).toBe("/repos/late");
+    expect(claude?.prompts[0]).not.toContain(
+      `Current working directory: ${DEFAULT_CONFIG.workspace}\n`,
+    );
+  });
+
+  it("reports a folder that is gone as a failed start", async () => {
+    const { deliver, claudes, data, published } = setup([root, mention], {
+      resolveDirectory: folders(new Set(["/repos/worktree"])),
+    });
+    await assign(data, "/repos/worktree");
+    await expect(
+      deliver({ type: "mention", event: mention }),
+    ).resolves.not.toThrow();
+    await flush(10);
+    expect(claudes().some((process) => process.prompts.length)).toBe(false);
+    expect(JSON.stringify(published)).toContain(
+      "Claude could not start: This conversation's folder /repos/worktree no longer exists.",
     );
   });
 

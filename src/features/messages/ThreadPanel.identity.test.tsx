@@ -77,6 +77,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("shows a tagged reply timestamp as text after the thread root disappears", async ({
+  onTestFinished,
+}) => {
+  const relay = createRelaySession(null);
+  onTestFinished(() => relay.dispose());
+  const url = "https://example.org/clip.mp4";
+  const thread = threadSession([
+    { ...row("clip", "root"), attachments: [{ kind: "video", url }] },
+    {
+      ...row("note", "root"),
+      content: "⏱ 0:12 — Watch here",
+      mediaTargetUrl: url,
+    },
+  ]);
+  render(
+    <ThreadPanel
+      session={{
+        ...relay.session,
+        thread: thread.session.thread,
+        unread: thread.session.unread,
+      }}
+      scope="reply-video"
+      channelId="c"
+      channelName="Example"
+      messageId="root"
+      onOpenMediaReview={vi.fn()}
+      onOpenLink={() => false}
+    />,
+  );
+  expect(await screen.findByRole("button", { name: "0:12" })).toBeVisible();
+  thread.setRoot(undefined);
+  expect(screen.getByText("0:12")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "0:12" })).toBeNull();
+});
+
 it.each([false, true])(
   "retains rows and seeks timestamps with media viewer available=%s",
   async (viewerAvailable) => {

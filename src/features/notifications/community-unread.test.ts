@@ -13,7 +13,11 @@ import {
   type UnreadGates,
 } from "./community-unread";
 import { soloConversation } from "../../bundled/focus/status";
-import type { ActivityTotals } from "../relay/activity-api";
+import type {
+  ActivityRow,
+  ActivityTarget,
+  ActivityTotals,
+} from "../relay/activity-api";
 import type { ActivityState } from "../relay/activity-store";
 
 const viewer = "a".repeat(64);
@@ -78,6 +82,10 @@ function fakeSession() {
     },
   };
   const session = {
+    channelLifecycle: {
+      snapshot: () => ({ hidden: [] }),
+      subscribe: signal().subscribe,
+    },
     live: {
       snapshot: () => ({ status: liveStatus, routes: [] }),
       subscribe: live.subscribe,
@@ -187,6 +195,13 @@ function observe(
   );
   return () => publish.mock.lastCall?.[0];
 }
+
+/** A visit has seen nothing. */
+const unseen = {
+  rowSeen: () => false,
+  messageSeen: () => false,
+  seenRevision: () => 0,
+};
 
 it("counts items that need you and reports ordinary unread as a dot", () => {
   const fake = fakeSession();
@@ -818,6 +833,7 @@ it("a session on /buzz/v1 waits for carryover before publishing relay totals and
   Object.assign(fake.session, {
     relayActivity: {
       mode: "on",
+      ...unseen,
       get carried() {
         return carried;
       },
@@ -846,6 +862,7 @@ it("a session on /buzz/v1 publishes from its totals and follows their changes", 
   Object.assign(fake.session, {
     relayActivity: {
       mode: "on",
+      ...unseen,
       snapshot: () => state,
       subscribe: changes.subscribe,
     },
@@ -858,6 +875,165 @@ it("a session on /buzz/v1 publishes from its totals and follows their changes", 
   state = relayState(relayTotals());
   changes.emit();
   expect(published()).toEqual({ unread: false, attention: 0 });
+});
+
+it("on /buzz/v1, a gate leaves out the conversations it blocks until it lifts", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  const gate = signal();
+  const row = (kind: ActivityRow["kind"], id: string, channelId = id) =>
+    ({ kind, id, channelId, unread: true }) as ActivityRow;
+  const rows = (...listed: ActivityRow[]) =>
+    new Map(listed.map((item) => [item.id, item]));
+  const team = row("channel", "team");
+  let state: ActivityState = {
+    ...relayState(relayTotals({ channel: 1, mention: 1 })),
+    rows: rows(team),
+  };
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  let focus = false;
+  const publish = vi.fn<(state: CommunityUnread | undefined) => void>();
+  cleanups.push(
+    observeCommunityUnread(fake.session, viewer, one, publish, {
+      allows: (target) =>
+        !focus ||
+        (target.kind === "conversation" && target.channelId === "solo"),
+      subscribe: gate.subscribe,
+    }),
+  );
+  const published = () => publish.mock.lastCall?.[0];
+  fake.join("team", "solo");
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  focus = true;
+  gate.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  // A thread reply in an allowed chat still counts.
+  state = {
+    ...relayState(relayTotals({ channel: 1, thread: 2, mention: 1 })),
+    rows: rows(
+      team,
+      row("thread", "reply", "solo"),
+      row("thread", "other", "team"),
+    ),
+  };
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  focus = false;
+  gate.emit();
+  expect(published()).toEqual({ unread: true, attention: 3 });
+});
+
+it("a gate keeps hidden DMs and their threads out of relay badges", () => {
+  const fake = fakeSession();
+  fake.join("team");
+  fake.channelType("dm", "dm");
+  const visibility = signal();
+  const changes = signal();
+  let hidden: string[] = [];
+  const rows = new Map<string, ActivityRow>([
+    ["dm", { kind: "dm", channelId: "dm", unread: true } as ActivityRow],
+    ["reply", { kind: "thread", channelId: "dm", unread: true } as ActivityRow],
+  ]);
+  let state = { ...relayState(relayTotals()), rows };
+  Object.assign(fake.session, {
+    channelLifecycle: {
+      snapshot: () => ({ hidden }),
+      subscribe: visibility.subscribe,
+    },
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  const published = observe(fake, (id) => id !== "team");
+  // Before visibility loads, the relay already excludes hidden rows.
+  expect.soft(published()).toEqual({ unread: false, attention: 0 });
+  // Positive totals can belong to other conversations outside this page.
+  state = { ...relayState(relayTotals({ dm: 1, thread: 1 })), rows };
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 2 });
+  hidden = ["dm"];
+  visibility.emit();
+  expect.soft(published()).toEqual({ unread: false, attention: 0 });
+  hidden = [];
+  visibility.emit();
+  expect(published()).toEqual({ unread: true, attention: 2 });
+});
+
+it("a seen DM that may be hidden elsewhere does not take an unseen one out of the badge", () => {
+  const fake = fakeSession();
+  for (const id of ["away", "here"]) fake.channelType(id, "dm");
+  const row = (id: string) =>
+    [`dm:${id}`, { kind: "dm", id, channelId: id, unread: true }] as const;
+  const state = {
+    ...relayState(relayTotals({ dm: 1 })),
+    rows: new Map([row("away"), row("here")] as [string, ActivityRow][]),
+  };
+  const seen = new Set(["away"]);
+  let revision = 0;
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      rowSeen: ({ channelId }: ActivityRow) => seen.has(channelId),
+      seenRevision: () => revision,
+      snapshot: () => state,
+      subscribe: signal().subscribe,
+    },
+  });
+  const published = observe(fake, () => true);
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  seen.add("here");
+  revision++;
+  fake.set("here", {});
+  expect(published()).toEqual({ unread: false, attention: 0 });
+});
+
+it("a mention not held here is placed by an unread row, its thread first, and not when two channels name it", () => {
+  const fake = fakeSession();
+  for (const id of ["a", "b"]) fake.channelType(id, "stream");
+  const changes = signal();
+  const row = (kind: string, id: string, channelId: string, unread = true) =>
+    [
+      `${kind}:${id}`,
+      { kind, id, channelId, unread, preview: { id: "tag" } },
+    ] as unknown as [string, ActivityRow];
+  const list = (...rows: [string, ActivityRow][]): ActivityState => ({
+    ...relayState(relayTotals({ thread: 1, mention: 1 })),
+    rows: new Map(rows),
+    mentions: ["tag"],
+  });
+  // Also sent to the channel: the thread row counts it.
+  let state = list(row("thread", "root", "b"), row("channel", "b", "b"));
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      // Channel `a` is open.
+      messageSeen: ({ channelId }: ActivityTarget) => channelId === "a",
+      messageScope: () => undefined,
+      eventsRevision: () => 0,
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  const published = observe(fake, () => true);
+  expect(published()?.attention).toBe(1);
+  state = list(row("thread", "root", "b"), row("channel", "a", "a", false));
+  changes.emit();
+  expect(published()?.attention).toBe(1);
+  state = list(row("channel", "b", "b"), row("channel", "a", "a"));
+  changes.emit();
+  expect(published()?.attention).toBe(2);
 });
 
 it("a session in shadow mode keeps publishing the NIP-RS badge", () => {
@@ -877,4 +1053,200 @@ it("a session in shadow mode keeps publishing the NIP-RS badge", () => {
   expect(published()).toEqual({ unread: false, attention: 0 });
   fake.set("a", { observedCount: 2, attentionCount: 1 });
   expect(published()).toEqual({ unread: true, attention: 1 });
+});
+
+it("counts manual unread on unmuted DM and Solo chats as attention, but not muted or stream channels", () => {
+  const fake = fakeSession();
+  const state = observe(fake);
+  fake.join("stream");
+  fake.channelType("dm", "dm");
+  fake.channelType("solo", "solo");
+  expect(state()).toEqual({ unread: false, attention: 0 });
+
+  fake.set("dm", { observedCount: 0, attentionCount: 0, manual: "remote" });
+  expect(state()).toEqual({ unread: true, attention: 1 });
+
+  fake.set("solo", {
+    observedCount: 0,
+    attentionCount: 0,
+    manual: "local-only",
+  });
+  expect(state()).toEqual({ unread: true, attention: 2 });
+
+  fake.set("stream", { observedCount: 0, attentionCount: 0, manual: "remote" });
+  expect(state()).toEqual({ unread: true, attention: 2 });
+
+  fake.set("dm", { observedCount: 2, attentionCount: 2, manual: "remote" });
+  expect(state()).toEqual({ unread: true, attention: 3 });
+
+  fake.set("dm", { observedCount: 0, attentionCount: 0, manual: "remote" });
+  fake.preferences({ status: "ready", data: { muted: ["dm", "solo"] } });
+  expect(state()).toEqual({ unread: true, attention: 0 });
+
+  fake.preferences({ status: "ready", data: { muted: ["dm"] } });
+  expect(state()).toEqual({ unread: true, attention: 1 });
+
+  fake.membership({ id: "solo", members: [viewer], channelType: "stream" });
+  expect(state()).toEqual({ unread: true, attention: 0 });
+});
+
+// Each tag counts once, as the NIP-RS badge counts it: under its own unread
+// DM, solo chat or thread, or by itself when no such row counts it.
+it.each<{
+  tag: string;
+  focus: boolean;
+  /** Whether this session holds the tag's message. */
+  held?: boolean;
+  row: Partial<ActivityRow> & Pick<ActivityRow, "kind">;
+  /** An unread row left in the list that the relay no longer counts. */
+  old?: Pick<ActivityRow, "kind" | "id">;
+  attention: number;
+}>([
+  { tag: "a DM", focus: false, row: { kind: "dm" }, attention: 1 },
+  { tag: "a solo chat", focus: false, row: { kind: "solo" }, attention: 1 },
+  {
+    tag: "a thread reply",
+    focus: false,
+    row: { kind: "thread", rootId: "root" },
+    attention: 1,
+  },
+  {
+    tag: "a thread reply, beside an old thread,",
+    focus: false,
+    row: { kind: "thread", rootId: "root" },
+    old: { kind: "thread", id: "old" },
+    attention: 1,
+  },
+  { tag: "a channel", focus: true, row: { kind: "channel" }, attention: 1 },
+  {
+    tag: "a channel that was a solo chat",
+    focus: true,
+    row: { kind: "channel" },
+    old: { kind: "solo", id: "here" },
+    attention: 1,
+  },
+  {
+    tag: "a muted channel",
+    focus: true,
+    row: { kind: "channel", unread: false, muted: true },
+    attention: 1,
+  },
+  {
+    tag: "a blocked channel",
+    focus: true,
+    row: { kind: "channel", channelId: "blocked" },
+    attention: 0,
+  },
+  {
+    tag: "a thread read up to an earlier message",
+    focus: false,
+    row: { kind: "thread", rootId: "root", unread: false },
+    attention: 1,
+  },
+  {
+    tag: "a muted channel, its message not held,",
+    focus: false,
+    held: false,
+    row: { kind: "channel", unread: false, muted: true },
+    attention: 1,
+  },
+])(
+  "on /buzz/v1, a tag in $tag counts $attention (focus: $focus)",
+  ({ focus, held = true, row, old, attention }) => {
+    const fake = fakeSession();
+    const channelId = row.channelId ?? "here";
+    const { rootId, kind, unread = true } = row;
+    const id = rootId ?? channelId;
+    const state: ActivityState = {
+      ...relayState(relayTotals({ [kind]: Number(unread), mention: 1 })),
+      rows: new Map(
+        [
+          { ...row, id, unread },
+          ...(old ? [{ ...old, unread: true }] : []),
+        ].map((row) => [
+          `${row.kind}:${row.id}`,
+          { ...row, channelId } as ActivityRow,
+        ]),
+      ),
+      mentions: ["tag"],
+    };
+    Object.assign(fake.session, {
+      relayActivity: {
+        mode: "on",
+        ...unseen,
+        snapshot: () => state,
+        subscribe: signal().subscribe,
+        messageScope: () => (held ? { channelId, rootId } : undefined),
+        eventsRevision: () => 0,
+      },
+    });
+    const published = observe(fake, (id) => !focus || id !== "blocked");
+    fake.join("here", "blocked");
+    expect(published()).toEqual({ unread: attention > 0, attention });
+  },
+);
+
+it("on /buzz/v1, a tag is placed when its message arrives, DM tags only when hidden DMs explain the relay's total, and tags past 99 by id", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  const visibility = signal();
+  let hidden: string[] = [];
+  let revision = 0;
+  const scopes = new Map<string, ActivityTarget>();
+  const dm = { kind: "dm", id: "dm", channelId: "dm", unread: true };
+  let state: ActivityState = {
+    ...relayState(relayTotals({ dm: 1, mention: 1 })),
+    rows: new Map([["dm:dm", dm as ActivityRow]]),
+    mentions: ["tag0"],
+  };
+  Object.assign(fake.session, {
+    channelLifecycle: {
+      snapshot: () => ({ hidden }),
+      subscribe: visibility.subscribe,
+    },
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+      messageScope: (id: string) => scopes.get(id),
+      eventsRevision: () => revision,
+    },
+  });
+  const published = observe(fake, () => true);
+  fake.channelType("dm", "dm");
+  expect(published()).toEqual({ unread: true, attention: 2 });
+
+  scopes.set("tag0", { channelId: "dm" });
+  revision++;
+  fake.set("dm", {});
+  expect(published()).toEqual({ unread: true, attention: 1 });
+
+  // The relay leaves one tag out of its total. That could be the DM's, hidden on
+  // another device, until this session can tell which one it is.
+  state = { ...state, mentions: ["tag0", "tag1"] };
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 2 });
+  scopes.set("tag1", { channelId: "away" });
+  hidden = ["away"];
+  visibility.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+
+  // The relay's total stops at 99: 99 tags in one thread, 3 in its channel.
+  fake.channelType("team", "stream");
+  const thread = { kind: "thread", id: "root", channelId: "team" };
+  const mentions = Array.from({ length: 102 }, (_, i) => `tag${i}`);
+  mentions.forEach((id, i) => {
+    scopes.set(id, { channelId: "team", ...(i < 99 && { rootId: "root" }) });
+  });
+  state = {
+    ...state,
+    totals: relayTotals({ thread: 1, mention: 99 }),
+    rows: new Map([
+      ["thread:root", { ...thread, unread: true } as ActivityRow],
+    ]),
+    mentions,
+  };
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 4 });
 });

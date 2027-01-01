@@ -25,3 +25,12 @@
   align-items: center;
   gap: var(--space-1);
 }
+.card[data-workspace] {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  width: 100%;
+}
+.card[data-workspace] .details {
+  flex-basis: auto;
+  overflow-wrap: anywhere;
+}

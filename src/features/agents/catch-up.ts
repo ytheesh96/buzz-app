@@ -6,17 +6,28 @@ import { interestPaused } from "./attention";
 // progress is saved, never an event.
 import { CHAT_KINDS } from "./attention";
 import type { Agent } from "./service";
-import type { EventData, ReadFilter } from "../relay/events";
+import {
+  isTransientFailure,
+  ReadError,
+  readErrorKind,
+  RelayReadTooLarge,
+} from "../relay/errors";
+import type { EventData, ReadFilter, SentPage } from "../relay/events";
 import type { AgentStore } from "./store";
 import { AGENT_KEY, type AgentKey, pubkeyOf } from "./membership";
 import { CHANNEL_KINDS, LIVE_RESUME_LAG } from "../relay/live";
 
 export const CATCH_UP_KEY = "buzz.agents.catch-up.v1";
-/** Events in one read, as Janet's catch-up pages are. */
-export const CATCH_UP_PAGE = 16;
-/** The most pages one window reads, and its most bytes, as Janet bounds a
- * named channel's window. Past either, the oldest missed events are skipped. */
-export const CATCH_UP_PAGES = 256;
+/** Events in one read. */
+export const CATCH_UP_PAGE = 128;
+/** The page size for the rest of a window once a larger page was cut short. */
+export const CATCH_UP_SLOW_PAGE = 16;
+/** The most events one window reads, its most requests, as a relay may send
+ * short pages, and its most bytes, as Janet bounds a named channel's window.
+ * Past any, the oldest missed events are skipped. Asking again for a page too
+ * large can take a few requests more. */
+export const CATCH_UP_EVENTS = 4096;
+export const CATCH_UP_REQUESTS = 256;
 export const CATCH_UP_BYTES = 8 * 1024 * 1024;
 
 /** Every event of the stream created at or before `through` was delivered
@@ -47,7 +58,7 @@ export const HEARD_LIMIT = 256;
  * when its reads fail while live goes on, or while a window read with an
  * overlap is given: twice the most one window reads. Past it, the oldest go
  * anyway. */
-export const HEARD_MOST = 2 * CATCH_UP_PAGES * CATCH_UP_PAGE;
+export const HEARD_MOST = 2 * CATCH_UP_EVENTS;
 /** Seconds a stream that live does not cover reads again below the top of
  * its last read: as far as live resumes behind a drop. The relay accepts an
  * event whose time is up to its drift behind when it stores it, and the
@@ -180,7 +191,7 @@ export const catchUpKey = (agent: AgentKey) => `${CATCH_UP_PREFIX}${agent}`;
 const owners = new Map<string, AgentKey | undefined>();
 const OWNERS_KEPT = 8192;
 /** The membership a stream key belongs to, or undefined for a malformed key. */
-function ownerOf(key: string): AgentKey | undefined {
+export function ownerOf(key: string): AgentKey | undefined {
   if (owners.has(key)) return owners.get(key);
   let owner: AgentKey | undefined;
   try {
@@ -497,20 +508,42 @@ export type Window<Event extends Position> = Readonly<{
   read: readonly Position[];
 }>;
 
+/** Whether a read timed out or lost its connection, so a smaller page may get
+ * through. The relay answers 503 when its database cancels a slow query. A
+ * read that was refused, rate limited or cancelled is not asked again. */
+function cutShort(error: unknown) {
+  if (error instanceof ReadError && error.status !== undefined)
+    return [408, 502, 503, 504].includes(error.status);
+  // An agent's own reads reject with a string (`read` in
+  // src-tauri/src/app_agents.rs).
+  return (
+    String(error).startsWith("Agent read failed: ") ||
+    (readErrorKind(error) !== "cancelled" && isTransientFailure(error))
+  );
+}
+
 /** Reads the stream's missed events through `upper`, or undefined when there
  * are none to read. A window read only in part before goes on after the last
  * event it delivered, up to its own upper bound, which may be older than
- * `upper`. Pages are read newest first; past `CATCH_UP_PAGES` pages or
- * `CATCH_UP_BYTES` bytes the read stops, and the oldest second it reached is
- * skipped with everything older, so no event of a second is left half
- * delivered. Only `#h` and `#p` are sent, which the relay pages by index: it
- * applies most other tag filters after its page limit, so a page could come
- * back empty with older matches left. */
+ * `upper`. Pages are read newest first; past `CATCH_UP_EVENTS`,
+ * `CATCH_UP_REQUESTS` or `CATCH_UP_BYTES` the read stops, and the oldest
+ * second it reached is skipped with everything older, so no event of a second
+ * is left half delivered. Only `#h` and `#p` are sent, which the relay pages
+ * by index: it applies most other tag filters after its page limit, so a page
+ * could come back empty with older matches left.
+ *
+ * Only an empty page proves the end: a relay may return a short one with more
+ * left, and the app may hide every event of one. A page too large to read is
+ * asked for again at half the size. One cut short is asked for again at
+ * `CATCH_UP_SLOW_PAGE`, as is the rest of the window: halving step by step
+ * would wait out several deadlines on a relay that does not answer. */
 export async function readWindow<Event extends Position>(
   stream: Stream,
   saved: Checkpoint | undefined,
   upper: number,
-  read: (filter: ReadFilter) => Promise<readonly Event[]>,
+  read: (
+    filter: ReadFilter,
+  ) => Promise<Readonly<{ events: readonly Event[]; sent: SentPage }>>,
 ): Promise<Window<Event> | undefined> {
   const checkpoint = saved ?? { through: stream.since - 1 };
   const floor = Math.max(stream.since, checkpoint.through + 1);
@@ -524,10 +557,15 @@ export async function readWindow<Event extends Position>(
     events.sort(oldestFirst).filter((event) => undelivered(checkpoint, event));
   const events: Event[] = [];
   let bytes = 0;
+  let sent = 0;
   let cursor: Position | undefined;
-  for (let pages = 0; ; pages++) {
-    const bounded = pages === CATCH_UP_PAGES || bytes > CATCH_UP_BYTES;
-    const filter: ReadFilter = {
+  let size = CATCH_UP_PAGE;
+  for (let requests = 0; ; ) {
+    const bounded =
+      sent >= CATCH_UP_EVENTS ||
+      requests >= CATCH_UP_REQUESTS ||
+      bytes > CATCH_UP_BYTES;
+    const filter = {
       kinds: [...stream.kinds],
       ...(stream.channel ? { "#h": [stream.channel] } : {}),
       ...(stream.mentions ? { "#p": [stream.mentions] } : {}),
@@ -535,18 +573,32 @@ export async function readWindow<Event extends Position>(
       until: cursor?.created_at ?? window,
       ...(cursor ? { before_id: cursor.id } : {}),
       // At its bounds, only whether anything older is left.
-      limit: bounded ? 1 : CATCH_UP_PAGE,
+      limit: bounded ? 1 : Math.min(size, CATCH_UP_EVENTS - sent),
     };
-    const page = await read(filter);
-    if (!page.length) break;
-    const last = page.at(-1) as Position;
+    let page: Awaited<ReturnType<typeof read>> | undefined;
+    for (let { limit } = filter; !page; ) {
+      requests++;
+      try {
+        page = await read({ ...filter, limit });
+      } catch (error) {
+        if (error instanceof RelayReadTooLarge && limit > 1)
+          limit = Math.floor(limit / 2);
+        else if (limit > CATCH_UP_SLOW_PAGE && cutShort(error)) {
+          limit = size = CATCH_UP_SLOW_PAGE;
+          // Once a window, so its small pages can still reach the event bound.
+          requests--;
+        } else throw error;
+      }
+    }
+    const oldest = page.sent.last;
+    if (!oldest) break;
     // The relay returns the newest first, ties by id ascending; a page that
     // does not move below the cursor is refused, so a bad relay cannot loop.
     const below =
-      last.created_at < (filter.until as number) ||
-      (last.created_at === filter.until &&
-        (filter.before_id === undefined || last.id > filter.before_id));
-    if (!below || last.created_at < floor)
+      oldest.created_at < (filter.until as number) ||
+      (oldest.created_at === filter.until &&
+        (filter.before_id === undefined || oldest.id > filter.before_id));
+    if (!below || oldest.created_at < floor)
       throw new Error("The relay returned a page out of order");
     if (bounded) {
       // The oldest second reached may go on below: it is skipped whole.
@@ -563,11 +615,12 @@ export async function readWindow<Event extends Position>(
         skipped: true,
       };
     }
-    for (const event of page) {
+    for (const event of page.events) {
       events.push(event);
       bytes += JSON.stringify(event).length;
     }
-    cursor = last;
+    sent += page.sent.count;
+    cursor = oldest;
   }
   return {
     events: pending(events),

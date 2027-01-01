@@ -16,29 +16,36 @@ import {
   type ThreadReplyItem,
 } from "./types";
 
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const neverUnread = () => false;
+
 export type ThreadReplyItemsOptions = Readonly<{
-  root: ChannelMessage | undefined;
+  root?: ChannelMessage | undefined;
+  /** Thread root id when the root row itself is not displayed (e.g. media review comments). */
+  rootId?: string | undefined;
   loadedRows: readonly ChannelMessage[];
   tree: ReturnType<typeof replyTree>;
-  branchReplies: ReadonlyMap<string, readonly ChannelMessage[]>;
-  seeking: boolean;
+  branchReplies?: ReadonlyMap<string, readonly ChannelMessage[]> | undefined;
+  seeking?: boolean | undefined;
   activity: Parameters<typeof activityPresentation>[1];
   agents: Parameters<typeof activityPresentation>[2];
   expanded: ReadonlySet<string>;
-  expandedActivity: ReadonlySet<string>;
+  expandedActivity?: ReadonlySet<string> | undefined;
   topLevelGutterRuns?: readonly GutterRun[] | undefined;
   topLevelGutterIds?: ReadonlySet<string> | undefined;
   minimized?: ReadonlyMap<string, unknown>;
   separate?: ReadonlySet<string>;
   relayExclusions?: ReadonlySet<string>;
-  lineRow: string | null | undefined;
-  joinsLive: boolean;
-  lastMessageId: string | undefined;
+  lineRow?: string | null | undefined;
+  joinsLive?: boolean | undefined;
+  lastMessageId?: string | undefined;
+  /** Fold activity/relayed/gutter runs and group consecutive normal messages (default true). */
+  foldRuns?: boolean | undefined;
   rowOwnsSurface?: ((row: ChannelMessage) => boolean) | undefined;
   stabilizeGroup?:
     | ((group: ActivityPresentation) => ActivityPresentation)
     | undefined;
-  unread: (id: string) => boolean;
+  unread?: ((id: string) => boolean) | undefined;
 }>;
 
 /**
@@ -48,8 +55,11 @@ export type ThreadReplyItemsOptions = Readonly<{
 export function projectThreadReplyItems(
   options: ThreadReplyItemsOptions,
 ): ThreadProjection {
-  const { root, tree, expanded, expandedActivity, lineRow } = options;
-  const rootId = root?.id;
+  const { root, tree, expanded, lineRow } = options;
+  const expandedActivity = options.expandedActivity ?? EMPTY_SET;
+  const foldRuns = options.foldRuns ?? true;
+  const unread = options.unread ?? neverUnread;
+  const rootId = options.rootId ?? root?.id;
   const ownerOf = new Map<string, string>();
   const activityGroups: ActivityPresentation[] = [];
   let previousReply: ChannelMessage | undefined = root;
@@ -79,24 +89,30 @@ export function projectThreadReplyItems(
       options.separate,
     );
     const levelGutterRuns =
-      parent === undefined ? (options.topLevelGutterRuns ?? []) : [];
+      foldRuns && parent === undefined
+        ? (options.topLevelGutterRuns ?? [])
+        : [];
     const levelGutterIds =
-      parent === undefined ? options.topLevelGutterIds : undefined;
+      foldRuns && parent === undefined ? options.topLevelGutterIds : undefined;
     const shows = (group: { ids: readonly string[] }) =>
       group.ids.every((id) => !tree.children.get(id)?.length);
-    const levelActivityGroups = presentation.groups
-      .filter(shows)
-      .map((group) => options.stabilizeGroup?.(group) ?? group);
+    const levelActivityGroups = foldRuns
+      ? presentation.groups
+          .filter(shows)
+          .map((group) => options.stabilizeGroup?.(group) ?? group)
+      : [];
     for (const group of levelActivityGroups) activityGroups.push(group);
-    const groups = [
-      ...levelGutterRuns.filter(shows),
-      ...levelActivityGroups,
-      ...relayedRuns(
-        siblings,
-        lineRow ?? undefined,
-        options.relayExclusions ?? levelGutterIds,
-      ).filter(shows),
-    ];
+    const groups = foldRuns
+      ? [
+          ...levelGutterRuns.filter(shows),
+          ...levelActivityGroups,
+          ...relayedRuns(
+            siblings,
+            lineRow ?? undefined,
+            options.relayExclusions ?? levelGutterIds,
+          ).filter(shows),
+        ]
+      : [];
     const grouped = new Map(
       groups.flatMap((group) => {
         const entry = {
@@ -106,6 +122,19 @@ export function projectThreadReplyItems(
         return group.ids.map((id) => [id, entry] as const);
       }),
     );
+    // Without folded runs, a working step joins the group above only when that
+    // row is its agent's own comment with no branch beneath it. Earlier steps
+    // are individual history lines, so a step under one is named on its own.
+    const stacksUnfolded = (at: number) => {
+      const previous = siblings[at - 1];
+      const step = presentation.byRow.get(siblings[at]?.id ?? "");
+      return (
+        !!step?.active &&
+        step.container === "bubble" &&
+        !presentation.byRow.has(previous?.id ?? "") &&
+        !tree.children.get(previous?.id ?? "")?.length
+      );
+    };
     const items: ThreadReplyItem[] = [];
     for (const [index, row] of siblings.entries()) {
       const groupedEntry = grouped.get(row.id);
@@ -131,6 +160,7 @@ export function projectThreadReplyItems(
           ? previousReply
           : publicMessageNeighbor(siblings, index, -1, levelGutterIds);
       const continuation =
+        foldRuns &&
         !!previousReply &&
         previousReply !== root &&
         previousParent === parent &&
@@ -151,20 +181,22 @@ export function projectThreadReplyItems(
       previousReply =
         children?.length && !expanded.has(row.id) ? undefined : row;
       previousParent = parent;
-      const descendants = options.branchReplies.get(row.id) ?? [];
+      const descendants = options.branchReplies?.get(row.id) ?? children ?? [];
       const unreadCount = descendants.filter((reply) =>
-        options.unread(reply.id),
+        unread(reply.id),
       ).length;
-      const stackNext =
-        presentation.bubbleAnchors.has(row.id) ||
-        (options.joinsLive && row.id === options.lastMessageId) ||
-        (!!nextRow &&
-          continuesMessageGroup(row, nextRow, options.minimized) &&
-          !children?.length);
+      const stackNext = foldRuns
+        ? presentation.bubbleAnchors.has(row.id) ||
+          (!!options.joinsLive && row.id === options.lastMessageId) ||
+          (!!nextRow &&
+            continuesMessageGroup(row, nextRow, options.minimized) &&
+            !children?.length)
+        : stacksUnfolded(index + 1);
       const unreadLine = !parent && row.id === lineRow;
       const nextUnitRow = siblings[index + (group ? group.ids.length : 1)];
       const unreadAfter = !parent && !!lineRow && nextUnitRow?.id === lineRow;
       const orphanNote =
+        foldRuns &&
         !parent &&
         !!rootId &&
         !options.seeking &&
@@ -182,24 +214,33 @@ export function projectThreadReplyItems(
             ? "expandedUnit"
             : "singleMessage";
       const rowActivity = presentation.byRow.get(row.id);
-      const effectiveContainer = group ? "history" : rowActivity?.container;
+      const activityContainer = foldRuns
+        ? group
+          ? "history"
+          : rowActivity?.container
+        : !rowActivity?.active
+          ? "history"
+          : stacksUnfolded(index)
+            ? "bubble"
+            : "standalone";
       const isExecutionFailure =
         row.notice === "execution-failure" &&
         !row.edited &&
         !row.attachments.length;
       // Stacked continuations share the previous reply's avatar so nested
       // branch hooks and spines skip them while non-bubble rows keep theirs.
-      const replyContinuation =
-        !group &&
-        (isExecutionFailure
-          ? effectiveContainer === "history" &&
-            !rowActivity?.showAuthor &&
-            continuation
-          : row.relayedFrom?.verified
-            ? false
-            : row.audience === "agents"
-              ? effectiveContainer === "bubble"
-              : continuation);
+      const replyContinuation = foldRuns
+        ? !group &&
+          (isExecutionFailure
+            ? activityContainer === "history" &&
+              !rowActivity?.showAuthor &&
+              continuation
+            : row.relayedFrom?.verified
+              ? false
+              : row.audience === "agents"
+                ? activityContainer === "bubble"
+                : continuation)
+        : stacksUnfolded(index);
       const estimate = STRUCTURAL_ESTIMATES[estimateKind];
       items.push({
         id: row.id,
@@ -221,6 +262,7 @@ export function projectThreadReplyItems(
         estimateKind,
         estimate,
         group,
+        activityContainer,
         presentation,
         requestRows,
         children: projectedChildren,

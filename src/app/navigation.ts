@@ -30,6 +30,7 @@ import type {
   NavigationSnapshot,
 } from "../features/navigation/controller";
 import { isBuiltInSettingsSection } from "./settings-sections";
+import type { RegisteredPage } from "../features/pages/service";
 import { linkedPage, linkedPageTarget } from "../features/pages/plugin-link";
 import {
   claimsMessageLinks,
@@ -108,6 +109,137 @@ export function shellSnapshot(navigation: Navigation) {
     return shown;
   };
 }
+
+/** Requests a visit's presentation. Outside the hook on purpose: the request
+ * outlives its render, and callbacks created there would keep that render's
+ * whole scope, including the previous visit's request, and so every visit
+ * since launch. */
+function requestVisit(
+  services: AppServices,
+  owner: { attempt: OpenAttempt; page: RegisteredPage | undefined },
+  retainWhileCovered: boolean,
+) {
+  const visitTarget = owner.attempt.entry.target;
+  const inlineProjection =
+    visitTarget.kind === "conversation" &&
+    visitTarget.inline &&
+    !visitTarget.messageId &&
+    owner.attempt.address;
+  const source = inlineProjection || visitTarget;
+  const link =
+    source.kind === "conversation" &&
+    source.messageLink &&
+    !source.context &&
+    !source.panel &&
+    !source.detail &&
+    !source.forward &&
+    !source.layer &&
+    !source.join
+      ? source
+      : undefined;
+  function valid() {
+    // Check exact registration identity at use time, before eventual React cleanup.
+    if (owner.page && !services.pages.snapshot().includes(owner.page))
+      return false;
+    if (!("scope" in visitTarget) || visitTarget.scope === undefined)
+      return true;
+    const client = services.communities.snapshot();
+    if (client.status === "loading") return false;
+    if (visitTarget.scope === null) return client.selected === null;
+    const scope = visitTarget.scope;
+    return (
+      client.viewer === scope.viewer &&
+      client.memberships.some(
+        (item) =>
+          item.id === client.selected &&
+          communityDestination(item.id).url === scope.communityOrigin,
+      )
+    );
+  }
+  return services.navigationHost.request(
+    owner.attempt,
+    {
+      valid,
+      subscribe(listener) {
+        const stopPages = services.pages.subscribe(listener);
+        const stopClient = services.communities.subscribe(listener);
+        const stopSettingsCards = services.settingsCards.subscribe(listener);
+        return () => {
+          stopPages();
+          stopClient();
+          stopSettingsCards();
+        };
+      },
+    },
+    retainWhileCovered,
+    link && {
+      available: () =>
+        link.messageLink === "thread"
+          ? claimsThreadOpens(services.pages)
+          : claimsMessageLinks(services.pages),
+      // Leave time for the ordinary reader to commit its reveal.
+      remaining,
+      projectInline: (target) =>
+        services.navigationHost.resolve(owner.attempt, target, true),
+      ...(inlineProjection && { inlineFallback: visitTarget }),
+      async run(root, verified, signal) {
+        const connection = services.relay.snapshot();
+        const channels = connection.session.channels;
+        const access = new AbortController();
+        const attempt = AbortSignal.any([
+          owner.attempt.signal,
+          signal,
+          access.signal,
+        ]);
+        const live = () => {
+          const state = services.navigation.snapshot();
+          const channel = channels.get?.(link.channelId);
+          return (
+            !attempt.aborted &&
+            state.attempt === owner.attempt &&
+            !state.ingress &&
+            state.status === "opening" &&
+            valid() &&
+            connection.status === "ready" &&
+            !connection.cached &&
+            connection.origin === link.scope.communityOrigin &&
+            connection.viewer === link.scope.viewer &&
+            !!channel &&
+            !channel.cached &&
+            !channel.pending &&
+            !channel.huddle &&
+            !channel.metadataPending &&
+            verified()
+          );
+        };
+        if (!live()) return;
+        const budget = remaining();
+        if (budget <= 0) return;
+        const stop = channels.subscribeList(() => {
+          if (!live()) access.abort();
+        });
+        try {
+          await offerMessageLink(
+            services.pages,
+            link,
+            root,
+            live,
+            attempt,
+            budget,
+            (target) =>
+              services.navigationHost.resolve(owner.attempt, target, true),
+          );
+        } finally {
+          stop();
+        }
+      },
+    },
+  );
+  function remaining() {
+    return Math.max(0, services.navigationHost.remaining(owner.attempt) - 500);
+  }
+}
+
 export function useAppNavigation(
   services: AppServices,
   departure?: PendingSettingsDeparture | null,
@@ -523,128 +655,7 @@ export function useAppNavigation(
       previous?.presentation.dispose();
       workspace.current = undefined;
     }
-    const visitTarget = owner.attempt.entry.target;
-    const inlineProjection =
-      visitTarget.kind === "conversation" &&
-      visitTarget.inline &&
-      !visitTarget.messageId &&
-      owner.attempt.address;
-    const source = inlineProjection || visitTarget;
-    const link =
-      source.kind === "conversation" &&
-      source.messageLink &&
-      !source.context &&
-      !source.panel &&
-      !source.detail &&
-      !source.forward &&
-      !source.layer &&
-      !source.join
-        ? source
-        : undefined;
-    function valid() {
-      // Check exact registration identity at use time, before eventual React cleanup.
-      if (owner.page && !services.pages.snapshot().includes(owner.page))
-        return false;
-      if (!("scope" in visitTarget) || visitTarget.scope === undefined)
-        return true;
-      const client = services.communities.snapshot();
-      if (client.status === "loading") return false;
-      if (visitTarget.scope === null) return client.selected === null;
-      const scope = visitTarget.scope;
-      return (
-        client.viewer === scope.viewer &&
-        client.memberships.some(
-          (item) =>
-            item.id === client.selected &&
-            communityDestination(item.id).url === scope.communityOrigin,
-        )
-      );
-    }
-    const next = services.navigationHost.request(
-      owner.attempt,
-      {
-        valid,
-        subscribe(listener) {
-          const stopPages = services.pages.subscribe(listener);
-          const stopClient = services.communities.subscribe(listener);
-          const stopSettingsCards = services.settingsCards.subscribe(listener);
-          return () => {
-            stopPages();
-            stopClient();
-            stopSettingsCards();
-          };
-        },
-      },
-      settings || !!owner.page,
-      link && {
-        available: () =>
-          link.messageLink === "thread"
-            ? claimsThreadOpens(services.pages)
-            : claimsMessageLinks(services.pages),
-        // Leave time for the ordinary reader to commit its reveal.
-        remaining,
-        projectInline: (target) =>
-          services.navigationHost.resolve(owner.attempt, target, true),
-        ...(inlineProjection && { inlineFallback: visitTarget }),
-        async run(root, verified, signal) {
-          const connection = services.relay.snapshot();
-          const channels = connection.session.channels;
-          const access = new AbortController();
-          const attempt = AbortSignal.any([
-            owner.attempt.signal,
-            signal,
-            access.signal,
-          ]);
-          const live = () => {
-            const state = navigation.snapshot();
-            const channel = channels.get?.(link.channelId);
-            return (
-              !attempt.aborted &&
-              state.attempt === owner.attempt &&
-              !state.ingress &&
-              state.status === "opening" &&
-              valid() &&
-              connection.status === "ready" &&
-              !connection.cached &&
-              connection.origin === link.scope.communityOrigin &&
-              connection.viewer === link.scope.viewer &&
-              !!channel &&
-              !channel.cached &&
-              !channel.pending &&
-              !channel.huddle &&
-              !channel.metadataPending &&
-              verified()
-            );
-          };
-          if (!live()) return;
-          const budget = remaining();
-          if (budget <= 0) return;
-          const stop = channels.subscribeList(() => {
-            if (!live()) access.abort();
-          });
-          try {
-            await offerMessageLink(
-              services.pages,
-              link,
-              root,
-              live,
-              attempt,
-              budget,
-              (target) =>
-                services.navigationHost.resolve(owner.attempt, target, true),
-            );
-          } finally {
-            stop();
-          }
-        },
-      },
-    );
-    function remaining() {
-      return Math.max(
-        0,
-        services.navigationHost.remaining(owner.attempt) - 500,
-      );
-    }
+    const next = requestVisit(services, owner, settings || !!owner.page);
     presented.set({ owner, request: next.request });
     if (settings) {
       settingsView.current = { attempt: owner.attempt, presentation: next };
@@ -657,7 +668,6 @@ export function useAppNavigation(
     settings,
     presented,
     join,
-    navigation,
     parkedWorkspace,
     parkedFromSettings,
     projection,

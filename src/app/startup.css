@@ -47,6 +47,18 @@
   filter: invert(1);
 }
 
+/* WebKit softens SVG masks. Blend the white eyes and stripes into the
+   launch background. In dark mode, inversion turns those details black. */
+@media (prefers-reduced-motion: no-preference) {
+  .buzz-launch img {
+    mix-blend-mode: multiply;
+  }
+
+  :root[data-color-mode="dark"] .buzz-launch img {
+    mix-blend-mode: screen;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #buzz-launch {
     transition-duration: 120ms;

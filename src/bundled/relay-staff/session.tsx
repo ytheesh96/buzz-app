@@ -10,13 +10,13 @@ import {
 } from "react";
 import type {
   AttachmentRef,
-  ProbeDto,
   SaveResult,
   StaffContext,
   StaffFailure,
   StaffOutcome,
   StaffRequest,
   StaffResults,
+  StaffRole,
 } from "../../features/relay-staff/contract";
 import type { Staff } from "./staff";
 import type { Held, Writes } from "./writes";
@@ -76,8 +76,7 @@ export async function retryStaffRead<T>(
 export type Session = {
   staff: Staff;
   context: StaffContext;
-  probe: ProbeDto;
-  /** False when the relay runs with admin auth disabled: the console is read-only. */
+  /** False when the relay's admin auth is disabled: the console is read-only. */
   canMutate: boolean;
   isOperator: boolean;
   /** Writes for this context; see `Staff.writes`. */
@@ -106,7 +105,7 @@ export function useSession() {
 export function createSession(
   staff: Staff,
   context: StaffContext,
-  probe: ProbeDto,
+  role: StaffRole | null,
 ): Session {
   const checked = (failure: StaffFailure | null) => {
     if (failure?.authLost) staff.reprobe(context);
@@ -114,10 +113,9 @@ export function createSession(
   return {
     staff,
     context,
-    probe,
     writes: staff.writes(context),
-    canMutate: probe.authMode === "nip98",
-    isOperator: probe.role === "operator",
+    canMutate: role !== null,
+    isOperator: role === "operator",
     async request(request) {
       const outcome = await staff.backend.request(context, request);
       checked(outcome.ok ? null : outcome.failure);

@@ -3,8 +3,10 @@ import {
   activityApiSupported,
   activityFailure,
   activityQuery,
+  activityRowWire,
   intentWire,
   parseActivityPage,
+  parseActivityRow,
   parseIntentResponse,
   parseIntentWire,
   readStateSignalSupported,
@@ -261,6 +263,7 @@ test("only version 2 at /buzz/v1 turns the API on", () => {
   expect(readStateSignalSupported(listed)).toBe(true);
   expect(readStateSignalSupported({ supported_extensions: [] })).toBe(false);
   expect(activityQuery({})).toBe("/me/activity?limit=500");
+  expect(activityQuery({ limit: 1 })).toBe("/me/activity?limit=1");
   expect(activityQuery({ before: "MTc5Ng" })).toBe(
     "/me/activity?limit=500&before=MTc5Ng",
   );
@@ -349,4 +352,28 @@ test("parseActivityPage and parseIntentResponse enforce per-page change bounds",
   expect(
     parseIntentResponse({ outcomes: ["applied"], rows: tooManyRows }, 1).rows,
   ).toHaveLength(1_000);
+});
+
+test("parseActivityRow and activityRowWire preserve read_through.id when present", () => {
+  const base = {
+    kind: "channel",
+    id: channel,
+    channel_id: channel,
+    at: 1796742805,
+    preview: null,
+    unread: false,
+    state: "default",
+  };
+  expect(
+    parseActivityRow({ ...base, read_through: { id: null, at: 1796742805 } })
+      ?.readThrough,
+  ).toBeUndefined();
+  const parsed = parseActivityRow({
+    ...base,
+    read_through: { id: root, at: 1796742805 },
+  });
+  expect(parsed?.readThrough).toBe(root);
+  expect(parsed && parseActivityRow(activityRowWire(parsed))?.readThrough).toBe(
+    root,
+  );
 });

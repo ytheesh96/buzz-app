@@ -5,11 +5,17 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { withRevision } from "../../features/agents/session-usage";
-import type { HostProcessOptions } from "../../features/host/service";
+import {
+  onUsageReport,
+  withRevision,
+} from "../../features/agents/session-usage";
+import {
+  type HostProcessOptions,
+  PROCESS_LIMIT,
+} from "../../features/host/service";
 import manifest from "./manifest.json";
 import type { Wire } from "./rpc";
-import { readUsage, rolloutUsage } from "./usage";
+import { readUsage, reportResponse, rolloutUsage } from "./usage";
 
 const agent = "a".repeat(64);
 /** The agent in its home community, where its key is its pubkey. */
@@ -122,6 +128,25 @@ it("observes each model response once, its input less the cached part, with its 
     rolloutUsage("t", file.replace(prompt, `{x\n${prompt}`), [undefined], sol)
       ?.gaps,
   ).toEqual(["A subagent’s rollout is gone", "1 rollout line unreadable"]);
+});
+
+it("reports a running response with the tokens its rollout will record", () => {
+  const reported = vi.fn();
+  const stop = onUsageReport(reported);
+  reportResponse(agent, "gpt-6.1-sol", {
+    totalTokens: 320,
+    inputTokens: 300,
+    cachedInputTokens: 250,
+    cacheWriteInputTokens: 0,
+    outputTokens: 20,
+    reasoningOutputTokens: 1,
+  });
+  stop();
+  const file = [instructions(), prompt, record(2000, 300, 250, 20)].join("\n");
+  // Codex gives no response id here: equal tokens tell it is the same one.
+  expect(JSON.stringify(reported.mock.calls[0]?.[1].tokens)).toBe(
+    JSON.stringify(rolloutUsage("t", file, [], sol)?.observations[0]?.tokens),
+  );
 });
 
 it("titles a thread by its event's content when the turn has no Request line", () => {
@@ -405,6 +430,108 @@ it("remembers settled threads across restarts in the usage cache", async () => {
   const sessions = await run(second);
   expect(second).toEqual([]);
   expect(sessions[0]?.observations).toHaveLength(1);
+
+  // A cache that cannot be loaded is loaded again, and only until it answers.
+  rmSync(path);
+  vi.resetModules();
+  const restarted = await import("./usage");
+  const load = vi
+    .spyOn(usage, "load")
+    .mockRejectedValueOnce(new Error("aborted"));
+  const ids = async () =>
+    (
+      await restarted.readUsage(
+        {
+          spawn,
+          usage,
+          readFile: async (file: string) =>
+            new Uint8Array(await readFile(file)),
+        },
+        { ...sol, name: "Sol" },
+        hour - HOUR,
+        new AbortController().signal,
+      )
+    ).map((session) => session.id);
+  expect(await ids()).toEqual([]);
+  expect(await ids()).toEqual(["mine"]);
+  expect(await ids()).toEqual(["mine"]);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("saves over nothing when its usage cache cannot be loaded, then takes what it holds and saves the rest", async () => {
+  const base = mkdtempSync(join(tmpdir(), "codex-usage-"));
+  home = base;
+  const threads = ["held", "fresh", "moved", "gone"].map((id) => {
+    const path = join(base, `${id}.jsonl`);
+    writeFileSync(
+      path,
+      [
+        instructions(),
+        model(2, "gpt-6.1-sol"),
+        prompt,
+        record(1000, 4, 0, 2),
+      ].join("\n"),
+    );
+    return {
+      id,
+      name: "Buzz #dev · Sol",
+      path,
+      updatedAt: (hour + 1000) / 1000,
+    };
+  });
+  const spawn = processes((params) => ({
+    data: params.parentThreadId ? [] : threads,
+    nextCursor: null,
+  }));
+  // What the cache holds says more than the rollout still does.
+  const kept = {
+    stamp: JSON.stringify([["held", threads[0]?.path, (hour + 1000) / 1000]]),
+    value: { id: "held", lastAt: hour + 1000, gaps: [], observations: [] },
+  };
+  // Saved before the thread's last update.
+  const old = {
+    stamp: "earlier",
+    value: { id: "moved", lastAt: hour, gaps: [], observations: [] },
+  };
+  const save = vi.fn();
+  const usage = {
+    load: vi
+      .fn()
+      .mockRejectedValueOnce(new Error("aborted"))
+      .mockResolvedValue(
+        new Map([
+          [`${sol.key}/held`, kept],
+          [`${sol.key}/moved`, old],
+          [`${sol.key}/gone`, old],
+        ]),
+      ),
+    save,
+  };
+  const read = () =>
+    readUsage(
+      {
+        spawn,
+        usage,
+        readFile: async (file: string) => new Uint8Array(await readFile(file)),
+      },
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      new AbortController().signal,
+    );
+  expect(await read()).toHaveLength(4);
+  expect(save).not.toHaveBeenCalled();
+  // What the first read found of an updated thread outlives its rollout, and
+  // is saved for a thread Codex no longer lists.
+  rmSync(join(base, "moved.jsonl"));
+  threads.pop();
+  const again = await read();
+  expect(again).toContain(kept.value);
+  expect(again.find(({ id }) => id === "moved")?.observations).toHaveLength(1);
+  expect(save.mock.calls.map(([, key]) => key).sort()).toEqual([
+    `${sol.key}/fresh`,
+    `${sol.key}/gone`,
+    `${sol.key}/moved`,
+  ]);
 });
 
 it("upgrades a settled cached thread missing prompt once, and preserves cached subagent usage when a child rollout is gone across restart", async () => {
@@ -649,6 +776,7 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
       end: number,
       prefix?: string,
     ) => {
+      if (start === 0) whole.push(basename(file));
       const contents = await readFile(file);
       const hash = createHash("sha256").update(contents.subarray(0, start));
       if (hash.copy().digest("hex") !== prefix)
@@ -742,6 +870,27 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
     (await read({ spawn, readFile: host.readFile }))?.observations,
   ).toHaveLength(2);
   expect(whole).toHaveLength(beforeRewrite + 2);
+
+  // Stopped in the first of its pages: it asks for no other, nor for the file.
+  write(() => writeFileSync(path, history + pad.repeat(600)));
+  const stop = new AbortController();
+  const pages: number[] = [];
+  const readPage: typeof host.readFilePage = async (file, start, ...rest) => {
+    pages.push(start);
+    stop.abort();
+    return host.readFilePage(file, start, ...rest);
+  };
+  await expect(
+    readUsage(
+      { ...host, readFilePage: readPage },
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      stop.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(pages).toEqual([0]);
+  expect(whole).toHaveLength(beforeRewrite + 3);
 });
 
 it("counts records across pages of a large rollout, including a split UTF-8 model name, and rescans when changed", async () => {
@@ -963,7 +1112,6 @@ it("switches between warm and paged checkpoints across 50 MiB, preserving unrela
   const host = {
     spawn,
     readFile: async (path: string) => {
-      wholeReads += 1;
       if (readError) throw readError;
       if (file.length > limit) throw new Error(`${path} is larger than 50 MB`);
       return file;
@@ -980,8 +1128,10 @@ it("switches between warm and paged checkpoints across 50 MiB, preserving unrela
       prefix?: string,
     ) => {
       if (prefix !== undefined) {
+        if (readError) throw readError;
         if (start > file.length || file.length > limit)
           throw new Error("Transcript size changed");
+        if (start === 0) wholeReads += 1;
         const hash = createHash("sha256").update(file.subarray(0, start));
         if (hash.copy().digest("hex") !== prefix)
           throw new Error("Transcript prefix changed");
@@ -1063,7 +1213,7 @@ it("switches between warm and paged checkpoints across 50 MiB, preserving unrela
   expect(shrunk?.observations.map(({ tokens }) => tokens.input)).toEqual([11]);
   expect(wholeReads).toBe(wholeBeforeShrink + 1);
 
-  // Unrelated readFile errors propagate without falling back to unverified pages.
+  // Unrelated read errors propagate without falling back to unverified pages.
   file = encoder.encode("rewritten\n");
   const statBeforeReadError = statCalls;
   const pagesBeforeReadError = unverifiedPages;
@@ -1262,11 +1412,25 @@ it("reads at most four rollouts at once, across agents and their subagents", asy
   }));
   let open = 0;
   let most = 0;
+  let started = 0;
+  let releaseSubagents!: () => void;
+  const subagentsReleased = new Promise<void>((resolve) => {
+    releaseSubagents = resolve;
+  });
   const readFile = async (path: string) => {
     const thread = threads.find(({ id }) => path === `/${id}.jsonl`);
     open += 1;
     most = Math.max(most, open);
-    await new Promise((resolve) => setTimeout(resolve));
+    if (thread?.parentThreadId) {
+      started += 1;
+      if (started === 4) {
+        await new Promise((resolve) => setTimeout(resolve));
+        releaseSubagents();
+      }
+      await subagentsReleased;
+    } else {
+      await new Promise((resolve) => setTimeout(resolve));
+    }
     open -= 1;
     return new TextEncoder().encode(
       thread?.parentThreadId
@@ -1351,4 +1515,78 @@ it("keeps a rootless community wake as the usage origin before later channel wor
   expect(later?.observations).toHaveLength(2);
   expect(later?.channelId).toBeUndefined();
   expect(later?.root).toBeUndefined();
+});
+
+/** A host at its process limit: only a start that makes room gets a Codex,
+ * one with no threads. */
+function full() {
+  let options: HostProcessOptions | undefined;
+  let exit!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => {
+    exit = resolve;
+  });
+  const spawn = vi.fn(async (_: string, value?: HostProcessOptions) => {
+    if (!value?.makeRoom) throw PROCESS_LIMIT;
+    options = value;
+    return {
+      write: async (text: string) => {
+        const { id, method }: Wire = JSON.parse(text);
+        if (id == null) return;
+        const result =
+          method === "thread/list" ? { data: [], nextCursor: null } : {};
+        options?.onStdout?.(`${JSON.stringify({ id, result })}\n`);
+      },
+      end: async () => exit(0),
+      kill: async () => exit(1),
+      exited,
+    };
+  });
+  return { spawn, readFile: vi.fn() };
+}
+
+it("makes room at the process limit only while someone waits", async () => {
+  const named = { ...sol, name: "Sol" };
+  const signal = new AbortController().signal;
+  const background = full();
+  await expect(readUsage(background, named, 0, signal)).rejects.toBe(
+    PROCESS_LIMIT,
+  );
+  expect(background.spawn.mock.calls[0]?.[1]).not.toHaveProperty("makeRoom");
+
+  const waited = full();
+  await expect(readUsage(waited, named, 0, signal, true)).resolves.toEqual([]);
+});
+
+it("stops one idle chat for reads that hit the limit together", async () => {
+  // A full host, where a place comes free only when its process exits.
+  const codex = processes(() => ({ data: [], nextCursor: null }));
+  let free = 0;
+  let stopped = 0;
+  const spawn = async (id: string, options?: HostProcessOptions) => {
+    if (!free) {
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      stopped += 1;
+      free += 1;
+    }
+    free -= 1;
+    const process = await codex(id, options);
+    void process.exited.then(() => {
+      free += 1;
+    });
+    return process;
+  };
+  const signal = new AbortController().signal;
+  const host = { spawn, readFile: vi.fn() };
+  await Promise.all(
+    Array.from({ length: 5 }, (_, index) =>
+      readUsage(
+        host,
+        { ...sol, key: `${index}`.repeat(64), name: "Sol" },
+        0,
+        signal,
+        true,
+      ),
+    ),
+  );
+  expect(stopped).toBe(1);
 });

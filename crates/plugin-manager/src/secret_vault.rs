@@ -506,16 +506,7 @@ impl Custodian {
             left: left.to_vec(),
         })
         .map_err(|e| Error::Io(e.to_string()))?;
-        let mut temp = tempfile::Builder::new()
-            .prefix(".plugin-credentials-left.")
-            .suffix(".tmp")
-            .tempfile_in(dir)
-            .map_err(io)?;
-        temp.write_all(&bytes)
-            .and_then(|()| temp.as_file().sync_all())
-            .map_err(io)?;
-        temp.persist(self.left_file()).map_err(|e| io(e.error))?;
-        sync_dir(dir).map_err(io)
+        buzz_fs::atomic_write(&self.left_file(), &bytes).map_err(io)
     }
 
     /// Held while the record is read, acted on and replaced, so a copy never
@@ -942,18 +933,7 @@ impl Profile {
 
     fn write(&self, file: &Incarnations) -> Result<()> {
         let bytes = serde_json::to_vec(file).map_err(|e| Error::Io(e.to_string()))?;
-        let dir = self.file.parent().ok_or(Error::Invalid("profile"))?;
-        fs::create_dir_all(dir).map_err(io)?;
-        let mut temp = tempfile::Builder::new()
-            .prefix(".credential-incarnations.")
-            .suffix(".tmp")
-            .tempfile_in(dir)
-            .map_err(io)?;
-        temp.write_all(&bytes)
-            .and_then(|()| temp.as_file().sync_all())
-            .map_err(io)?;
-        temp.persist(&self.file).map_err(|e| io(e.error))?;
-        sync_dir(dir).map_err(io)
+        buzz_fs::atomic_write(&self.file, &bytes).map_err(io)
     }
 
     /// The tags and incarnation a row of `plugin`'s `slot` carries now.

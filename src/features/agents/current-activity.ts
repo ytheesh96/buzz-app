@@ -10,7 +10,7 @@ import type { TypingEntry } from "../relay/typing";
 import {
   activityTranscript,
   buzzToolTitle,
-  turnPlace,
+  turnScope,
   type ToolItem,
 } from "./activity-transcript";
 
@@ -123,6 +123,7 @@ export function currentActivity(
   threadRootId?: string,
   includeThreads = true,
   channelThreadRoots?: ReadonlySet<string>,
+  requireKnownScope = false,
 ): ReadonlyMap<string, CurrentActivity> {
   const agents = new Map<string, CurrentActivity>();
   const add = (agent: string, root: string | null | undefined) => {
@@ -166,9 +167,10 @@ export function currentActivity(
     const steps: string[] = [];
     for (const evidence of working.filter((turn) => turn.agent === agent)) {
       const turn = transcript.find((turn) => turn.turnId === evidence.turnId);
-      const root = turnPlace(evidence, turn?.threadRootId);
+      const root = turnScope(evidence.threadRootId, turn?.threadRootId);
       if (
         turn?.endedAt ||
+        (requireKnownScope && root === undefined) ||
         (threadRootId ? root !== threadRootId : !includeThreads && !!root)
       )
         continue;

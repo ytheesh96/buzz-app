@@ -3,6 +3,7 @@
 // leased completion. No alternate inference provider. Final prose is posted
 // unless a Buzz tool already answered in the conversation.
 import type { Delivery } from "../../features/agents/service";
+import { abortable } from "../../shared/abortable";
 import type { Context } from "../../buzz-mcp/client";
 import type {
   HostProcess,
@@ -366,7 +367,7 @@ export class MeshAgentRuntime {
         return;
       const origin = this.deps.origin(agent.key);
       if (!origin) throw new Error("No community is connected");
-      const inference = await untilAborted(this.deps.prepare(origin), signal);
+      const inference = await abortable(this.deps.prepare(origin), signal);
       lease = inference.lease;
       const wholeChannel = dm || config.scope === "channel";
       const read = () =>
@@ -375,10 +376,10 @@ export class MeshAgentRuntime {
         );
       let reply: string;
       if (config.mode === "chat") {
-        const earlier = await untilAborted(read(), signal);
+        const earlier = await abortable(read(), signal);
         signal.throwIfAborted();
         if (this.disposed || (delivery.current && !delivery.current())) return;
-        reply = await untilAborted(
+        reply = await abortable(
           this.deps.chat(
             inference,
             chatMessages(
@@ -393,14 +394,14 @@ export class MeshAgentRuntime {
           signal,
         );
       } else {
-        const cwd = await untilAborted(
+        const cwd = await abortable(
           resolveWorkspace(this.deps, config.workspace),
           signal,
         );
         const memory = this.deps.coreMemory
-          ? await untilAborted(this.deps.coreMemory(agent.key, signal), signal)
+          ? await abortable(this.deps.coreMemory(agent.key, signal), signal)
           : undefined;
-        const earlier = await untilAborted(read(), signal);
+        const earlier = await abortable(read(), signal);
         signal.throwIfAborted();
         if (this.disposed || (delivery.current && !delivery.current())) return;
         const result = await this.deps.inline.run({
@@ -485,19 +486,4 @@ export function chatMessages(
     ),
     { role: "user", content: `[${label(event, owner)}] ${event.content}` },
   ];
-}
-
-/** Stop waiting without abandoning the underlying operation's rejection. */
-function untilAborted<T>(
-  operation: Promise<T>,
-  signal: AbortSignal,
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    operation
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-    if (signal.aborted) abort();
-  });
 }

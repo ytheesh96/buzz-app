@@ -10,14 +10,11 @@ test.use({
 });
 
 // Workspace migration POSTs two decodes to this URL (readPreferences in
-// session.ts): the legacy workspaces first, as a bare event array, then the
-// current preferences, wrapped with the legacy workspaces they merge. The
-// journeys below let the legacy read finish and hold the current decode. A
-// legacy read that fails leaves the current decode bare too, and nothing then
-// tells the two apart. This also runs in the page, so it closes over nothing.
-const isCurrentPrimaryDecode = (url, body) =>
-  url.endsWith("/api/relay/primary/sidebar-preferences") &&
-  JSON.parse(body ?? "null")?.legacy !== undefined;
+// session.ts): the legacy workspaces first, then the current preferences. The
+// journeys below let the first (legacy) decode finish and hold the second
+// (current) decode. This also runs in the page, so it closes over nothing.
+const isPrimaryDecode = (url) =>
+  url.endsWith("/api/relay/primary/sidebar-decode");
 
 for (const cachedStartup of [false, true]) {
   for (const action of [
@@ -134,9 +131,10 @@ for (const cachedStartup of [false, true]) {
             stretched.add(signal);
           return signal;
         };
+        let seenPrimary = 0;
         window.fetch = function (input, init) {
           const url = input instanceof Request ? input.url : String(input);
-          if (isCurrentDecode(url, init?.body)) {
+          if (isCurrentDecode(url) && ++seenPrimary === 2) {
             stretch.currentDecodes++;
             const signal =
               init?.signal ??
@@ -147,13 +145,11 @@ for (const cachedStartup of [false, true]) {
           return realFetch.call(this, input, init);
         };
       };
-      await page.addInitScript(
-        `(${stretchDeadlines})(${isCurrentPrimaryDecode})`,
-      );
-      await page.route("**/api/relay/primary/sidebar-preferences", (route) => {
-        const request = route.request();
-        if (!isCurrentPrimaryDecode(request.url(), request.postData()))
-          return route.continue();
+      await page.addInitScript(`(${stretchDeadlines})(${isPrimaryDecode})`);
+      let primaryDecodes = 0;
+      await page.route("**/api/relay/primary/sidebar-decode", (route) => {
+        primaryDecodes++;
+        if (primaryDecodes === 1) return route.continue();
         const pending = held.then(() => route.continue());
         pendingRoutes.push(pending);
         return pending;
@@ -220,11 +216,7 @@ for (const cachedStartup of [false, true]) {
         });
         const beforeRefresh = await sidebar.boundingBox();
         const refreshed = page.waitForResponse(
-          (response) =>
-            isCurrentPrimaryDecode(
-              response.url(),
-              response.request().postData(),
-            ) && response.ok(),
+          (response) => isPrimaryDecode(response.url()) && response.ok(),
         );
         release();
         await refreshed;
@@ -244,7 +236,7 @@ for (const cachedStartup of [false, true]) {
       } finally {
         release();
         await Promise.all(pendingRoutes);
-        await page.unroute("**/api/relay/primary/sidebar-preferences");
+        await page.unroute("**/api/relay/primary/sidebar-decode");
       }
     });
   }

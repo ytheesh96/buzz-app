@@ -2270,6 +2270,10 @@ it("skips the reads a continuous global replay covers, and keeps them after a cu
   try {
     owner.session.channels.ensureList();
     const stop = owner.session.statuses.watch([alice.pubkey]);
+    const profilesResumed: boolean[] = [];
+    const stopProfilesResumed = owner.session.subscribeProfilesResumed(
+      (continuous) => profilesResumed.push(continuous),
+    );
     void owner.session.emoji.ensure();
     void owner.session.unread.ensure();
     await drain();
@@ -2277,6 +2281,7 @@ it("skips the reads a continuous global replay covers, and keeps them after a cu
     live.state({ status: "connected", routes: [] });
     establish(false, false);
     expect(covered(await drain())).toEqual(once);
+    expect(profilesResumed.splice(0)).toEqual([false]);
     ready();
     // A quiet outage with a continuous replay: no covered hook reads, and each
     // owner is ready again. Changes made during the outage arrive through it.
@@ -2292,6 +2297,7 @@ it("skips the reads a continuous global replay covers, and keeps them after a cu
     ]);
     establish(true, true);
     expect(covered(await drain())).toEqual(none);
+    expect(profilesResumed.splice(0)).toEqual([true]);
     ready();
     // The replayed marker went through the same ingest as a snapshot read.
     expect(decodeMarkers.mock.calls.at(-1)?.[0]).toEqual([marker]);
@@ -2312,10 +2318,13 @@ it("skips the reads a continuous global replay covers, and keeps them after a cu
       markers: 1,
       reminders: 1,
     });
+    expect(profilesResumed.splice(0)).toEqual([true]);
     drop();
     establish(false, true);
     expect(covered(await drain())).toEqual({ ...none, statuses: 1, emoji: 1 });
+    expect(profilesResumed.splice(0)).toEqual([false]);
     ready();
+    stopProfilesResumed();
     // A cut replay reads as before.
     drop();
     establish(false, false);

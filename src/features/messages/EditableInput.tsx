@@ -1824,7 +1824,7 @@ export function EditableInput({
       const before = editor.state;
       editor.dispatch(tr);
       if (editor.state === before) return false;
-      separateHistory = true;
+      if (tr.getMeta("addToHistory") !== false) separateHistory = true;
       return true;
     };
     /** The chip's X: the mention leaves the draft, not just its tag. A team
@@ -1874,38 +1874,53 @@ export function EditableInput({
         if (!recipients.every((person) => person.automatic)) return true;
         const tr = editor.state.tr;
         for (const { node, from } of source.tokens)
-          if (node.attrs.recipient && !node.attrs.recipient.automatic)
+          if (node.attrs.recipient && !node.attrs.recipient.automatic) {
+            const {
+              seeded: _seeded,
+              seededFor: _seededFor,
+              ...person
+            } = node.attrs.recipient;
             tr.setNodeAttribute(from, "recipient", {
-              ...node.attrs.recipient,
+              ...person,
               automatic: true,
             });
+          }
         if (tr.docChanged) editor.dispatch(tr.setMeta("addToHistory", false));
         return true;
       }
       const added = recipients.filter((person) => !existing.has(person.pubkey));
       const tr = closeHistory(editor.state.tr);
       deleteMentions(tr, source, (pubkey) => !requested.has(pubkey));
-      if (added.length) {
-        const at = Selection.atStart(tr.doc).from;
-        const code = tr.doc.resolve(at).parent.type.spec.code;
-        tr.insert(
-          at,
-          Fragment.fromArray(
-            added.flatMap((person) => [
-              code
-                ? composerSchema.text(`@${person.name}`, [
-                    composerSchema.marks.recipient.create(person),
-                  ])
-                : composerSchema.nodes.token.create({
-                    source: `@${person.name}`,
-                    recipient: person,
-                    editAsText: false,
-                  }),
-              composerSchema.text(" "),
-            ]),
-          ),
-        );
-      }
+      insertMentions(tr, added);
+      return commitWithinLimits(tr);
+    };
+    /** Mentions at the start of the draft, each followed by a space. */
+    const insertMentions = (
+      tr: Transaction,
+      added: readonly MentionRecipient[],
+    ) => {
+      if (!added.length) return;
+      const at = Selection.atStart(tr.doc).from;
+      const code = tr.doc.resolve(at).parent.type.spec.code;
+      tr.insert(
+        at,
+        Fragment.fromArray(
+          added.flatMap((person) => [
+            code
+              ? composerSchema.text(`@${person.name}`, [
+                  composerSchema.marks.recipient.create(person),
+                ])
+              : composerSchema.nodes.token.create({
+                  source: `@${person.name}`,
+                  recipient: person,
+                  editAsText: false,
+                }),
+            composerSchema.text(" "),
+          ]),
+        ),
+      );
+    };
+    const commitWithinLimits = (tr: Transaction) => {
       const next = projectComposerDocument(tr.doc).draft;
       if (
         next.recipients.length > 32 ||
@@ -1913,6 +1928,35 @@ export function EditableInput({
       )
         return false;
       return commitMentions(tr);
+    };
+    const replaceSeeded = (recipients: readonly MentionRecipient[]) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const source = projection();
+      // Buzz's own swap is no step of the viewer's: outside undo history, their
+      // edits undo across it, and undo never brings back a tag for a target
+      // the reply has left.
+      const tr = editor.state.tr.setMeta("addToHistory", false);
+      const staying = new Set<string>();
+      // Later tags first: earlier positions stay valid.
+      for (const span of [...source.draft.recipients].reverse()) {
+        if (!span.seeded || span.team !== undefined) continue;
+        const token = source.tokens.find((item) => item.start === span.start);
+        const next = recipients.find((item) => item.pubkey === span.pubkey);
+        // The same agent keeps its place, now tagged for the new target, and
+        // the name its text shows: renamed since, it would no longer match.
+        if (token && next && !staying.has(span.pubkey)) {
+          staying.add(span.pubkey);
+          tr.setNodeAttribute(token.from, "recipient", {
+            ...next,
+            name: span.name,
+          });
+        } else deleteSpan(tr, source, span);
+      }
+      insertMentions(
+        tr,
+        recipients.filter((person) => !staying.has(person.pubkey)),
+      );
+      return !tr.docChanged || commitWithinLimits(tr);
     };
     /** The typed `@name` becomes one atom the host resolves later: one undo
      * step, like a selected mention, and the caret moves past the key that
@@ -4027,6 +4071,7 @@ export function EditableInput({
       setSelectionRange: { configurable: true, value: setRange },
       insertText: { configurable: true, value: insert },
       replaceRecipients: { configurable: true, value: replaceRecipients },
+      replaceSeeded: { configurable: true, value: replaceSeeded },
       insertPendingMention: {
         configurable: true,
         value: insertPendingMention,

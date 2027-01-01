@@ -159,35 +159,31 @@ test("content-opened tabs restore drafts without offering blank-tab creation", a
   await expect(
     workspace.getByRole("region", { name: "Choose a tab" }),
   ).toHaveCount(0);
+  await expect(split).toHaveCount(0);
   await expect(
-    main.getByRole("button", { name: "Toggle tab pane", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    workspace.getByRole("button", { name: "Toggle tab pane", exact: true }),
+    workspace.getByRole("button", {
+      name: "Close all tabs in side pane",
+      exact: true,
+    }),
   ).toBeVisible();
   await composer.fill("Beta draft");
-  await split.click();
-  await expect(split).toBeFocused();
-  await expect(workspace).toBeHidden();
+  // The pane's close button closes its tabs; reopening the content restores
+  // the channel's draft.
+  await workspace
+    .getByRole("button", { name: "Close all tabs in side pane", exact: true })
+    .click();
+  await expect(workspace).toHaveCount(0);
+  await expect(split).toHaveCount(0);
+  // With the pane gone, typing goes to the channel's message box.
+  await expect(main.locator('[role="textbox"][data-tab-focus]')).toBeFocused();
   await expect
     .poll(async () => (await main.boundingBox()).width)
     .toBeCloseTo(fullWidth, 0);
-  // A shell companion is independent of this channel's hidden tabs.
-  await page
-    .getByRole("button", { name: "Companion fixture", exact: true })
-    .click();
-  const account = page.getByRole("complementary", {
-    name: "Companion fixture",
-    exact: true,
-  });
-  await expect(account).toBeVisible();
-  await expect(split).toHaveAttribute("aria-expanded", "false");
-  await split.click();
+  await chip.click();
+  await expect(
+    workspace.getByRole("tab", { name: "Beta", exact: true }),
+  ).toHaveCount(1);
   await expect(composer).toHaveText("Beta draft");
-  await expect(account).toBeVisible();
-  await account
-    .getByRole("button", { name: "Close Companion fixture panel", exact: true })
-    .click();
   // Settings covers the retained channel: its tabs stay mounted behind the
   // modal, inert, and are restored when Settings closes.
   await openPage(page, "Settings");
@@ -203,19 +199,6 @@ test("content-opened tabs restore drafts without offering blank-tab creation", a
   await expect(
     workspace.getByRole("tab", { name: "Beta", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
-  await split.click();
-  await openPage(page, "Settings");
-  await expect(settingsDialog(page)).toBeVisible();
-  await expect(workspace).toHaveCount(1);
-  await closeSettings(page);
-  await expect(workspace).toBeHidden();
-  await expect(split).toHaveAttribute("aria-expanded", "false");
-  await split.click();
-  await chip.click();
-  await expect(
-    workspace.getByRole("tab", { name: "Beta", exact: true }),
-  ).toHaveCount(1);
-  await expect(composer).toHaveText("Beta draft");
   await composer.press("Enter");
   await expect
     .poll(() =>
@@ -368,7 +351,7 @@ test.describe("crowded content tabs", () => {
     await expect(tabs).toHaveCount(6);
     await settlePanelMotion(page);
     const outside = workspace.getByRole("button", {
-      name: "Toggle tab pane",
+      name: "Close all tabs in side pane",
       exact: true,
     });
     const thumbColor = () =>

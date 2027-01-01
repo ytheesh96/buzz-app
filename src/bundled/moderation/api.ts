@@ -6,10 +6,15 @@ import {
   parsePastedInvite,
   pastedInviteError,
 } from "../../features/communities/invite-link";
-import type { Member, Role } from "../../features/communities/roster";
+import {
+  MAINTAINER,
+  type Member,
+  type Role,
+} from "../../features/communities/roster";
 import { inviteHooks } from "./invite-hooks";
 
 export {
+  MAINTAINER,
   MEMBERSHIP_KIND,
   membersFromSnapshot,
   type Member,
@@ -42,19 +47,41 @@ export type InvitePage = {
 };
 export type MemberChange =
   | { action: "add" | "role"; pubkey: string; role: "admin" | "member" }
-  | { action: "remove"; pubkey: string };
+  | { action: "remove"; pubkey: string }
+  | { action: "grant"; pubkey: string; grant: string; enabled: boolean };
 
-export type Action = "promote" | "demote" | "remove";
-/** Actions the relay's permission matrix would allow `actor` to take on `target`. */
+export type Action =
+  | "promote"
+  | "demote"
+  | "appoint-maintainer"
+  | "remove-maintainer"
+  | "remove";
+/** Actions the relay's permission matrix would allow `actor` to take on
+ * `target`. Owners and admins appoint maintainers among ordinary members;
+ * owners and admins already hold everything a maintainer can do. */
 export function allowedActions(
   actor: Role | undefined,
   target: Member,
   self: boolean,
+  supportsMaintainerGrants: boolean,
 ): Action[] {
   if (self || target.role === "owner") return [];
-  if (actor === "admin") return target.role === "member" ? ["remove"] : [];
-  if (actor !== "owner") return [];
-  return [target.role === "admin" ? "demote" : "promote", "remove"];
+  if (actor !== "owner" && actor !== "admin") return [];
+  const maintainer: Action[] =
+    supportsMaintainerGrants && target.role === "member"
+      ? [
+          target.grants.includes(MAINTAINER)
+            ? "remove-maintainer"
+            : "appoint-maintainer",
+        ]
+      : [];
+  if (actor === "admin")
+    return target.role === "member" ? [...maintainer, "remove"] : [];
+  return [
+    target.role === "admin" ? "demote" : "promote",
+    ...maintainer,
+    "remove",
+  ];
 }
 
 /**
@@ -112,6 +139,26 @@ export function pastedInviteCode(
   if (link.community !== communityDestination(community).url)
     return { error: "This invite link is for a different community." };
   return { code: link.code };
+}
+
+/** Whether a roster shows `change` applied. */
+export function reflects(change: MemberChange) {
+  return (members: readonly Member[]) => {
+    const member = members.find(({ pubkey }) => pubkey === change.pubkey);
+    switch (change.action) {
+      case "remove":
+        return !member;
+      // Adding someone who is already a member keeps their role.
+      case "add":
+        return !!member;
+      case "grant":
+        return (
+          !!member && member.grants.includes(change.grant) === change.enabled
+        );
+      default:
+        return member?.role === change.role;
+    }
+  };
 }
 
 export async function changeMember(community: string, change: MemberChange) {

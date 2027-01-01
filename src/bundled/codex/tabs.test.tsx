@@ -1,5 +1,13 @@
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
+import { openAgentSettings } from "../agents/settings-testing";
+import {
+  AgentConfigStore,
+  type Subject,
+} from "../../features/agents/agent-config";
+import { memoryStorage } from "../../features/agents/test-fakes";
+import { bot, channel, viewer } from "../../features/agents/service-testing";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { AgentTabs } from "../agents/AgentTabs";
 import type {
   Agent,
@@ -1477,13 +1485,16 @@ it("loads model/effort choices and saves only after a validated workspace, holdi
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   try {
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({
-        ...defaults,
-        model: "model-b",
-        effort: "medium",
-        workspace: "/tmp/codex",
-        instructions: "Custom instructions",
-      }),
+      expect(save).toHaveBeenCalledWith(
+        {
+          ...defaults,
+          model: "model-b",
+          effort: "medium",
+          workspace: "/tmp/codex",
+          instructions: "Custom instructions",
+        },
+        { base: {} },
+      ),
     );
     expect(screen.getByRole("button", { name: "Saving…" })).toHaveAttribute(
       "aria-disabled",
@@ -1512,7 +1523,10 @@ it("saves Codex apps and plugins on and off, and keeps them off for a protected 
   await user.click(allow);
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(save).toHaveBeenLastCalledWith({ ...defaults, apps: true }),
+    expect(save).toHaveBeenLastCalledWith(
+      { ...defaults, apps: true },
+      { base: {} },
+    ),
   );
   unmount();
   render(
@@ -1522,7 +1536,9 @@ it("saves Codex apps and plugins on and off, and keeps them off for a protected 
     screen.getByRole("switch", { name: "Codex apps and plugins" }),
   );
   await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(save).toHaveBeenLastCalledWith(defaults));
+  await waitFor(() =>
+    expect(save).toHaveBeenLastCalledWith(defaults, { base: {} }),
+  );
   cleanup();
   const props = f.props({ ...defaults, apps: true }, save);
   render(
@@ -1569,7 +1585,10 @@ it("renders provider, model, and thinking as direct settings inputs", async () =
   );
   expect(screen.getByLabelText("Thinking")).toHaveTextContent("Low · Default");
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenCalledWith({ ...saved, model: "", effort: "" });
+  expect(save).toHaveBeenCalledWith(
+    { ...saved, model: "", effort: "" },
+    { base: {} },
+  );
 });
 
 it("keeps settings editable while a provider change waits for Save", async () => {
@@ -1588,7 +1607,7 @@ it("keeps settings editable while a provider change waits for Save", async () =>
   expect(screen.getByRole("combobox", { name: "Model" })).toBeEnabled();
   expect(screen.getByRole("textbox", { name: "Workspace" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenCalledWith(defaults);
+  expect(save).toHaveBeenCalledWith(defaults, { base: {} });
 });
 /** Holds the next spawn until `release`, returning its process, which the
  * view has not seen yet. */
@@ -2169,14 +2188,18 @@ it("shows the default workspace and restores it when the field is cleared", asyn
   });
   const expected = { ...defaults, instructions: "Test instructions" };
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(save).toHaveBeenCalledWith(expected));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(expected, { base: {} }),
+  );
   await waitFor(() => expect(screen.getByLabelText("Workspace")).toBeEnabled());
   save.mockClear();
   fireEvent.change(screen.getByLabelText("Workspace"), {
     target: { value: "   " },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(save).toHaveBeenCalledWith(expected));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(expected, { base: {} }),
+  );
 });
 
 it("shares discovery across cards, strict effects, workspace changes and remounts", async () => {
@@ -2671,6 +2694,57 @@ it("cancels a Codex login when its setup dialog closes", async () => {
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
 });
 
+it("saves a pending Workspace edit after toggling shared channel mentions on a synced agent", async () => {
+  const storage = memoryStorage();
+  const subject: Subject = {
+    owner: viewer,
+    community: "https://relay.example.test",
+    subject: bot,
+    channel,
+    type: "buzz.agent.settings",
+  };
+  const store = new AgentConfigStore(storage);
+  const head = finalizeEvent(
+    {
+      kind: 45010,
+      created_at: 1,
+      tags: [["op", "create"]],
+      content: JSON.stringify({
+        version: 1,
+        agentType: "example/echo",
+        settings: {},
+      }),
+    },
+    generateSecretKey(),
+  );
+  store.applyRead(subject, store.capture(subject), {
+    kind: "head",
+    event: head,
+  });
+  const { user, service, toggle } = await openAgentSettings(
+    fixture().tabs.SettingsTab,
+    {
+      storage,
+      binding: () => ({ settings: { mode: "synced", subject } }),
+      syncedSettings: { schema: {}, withSynced: (config) => ({ ...config }) },
+    },
+  );
+  const workspace = screen.getByLabelText("Workspace");
+  await user.clear(workspace);
+  await user.type(workspace, "/tmp/kept-draft");
+  await user.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  expect(workspace).toHaveValue("/tmp/kept-draft");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(service.find(bot)).toMatchObject({
+      config: { workspace: "/tmp/kept-draft" },
+      configBase: { settings: head.id },
+      sharedChannels: { minimizeMentions: true },
+    }),
+  );
+});
+
 it.each(["Identity", "Settings"])(
   "keeps editing after cancelling a tab switch and retries a failed save from %s",
   async (saveFrom) => {
@@ -2736,6 +2810,7 @@ it.each(["Identity", "Settings"])(
       config: expect.objectContaining({
         [saveFrom === "Identity" ? "instructions" : "workspace"]: value,
       }),
+      base: {},
     });
   },
 );
@@ -3534,6 +3609,26 @@ describe("Recommended", () => {
     expect(f.provider.recommended()).toEqual(candidate);
   });
 
+  it("shows a model conflict outside the rows Automatic hides", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const props = f.props({ ...defaults, model: "model-a" });
+    const view = render(<f.tabs.SettingsTab {...props} />);
+    await user.click(screen.getByRole("combobox", { name: "AI setup" }));
+    await user.click(await screen.findByRole("option", { name: /^Automatic/ }));
+    view.rerender(
+      <f.tabs.SettingsTab
+        {...props}
+        agent={{ ...props.agent, config: { ...defaults, model: "model-b" } }}
+      />,
+    );
+    const conflict = screen.getByRole("group", {
+      name: "Model and thinking conflict",
+    });
+    expect(conflict.closest("[inert]")).toBeNull();
+    expect(conflict).toHaveTextContent("Yours: Automatic");
+  });
+
   it("drops Recommended for a manual choice in Settings", async () => {
     const f = fixture();
     const save = vi.fn(async () => {});
@@ -3561,11 +3656,14 @@ describe("Recommended", () => {
     expect(thinking().closest("[inert]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save).toHaveBeenCalledWith({
-      ...defaults,
-      model: "model-b",
-      effort: "medium",
-    });
+    expect(save).toHaveBeenCalledWith(
+      {
+        ...defaults,
+        model: "model-b",
+        effort: "medium",
+      },
+      { base: {} },
+    );
   });
 });
 
@@ -3582,6 +3680,7 @@ it("saves an agent's Voice and restores it without changing another agent", asyn
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ voice: "maple" }),
+      { base: {} },
     ),
   );
   const saved = vi.mocked(save as (config: Config) => Promise<void>).mock
@@ -3597,6 +3696,38 @@ it("saves an agent's Voice and restores it without changing another agent", asyn
     screen.getByRole("button", { name: "Huddle voice" }),
   ).toHaveTextContent("Cove");
 });
+
+it.each([
+  ["Maple", {}],
+  ["Codex default", { voice: "cove" }],
+])(
+  "doesn't save %s as the Voice once the configuration became unreadable",
+  async (choice, voice) => {
+    const f = fixture();
+    const save = vi.fn(async () => {});
+    const user = userEvent.setup();
+    const props = f.props(
+      { ...defaults, ...voice, instructions: "Keep me" },
+      save,
+    );
+    const view = render(<f.tabs.SettingsTab {...props} />);
+    await user.click(screen.getByRole("button", { name: "Huddle voice" }));
+    await user.click(await screen.findByRole("radio", { name: choice }));
+    view.rerender(
+      <f.tabs.SettingsTab
+        {...props}
+        agent={{
+          ...props.agent,
+          config: defaults,
+          configProblem: "Unreadable",
+        }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("can't be read");
+    expect(save).not.toHaveBeenCalled();
+  },
+);
 
 it("only offers voices with recordings even when Codex lists more voices", async () => {
   const f = fixture({
@@ -3633,6 +3764,7 @@ it("offers only v3 voices and lets an unavailable assignment return to default",
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
       expect.not.objectContaining({ voice: expect.anything() }),
+      { base: {} },
     ),
   );
 });
@@ -3893,6 +4025,7 @@ it.each([false, true])(
           voice: "maple",
           instructions: defaults.instructions,
         }),
+        { base: {} },
       ),
     );
     const config = { ...save.mock.calls[0]?.[0] } as Config;
@@ -4126,6 +4259,7 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ model: "", effort: "" }),
+    { base: {} },
   );
 });
 
@@ -4149,6 +4283,7 @@ it("saves proposed model and effort overrides for a verified execution target", 
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ model: "target-custom-model", effort: "high" }),
+      { base: {} },
     ),
   );
 });

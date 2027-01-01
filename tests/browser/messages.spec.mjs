@@ -1055,6 +1055,13 @@ test("forwarded snapshots remain readable without their source and expand inline
           }
         }
       }
+      // After real resize notifications, folding must keep keyboard focus.
+      await page.keyboard.press("Space");
+      await expect(expand).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        card.getByRole("button", { name: "Show less" }),
+      ).toBeFocused();
     },
     "?forwarded",
   );

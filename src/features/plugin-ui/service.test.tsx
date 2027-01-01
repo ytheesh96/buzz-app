@@ -1043,3 +1043,35 @@ it("lets a plugin offer Undo in a host toast", async () => {
   act(() => close?.());
   await vi.waitFor(() => expect(screen.queryByText("Saved")).toBeNull());
 });
+
+it("gives plugins a script frame only on macOS, and passes on its input and failures", () => {
+  try {
+    for (const [desktop, platform] of [
+      [false, "MacIntel"],
+      [true, "Win32"],
+    ] as const) {
+      vi.stubGlobal("isTauri", desktop);
+      vi.stubGlobal("navigator", { platform });
+      expect(createPluginUi().ScriptFrame).toBeUndefined();
+    }
+    vi.stubGlobal("isTauri", true);
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const ScriptFrame = createPluginUi().ScriptFrame ?? fail("no ScriptFrame");
+    const frame = {
+      code: "",
+      onConnect: () => undefined,
+      onFailure: vi.fn(),
+    };
+    // jsdom has no Navigation API, without which no frame starts.
+    render(h(ScriptFrame, { ...frame, title: "Never starts" }));
+    expect(frame.onFailure).toHaveBeenCalledExactlyOnceWith("unavailable");
+    vi.stubGlobal("navigation", {});
+    render(h(ScriptFrame, { ...frame, title: "Still" }));
+    render(h(ScriptFrame, { ...frame, title: "Pressable", interactive: true }));
+    expect(screen.getByTitle("Still")).toHaveProperty("inert", true);
+    expect(screen.getByTitle("Pressable")).toHaveProperty("inert", false);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});

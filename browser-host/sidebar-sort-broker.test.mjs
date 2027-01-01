@@ -2,9 +2,8 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools";
-import { SIDEBAR_HEAD_BYTES } from "./sidebar-preferences.mjs";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { prepareSidebarSort } from "./sidebar-sort.mjs";
+import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-signing.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { fixtureRelayUrl, fixtureAliases } from "../tests/relay-config.ts";
 
@@ -95,7 +94,7 @@ async function harness() {
     conflict() {
       conflict = true;
     },
-    post(value, origin, route = "sidebar-sort") {
+    post(value, origin, route = "sidebar-sign") {
       return fetch(`${base}/api/relay/${route}`, {
         method: "POST",
         headers: {
@@ -112,11 +111,14 @@ it("real broker sorting preserves saved-section keys in transport confirmation a
   const signal = new AbortController().signal;
   h.heads.set(
     "channel-sort",
-    prepareSidebarSort(
-      [],
-      { group: "forums", mode: "recent", sectionIds: [] },
+    signSidebar(
+      {
+        coordinate: "channel-sort",
+        payload: { version: 1, groups: { forums: "recent" } },
+        createdAt: 1,
+      },
       h.key,
-    ).event,
+    ),
   );
   expect(
     await h.transport.writeSidebarSort(
@@ -160,14 +162,12 @@ it("real broker sorting preserves saved-section keys in transport confirmation a
   ]);
 });
 
-it.each(["query", "oversized", "publication", "receipt", "conflict"])(
+it.each(["query", "publication", "receipt", "conflict"])(
   "does not confirm sidebar sorting after %s failure",
   async (failure) => {
     const h = await harness();
     if (failure === "query")
       h.failQuery(new Response("failed", { status: 503 }));
-    if (failure === "oversized")
-      h.failQuery(new Response(`[${" ".repeat(SIDEBAR_HEAD_BYTES)}]`));
     if (failure === "publication")
       h.failPublication(new Response("failed", { status: 503 }));
     if (failure === "receipt")
@@ -181,7 +181,7 @@ it.each(["query", "oversized", "publication", "receipt", "conflict"])(
         new AbortController().signal,
       ),
     ).rejects.toThrow();
-    if (["query", "oversized"].includes(failure))
+    if (failure === "query")
       expect(h.calls.filter((call) => call.url.endsWith("/events"))).toEqual(
         [],
       );
@@ -218,14 +218,34 @@ it("activity uses the purpose-bound 128-channel broker route without widening ge
   ).rejects.toThrow();
 });
 
-it("refuses invalid sort intent, excessive bodies and foreign origins before upstream access", async () => {
+it("refuses invalid sort signing payloads, excessive bodies and foreign origins before upstream access", async () => {
   const h = await harness();
-  const intent = { group: "channels", mode: "recent", sectionIds: [] };
-  expect((await h.post({ ...intent, mode: "random" })).status).toBe(400);
-  expect((await h.post(intent, "https://foreign.invalid")).status).toBe(403);
-  expect((await h.post({ ...intent, group: "x".repeat(66_000) })).status).toBe(
-    413,
-  );
+  const valid = {
+    coordinate: "channel-workspace-sort",
+    payload: { version: 1, groups: { channels: "recent" } },
+    createdAt: 100,
+  };
+  expect(
+    (
+      await h.post({
+        ...valid,
+        coordinate: "channel-workspace-filter",
+        payload: { version: 1, groups: { channels: "random" } },
+      })
+    ).status,
+  ).toBe(400);
+  expect((await h.post(valid, "https://foreign.invalid")).status).toBe(403);
+  expect(
+    (
+      await h.post({
+        ...valid,
+        payload: {
+          version: 1,
+          groups: { ["x".repeat(SIDEBAR_EVENT_BYTES)]: "recent" },
+        },
+      })
+    ).status,
+  ).toBe(413);
   expect(h.calls).toEqual([]);
 });
 
@@ -233,7 +253,7 @@ it("persists filters through the real broker transport, preserves sort, confirms
   const h = await harness();
   const signal = new AbortController().signal;
   await h.transport.writeSidebarSort("channels", "recent", [], signal);
-  const savedSort = h.heads.get("channel-sort");
+  const savedSort = h.heads.get("channel-workspace-sort");
   expect(
     await h.transport.writeSidebarFilter(
       "section:work",
@@ -257,7 +277,7 @@ it("persists filters through the real broker transport, preserves sort, confirms
     filters: { "section:work": "unreads", channels: "active" },
     activeWindowSeconds: { channels: 7 * 86400 },
   });
-  expect(h.heads.get("channel-sort")).toEqual(savedSort);
+  expect(h.heads.get("channel-workspace-sort")).toEqual(savedSort);
   expect(
     await h.transport.writeSidebarFilter(
       "section:work",
@@ -271,29 +291,33 @@ it("persists filters through the real broker transport, preserves sort, confirms
   });
   for (const call of h.calls.filter(
     ({ body }) =>
-      Array.isArray(body) && body[0]?.["#d"]?.[0] === "channel-filter",
+      Array.isArray(body) &&
+      body[0]?.["#d"]?.[0] === "channel-workspace-filter",
   ))
     expect(call.body[0].consistency).toBe("strong");
   expect(
     (
-      await h.post(
-        { group: "channels", mode: "recent", sectionIds: [] },
-        undefined,
-        "sidebar-filter",
-      )
+      await h.post({
+        coordinate: "channel-workspace-filter",
+        payload: { version: 1, groups: { channels: "recent" } },
+        createdAt: 100,
+      })
     ).status,
   ).toBe(400);
   expect(
     (
       await h.post(
-        { group: "channels", mode: "all", sectionIds: [] },
+        {
+          coordinate: "channel-workspace-filter",
+          payload: { version: 1, groups: { channels: "all" } },
+          createdAt: 100,
+        },
         "https://evil.test",
-        "sidebar-filter",
       )
     ).status,
   ).toBe(403);
   h.conflict();
   await expect(
     h.transport.writeSidebarFilter("channels", "unreads", [], signal),
-  ).rejects.toThrow("Relay request failed (502)");
+  ).rejects.toThrow("Sidebar filter changed on another device");
 });

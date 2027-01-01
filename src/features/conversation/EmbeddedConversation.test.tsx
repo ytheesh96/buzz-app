@@ -11,6 +11,13 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import {
+  ComposerScopeProvider,
+  useComposerDockRef,
+  useComposerScope,
+  useComposerDock,
+} from "../messages/composer-overlay";
+import { createPortal } from "react-dom";
 import { composerDOMFixture } from "../messages/composer-testing";
 import type { ComposerInputElement } from "../messages/composer-dom";
 import { PublishRejected } from "../relay/outbox";
@@ -174,15 +181,18 @@ async function fixture() {
   function Card({
     channelId,
     scoped = true,
+    probe,
   }: {
     channelId: "alpha" | "beta";
     scoped?: boolean;
+    probe?: React.ReactNode;
   }) {
     const { rows } = useChannelWindow(session.channels, channelId);
     const content = (
       onOpenMediaReview?: (id: string, attachment: never, at: number) => void,
     ) => (
       <>
+        {probe}
         {rows.map((row) => (
           <Message
             key={row.id}
@@ -259,6 +269,7 @@ async function fixture() {
     reads: { ...reads, reserve },
     publications,
     Overview,
+    Card,
     loseAccess() {
       connection = { ...connection, status: "connecting" };
     },
@@ -278,6 +289,34 @@ function editor(id: string) {
     name: "Edit message",
   });
 }
+
+it("keeps the host dock when a plugin composer mounts and leaves", async () => {
+  const { Card } = await fixture();
+  function Sheet({ name }: { name: string }) {
+    const dock = useComposerDock(useComposerScope()?.handle);
+    return dock && createPortal(name, dock);
+  }
+  function HostDock() {
+    return <div ref={useComposerDockRef()} />;
+  }
+  const page = (show: boolean) => (
+    <ComposerScopeProvider>
+      <HostDock />
+      <Sheet name="Host sheet" />
+      {show && <Card channelId="alpha" scoped={false} />}
+      <Card channelId="beta" probe={<Sheet name="Card sheet" />} />
+    </ComposerScopeProvider>
+  );
+  const view = render(page(false));
+  const dock = screen.getByText("Host sheet");
+  view.rerender(page(true));
+  expect.soft(dock).toHaveTextContent("Host sheet");
+  expect(card("beta").getByText("Card sheet")).toContainElement(
+    card("beta").getByRole("textbox"),
+  );
+  view.rerender(page(false));
+  expect(dock).toHaveTextContent("Host sheet");
+});
 
 it("adds native edit and delete to page rows without visiting, reading or following", async () => {
   const h = await fixture();

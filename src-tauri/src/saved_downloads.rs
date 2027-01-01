@@ -168,14 +168,11 @@ fn prune(records: &mut Records, now: u64) {
 
 /// Replaces the ledger whole, so a crash leaves the old or the new one.
 fn persist(dir: &Path, records: &Records) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!("{FILE}.tmp"));
     let stored = Stored {
         version: VERSION,
         records,
     };
-    std::fs::write(&temporary, serde_json::to_vec(&stored)?)?;
-    std::fs::rename(temporary, dir.join(FILE))
+    buzz_fs::atomic_write(&dir.join(FILE), &serde_json::to_vec(&stored)?)
 }
 
 /// Tells every webview to ask again which attachments have a saved copy. The
@@ -466,10 +463,22 @@ mod tests {
         let ledger = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();
         let path = saved(downloads.path(), "notes.md", b"notes");
+        let (size, modified_ns) = stat(&path).unwrap();
         let saves = SavedDownloads::default();
-        for index in 0..=CAP as u64 {
-            saves.record(ledger.path(), format!("{index}"), path.clone(), NOW + index);
-        }
+        saves.with(ledger.path(), NOW + CAP as u64, |records| {
+            for index in 0..=CAP as u64 {
+                records.insert(
+                    format!("{index}"),
+                    Record {
+                        path: path.clone(),
+                        size,
+                        modified_ns,
+                        used: NOW + index,
+                    },
+                );
+            }
+            ((), true)
+        });
         let relaunched = SavedDownloads::default();
         assert_eq!(relaunched.check(ledger.path(), "0", NOW + CAP as u64), None);
         for index in [1, CAP] {
@@ -545,6 +554,5 @@ mod tests {
                 Some(path.clone())
             );
         }
-        assert!(!ledger.path().join(format!("{FILE}.tmp")).exists());
     }
 }

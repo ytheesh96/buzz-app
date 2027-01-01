@@ -124,6 +124,7 @@ export const test = base.extend({
   threadUnreadNewerRows: [0, { option: true }],
   exactMessages: [false, { option: true }],
   openSearch: [false, { option: true }],
+  inlineSearchReply: [false, { option: true }],
   searchAuthor: [false, { option: true }],
   soloChannels: [[], { option: true }],
   // Ordinary channels whose composer sends, as Solo chats' do.
@@ -252,6 +253,7 @@ export const test = base.extend({
       threadUnreadNewerRows,
       exactMessages,
       openSearch,
+      inlineSearchReply,
       searchAuthor,
       soloChannels,
       sendChannels,
@@ -891,6 +893,7 @@ export const test = base.extend({
         ),
       );
     let searchTarget;
+    let exact;
     if (openSearch) {
       const root = sign(
         9,
@@ -912,7 +915,6 @@ export const test = base.extend({
       histories.set(`primary/${OPEN_CHANNEL}`, [root]);
       targetEvents.push(searchTarget);
     }
-    let exact;
     if (exactMessages) {
       const exactChannelId = guestChannelId ?? "alpha";
       const root = histories.get(`primary/${exactChannelId}`)[2];
@@ -1109,6 +1111,26 @@ export const test = base.extend({
           ),
         );
       }
+    }
+    if (inlineSearchReply) {
+      const history = histories.get("primary/alpha");
+      const root = history.find((event) => event.content === "Thread root 0");
+      if (!root) throw new Error("Inline Search reply requires threadUnread");
+      searchTarget = sign(
+        9,
+        [
+          ["h", "alpha"],
+          ["e", root.id, "", "reply"],
+        ],
+        "crew-search inline reply",
+        userKey,
+        root.created_at + 1,
+      );
+      targetEvents.push(searchTarget);
+      threadReplies.set(root.id, [
+        ...(threadReplies.get(root.id) ?? []),
+        searchTarget,
+      ]);
     }
     if (threadUnread) {
       const history = histories.get("primary/alpha");
@@ -1444,8 +1466,12 @@ export const test = base.extend({
           kinds: [13535],
           authors: [getPublicKey(relayKey)],
           limit: 1,
+          ...(filter.since !== undefined ? { since: expect.any(Number) } : {}),
         });
-        return [identityArchives];
+        return filter.since !== undefined &&
+          identityArchives.created_at < filter.since
+          ? []
+          : [identityArchives];
       }
       if (filter.kinds?.includes(13534)) {
         // Relay-signed roster for archive consent; the viewer is a plain member.
@@ -1966,7 +1992,7 @@ export const test = base.extend({
           filter.kinds.includes(7) ? [7] : [9, 40002],
         );
         expect(filter["#p"]).toEqual([viewer]);
-        expect(filter.limit).toBe(50);
+        expect(filter.limit).toBe(filter.kinds.includes(7) ? 50 : 500);
         const candidates = [...histories.entries()]
           .filter(([key]) => key.startsWith(`${community}/`))
           .flatMap(([, events]) => events)
@@ -2948,6 +2974,7 @@ export const test = base.extend({
     let server;
     // Each watched page's errors; additional pages join through app.watchPageErrors.
     const watchedPages = [];
+    let fixtureChecksPassed = false;
     try {
       server = await preview({
         ...compiledApp.config,
@@ -3761,6 +3788,7 @@ export const test = base.extend({
             !(expectedStartupFailure && error.includes(expectedStartupFailure)),
         ),
       ).toEqual([]);
+      fixtureChecksPassed = true;
     } finally {
       for (const timer of olderPageTimers) clearTimeout(timer);
       if (iconCongestion)
@@ -3769,14 +3797,19 @@ export const test = base.extend({
       report.additionalPageErrors = watchedPages
         .slice(1)
         .flatMap((watched) => watched.errors);
-      await writeFile(
-        testInfo.outputPath("evidence.json"),
-        JSON.stringify(report, null, 2),
-      );
-      await testInfo.attach("browser-evidence", {
-        body: JSON.stringify(report, null, 2),
-        contentType: "application/json",
-      });
+      const keepEvidence =
+        !fixtureChecksPassed ||
+        testInfo.status !== testInfo.expectedStatus ||
+        report.measurements.length > 0 ||
+        process.env.BUZZ_BROWSER_EVIDENCE === "1";
+      if (keepEvidence) {
+        const evidence = JSON.stringify(report, null, 2);
+        await writeFile(testInfo.outputPath("evidence.json"), evidence);
+        await testInfo.attach("browser-evidence", {
+          body: evidence,
+          contentType: "application/json",
+        });
+      }
       await stopRoutes(context);
       await page.close();
       for (const clients of streams.values())

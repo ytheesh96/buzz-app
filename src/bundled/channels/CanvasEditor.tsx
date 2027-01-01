@@ -384,6 +384,7 @@ export function CanvasEditor({
         profiles={profiles}
         media={media}
         disabled={busy}
+        readOnly={readOnly}
         read={() => canvas.history(channelId)}
         onSelect={(request, revision, trigger) => {
           if (revision && canUseRevision(revision))

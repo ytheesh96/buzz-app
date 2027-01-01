@@ -727,13 +727,8 @@ pub(crate) fn switch(
         }
         outdated.push((name, entry.path()));
     }
-    let next = root.join(format!("current.{}", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&next, version)
-        .and_then(|()| std::fs::rename(&next, root.join("current")))
-        .map_err(|_| {
-            let _ = std::fs::remove_file(&next);
-            "Could not switch versions"
-        })?;
+    buzz_fs::atomic_write(&root.join("current"), version.as_bytes())
+        .map_err(|_| "Could not switch versions")?;
     let (mut pruned, mut skipped) = (Vec::new(), Vec::new());
     for (name, folder) in outdated {
         match crate::managed_lease::prune(&folder) {

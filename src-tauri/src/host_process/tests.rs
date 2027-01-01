@@ -22,6 +22,74 @@ fn channel() -> (
     (channel, receiver)
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "run on Linux with `ulimit -Sn 256` to exercise the host limit"]
+async fn starting_96_programs_requires_the_startup_open_file_limit() {
+    fn start_96(processes: &HostProcesses) -> Result<(), String> {
+        for index in 0..96 {
+            let (channel, _events) = channel();
+            processes
+                .start(
+                    processes.page(),
+                    format!("plugin-{index}"),
+                    "sleep",
+                    command("/bin/sleep", &["60"]),
+                    None,
+                    channel,
+                )
+                .map_err(|error| format!("after {index} processes: {error}"))?;
+        }
+        Ok(())
+    }
+
+    async fn stop_all(processes: &HostProcesses) {
+        processes.shutdown();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !processes.registry().entries.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("host processes stopped");
+    }
+
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limits` is a valid writable rlimit structure.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) },
+        0
+    );
+    assert!(limits.rlim_cur <= 256, "soft limit was {}", limits.rlim_cur);
+
+    let without_raise = HostProcesses::default();
+    let error = start_96(&without_raise).expect_err("96 programs should exceed the low limit");
+    assert!(
+        error.contains("Too many open files"),
+        "unexpected baseline error: {error}"
+    );
+    stop_all(&without_raise).await;
+
+    crate::raise_nofile_soft_limit();
+    let mut raised_limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `raised_limits` is a valid writable rlimit structure.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut raised_limits) },
+        0
+    );
+    assert!(raised_limits.rlim_cur > 256);
+
+    let with_raise = HostProcesses::default();
+    start_96(&with_raise).expect("96 programs should start after raising the limit");
+    stop_all(&with_raise).await;
+}
+
 #[cfg(unix)]
 fn command(program: &str, args: &[&str]) -> Command {
     let mut command = Command::new(program);

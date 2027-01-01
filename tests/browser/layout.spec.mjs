@@ -538,8 +538,7 @@ readingTest(
           ),
         )
         .toBeLessThan(4);
-    // Opening at the bottom ends in a downward scroll. Until Virtua's idle, its
-    // buffer covers only the side below, so no row above the viewport is mounted.
+    // Opening at the bottom ends in a downward scroll; wait for it to rest.
     await virtuaIdle(page);
     await expectBottom();
     // Pointer events and stable geometry can precede React's buffered-row

@@ -1,8 +1,7 @@
 import { coversCommunity } from "../../features/federated-identity/community-hosts";
 import type { SignInServer } from "./agent-keys";
-import type { UserAction } from "./card-layout";
+import { httpsUrl, type UserAction } from "./card-layout";
 import { httpsOrigin } from "./gateway";
-import { httpsUrl } from "./message-data";
 
 export const USER_ACTIONS = "v3/actions";
 

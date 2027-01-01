@@ -5,13 +5,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type RefObject,
 } from "react";
 import {
   behindActiveOverlay,
   observeOverlays,
 } from "../../shared/design-system/overlayLayer";
+import { usePrefersReducedMotion } from "../../shared/design-system/usePrefersReducedMotion";
 import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
 import { gutterRunRowSide } from "./activity-groups";
 import {
@@ -59,7 +59,6 @@ export type GutterArrivalController = Readonly<{
   ): void;
 }>;
 
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const CONCEALED = '[inert], [hidden], [aria-hidden="true"]';
 
 /** Whether the conversation pane is currently visible and uncovered. */
@@ -84,24 +83,6 @@ export function isGutterPaneVisible(
     onScrollBehind?.(popup);
     return false;
   });
-}
-
-function subscribeReducedMotion(listener: () => void) {
-  const media =
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia(REDUCED_MOTION_QUERY)
-      : undefined;
-  if (!media) return () => {};
-  media.addEventListener("change", listener);
-  return () => media.removeEventListener("change", listener);
-}
-
-function getReducedMotion() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia(REDUCED_MOTION_QUERY).matches
-  );
 }
 
 type MutableArrival = {
@@ -162,11 +143,7 @@ export function useGutterArrivalPreview({
   compact: boolean;
   expandedIds: ReadonlySet<string>;
 }): GutterArrivalController {
-  const reducedMotion = useSyncExternalStore(
-    subscribeReducedMotion,
-    getReducedMotion,
-    () => false,
-  );
+  const reducedMotion = usePrefersReducedMotion();
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
 

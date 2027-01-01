@@ -8,51 +8,14 @@ import {
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelList } from "../../features/relay/contracts";
+import { viewRevision, writeView } from "../../shared/view-state";
 import {
-  readView,
-  subscribeView,
-  viewRevision,
-  writeView,
-} from "../../shared/view-state";
-
-type MessageHead = Readonly<{ id: string; createdAt: number }>;
-type HiddenDm = {
-  id: string;
-  // Keeps one hide identifiable through enrichment; JSON persistence omits it.
-  hideGeneration: symbol;
-  baseline?: MessageHead | null;
-  knownIds?: readonly string[];
-};
-const key = "hidden-dms";
-
-function restore(scope: string): HiddenDm[] {
-  const saved = readView<unknown>(scope, key, []);
-  if (!Array.isArray(saved)) return [];
-  return saved.flatMap((entry) => {
-    if (!entry || typeof entry !== "object" || typeof entry.id !== "string")
-      return [];
-    const baseline = entry.baseline;
-    const knownIds = entry.knownIds;
-    return [
-      {
-        id: entry.id,
-        hideGeneration: Symbol(),
-        ...(baseline === null ||
-        (baseline &&
-          typeof baseline === "object" &&
-          typeof baseline.id === "string" &&
-          typeof baseline.createdAt === "number" &&
-          Number.isFinite(baseline.createdAt))
-          ? { baseline }
-          : {}),
-        ...(Array.isArray(knownIds) &&
-        knownIds.every((id): id is string => typeof id === "string")
-          ? { knownIds }
-          : {}),
-      },
-    ];
-  });
-}
+  type HiddenDm,
+  hiddenDmsKey,
+  restoreHiddenDms,
+  savedHiddenDmIds,
+  subscribeHiddenDms,
+} from "../../features/direct-messages/hidden-dms";
 
 /** The DMs this scope's sidebar has hidden, as it last saved them. The
  * sidebar's own hook drops an entry when a newer message or an open restores
@@ -60,18 +23,16 @@ function restore(scope: string): HiddenDm[] {
 export function useSavedHiddenDmIds(scope: string | undefined) {
   const subscribe = useCallback(
     (notify: () => void) =>
-      scope ? subscribeView(scope, notify, key) : () => {},
+      scope ? subscribeHiddenDms(scope, notify) : () => {},
     [scope],
   );
   const revision = useSyncExternalStore(subscribe, () =>
-    scope ? viewRevision(scope, key) : undefined,
+    scope ? viewRevision(scope, hiddenDmsKey) : undefined,
   );
   return useMemo<ReadonlySet<string>>(
     () =>
-      // The revision is the saved value restore() reads; it keys the memo.
-      revision !== undefined && scope
-        ? new Set(restore(scope).map((entry) => entry.id))
-        : new Set(),
+      // Recompute the IDs when the saved value changes.
+      revision !== undefined && scope ? savedHiddenDmIds(scope) : new Set(),
     [revision, scope],
   );
 }
@@ -82,7 +43,7 @@ export function useHiddenDms(
   session: RelaySession,
   list: ChannelList,
 ) {
-  const [hidden, setHidden] = useState(() => restore(scope));
+  const [hidden, setHidden] = useState(() => restoreHiddenDms(scope));
   const hiddenKey = hidden.map((entry) => entry.id).join("\u0000");
   const dmRosterKey =
     list.status === "ready"
@@ -97,7 +58,7 @@ export function useHiddenDms(
     (next: HiddenDm[]) => {
       current.current = next;
       setHidden(next);
-      writeView(scope, key, next);
+      writeView(scope, hiddenDmsKey, next);
     },
     [scope],
   );

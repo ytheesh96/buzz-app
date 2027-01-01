@@ -128,6 +128,14 @@ function federatedBuilderlabUrl(legacy: string | undefined, live: boolean) {
   return `${new URL(identityOrigin).origin}${apiBasePath.slice(0, -"/api/goose/".length)}`;
 }
 
+function relayOrigins(value: string | undefined, separator: RegExp) {
+  return (value ?? "")
+    .split(separator)
+    .filter(Boolean)
+    .map(relayOrigin)
+    .join(" ");
+}
+
 export default defineConfig(async ({ command, mode }) => {
   const env = loadEnv(mode, ".", "BUZZ_");
   const frontendIdentity = captureBuildIdentity(
@@ -155,11 +163,11 @@ export default defineConfig(async ({ command, mode }) => {
   parseInstallOnlyRecommendations(installOnlyRecommendations);
   const aliases = env.BUZZ_COMMUNITY_ALIASES ?? "";
   parseCommunityAliases(aliases);
-  const externalMcpCommunities = (env.BUZZ_EXTERNAL_MCP_COMMUNITIES ?? "")
-    .split(/\s+/)
-    .filter(Boolean)
-    .map(relayOrigin)
-    .join(" ");
+  const externalMcpCommunities = relayOrigins(
+    env.BUZZ_EXTERNAL_MCP_COMMUNITIES,
+    /\s+/,
+  );
+  const buildkiteRelays = relayOrigins(env.BUZZ_BUILDKITE_RELAYS, /[\s,]+/);
   // Public routing configuration only; the viewer pin and credentials stay in Node.
   const defaultRelay = env.BUZZ_RELAY_URL?.trim();
   const defaultOrigin = defaultRelay ? relayOrigin(defaultRelay) : "";
@@ -301,6 +309,8 @@ export default defineConfig(async ({ command, mode }) => {
       "import.meta.env.VITE_BUZZ_EXTERNAL_MCP_COMMUNITIES": JSON.stringify(
         externalMcpCommunities,
       ),
+      "import.meta.env.VITE_BUZZ_BUILDKITE_RELAYS":
+        JSON.stringify(buildkiteRelays),
       "import.meta.env.VITE_BUZZ_BUILDERLAB_URL": JSON.stringify(builderlabUrl),
       "import.meta.env.VITE_BUZZ_FEDERATED_IDENTITY": JSON.stringify(
         federatedUrl === undefined ? "0" : "1",

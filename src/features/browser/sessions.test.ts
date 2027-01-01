@@ -403,3 +403,77 @@ it("does not re-adopt a parked guest before its previous hide completes", async 
     await sessions.detach("a");
   }
 });
+
+it("closes a parked guest when attaching fresh with discardParked", async () => {
+  let next = 0;
+  const attaches: string[] = [];
+  const detaches: string[] = [];
+  const closeStarted = deferred<void>();
+  const closeGate = deferred<void>();
+  const browserPlatform: BrowserPlatform = {
+    available: true,
+    async attach(url) {
+      attaches.push(url);
+      return `session-${++next}`;
+    },
+    async setBounds() {},
+    async setMediaSuspended() {},
+    async navigate() {},
+    async action() {},
+    async status() {
+      return {
+        url: "https://a.example",
+        title: "",
+        loading: false,
+        error: null,
+      };
+    },
+    async detach(sessionId) {
+      detaches.push(sessionId);
+      if (sessionId === "session-2") {
+        closeStarted.resolve();
+        await closeGate.promise;
+      }
+    },
+    async openExternal() {},
+  };
+  const sessions = new BrowserSessions(browserPlatform);
+
+  await sessions.attach("https://a.example", bounds, () => true, "s", "k");
+  await sessions.detach("session-1", "k");
+  expect(sessions.owns("session-1")).toBe(true);
+
+  await expect(
+    sessions.attach(
+      "https://a.example",
+      bounds,
+      () => true,
+      "s",
+      undefined,
+      undefined,
+      "k",
+    ),
+  ).resolves.toBe("session-2");
+  expect(detaches).toEqual(["session-1"]);
+  expect(sessions.owns("session-1")).toBe(false);
+  expect(sessions.owns("session-2")).toBe(true);
+
+  await sessions.detach("session-2", "k");
+  let current = true;
+  const aborted = sessions.attach(
+    "https://a.example",
+    bounds,
+    () => current,
+    "s",
+    undefined,
+    undefined,
+    "k",
+  );
+  await closeStarted.promise;
+  expect(detaches).toEqual(["session-1", "session-2"]);
+  current = false;
+  closeGate.resolve();
+  await expect(aborted).resolves.toBeUndefined();
+  expect(attaches).toHaveLength(2);
+  expect(sessions.owns("session-2")).toBe(false);
+});

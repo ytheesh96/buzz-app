@@ -467,10 +467,11 @@ test("dragging thread tabs reorders and crosses panes without losing the reply",
     main.getByRole("textbox", { name: "Reply to thread", exact: true }),
   ).toHaveText("Keep this reply");
 
-  // With the side pane closed there is no header to drop onto. Separating
-  // at the main workspace's right edge reveals it without creating a blank tab.
+  // Closing the side pane closes its tabs but keeps the main pane's. With no
+  // side header to drop onto, separating at the main workspace's right edge
+  // reveals the pane without creating a blank tab.
   await side
-    .getByRole("button", { name: "Toggle tab pane", exact: true })
+    .getByRole("button", { name: "Close all tabs in side pane", exact: true })
     .click();
   await expect(side).toBeHidden();
   const bounds = await main.boundingBox();
@@ -494,7 +495,7 @@ test("dragging thread tabs reorders and crosses panes without losing the reply",
   await page.mouse.up();
   await expect(side).toBeVisible();
   await expect(threadTabs(main)).toHaveCount(0);
-  await expect(threadTabs(side)).toHaveCount(2);
+  await expect(threadTabs(side)).toHaveCount(1);
   await expect(
     side.getByRole("tab", { name: "New tab", exact: true }),
   ).toHaveCount(0);
@@ -504,7 +505,7 @@ test("dragging thread tabs reorders and crosses panes without losing the reply",
   expect(await retained.evaluate((editor) => editor.isConnected)).toBe(true);
 
   // Moving the last side tab away also removes the pane, without toggling it.
-  for (let remaining = 2; remaining > 0; remaining--) {
+  for (let remaining = 1; remaining > 0; remaining--) {
     const moved = await threadTabs(side).first().getAttribute("data-tab-value");
     await threadTabs(side).first().focus();
     await page.keyboard.press("Alt+Shift+ArrowLeft");

@@ -3,7 +3,6 @@ import {
   type CSSProperties,
   type RefObject,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -28,7 +27,7 @@ import type {
 } from "../relay/contracts";
 import { isReactionShortcode, type CustomEmoji } from "../relay/emoji";
 import type { RelaySession } from "../relay/session";
-import { selectProfiles } from "../relay/profile-selection";
+import { useProfiles } from "../relay/react";
 import styles from "./Messages.module.css";
 import { isUnicodeEmojiOnly } from "./emoji-size";
 import { catalogEmoji, useReactionEmoji } from "./reaction-emoji";
@@ -214,15 +213,10 @@ function ReactionPreviewContent({
       ? [session.viewer, ...authorIds.filter((id) => id !== session.viewer)]
       : authorIds;
   }, [authorIds, session.viewer]);
-  const reactorProfiles = useMemo(
-    () => selectProfiles(session.profiles, previewAuthors),
-    [session.profiles, previewAuthors],
-  );
-  const loadedReactors = useSyncExternalStore(
-    reactorProfiles.subscribe,
-    reactorProfiles.snapshot,
-    reactorProfiles.snapshot,
-  );
+  // Opening enriches a small first page, never pointer transit across a pill.
+  const loadedReactors = useProfiles(session.profiles, previewAuthors, {
+    ensure: previewAuthors.slice(0, 32),
+  });
   const users = previewAuthors.map((authorId) =>
     authorId === session.viewer
       ? "You"
@@ -230,12 +224,6 @@ function ReactionPreviewContent({
         profiles?.get(authorId)?.name ??
         authorId.slice(0, 10)),
   );
-  // Opening enriches a small first page, never pointer transit across a pill.
-  useEffect(() => {
-    void session.profiles
-      .ensure(previewAuthors.slice(0, 32), "background")
-      .catch(() => {});
-  }, [session.profiles, previewAuthors]);
   const observePeople = useCallback(
     (element: HTMLElement | null) => {
       peopleList.current = element;
@@ -346,15 +334,9 @@ function ReactionEmoji({
   // Who reacted stays readable to people who cannot react.
   const shown = previewOpen && !previewDismissed && !busy;
   const grouped = authorIds.length > 1;
-  const labelProfiles = useMemo(
-    () => selectProfiles(session.profiles, grouped ? [] : authorIds),
-    [session.profiles, grouped, authorIds],
-  );
-  const loadedLabel = useSyncExternalStore(
-    grouped ? noSubscribe : labelProfiles.subscribe,
-    labelProfiles.snapshot,
-    labelProfiles.snapshot,
-  );
+  const loadedLabel = useProfiles(session.profiles, grouped ? [] : authorIds, {
+    ensure: false,
+  });
   const authorId = authorIds[0] ?? "";
   const user =
     authorId === session.viewer

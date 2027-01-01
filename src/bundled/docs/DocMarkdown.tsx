@@ -14,7 +14,7 @@ export function DocMarkdown({
 }: {
   text: string;
   community: string;
-  onOpen(address: DocAddress): void;
+  onOpen(address: DocAddress & { edit?: false }): void;
   session: RelaySession;
   images?: MarkdownImageOptions | undefined;
   openLink?: ((url: string) => boolean) | undefined;

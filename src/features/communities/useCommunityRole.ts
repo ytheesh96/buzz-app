@@ -17,7 +17,9 @@ const message = (reason: unknown) =>
  *
  * `members` is `undefined` while the first read is pending, `null` when the
  * community publishes no member list. A failed re-read keeps the last list and
- * reports `readError`; it never erases a confirmed roster. Passing no session
+ * reports `readError`; it never erases a confirmed roster, but `manager` is
+ * false until a read succeeds again. During a re-read `manager` is the last
+ * answer, so hold its actions while `refreshing`. Passing no session
  * reads nothing and reports no role; a new session starts afresh, so another
  * community's roster never gates this one's actions. */
 export function useCommunityRole(
@@ -61,7 +63,7 @@ export function useCommunityRole(
   return {
     members,
     role,
-    manager: managesCommunity(role),
+    manager: !readError && managesCommunity(role),
     readError,
     refreshing,
     refresh,

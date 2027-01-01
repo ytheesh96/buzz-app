@@ -539,6 +539,37 @@ it("an agents-only audience pill replaces the mention button and never inserts a
   test.library.dispose();
 });
 
+it("counts the agents the composer's faces leave out inside the pill, naming everyone", () => {
+  const test = setup();
+  const recipients = ["c", "d", "e", "f"].map((letter, index) => ({
+    pubkey: letter.repeat(64),
+    name: `Agent ${index + 1}`,
+  }));
+  const view = render(
+    <MentionPicker
+      scope="scope"
+      session={test.session}
+      channelId="parent"
+      disabled={false}
+      audience={{
+        recipients,
+        named: false,
+        overflow: 2,
+        only: vi.fn(),
+        toggle: vi.fn(),
+      }}
+      select={vi.fn(() => true)}
+      focusDraft={vi.fn()}
+    />,
+  );
+  const pill = screen.getByRole("button", {
+    name: "Sending to Agent 1, Agent 2, Agent 3, Agent 4. Change agents",
+  });
+  expect(pill).toHaveTextContent("+2");
+  view.unmount();
+  test.library.dispose();
+});
+
 it("clicking an agent row in the pill menu toggles that agent and keeps the menu open", async () => {
   const test = setup(),
     user = userEvent.setup(),
@@ -3332,6 +3363,7 @@ it("keeps installed rows and fresh authorization through rename, removal, arriva
         archive.archived.includes(key) ? "archived" : "not-archived",
       ensure: async () => {},
       refresh,
+      read: async () => archive,
       writable: false,
       supported: true,
       consent: vi.fn(),
@@ -3429,6 +3461,7 @@ it("retains button rows while disabling an archived member, then hides it on reo
       },
       ensure: async () => {},
       refresh: async () => {},
+      read: async () => archive,
       writable: false,
       supported: true,
       consent: vi.fn(),
@@ -5534,15 +5567,15 @@ it("Space waits for a pending verified name before choosing an outside namesake"
       ],
       hasMore: false,
     });
-    await waitFor(() =>
-      expect(h.result()?.items.some((item) => item.id === outsideJose)).toBe(
-        true,
-      ),
-    );
-    expect(h.result()?.spaceId).toBeUndefined();
-    expect(h.canSpace(outsideJose)).toBe(false);
     await waitFor(() => expect(answer).toBeDefined());
+    const listed = () =>
+      h.result()?.items.some((item) => item.id === outsideJose);
+    // The page waits for its names, so the search is still running.
+    expect(listed()).toBe(false);
+    expect(h.result()?.spacePending).toBeDefined();
+    expect(h.result()?.spaceId).toBeUndefined();
     await act(async () => answer?.());
+    expect(listed()).toBe(true);
     expect(h.result()?.spaceId).toBeUndefined();
     expect(h.canSpace(outsideJose)).toBe(false);
   } finally {

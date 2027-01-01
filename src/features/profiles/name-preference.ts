@@ -1,56 +1,23 @@
-import { useSyncExternalStore } from "react";
 import type { DeviceSetting } from "../../shared/device-settings";
+import { deviceChoicePreference } from "../messages/device-preference";
 import type { VerifiedProfile } from "../relay/verified-profile";
 
 /** How this device shows people a community has verified. */
 export type NamePreference = "username" | "full-name";
-const preferenceKey = "buzz-name-preference.v1";
-const changedEvent = "buzz-name-preference-changed";
-let unsavedPreference: NamePreference | undefined;
 
 /** Device-local; the community's verified display name (the username) by default. */
-export function namePreference(): NamePreference {
-  if (unsavedPreference !== undefined) return unsavedPreference;
-  try {
-    return localStorage.getItem(preferenceKey) === "full-name"
-      ? "full-name"
-      : "username";
-  } catch {
-    return "username";
-  }
-}
-export function subscribeNamePreference(listener: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const storage = (event: StorageEvent) => {
-    if (event.key !== preferenceKey && event.key !== null) return;
-    unsavedPreference = undefined;
-    listener();
-  };
-  window.addEventListener(changedEvent, listener);
-  window.addEventListener("storage", storage);
-  return () => {
-    window.removeEventListener(changedEvent, listener);
-    window.removeEventListener("storage", storage);
-  };
-}
-export function useNamePreference() {
-  return useSyncExternalStore(
-    subscribeNamePreference,
-    namePreference,
-    () => "username" as const,
-  );
-}
-export function setNamePreference(value: NamePreference): void {
-  unsavedPreference = value;
-  try {
-    localStorage.setItem(preferenceKey, value);
-    unsavedPreference = undefined;
-  } catch {
-    // Retain the active choice for this session.
-  }
-  if (typeof window !== "undefined")
-    window.dispatchEvent(new Event(changedEvent));
-}
+const preference = deviceChoicePreference<NamePreference>(
+  "buzz-name-preference.v1",
+  "buzz-name-preference-changed",
+  "username",
+  (saved) => (saved === "full-name" ? saved : "username"),
+);
+export const {
+  read: namePreference,
+  subscribe: subscribeNamePreference,
+  usePreference: useNamePreference,
+  set: setNamePreference,
+} = preference;
 
 /** How verified people appear, as a device setting. */
 export const namePreferenceSetting = {
@@ -59,15 +26,7 @@ export const namePreferenceSetting = {
     "How people with verified names appear: their username or their full name.",
   schema: { type: "string", enum: ["username", "full-name"] },
   applies: "In communities that verify names.",
-  read: () => ({
-    value: namePreference(),
-    unsaved:
-      unsavedPreference === undefined
-        ? null
-        : "This choice is active, but could not be saved on this device.",
-  }),
-  write: (value) => setNamePreference(value as NamePreference),
-  subscribe: subscribeNamePreference,
+  ...preference.setting,
 } as const satisfies DeviceSetting;
 
 /** The name a verified person goes by on this device. */

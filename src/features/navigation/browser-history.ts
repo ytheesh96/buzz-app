@@ -306,6 +306,20 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     }
     publish();
   }
+  /** Moves by the page's own visits. `history.go` also counts the entries that
+   * a frame on the page added, so it can stop on one of those and report
+   * nothing. */
+  function travel(delta: number) {
+    const { navigation } = host;
+    const from = navigation?.currentEntry?.index;
+    const entry =
+      from === undefined ? undefined : navigation.entries()[from + delta];
+    if (!entry) return host.history.go(delta);
+    const { committed, finished } = navigation.traverseTo(entry.key);
+    // A newer navigation can replace this one, as it can with `history.go`.
+    committed?.catch(() => {});
+    finished?.catch(() => {});
+  }
   let skipping: number | undefined;
   const pop = (event: Event) => {
     if (disposed) return;
@@ -342,7 +356,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       const index = destination === -1 ? stamp.index : destination;
       if (skipping !== index) {
         skipping = index;
-        host.history.go(index - next.index);
+        travel(index - next.index);
       }
       return;
     }
@@ -365,7 +379,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       // Browsers can emit both popstate and hashchange before go completes.
       if (skipping !== destination) {
         skipping = destination;
-        host.history.go(destination - next.index);
+        travel(destination - next.index);
       }
       return;
     }
@@ -442,7 +456,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
           // Its pop handler will skip any newly retired destination in turn.
           if (returning) return;
           returning = entry.id;
-          host.history.go(previous - stamp.index);
+          travel(previous - stamp.index);
           return;
         }
         // A cold/deep-linked thread has no channel visit beneath it. Replace
@@ -488,7 +502,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       const delta = visit[0] - stamp.index;
       if (delta === 0) return stamp.entry.id === entryId;
       returning = entryId;
-      host.history.go(delta);
+      travel(delta);
       return true;
     },
     dispose() {

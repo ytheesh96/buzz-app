@@ -3,6 +3,7 @@
 // process; the copy lives apart from any `claude` the user installed, and
 // shares their `~/.claude` settings.
 import type { AgentProviderSnapshot } from "../../features/agents/service";
+import { abortable } from "../../shared/abortable";
 import type { ReviewPrompt } from "../../features/agent-protection/models";
 import type {
   HostProcess,
@@ -121,17 +122,6 @@ async function collect(spawn: Spawn, id: string, args: readonly string[]) {
   clearTimeout(timer);
   return { code, stdout, stderr };
 }
-
-/** Waits for `work` until `signal` aborts; the work itself carries on. */
-const abortable = <T>(work: Promise<T>, signal: AbortSignal) =>
-  new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    void work
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);

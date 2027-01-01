@@ -5,7 +5,7 @@
 //! only when the policy is signed by the key the build names; otherwise those entries
 //! are recommendations.
 use crate::{
-    err,
+    atomic_write, err,
     imports::{plugin_url, repository_url, valid_sha256},
     is_org_bundled, is_reserved, valid_id, validate_candidate_path, Catalog, InstallSource, Result,
 };
@@ -15,7 +15,7 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -331,11 +331,10 @@ pub fn store_packaged(
     let changed = !fs::read(&path).is_ok_and(|current| current == bytes)
         || fs::read(&signature_file).ok().as_deref() != signature;
     if changed {
-        fs::create_dir_all(home).map_err(err)?;
         // The signature names the policy's digest, so a policy paired with an older
         // signature is merely unsigned until both are in place.
         match signature {
-            Some(signature) => write_new(home, &signature_file, signature)?,
+            Some(signature) => atomic_write(&signature_file, signature)?,
             None => match fs::remove_file(&signature_file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(err(error))
@@ -343,7 +342,7 @@ pub fn store_packaged(
                 _ => {}
             },
         }
-        write_new(home, &path, bytes)?;
+        atomic_write(&path, bytes)?;
     }
     for stale in fs::read_dir(home).map_err(err)?.flatten() {
         let stale_name = stale.file_name();
@@ -358,13 +357,6 @@ pub fn store_packaged(
         }
     }
     Ok(changed)
-}
-
-fn write_new(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-    file.write_all(bytes).map_err(err)?;
-    file.persist(path).map_err(|e| err(e.error))?;
-    Ok(())
 }
 
 /// Reads a small policy file. `None` when it does not exist; `label` names it in errors.

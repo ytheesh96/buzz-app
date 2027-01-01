@@ -1,6 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { GhUnavailable, GitHubError, type GitHubCli } from "./gh";
+import {
+  PROCESS_LIMIT,
+  type HostProcess,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import {
+  GhProcessLimit,
+  GhUnavailable,
+  GitHubError,
+  gitHubCli,
+  gitHubDiff,
+  type GitHubCli,
+} from "./gh";
 import { GitHubRateLimited } from "./data";
 import {
   BODY_CHARS,
@@ -137,6 +149,42 @@ it("reads many pull requests in requests of a few, keeping what one GitHub faile
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     for (const unwatch of stop) unwatch();
+  }
+});
+
+it("does not keep a mixed-page process-limit refusal as a fresh failed read", async () => {
+  const urls = Array.from(
+    { length: PULLS_PER_READ + 1 },
+    (_, i) => `https://github.com/block/buzz-app/pull/${i + 1}`,
+  );
+  const first = urls[0];
+  const last = urls.at(-1);
+  if (!first || !last) throw new Error("missing URL");
+  let refused = true;
+  const gh = mockGh(async (_query: string, variables: Variables) => {
+    if (refused && variables.p0 === 1) throw new GhProcessLimit();
+    return Object.fromEntries(
+      Object.keys(variables)
+        .filter((key) => key.startsWith("p"))
+        .map((key) => [`r${key.slice(1)}`, rollup("OPEN", {}, "SUCCESS")]),
+    );
+  });
+  const states = createPullStates(gh);
+  const stops = urls.map((url) => states.watch(url, () => {}));
+  try {
+    const read = states.read(first, { maxAge: 0 });
+    await expect(read).rejects.toBeInstanceOf(GhProcessLimit);
+    expect(states.readAt(first)).toBeUndefined();
+    expect(states.get(last)).toMatchObject({ state: "open" });
+
+    refused = false;
+    await expect(states.read(first, { maxAge: 60_000 })).resolves.toMatchObject(
+      {
+        state: { state: "open" },
+      },
+    );
+  } finally {
+    for (const stop of stops) stop();
   }
 });
 
@@ -1152,11 +1200,11 @@ const text = (ids: string[]) => ({
   ),
 });
 type Variables = Record<string, unknown>;
-const ghFor = (answer: () => Record<string, unknown>) =>
-  mockGh(async (_query: string, variables: Variables) =>
+const ghFor = (answer: (query: string) => Record<string, unknown>) =>
+  mockGh(async (query: string, variables: Variables) =>
     "ids" in variables
       ? text(variables.ids as string[])
-      : { viewer: { login: "baxen" }, ...answer() },
+      : { viewer: { login: "baxen" }, ...answer(query) },
   );
 /** The feedback items held for `url`. */
 const itemsOf = (states: ReturnType<typeof createPullStates>, url: string) => {
@@ -1217,6 +1265,43 @@ it("is not settled while a check runs, more are unread, or the rollup waits", as
     const { state } = await states.read(pull, { maxAge: 0 });
     expect(state).toMatchObject({ settled: false });
   }
+});
+
+it("tells when the newest finished check finished, and notices that change", async () => {
+  const at = (second: number) => `2000-01-01T00:00:0${second}Z`;
+  let last = 1;
+  let asked = "";
+  const older: unknown[] = [];
+  const states = createPullStates(
+    ghFor((query) => {
+      asked = query;
+      return {
+        r0: full({
+          checks: [
+            { name: "lint", status: "COMPLETED", completedAt: at(1) },
+            {
+              __typename: "StatusContext",
+              state: "SUCCESS",
+              createdAt: at(last + 1),
+            },
+            { name: "e2e", status: "IN_PROGRESS", completedAt: null },
+            ...older,
+          ] as never,
+        }),
+      };
+    }),
+  );
+  const { state } = await states.read(pull, { maxAge: 0 });
+  expect(state).toMatchObject({ doneAt: Date.parse(at(2)), listed: 3 });
+  // GitHub answers only the fields asked for.
+  expect(asked).toMatch(/CheckRun\{[^}]*completedAt/);
+  expect(asked).toMatch(/StatusContext\{[^}]*createdAt/);
+  last = 3;
+  await states.read(pull, { maxAge: 0 });
+  expect(states.get(pull)).toMatchObject({ doneAt: Date.parse(at(4)) });
+  older.push({ name: "docs", status: "COMPLETED", completedAt: at(0) });
+  await states.read(pull, { maxAge: 0 });
+  expect(states.get(pull)).toMatchObject({ listed: 4 });
 });
 
 it("tells a check still runs after another failed, and when none does", async () => {
@@ -1441,6 +1526,46 @@ it("reads the text of feedback it does not hold, newest first, and keeps it whil
     "review/R2",
     "comment/I2",
   ]);
+});
+
+it("offers room for feedback text only to a reader of that text", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.(
+          JSON.stringify({
+            data: { viewer: { login: "baxen" }, r0: full(), r1: full() },
+          }),
+        );
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const states = createPullStates(gitHubCli({ spawn }));
+  states.watch(pull, () => {}, "feedback");
+  const signal = new AbortController();
+  await states.read(second, {
+    maxAge: 0,
+    level: "details",
+    signal: signal.signal,
+  });
+  // The listing made room for the panel. The text of the other pull
+  // request's feedback was tried once and never asked for room.
+  expect(starts.map((options) => !!options?.makeRoom)).toEqual([
+    false,
+    true,
+    false,
+  ]);
+  signal.abort();
 });
 
 it("keeps the listing when feedback text cannot be read, and reads it next time", async () => {
@@ -2160,6 +2285,89 @@ it("keeps a pull request's diff until its head or size changes, sharing a read i
   expect(readDiff).toHaveBeenCalledTimes(4);
 });
 
+/** A host at its process limit. A start given room waits until `grant`, and
+ * gives up when its room request ends. */
+function fullHost() {
+  const rooms: AbortSignal[] = [];
+  const grants: ((diff: string) => void)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    const room = options?.makeRoom?.signal;
+    if (!room) throw PROCESS_LIMIT;
+    rooms.push(room);
+    const diff = await new Promise<string>((resolve, reject) => {
+      grants.push(resolve);
+      room.addEventListener("abort", () => reject(room.reason));
+    });
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options?.onStdout?.(diff);
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  return { spawn, rooms, grants };
+}
+
+const diffHead = {
+  repository: "block/buzz-app",
+  base: "main",
+  head: "abc123",
+};
+
+it("keeps a shared diff's room request while one of its readers waits", async () => {
+  const host = fullHost();
+  const states = createPullStates(undefined, gitHubDiff(host));
+  const first = new AbortController();
+  const second = new AbortController();
+  const reads = Promise.all([
+    states.diff(pull, diffHead, first.signal),
+    states.diff(pull, diffHead, second.signal),
+  ]);
+  await vi.waitFor(() => expect(host.rooms).toHaveLength(1));
+  first.abort(new Error("first reader hid Changes"));
+  expect(host.rooms[0]?.aborted).toBe(false);
+  host.grants[0]?.("diff");
+  await expect(reads).resolves.toEqual(["diff", "diff"]);
+});
+
+it("keeps a completed diff when its last room waiter leaves", async () => {
+  const host = fullHost();
+  const states = createPullStates(undefined, gitHubDiff(host));
+  const visible = new AbortController();
+  const first = states.diff(pull, diffHead, visible.signal);
+  await vi.waitFor(() => expect(host.grants).toHaveLength(1));
+  host.grants[0]?.("kept diff");
+  await expect(first).resolves.toBe("kept diff");
+  visible.abort(new Error("panel closed after loading"));
+  await expect(states.diff(pull, diffHead)).resolves.toBe("kept diff");
+});
+
+it("restarts a shared diff after its last room waiter leaves", async () => {
+  const host = fullHost();
+  const states = createPullStates(undefined, gitHubDiff(host));
+  const hidden = new AbortController();
+  const oldRead = expect(
+    states.diff(pull, diffHead, hidden.signal),
+  ).rejects.toBeInstanceOf(GhProcessLimit);
+  await vi.waitFor(() => expect(host.rooms).toHaveLength(1));
+  hidden.abort(new Error("hidden"));
+  expect(host.rooms[0]?.aborted).toBe(true);
+
+  // Shown again before the old read has settled.
+  const visible = new AbortController();
+  const newRead = states.diff(pull, diffHead, visible.signal);
+  await oldRead;
+  await vi.waitFor(() => expect(host.grants).toHaveLength(2));
+  host.grants[1]?.("new diff");
+  await expect(newRead).resolves.toBe("new diff");
+});
+
 it("does not let a replaced read's late failure drop the read that replaced it", async () => {
   let refused = false;
   const gh = ghFor(() => {
@@ -2496,4 +2704,386 @@ it("keeps only the most recently used diffs and forgets idle ones", async () => 
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** The host's `spawn` for the real `gh` CLI: `ghs` refuses a start at the
+ * host's process limit, `answer` writes what gh prints, and `code` is how
+ * gh exits. */
+function ghSpawn(
+  ghs: (id: string, options: HostProcessOptions | undefined) => boolean,
+  answer: (id: string, options: HostProcessOptions | undefined) => void,
+  code: (id: string, options: HostProcessOptions | undefined) => number = () =>
+    0,
+) {
+  return vi.fn(async (id: string, options?: HostProcessOptions) => {
+    if (ghs(id, options)) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        answer(id, options);
+        exit(code(id, options));
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+}
+
+const openState = (options: HostProcessOptions | undefined) =>
+  options?.onStdout?.(
+    JSON.stringify({ data: { r0: rollup("OPEN", {}, "SUCCESS") } }),
+  );
+
+it("keeps what it read when the host refuses gh at its process limit, and tries again at the normal poll", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  let limited = true;
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const diffs: (HostProcessOptions | undefined)[] = [];
+  const spawn = ghSpawn(
+    (id, options) => {
+      (id === "diff" ? diffs : starts).push(options);
+      return limited && !options?.makeRoom;
+    },
+    (id, options) =>
+      id === "diff"
+        ? options?.onStdout?.("diff --git a/x b/x\n")
+        : openState(options),
+  );
+  const states = createPullStates(gitHubCli({ spawn }), gitHubDiff({ spawn }));
+  const unwatch = states.watch(pull, () => {});
+  await expect(states.read(pull, { maxAge: 0 })).resolves.toMatchObject({
+    state: { state: "open" },
+  });
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  limited = false;
+  const kept = await states.diff(pull, {
+    repository: "block/buzz-app",
+    base: "main",
+    head: "c3",
+  });
+  limited = true;
+  // A background poll never asks for room. Refusal keeps the last state and
+  // cached diff, and does not send the request to the public API.
+  await vi.advanceTimersByTimeAsync(PULL_REFRESH_MS);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(states.get(pull)).toMatchObject({ state: "open" });
+  expect(states.readAt(pull)?.error).toBeInstanceOf(GhProcessLimit);
+  expect(starts[2]?.makeRoom).toBeUndefined();
+  expect(states.diffDrops(pull)).toBe(0);
+  expect(
+    await states.diff(pull, {
+      repository: "block/buzz-app",
+      base: "main",
+      head: "c3",
+    }),
+  ).toBe(kept);
+  // The next scheduled poll tries again without room and clears the failure.
+  limited = false;
+  await vi.advanceTimersByTimeAsync(PULL_REFRESH_MS);
+  await vi.waitFor(() => expect(states.readAt(pull)?.error).toBeUndefined());
+  expect(fetch).not.toHaveBeenCalled();
+  expect(starts).toHaveLength(4);
+  expect(starts[3]?.makeRoom).toBeUndefined();
+  expect(diffs).toHaveLength(1);
+  unwatch();
+});
+
+it("makes room for an open panel read, but not its later background poll", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = ghSpawn(
+    (_id, options) => {
+      starts.push(options);
+      return !options?.makeRoom;
+    },
+    (_id, options) => openState(options),
+  );
+  const states = createPullStates(gitHubCli({ spawn }));
+  const signal = new AbortController().signal;
+  await expect(
+    states.read(pull, {
+      maxAge: 0,
+      level: "details",
+      interactive: true,
+      signal,
+    }),
+  ).resolves.toMatchObject({
+    state: { state: "open" },
+  });
+  expect(starts).toHaveLength(2);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  expect(starts[1]?.makeRoom?.signal).not.toBe(signal);
+  const unwatch = states.watch(pull, () => {}, "details");
+  await vi.advanceTimersByTimeAsync(PANEL_REFRESH_MS);
+  expect(starts).toHaveLength(3);
+  expect(starts[2]?.makeRoom).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+  unwatch();
+});
+
+it("does not make room for the first background reads of a link or PR watch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = ghSpawn(
+    (_id, options) => {
+      starts.push(options);
+      return !!options?.makeRoom;
+    },
+    (_id, options) => openState(options),
+  );
+  const states = createPullStates(gitHubCli({ spawn }));
+  const unlink = states.watch(pull, () => {}, "state");
+  await vi.waitFor(() =>
+    expect(states.get(pull)).toMatchObject({ state: "open" }),
+  );
+  expect(starts).toHaveLength(1);
+  const watch = states.watch(second, () => {}, "feedback");
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(states.get(second)).toMatchObject({ state: "open" }),
+  );
+  expect(starts.map((options) => options?.makeRoom)).toEqual([
+    undefined,
+    undefined,
+  ]);
+  unlink();
+  watch();
+});
+
+it("stops one chat before serializing a waited read of more than ten pull requests", async () => {
+  let refused = 0;
+  let roomAttempts = 0;
+  let active = 0;
+  let maxActive = 0;
+  let chatActive = true;
+  let chatStopRequests = 0;
+  let finishChat!: () => void;
+  const chatExit = new Promise<void>((resolve) => {
+    finishChat = () => {
+      chatActive = false;
+      resolve();
+    };
+  });
+  const finish: (() => void)[] = [];
+  const spawn = vi.fn(
+    async (_id: string, options?: HostProcessOptions): Promise<HostProcess> => {
+      if (!options?.makeRoom) {
+        refused += 1;
+        throw PROCESS_LIMIT;
+      }
+      roomAttempts += 1;
+      if (chatActive) {
+        chatStopRequests += 1;
+        // The fake host waits until the occupied process has exited.
+        await chatExit;
+      }
+      if (active) throw PROCESS_LIMIT;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      let exit!: (code: number | null) => void;
+      return {
+        write: async () => {},
+        end: async (input = "") => {
+          const { variables } = JSON.parse(input) as {
+            variables: Record<string, unknown>;
+          };
+          const data = Object.fromEntries(
+            Object.keys(variables)
+              .filter((key) => key.startsWith("p"))
+              .map((key) => [`r${key.slice(1)}`, rollup("OPEN")]),
+          );
+          options.onStdout?.(JSON.stringify({ data }));
+          await new Promise<void>((resolve) => {
+            finish.push(() => {
+              active -= 1;
+              exit(0);
+              resolve();
+            });
+          });
+        },
+        kill: vi.fn(async () => {}),
+        exited: new Promise<number | null>((resolve) => {
+          exit = resolve;
+        }),
+      };
+    },
+  );
+  const states = createPullStates(gitHubCli({ spawn }));
+  const urls = Array.from(
+    { length: PULLS_PER_READ + 1 },
+    (_, i) => `https://github.com/block/buzz-app/pull/${i + 20}`,
+  );
+  const reads = Promise.all(urls.map((url) => states.read(url, { maxAge: 0 })));
+  await vi.waitFor(() => {
+    expect(refused).toBe(2);
+    expect(roomAttempts).toBe(1);
+  });
+  expect(chatStopRequests).toBe(1);
+  expect(chatActive).toBe(true);
+  expect(finish).toHaveLength(0);
+  finishChat();
+  await vi.waitFor(() => expect(finish).toHaveLength(1));
+  expect(chatActive).toBe(false);
+  expect(active).toBe(1);
+  expect(maxActive).toBe(1);
+  finish[0]?.();
+  await vi.waitFor(() => {
+    expect(roomAttempts).toBe(2);
+    expect(finish).toHaveLength(2);
+  });
+  expect(active).toBe(1);
+  expect(maxActive).toBe(1);
+  finish[1]?.();
+  expect(await reads).toHaveLength(PULLS_PER_READ + 1);
+  expect(active).toBe(0);
+  expect(maxActive).toBe(1);
+});
+
+it("does not use public reads when the only waiting reader leaves during make-room", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const starts: (HostProcessOptions | undefined)[] = [];
+  let roomSignal: AbortSignal | undefined;
+  const spawn = vi.fn(
+    async (_id: string, options?: HostProcessOptions): Promise<HostProcess> => {
+      starts.push(options);
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      roomSignal = options.makeRoom.signal;
+      return new Promise<HostProcess>((_resolve, reject) => {
+        options.makeRoom?.signal.addEventListener(
+          "abort",
+          () => reject(options.makeRoom?.signal.reason),
+          { once: true },
+        );
+      });
+    },
+  );
+  const states = createPullStates(gitHubCli({ spawn }));
+  const finished = vi.fn();
+  const unobserve = states.observe(finished);
+  const controller = new AbortController();
+  const read = states.read(pull, { maxAge: 0, signal: controller.signal });
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  controller.abort(new Error("panel closed"));
+  await expect(read).rejects.toThrow("panel closed");
+  await vi.waitFor(() => expect(finished).toHaveBeenCalled());
+  expect(roomSignal?.aborted).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+  unobserve();
+});
+
+it("keeps a shared room retry for the second reader when the first leaves", async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const starts: (HostProcessOptions | undefined)[] = [];
+  let release!: () => void;
+  let roomSignal: AbortSignal | undefined;
+  const process = (options: HostProcessOptions): HostProcess => {
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        openState(options);
+        exit(0);
+      },
+      kill: async () => exit(null),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  };
+  const spawn = vi.fn(
+    async (_id: string, options?: HostProcessOptions): Promise<HostProcess> => {
+      starts.push(options);
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      roomSignal = options.makeRoom.signal;
+      return new Promise<HostProcess>((resolve, reject) => {
+        const stop = () => reject(options.makeRoom?.signal.reason);
+        roomSignal?.addEventListener("abort", stop, { once: true });
+        release = () => {
+          roomSignal?.removeEventListener("abort", stop);
+          resolve(process(options));
+        };
+      });
+    },
+  );
+  const states = createPullStates(gitHubCli({ spawn }));
+  const firstRead = states.read(pull, { maxAge: 0, signal: first.signal });
+  const secondRead = states.read(pull, { maxAge: 0, signal: second.signal });
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  first.abort(new Error("first reader left"));
+  await expect(firstRead).rejects.toThrow("first reader left");
+  expect(roomSignal?.aborted).toBe(false);
+  release();
+  await expect(secondRead).resolves.toMatchObject({
+    state: { state: "open" },
+  });
+  expect(starts).toHaveLength(2);
+});
+
+it("keeps the diffs it holds when a diff read is refused at the process limit", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let refuseAll = false;
+  const spawn = ghSpawn(
+    () => refuseAll,
+    (id, options) =>
+      id === "diff"
+        ? options?.onStdout?.("diff --git a/x b/x\n")
+        : openState(options),
+  );
+  const states = createPullStates(gitHubCli({ spawn }), gitHubDiff({ spawn }));
+  await states.read(pull, { maxAge: 0 });
+  await states.read(second, { maxAge: 0 });
+  const kept = await states.diff(second, {
+    repository: "block/buzz",
+    base: "main",
+    head: "b2",
+  });
+  expect(kept).toContain("diff --git");
+  // A diff the host refuses says so, and the diffs still held stay held.
+  refuseAll = true;
+  await expect(
+    states.diff(pull, {
+      repository: "block/buzz-app",
+      base: "main",
+      head: "c3",
+    }),
+  ).rejects.toThrow(GhProcessLimit);
+  expect(states.diffDrops(second)).toBe(0);
+  expect(
+    await states.diff(second, {
+      repository: "block/buzz",
+      base: "main",
+      head: "b2",
+    }),
+  ).toBe(kept);
+});
+
+it("falls back to public reads when gh answers that it is signed out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const fetch = vi.fn(
+    async () => new Response(JSON.stringify({ title: "A", state: "open" })),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const spawn = ghSpawn(
+    () => false,
+    (_id, options) =>
+      options?.onStderr?.(
+        "To get started with GitHub CLI, please run: gh auth login",
+      ),
+    () => 4,
+  );
+  const states = createPullStates(gitHubCli({ spawn }));
+  states.watch(pull, () => {});
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(states.get(pull)).toEqual({ state: "open", title: "A" });
 });

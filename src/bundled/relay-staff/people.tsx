@@ -1,14 +1,7 @@
-import { useProfileGeneration } from "../../features/relay/react";
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useSyncExternalStore,
-} from "react";
+import { useProfiles } from "../../features/relay/react";
+import { createContext, useContext, useMemo } from "react";
 import type { Profile } from "../../features/relay/contracts";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import { IdentityRow } from "../../shared/identity/IdentityRow";
 import {
   canonicalPublicKey,
@@ -23,9 +16,6 @@ import { shortKey } from "./ui";
  * community a row comes from, so a missing name falls back to the short key.
  */
 export const ProfilesContext = createContext<ProfileQueries | null>(null);
-
-const NONE: ReadonlyMap<string, Profile> = new Map();
-const noop = () => () => {};
 
 /**
  * The people one screen shows. Labels are computed over every key on the
@@ -50,21 +40,7 @@ export function usePeople(
   const ids = [...new Set(pubkeys.filter((key): key is string => !!key))];
   const wanted = ids.join(",");
   // Only this screen's profiles: unrelated profile updates don't re-render it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the joined ids
-  const selection = useMemo(
-    () => (profiles ? selectProfiles(profiles, ids) : null),
-    [profiles, wanted],
-  );
-  const snapshot = useSyncExternalStore(
-    selection?.subscribe ?? noop,
-    selection?.snapshot ?? (() => NONE),
-  );
-  const profileGeneration = useProfileGeneration(profiles ?? undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the joined ids
-  useEffect(() => {
-    if (profiles && ids.length)
-      profiles.ensure(ids, "background").catch(() => {});
-  }, [profiles, wanted, profileGeneration]);
+  const snapshot = useProfiles(profiles, ids);
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the joined ids
   const labels = useMemo(() => publicKeyLabels(ids), [wanted]);
   return useMemo(() => {

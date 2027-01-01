@@ -698,11 +698,17 @@ pub(crate) fn remove_all(root: PathBuf) -> Result<(), String> {
         let entry = entry.map_err(|_| "Federated session removal failed")?;
         let path = entry.path();
         let extension = path.extension().and_then(|value| value.to_str());
+        let is_temp = entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(buzz_fs::TEMP_PREFIX));
         // Builderlab customers' servers, listed so each launch adds them
         // (`Customers`): with their sessions and grants gone, so is the list.
         // So are the times sign-ins ended (`endings`), with or without a
-        // session still saved, and a list one was writing.
-        if matches!(extension, Some("customers" | "endings" | "endings-new")) {
+        // session still saved, and a list one was writing (current staging
+        // temp files and legacy `endings-new` files from older builds).
+        if is_temp || matches!(extension, Some("customers" | "endings" | "endings-new")) {
             match fs::remove_file(&path) {
                 Ok(()) => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

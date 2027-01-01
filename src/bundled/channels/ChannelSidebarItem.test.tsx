@@ -112,7 +112,8 @@ function owner(profiles = new Map<string, Profile>()) {
       },
       activity: () => activity,
       inbox: () => inbox,
-      subscribeInbox: (listener: () => void) => {
+      rowInbox: () => inbox,
+      subscribeRowInbox: (listener: () => void) => {
         inboxListeners.add(listener);
         return () => inboxListeners.delete(listener);
       },
@@ -998,9 +999,14 @@ it.each([
       view.container.querySelectorAll("[data-channel-needs-you]");
     act(() => state.mute(false));
     // A DM's message reaches Activity; ordinary channel backlog does not.
+    const dmItem = {
+      target: { kind: "channel" as const, channelId: "alpha" },
+      thread: false,
+      unreadCount: 2,
+    };
     act(() => {
       state.unread(2);
-      if (channelType === "dm") state.inbox([{ unreadCount: 2 }]);
+      if (channelType === "dm") state.inbox([dmItem]);
     });
     expect(row()).toHaveAttribute("data-ordinary");
     expect(needsYou()).toHaveLength(mutedIndicators);
@@ -1021,19 +1027,68 @@ it.each([
     ).not.toBeInTheDocument();
     expect(needsYou()).toHaveLength(mutedIndicators);
     act(() => state.mute(true));
-    // A mention of you arrives while muted.
+    // A direct mention breaks through channel mute; muted DMs stay quiet.
     act(() => {
       state.unread(4, 1);
-      state.inbox([{ unreadCount: 1 }]);
+      state.inbox([
+        channelType === "dm"
+          ? { ...dmItem, unreadCount: 1 }
+          : {
+              target: {
+                kind: "message" as const,
+                channelId: "alpha",
+                messageId: "m1",
+              },
+              thread: false,
+              mentioned: true,
+              unreadCount: 1,
+              mention: {
+                channelId: "alpha",
+                unreadCount: 1,
+                manual: false,
+              } as InboxItem,
+            },
+      ]);
     });
     expect(row()).not.toHaveAttribute("data-ordinary");
-    expect(needsYou()).toHaveLength(0);
-    expect(
-      screen.getByRole("img", { name: /4 observed unread messages/ }),
-    ).toBeInTheDocument();
+    expect(needsYou()).toHaveLength(channelType === "dm" ? 0 : 1);
+    // A followed thread reply also breaks through channel mute; unfollowing quiets it.
+    if (channelType === "stream") {
+      act(() => {
+        state.inbox([
+          {
+            target: {
+              kind: "thread" as const,
+              channelId: "alpha",
+              rootId: "r1",
+            },
+            thread: true,
+            unreadCount: 1,
+          },
+        ]);
+      });
+      expect(needsYou()).toHaveLength(1);
+      act(() => {
+        state.inbox([
+          {
+            target: {
+              kind: "thread" as const,
+              channelId: "alpha",
+              rootId: "r1",
+            },
+            thread: true,
+            unfollowed: true,
+            unreadCount: 1,
+          },
+        ]);
+      });
+      expect(needsYou()).toHaveLength(0);
+    }
     act(() => state.mute(false));
     expect(needsYou()).toHaveLength(1);
     act(() => state.mute(true));
+    // Clear inbox attention before verifying ordinary manual marks stay bold without a dot.
+    act(() => state.inbox([]));
     // A message marked unread shows through mute.
     act(() =>
       state.unread(3, 0, {
@@ -1062,6 +1117,36 @@ it.each([
     expect(screen.getByRole("img", { name: "Muted" })).toBeInTheDocument();
   },
 );
+
+it("keeps thread-scoped UnreadBadge needs-you cues through non-DM channel mute while quieting muted DM thread rows", () => {
+  const threadRootId = "e".repeat(64);
+  const state = owner();
+  act(() => {
+    state.unread(2, 1);
+    state.mute(true);
+  });
+  const streamView = render(
+    <UnreadBadge
+      session={state.session}
+      channelId="alpha"
+      threadRootId={threadRootId}
+    />,
+  );
+  expect(
+    streamView.container.querySelector("[data-channel-needs-you]"),
+  ).not.toBeNull();
+  streamView.unmount();
+
+  const dmView = render(
+    <UnreadBadge
+      session={state.session}
+      channelId="alpha"
+      threadRootId={threadRootId}
+      dm
+    />,
+  );
+  expect(dmView.container.querySelector("[data-channel-needs-you]")).toBeNull();
+});
 
 it("keeps cached mute from quieting unread but retains confirmed mute through read failures", async () => {
   const data: SidebarPreferences = {

@@ -21,6 +21,8 @@ import { docTools } from "./tools";
 import type { DocsWorkspace } from "./workspace";
 import { DocDocument } from "./DocDocument";
 import { DocMarkdown } from "./DocMarkdown";
+import { WorkingDocPanel } from "./WorkingDocsPage";
+import type { DocumentView } from "./working-route";
 
 composerDOMFixture();
 
@@ -278,9 +280,16 @@ it("warns before the save limit and saves again after an oversized draft is shor
 
 it("auto-saves after idle and skips unchanged content", async () => {
   const f = await fixture();
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(unload()).toBe(false);
   await advance(10_000);
   expect(f.save).not.toHaveBeenCalled();
   f.change("Final plan");
+  expect(unload()).toBe(true);
   expect(screen.getByRole("status")).toHaveTextContent("Unsaved changes");
   expect(
     screen.queryByRole("button", { name: "Discard changes" }),
@@ -290,6 +299,7 @@ it("auto-saves after idle and skips unchanged content", async () => {
   await advance(1);
   await saved(f.save);
   expect(f.save).toHaveBeenCalledOnce();
+  expect(unload()).toBe(false);
   expect(f.title).toHaveValue("Final plan");
   expect(f.title).not.toHaveAttribute("readonly");
   expect(screen.getByRole("status")).toHaveTextContent("Saved");
@@ -302,7 +312,7 @@ it("auto-saves after idle and skips unchanged content", async () => {
   expect(f.save).toHaveBeenCalledOnce();
 });
 
-it("waits for idle throughout continuous typing and composition", async () => {
+it("waits for idle throughout continuous typing, composition, and the link dialog", async () => {
   const f = await fixture();
   for (let index = 0; index < 12; index++) {
     f.change(`Plan ${index}`);
@@ -314,12 +324,77 @@ it("waits for idle throughout continuous typing and composition", async () => {
   await advance(15_000);
   expect(f.save).not.toHaveBeenCalled();
   fireEvent.compositionEnd(f.title);
-  await advance(1499);
+  await advance(1000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /^Link$/ }));
+  expect(screen.getByRole("dialog", { name: "Add link" })).toBeVisible();
+  await advance(15_000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await advance(1000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  await advance(0);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Markdown source" }));
+  const source = screen.getByRole("textbox", { name: "Markdown" });
+  for (let index = 0; index < 3; index++) {
+    fireEvent.change(source, { target: { value: `Body ${index}` } });
+    await advance(1000);
+    expect(f.save).not.toHaveBeenCalled();
+  }
+  await advance(499);
   expect(f.save).not.toHaveBeenCalled();
   await advance(1);
   await saved(f.save);
   expect(f.save).toHaveBeenCalledOnce();
-  expect(f.save.mock.calls[0]?.[1].title).toBe("Composing");
+  expect(f.save.mock.calls[0]?.[1]).toMatchObject({
+    title: "Composing",
+    markdown: "Body 2",
+  });
+});
+
+it("clears an unopenable link dialog route so autosave still runs", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Code doc", "```ts\nconst x = 1;\n```");
+  const save = vi.spyOn(f.workspace, "save");
+  const views: DocumentView[] = [];
+  function Host() {
+    const [view, setView] = useState<DocumentView>({
+      edit: true,
+      dialog: "link",
+    });
+    return (
+      <DocDocument
+        address={doc}
+        workspace={f.workspace}
+        view={view}
+        onViewChange={(next) => {
+          views.push(next);
+          setView(next);
+        }}
+        onOpen={vi.fn()}
+      />
+    );
+  }
+  render(
+    <StrictMode>
+      <Host />
+    </StrictMode>,
+  );
+  const title = await screen.findByRole("textbox", { name: "Title" });
+  await waitFor(() => {
+    expect(title).toHaveValue("Code doc");
+    expect(title).toBeEnabled();
+  });
+  expect(screen.queryByRole("dialog", { name: "Add link" })).toBeNull();
+  expect(views.at(-1)?.dialog).toBeUndefined();
+
+  vi.useFakeTimers();
+  fireEvent.change(title, { target: { value: "Updated code doc" } });
+  await advance(1500);
+  await saved(save);
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[1].title).toBe("Updated code doc");
 });
 
 it("saves a trimmed title once while preserving the text in the active field", async () => {
@@ -1203,3 +1278,183 @@ it.each([true, false])(
     else expect(composer).toHaveFocus();
   },
 );
+
+it("opens a route.edit=false doc link in Reading mode inside the panel, allows switching to Editing, and preserves view mode in Open in Docs", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Weekly digest", "Read **this** summary.");
+  const target = docUrl(doc, f.origin, { edit: false });
+  const open = vi.fn();
+  const snapshot = {
+    status: "ready" as const,
+    origin: f.origin,
+    scope: f.session.scope,
+    viewer: f.viewer.pubkey,
+    generation: 1,
+    session: f.session,
+  };
+  const relay = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as Parameters<typeof WorkingDocPanel>[0]["relay"];
+  const navigator = { open } as unknown as Parameters<
+    typeof WorkingDocPanel
+  >[0]["navigator"];
+
+  render(
+    <WorkingDocPanel
+      target={target}
+      close={vi.fn()}
+      relay={relay}
+      getWorkspace={() => f.workspace}
+      navigator={navigator}
+    />,
+  );
+
+  const mode = await screen.findByRole("combobox", { name: "Doc mode" });
+  expect(mode).toHaveTextContent("Viewing");
+  expect(screen.queryByRole("textbox", { name: "Doc body" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Title" })).toHaveAttribute(
+    "readonly",
+  );
+
+  // Open in Docs keeps reading mode.
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Open in Docs" }),
+  );
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "page",
+      pluginId: "buzz.docs",
+      pageId: "docs",
+      route: {
+        version: 1,
+        params: {
+          view: "doc",
+          id: doc.id,
+          channel: doc.channel,
+          edit: false,
+        },
+      },
+    }),
+  );
+
+  // An editor can still switch the open panel into Editing mode, and Open in
+  // Docs follows the panel's current mode rather than the original link's.
+  await userEvent.click(mode);
+  await userEvent.click(await screen.findByRole("option", { name: "Editing" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Doc body" }),
+  ).toHaveTextContent("Read this summary.");
+
+  open.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Open in Docs" }),
+  );
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "page",
+      pluginId: "buzz.docs",
+      pageId: "docs",
+      route: {
+        version: 1,
+        params: {
+          view: "doc",
+          id: doc.id,
+          channel: doc.channel,
+        },
+      },
+    }),
+  );
+
+  // Panel dialogs stay local (not navigation visits) and preserve the current mode.
+  fireEvent.click(screen.getByRole("button", { name: "Share doc" }));
+  const shareDialog = await screen.findByRole("dialog");
+  expect(shareDialog).not.toHaveAttribute("data-navigation-visit");
+});
+
+it("retargeting a mounted WorkingDocPanel switches mode only when clean and never retries a paused save", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Live doc", "Original body");
+  const editUrl = docUrl(doc, f.origin);
+  const viewUrl = docUrl(doc, f.origin, { edit: false });
+  const snapshot = {
+    status: "ready" as const,
+    origin: f.origin,
+    scope: f.session.scope,
+    viewer: f.viewer.pubkey,
+    generation: 1,
+    session: f.session,
+  };
+  const relay = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as Parameters<typeof WorkingDocPanel>[0]["relay"];
+  const navigator = { open: vi.fn() } as unknown as Parameters<
+    typeof WorkingDocPanel
+  >[0]["navigator"];
+
+  const { rerender } = render(
+    <WorkingDocPanel
+      target={editUrl}
+      close={vi.fn()}
+      relay={relay}
+      getWorkspace={() => f.workspace}
+      navigator={navigator}
+    />,
+  );
+
+  const mode = await screen.findByRole("combobox", { name: "Doc mode" });
+  await waitFor(() => expect(mode).toHaveTextContent("Editing"));
+
+  // Clean retarget to route.edit=false switches to Viewing in place.
+  rerender(
+    <WorkingDocPanel
+      target={viewUrl}
+      close={vi.fn()}
+      relay={relay}
+      getWorkspace={() => f.workspace}
+      navigator={navigator}
+    />,
+  );
+  await waitFor(() => expect(mode).toHaveTextContent("Viewing"));
+
+  // Retarget back to edit URL switches back to Editing.
+  rerender(
+    <WorkingDocPanel
+      target={editUrl}
+      close={vi.fn()}
+      relay={relay}
+      getWorkspace={() => f.workspace}
+      navigator={navigator}
+    />,
+  );
+  const titleInput = await screen.findByRole("textbox", { name: "Title" });
+  await waitFor(() => expect(titleInput).not.toHaveAttribute("readonly"));
+
+  // Pause a save on failure, then retarget to the view URL: the panel stays in
+  // Editing with the paused error intact and does not retry the save.
+  vi.useFakeTimers();
+  const saveSpy = vi
+    .spyOn(f.workspace, "save")
+    .mockRejectedValue(new Error("Relay offline"));
+  fireEvent.change(titleInput, { target: { value: "Unsaved edit" } });
+  await advance(1500);
+  await saved(saveSpy);
+  expect(screen.getByRole("alert")).toHaveTextContent("Auto-save is paused");
+
+  rerender(
+    <WorkingDocPanel
+      target={viewUrl}
+      close={vi.fn()}
+      relay={relay}
+      getWorkspace={() => f.workspace}
+      navigator={navigator}
+    />,
+  );
+  await advance(30_000);
+  expect(mode).toHaveTextContent("Editing");
+  expect(screen.getByRole("alert")).toHaveTextContent("Auto-save is paused");
+  expect(saveSpy).toHaveBeenCalledOnce();
+});

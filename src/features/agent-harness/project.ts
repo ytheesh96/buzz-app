@@ -3,6 +3,7 @@
 // write its Canvas too, so only a head the owner or one of their attested
 // agents approved is handed over as the chat's standing instructions; agents
 // never read it on their own initiative.
+import type { AgentReads } from "../agents/reads";
 import {
   approvedCanvas,
   type CanvasHead,
@@ -156,11 +157,17 @@ export async function readCanvas(
   }
 }
 
-/** The chat's project from `read`, or undefined as for `readCanvas`. */
+/** A Solo chat's project from its Canvas, or undefined as for `readCanvas`. */
 export async function readProject(
-  read: (() => Promise<OwnerCanvas | undefined>) | undefined,
+  reads: Pick<AgentReads, "canvas"> | undefined,
+  owner: string | undefined,
+  channelId: string,
   elsewhere = false,
 ): Promise<Project | undefined> {
-  const canvas = await readCanvas(read);
+  const canvas = await readCanvas(
+    reads?.canvas && owner
+      ? async () => reads.canvas?.(channelId, owner)
+      : undefined,
+  );
   return canvas && project(canvas.text, elsewhere);
 }

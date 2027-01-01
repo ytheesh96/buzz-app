@@ -134,8 +134,10 @@ export type MentionModelChoice = Models &
     /** On Automatic (Recommended): only its session controls are offered. */
     automatic?: true;
   }>;
+const NO_CHOICES: readonly MentionModelChoice[] = Object.freeze([]);
 /** Model catalogs and session actions for the viewer's mentioned agents.
- * A single model still validates saved picks even when no control is needed. */
+ * A single model still validates saved picks even when no control is needed.
+ * With no pubkeys it follows and looks up nothing. */
 export function useMentionModels(
   pubkeys: readonly string[],
   retry = 0,
@@ -143,7 +145,9 @@ export function useMentionModels(
   runtimes?: Readonly<Record<string, string | undefined>>,
 ): readonly MentionModelChoice[] {
   const remote = useContext(MentionModelsContext);
-  const agents = useContext(AgentsContext);
+  const key = [...new Set(pubkeys)].join(":");
+  const context = useContext(AgentsContext);
+  const agents = key ? context : undefined;
   const subscribe = agents?.subscribe ?? noSubscribe;
   const snapshot = useSyncExternalStore(
     subscribe,
@@ -158,11 +162,10 @@ export function useMentionModels(
   // A plugin that adds, changes or removes a model route lists again, so
   // only routes that run are offered. The previous list stays meanwhile.
   const routes = useSyncExternalStore(
-    subscribeRoutes,
+    key ? subscribeRoutes : noSubscribe,
     routesGeneration,
     routesGeneration,
   );
-  const key = [...new Set(pubkeys)].join(":");
   const channelId = place?.channelId;
   const root = place?.root;
   const placeKey = channelId ? `${channelId}\n${root ?? ""}` : "";
@@ -184,6 +187,10 @@ export function useMentionModels(
   }>();
   useEffect(() => {
     void routes;
+    if (!key) {
+      setResolved(undefined);
+      return;
+    }
     let current = true;
     const resolvedPlace: SessionPlace | undefined = channelId
       ? { channelId, ...(root ? { root } : {}) }
@@ -198,7 +205,7 @@ export function useMentionModels(
     );
     void (
       remote
-        ? remote(key ? key.split(":") : []).catch(() => [])
+        ? remote(key.split(":")).catch(() => [])
         : Promise.all(
             key
               .split(":")
@@ -287,6 +294,7 @@ export function useMentionModels(
     placeKey,
     runtimeKey,
   ]);
+  if (!key) return NO_CHOICES;
   // Never offer a previous agent/config's choices while the new lookup settles,
   // except when only a draft runtime preview changed (keep the card open while
   // the newly selected runtime's models load).

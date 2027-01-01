@@ -1437,6 +1437,10 @@ async fn read(
 ) -> Result<Value, String> {
     let bytes = serde_json::to_vec(filters).map_err(|_| "Could not encode agent read")?;
     let (status, body) = signed_read(agent, key, evidence, agent.query_url(), bytes).await?;
+    // The relay or a proxy gave up on the read, which refuses nothing.
+    if matches!(status.as_u16(), 408 | 502 | 503 | 504) {
+        return Err(format!("Agent read failed: status {}", status.as_u16()));
+    }
     if !status.is_success() {
         return Err(format!(
             "The community refused the agent read: {}",
@@ -3646,6 +3650,31 @@ mod tests {
         assert!(error.contains("403"), "{error}");
         assert!(!error.starts_with("Agent read failed"), "{error}");
         served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_given_up_on_is_not_a_refusal() {
+        let key = Secret::generate().unwrap();
+        for status in [
+            "408 Request Timeout",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "504 Gateway Timeout",
+        ] {
+            let (origin, served) = answer_cut(status, r#"{"error":"query timed out"}"#, 0).await;
+            let failed = read(
+                &agent_at(origin, &key),
+                &key,
+                None,
+                &[serde_json::json!({})],
+            )
+            .await;
+            assert_eq!(
+                failed.unwrap_err(),
+                format!("Agent read failed: status {}", &status[..3])
+            );
+            served.await.unwrap();
+        }
     }
 
     #[tokio::test]

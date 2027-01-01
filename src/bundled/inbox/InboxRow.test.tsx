@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { profileTarget } from "../../features/profiles/target";
 import * as content from "../../features/notifications/content";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import { foldMessages } from "../../features/relay/fold";
@@ -167,7 +168,12 @@ it.each([
 ])(
   "places a reaction from a member of $place $context",
   async ({ channel, context }) => {
-    const target = message(viewer, "dm", "My message", 1);
+    const target = signed(viewer, {
+      kind: 40008,
+      content: `+see [@Old](${profileTarget(bob.pubkey)})`,
+      tags: [["h", "dm"]],
+      created_at: 1,
+    });
     const folded = foldMessages("dm", viewer.pubkey, [target])[0];
     if (!folded) throw new Error("Missing fixture message");
     const view = render(
@@ -194,8 +200,9 @@ it.each([
     );
     // The emoji's name loads after first render; the row is settled once it shows.
     await view.findByRole("button", {
-      name: "Alice reacted with heart to your message: My message",
+      name: "Alice reacted with heart to your message: +see @Old",
     });
+    expect(view.container.querySelector("[data-profile-target]")).toBeNull();
     expect(view.getByText(context)).toBeInTheDocument();
   },
 );

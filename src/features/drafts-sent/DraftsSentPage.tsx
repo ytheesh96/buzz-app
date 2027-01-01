@@ -67,7 +67,14 @@ import {
   type Shape,
 } from "./context";
 import { clearDraft, useDrafts } from "./drafts";
-import { SENT_LIMIT, matches, preview, sentEntries, type Entry } from "./model";
+import {
+  SENT_LIMIT,
+  SENT_MAX,
+  matches,
+  preview,
+  sentEntries,
+  type Entry,
+} from "./model";
 import { listed, scopeOf } from "./scope";
 import { useActivity, useDeletions, useSent } from "./views";
 import styles from "./DraftsSent.module.css";
@@ -265,7 +272,8 @@ function ScopedPage({
   );
   const [notice, setNotice] = useState<string>();
   const searchInput = useRef<HTMLInputElement>(null);
-  const { sent, refresh: refreshSent } = useSent(session, viewer);
+  const [sentLimit, setSentLimit] = useState(SENT_LIMIT);
+  const { sent, refresh: refreshSent } = useSent(session, viewer, sentLimit);
 
   const byId = useMemo(
     () => new Map(channels.map((channel) => [channel.id, channel])),
@@ -373,15 +381,20 @@ function ScopedPage({
   const shownDrafts = entries.filter(shown);
   const sentList = useMemo(
     () =>
-      sentEntries(sent.events, viewer).filter(
+      sentEntries(sent.events, viewer, sent.limit).filter(
         (entry) =>
           byId.has(entry.channelId) && listed(byId.get(entry.channelId)),
       ),
-    [sent.events, viewer, byId],
+    [sent.events, sent.limit, viewer, byId],
   );
 
+  // Reply status covers the latest messages; older ones list without it, so loading them
+  // neither adds conversation reads nor takes the latest ones' share of them.
   const { threads, rooms } = contextFilters(
-    [...sentList, ...shownDrafts.filter((entry) => entry.threadRootId)],
+    [
+      ...sentList.slice(0, SENT_LIMIT),
+      ...shownDrafts.filter((entry) => entry.threadRootId),
+    ],
     isRoom,
   );
   const context = useActivity(session, threads, rooms);
@@ -537,6 +550,9 @@ function ScopedPage({
   const visibleSent = sentRows.filter((row) =>
     matches(text(row), row.place.title, search),
   );
+  /** Load older was pressed and its messages aren't here yet. */
+  const wantsOlder = sent.limit < sentLimit;
+  const olderFailed = wantsOlder && sent.status === "error";
   const sentLoading =
     (sent.status === "loading" || sent.status === "idle") &&
     !sent.events.length;
@@ -896,7 +912,7 @@ function ScopedPage({
           <div className={styles.draftList}>
             {view === "sent" && searchField}
             <div className={styles.section}>
-              {sent.status === "error" && (
+              {sent.status === "error" && !olderFailed && (
                 <div
                   role="alert"
                   className={`${styles.notice} ${styles.sectionCopy}`}
@@ -933,7 +949,7 @@ function ScopedPage({
                   <EmptyState
                     icon={<SendIcon size={24} />}
                     title={`No sent messages match “${search.trim()}”`}
-                    description={`Search covers your latest ${SENT_LIMIT} messages.`}
+                    description={`Search covers your latest ${sent.limit} messages.`}
                     action={
                       <Button
                         size="sm"
@@ -954,10 +970,30 @@ function ScopedPage({
                   />
                 )}
               </LoadingRegion>
-              {sentRows.length >= SENT_LIMIT && (
-                <p className={`text-caption text-subtle ${styles.sectionCopy}`}>
-                  Showing your latest {SENT_LIMIT} messages.
-                </p>
+              {sent.full && (
+                <div className={`${styles.notice} ${styles.sectionCopy}`}>
+                  <p
+                    role={olderFailed ? "alert" : undefined}
+                    className="text-caption text-subtle"
+                  >
+                    {olderFailed
+                      ? "Older messages could not be loaded."
+                      : `Showing your latest ${sent.limit} messages.`}
+                  </p>
+                  {sent.limit < SENT_MAX && (
+                    <Button
+                      size="sm"
+                      loading={wantsOlder && sent.status === "loading"}
+                      onClick={() =>
+                        wantsOlder
+                          ? refreshSent.current()
+                          : setSentLimit(SENT_MAX)
+                      }
+                    >
+                      {olderFailed ? "Retry" : "Load older"}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           </div>
