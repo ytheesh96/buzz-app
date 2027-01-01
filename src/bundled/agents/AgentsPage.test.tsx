@@ -2149,7 +2149,8 @@ it("tells same-named agents to import apart by their last run, else their keys",
   // The two that ran the same day, and the one that never ran, keep their keys.
   expect(within(list).getAllByText(/^Buzz \(Legacy\) · npub…/)).toHaveLength(3);
   expect(
-    within(list).getByText("Buzz (Legacy) · Ran on Aug 2"),
+    // The date names its year once that year is over.
+    within(list).getByText(/^Buzz \(Legacy\) · Ran on Aug 2(, 2026)?$/),
   ).toBeInTheDocument();
 });
 
