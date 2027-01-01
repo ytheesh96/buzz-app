@@ -39,7 +39,7 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 function app(
   docs: boolean | undefined,
   hellos: Record<string, object>,
-  { ready = true } = {},
+  { ready = true, cards = {} as Record<string, object> } = {},
 ) {
   localStorage.setItem(
     REMOTE_MACHINES_KEY,
@@ -50,6 +50,7 @@ function app(
         url: `wss://${id}.example.org`,
         token: `bha_${id}`,
         role: "admin",
+        ...cards[id],
       })),
     ),
   );
@@ -158,6 +159,59 @@ it("tells each machine at connect and on each flip, signed as the user, naming o
   ]);
   // One signature for each state, not for each machine or connect.
   expect(one.sign.mock.calls.length).toBe(2);
+});
+
+it("tells a machine that isn't known to be the user's own only of Docs", async () => {
+  const asks = {
+    capabilities: { plugins: ["buzz.docs", "someone.private"] },
+  };
+  const one = app(
+    false,
+    { mine: asks, guest: asks, claimed: asks },
+    {
+      cards: {
+        mine: { source: "discovered" },
+        guest: { role: "guest" },
+        // Says it is the user's own; nothing has shown that.
+        claimed: { role: "admin" },
+      },
+    },
+  );
+  await settle();
+  const all = (docs: object) => ({
+    "buzz.docs": docs,
+    "someone.private": { on: true, at: 0 },
+  });
+  const off = { on: false, at: 0 };
+  expect(one.told()).toEqual([
+    ["mine", all(off)],
+    ["guest", { "buzz.docs": off }],
+    ["claimed", { "buzz.docs": off }],
+  ]);
+
+  await one.flip(true);
+  const on = { on: true, at: 1_000_000 };
+  expect(one.told().slice(3)).toEqual([
+    ["mine", all(on)],
+    ["guest", { "buzz.docs": on }],
+    ["claimed", { "buzz.docs": on }],
+  ]);
+
+  // Once it is known to be the user's own, it hears the rest.
+  const saved = JSON.parse(localStorage.getItem(REMOTE_MACHINES_KEY) ?? "[]");
+  localStorage.setItem(
+    REMOTE_MACHINES_KEY,
+    JSON.stringify(
+      saved.map((card: { id: string }) =>
+        card.id === "claimed" ? { ...card, source: "discovered" } : card,
+      ),
+    ),
+  );
+  window.dispatchEvent(
+    new StorageEvent("storage", { key: REMOTE_MACHINES_KEY }),
+  );
+  await settle();
+  expect(one.told().slice(6)).toEqual([["claimed", all(on)]]);
 });
 
 it("sends nothing to an older buzz-host", async () => {

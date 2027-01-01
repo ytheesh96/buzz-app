@@ -721,7 +721,9 @@ if that desktop app is up and running.
   - Share a machine with a friend from the **Machines** page.
   - **What the agent can do** comes first in a self-hosted agent's
     **Settings** tab: **Watch and check in** (Attention), **Hand out tasks**
-    (the **Orchestrator** plugin) and **Use a desktop** (the **Viewport**
+    (the **Orchestrator** plugin: in your DM the agent hands bigger work to a
+    separate Solo chat and stays free to talk; off, all work stays in the DM)
+    and **Use a desktop** (the **Viewport**
     plugin, Linux machines only), with **Open** and **Stop** for the desktop.
     Turning any of them on or off restarts the agent.
   - Its **Activity** tab starts with its desktop while that is on, and with

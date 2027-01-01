@@ -442,9 +442,12 @@ it.each([
   ["working", undefined, "unknown", undefined, "Status unknown"],
   ["ended", 2000, undefined, "Command failed", "Failed"],
   ["unknown", undefined, undefined, undefined, "Status unknown"],
+  // Stopped by a person, said only in the answer to the prompt.
+  ["ended", 2000, "ended", undefined, "Stopped", "cancelled"],
+  ["ended", 2000, undefined, "Command failed", "Failed", "cancelled"],
 ] as const)(
   "shows only the turn status for %s/%s/%s/%s",
-  (state, endedAt, outcome, error, label) => {
+  (state, endedAt, outcome, error, label, stopReason: string = "stop") => {
     const turn = {
       turnId: "status",
       startedAt: 1000,
@@ -455,7 +458,7 @@ it.each([
       threadRootId: "a".repeat(64),
       config: ["gpt-6"],
       source: "heartbeat",
-      stopReason: "stop",
+      stopReason,
       items: [],
     } as unknown as TranscriptTurn;
     const { container } = render(

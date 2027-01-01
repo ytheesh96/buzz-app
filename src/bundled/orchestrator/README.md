@@ -34,7 +34,9 @@ Self-hosted Agents is off, Orchestrator adds nothing.
   the row of a failed one): the same brief, worker and app, as a new task in
   the same chat. The list re-reads every few seconds only while a worker is
   live and the window is visible.
-- **Hand out tasks** on its **Settings** tab: the switch.
+- **Hand out tasks** on its **Settings** tab: the switch. While it is on, the
+  agent hands bigger work from your DM to a separate Solo chat and stays free
+  to talk; while it is off, all work stays in the DM.
 - **Workers on any machine:** calls go to the machine that hosts the agent,
   so an agent on one machine can use workers on another.
 - **Sandboxed agents too:** an agent in the Docker sandbox, including one on

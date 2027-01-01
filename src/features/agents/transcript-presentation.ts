@@ -1114,7 +1114,9 @@ export function turnStatus(
   const status =
     turn.error || turn.outcome === "error"
       ? "failed"
-      : turn.outcome === "stopped"
+      : turn.outcome === "stopped" ||
+          // Some agents say so only in the answer to the prompt.
+          (turn.stopReason === "cancelled" && !interrupted)
         ? "stopped"
         : interrupted ||
             (turn.stopReason === "interrupted" && state !== "working")
