@@ -482,8 +482,8 @@ export function createTasks({ React, client, openChat, canOpenChat, avatar }) {
       label: "Hand out tasks",
       // buzz-host keeps a sandboxed agent's helpers to other sandboxed ones.
       description: access?.sandboxed
-        ? "Gives parts of a job to your other sandboxed agents."
-        : "Gives parts of a job to your other agents.",
+        ? "In your DM, it hands bigger work to a separate Solo chat and stays free to talk. Your other sandboxed agents can help. When off, all work stays in the DM."
+        : "In your DM, it hands bigger work to a separate Solo chat and stays free to talk. Your other agents can help. When off, all work stays in the DM.",
       checked: ability.info && ability.info.enabled === true,
       unavailable:
         access?.guest &&
